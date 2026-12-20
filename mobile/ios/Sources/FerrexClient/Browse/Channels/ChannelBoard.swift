@@ -242,7 +242,7 @@ struct ChannelBoard: View {
                     Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.").font(.callout).foregroundStyle(GuideInk.quiet)
                 }
                 Button("Edit sources & schedule", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
-            } else if selection.detail.lineup != nil {
+            } else if selection.detail.lineup != nil || selection.savedSource != nil {
                 Button("Edit saved lineup", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
             } else {
                 Label("This channel uses saved programming. Its source settings are read-only here.",

@@ -33,6 +33,29 @@ pub(crate) struct Workspace {
 }
 
 impl ChannelsState {
+    /// Re-evaluating the accepted source is distinct from using Replace
+    /// source. Keep the observed definition revision and its requirements
+    /// through both preview and initial save.
+    pub(super) fn matches_programming(
+        &self,
+        draft: &ChannelDraft,
+        preview: &ChannelPreview,
+    ) -> bool {
+        if !matches!(
+            draft.original_source,
+            Some(ChannelSource::Proposal { .. })
+        ) {
+            return true;
+        }
+        self.definitions.iter().any(|saved| {
+            draft.editing == Some((saved.id, saved.revision))
+                && !saved.archived
+                && preview.preserves_selection(&saved.preview)
+        })
+    }
+}
+
+impl ChannelsState {
     pub(super) fn reset_picker(&mut self) {
         self.picker_query.clear();
         self.invalidate_results();
@@ -142,7 +165,7 @@ impl ChannelDraft {
     }
     pub(super) fn protected_source(&self) -> Option<&'static str> {
         match &self.original_source {
-            Some(ChannelSource::Proposal { .. }) => Some("Saved programme"),
+            Some(ChannelSource::Proposal { .. }) => Some("Saved programming"),
             Some(ChannelSource::Collection { .. }) => Some("Saved collection"),
             Some(ChannelSource::Filter { .. }) => Some("Advanced filters"),
             _ => None,
@@ -516,7 +539,7 @@ fn panel<'a>(
 fn kind(id: MediaID) -> &'static str {
     match id {
         MediaID::Movie(_) => "Movie",
-        MediaID::Series(_) => "Whole series",
+        MediaID::Series(_) => "Series · Unwatched episodes",
         MediaID::Episode(_) => "Episode",
         _ => "Title",
     }
@@ -597,7 +620,11 @@ pub(super) fn editor<'a>(
     if let Some(label) = d.protected_source() {
         let copy=column![
             c.label(label,19.),
-            c.muted("You can review the existing programme and change its name without rewriting its source. To select different titles or rules, replace the source.",15.),
+            c.muted(if matches!(d.original_source,Some(ChannelSource::Proposal{..})) {
+                "You can rename this lineup. Review runs the saved selection again. Required titles stay in the lineup unless you replace its source."
+            } else {
+                "Review runs the saved selection again. To choose different titles or rules, replace the source."
+            },15.),
             control(c,"Replace source",ChannelsMessage::Lineup(Action::AskToReplace),enabled,false)
         ].spacing(c.scale(12.));
         return body.push(panel(c, copy)).into();
@@ -801,7 +828,11 @@ fn selected<'a>(
 ) -> Element<'a, UiMessage> {
     let mut content=column![
         c.label(format!("Play order  ·  {} of {CHANNEL_MAX_ENTRIES}",draft.items.len()),18.),
-        c.muted("A series can add several episodes. The preview shows exactly which titles fit.",14.)
+        c.muted(if draft.items.len() > usize::from(draft.policy.max_entries) {
+            "Some picks won’t fit. Raise the lineup limit or check which ones fit in the preview."
+        } else {
+            "A series adds unwatched episodes. Pick an individual episode to rewatch it."
+        },14.)
     ].spacing(c.scale(12.)).width(Length::Fill);
     for (index, (id, title)) in draft.items.iter().enumerate() {
         let tools = row![

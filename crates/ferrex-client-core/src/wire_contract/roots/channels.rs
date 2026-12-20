@@ -526,6 +526,162 @@ fn a_programming_source_is_never_flattened_into_the_visible_forecast() {
     assert!(read(row).lineup.is_none());
 }
 
+#[test]
+fn saved_selections_reexpand_with_original_scope_and_required_sources() {
+    let client = client();
+    let mut row = finite();
+    let mut active = base();
+    active.revision = row.revision;
+    let source = MediaID::Series(SeriesID(id(0x212)));
+    row.preview.request.source = ChannelSource::Proposal {
+        proposal_id: id(0x123),
+    };
+    row.preview.request.policy.max_entries = 4;
+    row.preview.authoring_provenance =
+        Some(serde_json::json!({"selection": "internal-metadata"}));
+    row.preview.entries[0].media_id = MediaID::Episode(EpisodeID(id(0x213)));
+    row.preview.entries[0].source_media_id = source;
+    row.preview.entries[0].locked = true;
+
+    let bytes_for =
+        |row: &ChannelDefinition| bytes(&ChannelDocument::Finite(row.clone()));
+    let (detail, saved) = client
+        .decode_for_edit(&active.id, 200, None, &bytes_for(&row))
+        .unwrap();
+    assert!(detail.lineup.is_none());
+    let saved = saved.unwrap();
+    assert!(saved.authored());
+    assert_eq!(saved.limit(), 4);
+    let mut stale = grant();
+    stale.policy_revision += 1;
+    assert!(saved.preview(&stale, &active, "More").is_err());
+    assert!(saved.preview(&grant(), &base(), "More").is_err());
+    let draft = saved.preview(&grant(), &active, " More ").unwrap();
+    let request = draft.request().unwrap();
+    let body = request.body.unwrap();
+    assert!(request.read_only);
+    assert!(!String::from_utf8_lossy(&body).contains("internal-metadata"));
+    assert!(!format!("{draft:?}").contains("internal-metadata"));
+    let mut answer = row.preview.clone();
+    answer.request.title = "More".into();
+    assert_eq!(
+        serde_json::from_slice::<ChannelPreviewRequest>(&body).unwrap(),
+        answer.request
+    );
+    answer.preview_id = id(0x45);
+    answer.entries[0].media_id = MediaID::Episode(EpisodeID(id(0xb0)));
+    answer.entries[0].occurrence_id = id(0xb1);
+    let confirmed = draft.confirm(200, None, &bytes(&answer)).unwrap();
+    assert!(confirmed.view().programme[0].locked);
+    let update = confirmed
+        .save(&grant(), &id(7).to_string(), 1000)
+        .unwrap()
+        .request(&grant())
+        .unwrap();
+    let sent: UpdateChannelRequest =
+        serde_json::from_slice(&update.body.unwrap()).unwrap();
+    assert_eq!(sent.expected_revision, active.revision);
+    assert_eq!(sent.preview_id, answer.preview_id);
+    for variant in 0..6 {
+        let mut changed = answer.clone();
+        match variant {
+            0 => changed.entries.clear(),
+            1 => changed.entries[0].locked = false,
+            2 => changed.authoring_provenance = None,
+            3 => changed.request.policy.max_entries = 3,
+            4 => {
+                changed.entries[0].source_media_id =
+                    MediaID::Series(SeriesID(id(49)))
+            }
+            _ => {
+                let mut extra = changed.entries[0].clone();
+                extra.occurrence_id = id(0xace);
+                extra.locked = false;
+                changed.entries.push(extra);
+            }
+        }
+        assert!(draft.confirm(200, None, &bytes(&changed)).is_err());
+    }
+    let mut limited = caps();
+    limited.proposal_authoring = false;
+    let ordinary =
+        ChannelClient::decode(grant(), 200, None, &bytes(&limited)).unwrap();
+    assert!(
+        ordinary
+            .decode_for_edit(&active.id, 200, None, &bytes_for(&row))
+            .unwrap()
+            .1
+            .is_none()
+    );
+    row.archived = true;
+    assert!(
+        client
+            .decode_for_edit(&active.id, 200, None, &bytes_for(&row))
+            .unwrap()
+            .1
+            .is_none()
+    );
+    row.archived = false;
+    row.preview.request.library_id = LibraryId(id(1234));
+    let (hidden, saved) = client
+        .decode_for_edit(&active.id, 200, None, &bytes_for(&row))
+        .unwrap();
+    assert!(hidden.card.unavailable && saved.is_none());
+}
+
+#[test]
+fn advanced_filters_are_reused_intact_and_unknown_extensions_stay_read_only() {
+    use ferrex_api_types::api::types::collections::DynamicCollectionRule;
+
+    let client = client();
+    let mut row = finite();
+    let mut rule = DynamicCollectionRule::default();
+    rule.limit.max_items = Some(4);
+    row.preview.request.source = ChannelSource::Filter { rule: rule.clone() };
+    let mut active = base();
+    active.revision = row.revision;
+    let encoded = bytes(&ChannelDocument::Finite(row.clone()));
+    let (detail, source) = client
+        .decode_for_edit(&active.id, 200, None, &encoded)
+        .unwrap();
+    assert!(detail.lineup.is_none());
+    let source = source.unwrap();
+    assert!(!source.authored());
+    let draft = source.preview(&grant(), &active, "Coast").unwrap();
+    let answer = bytes(&row.preview);
+    assert!(draft.confirm(200, None, &answer).is_ok());
+    let mut changed: serde_json::Value =
+        serde_json::from_slice(&answer).unwrap();
+    changed["data"]["request"]["source"]["rule"]["new_constraint"] =
+        true.into();
+    assert!(
+        draft
+            .confirm(200, None, &serde_json::to_vec(&changed).unwrap())
+            .is_err()
+    );
+
+    for max in [Some(4), None] {
+        rule.limit.max_items = max;
+        row.preview.request.source =
+            ChannelSource::Filter { rule: rule.clone() };
+        let doc = bytes(&ChannelDocument::Finite(row.clone()));
+        let mut other: serde_json::Value =
+            serde_json::from_slice(&doc).unwrap();
+        other["data"]["definition"]["preview"]["request"]["source"]["rule"]["new_constraint"] =
+            true.into();
+        let (detail, saved) = client
+            .decode_for_edit(
+                &active.id,
+                200,
+                None,
+                &serde_json::to_vec(&other).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(detail.programme.len(), 1);
+        assert!(detail.lineup.is_none() && saved.is_none());
+    }
+}
+
 fn base() -> crate::channels::ChannelBase {
     crate::channels::ChannelBase {
         id: id(0xca1).to_string(),
@@ -585,6 +741,24 @@ fn finite_preview_deadline_and_revision_are_bound_before_saving() {
         .manual(" Coast ", &[route()], 50, Some(base()))
         .unwrap();
     assert!(draft.request().unwrap().query.is_empty());
+    let mut messages = finite().preview;
+    messages.warnings = vec![
+        "Private title is unavailable and was omitted.".into(),
+        "More private text is unavailable and was omitted.".into(),
+        "Lineup was limited to the requested size.".into(),
+        "Unknown server warning containing a private name.".into(),
+    ];
+    let display = draft.confirm(200, None, &bytes(&messages)).unwrap().view();
+    use crate::channels::ChannelReviewNotice;
+    assert_eq!(display.warning_count, 4);
+    assert_eq!(
+        display.notices,
+        [
+            ChannelReviewNotice::Omitted,
+            ChannelReviewNotice::Limited,
+            ChannelReviewNotice::Other
+        ]
+    );
     let verified = draft.confirm(200, None, &bytes(&finite().preview)).unwrap();
     let expires = verified.view().expires_ms;
     assert_eq!(expires, 1_700_000_000_000);
@@ -758,6 +932,23 @@ fn a_personal_preview_uses_milliseconds_and_requires_matching_policies_and_sourc
         |v: &PersonalChannelPreviewV2| draft.confirm(200, None, &bytes(v));
     let preview = confirm(&answer).unwrap();
     assert_eq!(preview.view().expires_ms, answer.expires_at);
+    let mut messages = answer.clone();
+    let notice = SourceNotice {
+        source_id: id(0xc01),
+        state: SourceReadiness::Waiting,
+        code: "waiting".into(),
+        message: "Private title".into(),
+    };
+    messages.warnings.push(notice.clone());
+    messages.forecast.notices.push(notice);
+    assert_eq!(
+        confirm(&messages).unwrap().view().notices,
+        [crate::channels::ChannelReviewNotice::Waiting {
+            source: id(0xc01).to_string()
+        }]
+    );
+    messages.warnings[0].source_id = id(2);
+    assert!(confirm(&messages).is_err());
     let command = preview
         .save(&grant(), &id(4).to_string(), answer.expires_at - 1)
         .unwrap();

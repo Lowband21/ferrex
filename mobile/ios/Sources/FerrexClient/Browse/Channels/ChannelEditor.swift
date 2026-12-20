@@ -28,28 +28,21 @@ struct ChannelEditor: View {
                     TextField("Channel name", text: $model.title)
                         .textInputAutocapitalization(.words).submitLabel(.done)
                 } footer: {
-                    Text(model.kind.explanation)
+                    Text(model.savedSource == nil ? model.kind.explanation :
+                            "You can rename this lineup. Review runs the saved selection again before you save.")
                 }
-                switch model.kind {
-                case .personal, .reruns: personal
-                case .manual:
+                if let saved = model.savedSource {
                     Section {
-                        Picker("Choose titles", selection: $model.useFilters) {
-                            Text("Pick titles").tag(false)
-                            Text("Use filters").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: model.useFilters) { _, _ in changingOrder = .inactive }
-                    }
-                    if model.useFilters { filterSettings } else { manual }
-                case .collection: collection
-                }
-                if !model.personal {
-                    Section {
-                        Stepper("Up to \(model.limit) titles", value: $model.limit, in: 1...Int(model.support.maxEntries))
+                        Label(saved.authored() ? "Saved programming" : "Advanced filters", systemImage: "lock")
+                        Text(model.limit == 1 ? "Up to 1 title" : "Up to \(model.limit) titles")
+                            .foregroundStyle(GuideInk.quiet)
                     } footer: {
-                        Text("Series can expand to several episodes. Check the final order in the preview.")
+                        Text(saved.authored()
+                             ? "Required titles stay in the lineup. You can move them in Edit upcoming."
+                             : "Review keeps the original filters, libraries and sort order.")
                     }
+                } else {
+                    sourceInputs
                 }
                 Section {
                     Button("Discard draft", role: .destructive) { discard = true }
@@ -87,6 +80,37 @@ struct ChannelEditor: View {
         .interactiveDismissDisabled(busy || model.uncertain)
         .tint(GuideInk.accent)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var sourceInputs: some View {
+        switch model.kind {
+        case .personal, .reruns: personal
+        case .manual:
+            Section {
+                Picker("Choose titles", selection: $model.useFilters) {
+                    Text("Pick titles").tag(false)
+                    Text("Use filters").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: model.useFilters) { _, _ in changingOrder = .inactive }
+            }
+            if model.useFilters { filterSettings } else { manual }
+        case .collection: collection
+        }
+        if !model.personal {
+            Section {
+                Stepper(value: $model.limit, in: 1...Int(model.support.maxEntries)) {
+                    Text(model.limit == 1 ? "Up to 1 title" : "Up to \(model.limit) titles")
+                }
+            } footer: {
+                if model.kind == .manual && !model.useFilters && model.items.count > model.limit {
+                    Text("You picked \(model.items.count) titles. Raise the limit to give each pick room, or check which ones fit in the preview.")
+                        .foregroundStyle(GuideInk.accent)
+                } else {
+                    Text("Series can add several episodes. Check the final order in the preview.")
+                }
+            }
+        }
     }
 
     @ViewBuilder private var personal: some View {
@@ -207,7 +231,7 @@ struct ChannelEditor: View {
             ForEach(model.items) { item in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.title ?? (item.route == nil ? "Unavailable title" : "Checking title…"))
-                    if item.content.kind == .series { Text("Whole series").font(.caption).foregroundStyle(GuideInk.quiet) }
+                    if item.content.kind == .series { Text("Series · Unwatched episodes").font(.caption).foregroundStyle(GuideInk.quiet) }
                 }
             }
             .onMove { model.items.move(fromOffsets: $0, toOffset: $1) }
@@ -250,6 +274,41 @@ struct ChannelEditor: View {
         .padding().background(.ultraThinMaterial)
     }
 
+    private func reviewMessage(_ notice: ChannelReviewNotice) -> String {
+        func name(_ source: String) -> String {
+            if let label = model.names[source] { return label }
+            if let index = model.sources.firstIndex(where: { $0.sourceId == source }) { return "Source \(index + 1)" }
+            return "A source"
+        }
+        switch notice {
+        case .limited: return "Some titles didn’t fit. Raise the lineup limit or adjust your picks."
+        case .noEpisodes: return "A series has no available unwatched episodes. Pick individual episodes to rewatch them."
+        case .omitted: return "An unavailable title was left out of the lineup."
+        case .empty: return "There’s nothing to play yet. Adjust your selection to include a playable title."
+        case .unavailable(let source): return "\(name(source)) is unavailable. Check the source before saving."
+        case .waiting(let source): return "\(name(source)) is waiting for more titles."
+        case .startingPoint(let source): return "Choose where to start \(name(source))."
+        case .other: return "Check the selection and play order before saving."
+        }
+    }
+
+    @ViewBuilder private func notices(_ view: ChannelPreviewView) -> some View {
+        if let first = view.notices.first {
+            Label(reviewMessage(first), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(GuideInk.accent)
+            if view.notices.count > 1 {
+                DisclosureGroup("More to check · \(view.notices.count - 1)") {
+                    ForEach(Array(view.notices.dropFirst().enumerated()), id: \.offset) { _, notice in
+                        Text(reviewMessage(notice))
+                    }
+                }
+            }
+        }
+        if view.needsChoice, !view.notices.contains(where: { if case .startingPoint = $0 { true } else { false } }) {
+            Text("Choose a starting point for each new source with separate progress.")
+        }
+    }
+
     private func reviewPage(_ confirmation: ChannelConfirmation) -> some View {
         let view = confirmation.view
         return List {
@@ -260,10 +319,11 @@ struct ChannelEditor: View {
                        : "The current turn stays fixed. Upcoming turns can change with your viewing.")
                     : "The saved lineup plays in order and stops at the end. A session already in progress keeps its order.")
                     .foregroundStyle(GuideInk.quiet)
-                if view.warningCount > 0 {
-                    Label("The server reported \(view.warningCount) warnings. Check which titles are included.", systemImage: "exclamationmark.triangle")
+                notices(view)
+                if confirmation.rows.contains(where: { $0.locked }) {
+                    Label("Required titles can move within the lineup and must stay included.", systemImage: "lock.fill")
+                        .foregroundStyle(GuideInk.quiet)
                 }
-                if view.needsChoice { Text("Choose a starting point for each new source with separate progress.") }
             }
             if !model.uncertain {
                 let choices = confirmation.definition.episodes()

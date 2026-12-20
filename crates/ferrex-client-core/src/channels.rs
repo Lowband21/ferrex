@@ -39,10 +39,11 @@ pub use playback::{
     ChannelControl, ChannelPlayback, ChannelPlaybackCommand,
     ChannelPlaybackLineup, ChannelPlaybackView, ChannelSample, ChannelTune,
 };
+pub use preview::ChannelSavedSource;
 pub use preview::{
-    ChannelDraft, ChannelEditorOptions, ChannelPreviewView, ChannelSchedule,
-    ConfirmedChannel, ScheduleProgress, ScheduleRotation, ScheduleSource,
-    ScheduleSourceKind,
+    ChannelDraft, ChannelEditorOptions, ChannelPreviewView,
+    ChannelReviewNotice, ChannelSchedule, ConfirmedChannel, ScheduleProgress,
+    ScheduleRotation, ScheduleSource, ScheduleSourceKind,
 };
 pub use programme::ChannelSessionProgramme;
 pub use state::{ChannelModeView, ChannelPhase, ChannelSessionView};
@@ -398,11 +399,8 @@ impl ChannelClient {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<ChannelDetail, Refusal> {
-        let detail = self.document(status, retry_after, body)?;
-        if detail.card.id != channel {
-            return Err(Refusal::Malformed);
-        }
-        Ok(detail)
+        self.decode_for_edit(channel, status, retry_after, body)
+            .map(|(detail, _)| detail)
     }
 
     fn document(
@@ -410,8 +408,8 @@ impl ChannelClient {
         status: u16,
         retry_after: Option<&str>,
         body: &[u8],
-    ) -> Result<ChannelDetail, Refusal> {
-        self.detail(if self.support().personal {
+    ) -> Result<ChannelDocument, Refusal> {
+        Ok(if self.support().personal {
             response::decode(status, retry_after, body, MAX_BYTES)?
         } else {
             ChannelDocument::Finite(response::decode(

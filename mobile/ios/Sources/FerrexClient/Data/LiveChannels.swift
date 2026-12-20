@@ -30,6 +30,7 @@ struct ChannelSelection: Sendable {
     let validUntil: ContinuousClock.Instant?
     let programme: ChannelSessionProgramme?
     let committedCount: Int
+    var savedSource: ChannelSavedSourceHandle? = nil
 
     var current: ChannelRow? {
         guard let key = programme?.current?.key, let row = rows.first, row.id == key else { return nil }
@@ -206,14 +207,15 @@ extension LiveFeatureData {
         let data = try current(session)
         guard session.fullAccess, directory.cards.contains(card), !card.unavailable else { return nil }
         let client = directory.client
-        let detail: ChannelDetail
+        let target: ChannelEditTarget
         do {
-            detail = try await data.feature(client.definition(channel: card.id), in: session) { a in
-                try client.decodeDefinition(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
+            target = try await data.feature(client.definition(channel: card.id), in: session) { a in
+                try client.decodeForEdit(channel: card.id, status: a.status, retryAfter: a.retryAfter, body: a.body)
             }
         } catch ResponseError.NotFound {
             return nil
         }
+        let detail = target.detail
         guard !detail.card.unavailable, !detail.card.archived else { return nil }
         guard detail.card.base == card.base else { throw ChannelDeliveryError.changed }
         // A definition is the saved recipe. Its original expansion may no
@@ -258,7 +260,7 @@ extension LiveFeatureData {
             return saved
         }
         return ChannelSelection(detail: detail, rows: rows, forecast: forecast, playback: playback, validUntil: deadline,
-                                programme: programme, committedCount: committed.count)
+                                programme: programme, committedCount: committed.count, savedSource: target.saved)
     }
 
     func updatedLineup(_ order: [ChannelProgramme], for card: ChannelCard,
@@ -294,6 +296,15 @@ extension LiveFeatureData {
         let rows = try await channelRows(preview.programme, in: session)
         guard rows.allSatisfy({ $0.route != nil }) else { throw ChannelDeliveryError.changed }
         return ChannelConfirmation(definition: confirmed, session: session, view: preview, rows: rows)
+    }
+
+    func previewChannel(title: String, saved: ChannelSavedSourceHandle, from directory: ChannelDirectory,
+                        replacing card: ChannelCard) async throws -> ChannelConfirmation {
+        let data = try current(directory.session)
+        guard directory.session.fullAccess, !data.repository.state.libraryAccessRefused,
+              !card.archived, !card.unavailable, directory.cards.contains(card) else { throw ChannelDeliveryError.changed }
+        let draft = try saved.preview(grant: directory.session.grant, base: card.base, title: title)
+        return try await channelPreview(draft, in: directory.session)
     }
 
     func previewChannel(title: String, collection: CollectionHeader, from directory: ChannelDirectory,

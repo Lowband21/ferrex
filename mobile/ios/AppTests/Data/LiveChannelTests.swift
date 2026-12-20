@@ -413,6 +413,61 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewingSavedProgrammingUsesTheAcceptedSelectionAndKeepsRequiredTitles() async throws {
+        let fixture = CorpusDataFixture()
+        let loaded = try await load(fixture)
+        let directory = ChannelDirectory(session: loaded.session, client: loaded.client, cards: loaded.cards, mode: nil)
+        let card = directory.cards[0]
+        let path = root + "/" + card.id
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: document(0).body) as? [String: Any])
+        var row = try XCTUnwrap(envelope["data"] as? [String: Any])
+        var definition = try XCTUnwrap(row["definition"] as? [String: Any])
+        var preview = try XCTUnwrap(definition["preview"] as? [String: Any])
+        var request = try XCTUnwrap(preview["request"] as? [String: Any])
+        var entries = try XCTUnwrap(preview["entries"] as? [[String: Any]])
+        entries[0]["locked"] = true
+        let source = ["kind": "proposal", "proposal_id": id(827)]
+        request["source"] = source
+        request["policy"] = ["max_entries": 7, "repeat": "stop"] as [String: Any]
+        preview["authoring_provenance"] = ["selection": "private"]
+        preview["entries"] = entries
+        preview["request"] = request
+        definition["preview"] = preview
+        row["definition"] = definition
+        envelope["data"] = row
+        fixture.json.answer(path, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
+        let opened = try await fixture.data.features.channel(card, from: directory)
+        let selected = try XCTUnwrap(opened)
+        XCTAssertNil(selected.detail.lineup)
+        XCTAssertEqual(selected.rows.first?.locked, true)
+        let model = ChannelEditorModel(intent: .editing(selected), client: directory.client)
+        let before = fixture.json.requests.count
+        await model.load(fixture.data.features, in: directory.session)
+        XCTAssertEqual(fixture.json.requests.count, before)
+        XCTAssertEqual(model.savedSource?.authored(), true)
+        XCTAssertEqual(model.limit, 7)
+        XCTAssertTrue(model.items.isEmpty)
+        model.title = "  Coast again  "
+        XCTAssertNil(model.issue)
+        request["title"] = "Coast again"
+        preview["request"] = request
+        preview["preview_id"] = id(0xca2)
+        envelope["data"] = preview
+        let response = NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope))
+        fixture.json.answer(root + "/preview", response)
+        let confirmed = try await model.preview(fixture.data.features, from: directory)
+        XCTAssertEqual(confirmed.rows.first?.locked, true)
+        XCTAssertEqual(confirmed.view.title, "Coast again")
+        let sent = try XCTUnwrap(fixture.json.requests.first { $0.path == root + "/preview" })
+        guard case .json(let data) = try XCTUnwrap(sent.body) else { return XCTFail("Expected a preview") }
+        let actual = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(actual["source"] as? [String: String], source)
+        XCTAssertNil(actual["authoring_provenance"])
+        XCTAssertFalse(fixture.json.requests.contains { $0.method == .put || $0.path == mode + "/commands" })
+    }
+
+    @MainActor
     func testFilterEditorRetainsTheOrderedLibraryScopeAndKeepsInvalidFieldsOutOfReview() async throws {
         let fixture = CorpusDataFixture()
         let directory = try await load(fixture)

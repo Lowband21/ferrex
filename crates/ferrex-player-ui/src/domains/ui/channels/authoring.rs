@@ -238,6 +238,34 @@ mod tests {
         (state, definition, mode)
     }
     #[tokio::test]
+    async fn rechecking_an_accepted_selection_keeps_required_sources_and_exact_revision()
+     {
+        let (mut state, mut definition, _) = fixture();
+        let s = &mut state.domains.ui.state.channels;
+        definition.preview.request.source = ChannelSource::Proposal {
+            proposal_id: Uuid::new_v4(),
+        };
+        definition.preview.authoring_provenance =
+            Some(serde_json::json!({"selection": "v1"}));
+        s.definitions = vec![definition.clone()];
+        let mut draft = s.draft.clone().unwrap();
+        draft.editing = Some((definition.id, definition.revision));
+        draft.original_source = Some(definition.preview.request.source.clone());
+        let mut refreshed = definition.preview.clone();
+        refreshed.request.title = "Rename".into();
+        refreshed.entries[0].occurrence_id = Uuid::new_v4();
+        assert!(s.matches_programming(&draft, &refreshed));
+        refreshed.entries[0].locked = false;
+        assert!(!s.matches_programming(&draft, &refreshed));
+        refreshed.entries[0].locked = true;
+        let removed = refreshed.authoring_provenance.take();
+        assert!(!s.matches_programming(&draft, &refreshed));
+        refreshed.authoring_provenance = removed;
+        s.definitions[0].revision += 1;
+        assert!(!s.matches_programming(&draft, &refreshed));
+    }
+
+    #[tokio::test]
     async fn changing_one_simple_rule_keeps_its_siblings_and_opaque_sources_need_explicit_replacement()
      {
         let (mut state, mut definition, _) = fixture();

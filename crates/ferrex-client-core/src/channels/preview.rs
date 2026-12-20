@@ -1,4 +1,5 @@
 //! Only a confirmed, unexpired preview can become a definition write.
+mod saved;
 use super::write::Expected;
 use super::*;
 use crate::references::ContentRoute;
@@ -6,6 +7,8 @@ use ferrex_api_types::{
     api::types::collections::CollectionId,
     types::{LibraryId, SeriesID},
 };
+pub use saved::ChannelSavedSource;
+use saved::SavedInput;
 
 /// Personal settings advertised by this server only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,6 +136,74 @@ pub struct ChannelSchedule {
     pub sources: Vec<ScheduleSource>,
 }
 
+/// Presentation reasons only. A warning may name unavailable media or
+/// contain arbitrary author text, so keep the message on this side of the bridge.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ChannelReviewNotice {
+    /// The requested limit excluded some results.
+    Limited,
+    /// A selected series had no matching episodes.
+    NoEpisodes,
+    /// At least one result could no longer be played.
+    Omitted,
+    /// An empty finite channel cannot be played.
+    Empty,
+    /// The server could not supply this source.
+    Unavailable {
+        /// A source in the verified draft.
+        source: String,
+    },
+    /// This source currently contributes no programmes.
+    Waiting {
+        /// A source in the verified draft.
+        source: String,
+    },
+    /// The source still needs its progress setting.
+    StartingPoint {
+        /// A source in the verified draft.
+        source: String,
+    },
+    /// Keep a visible warning for new or unfamiliar reasons.
+    Other,
+}
+
+impl ChannelReviewNotice {
+    // V1 has prose diagnostics only. Classify for display, never for admission.
+    fn finite(message: &str) -> Self {
+        match message {
+            "Lineup was limited to the requested size." => Self::Limited,
+            "A selected series has no available unwatched episodes." => {
+                Self::NoEpisodes
+            }
+            "This channel has no playable entries."
+            | "This channel has no playable entries; adjust its selection before starting." => {
+                Self::Empty
+            }
+            text if text.ends_with(" is unavailable and was omitted.") => {
+                Self::Omitted
+            }
+            _ => Self::Other,
+        }
+    }
+
+    fn personal(notice: &SourceNotice) -> Self {
+        let source = notice.source_id.to_string();
+        match notice.state {
+            SourceReadiness::Unavailable => Self::Unavailable { source },
+            SourceReadiness::Waiting => Self::Waiting { source },
+            SourceReadiness::NeedsStartingPoint => {
+                Self::StartingPoint { source }
+            }
+            SourceReadiness::Ready => Self::Other,
+        }
+    }
+
+    fn unique(values: impl Iterator<Item = Self>) -> Vec<Self> {
+        let mut seen = HashSet::new();
+        values.filter(|v| seen.insert(v.clone())).collect()
+    }
+}
+
 /// A preview the host can display. The save authorization stays in the
 /// opaque handle and expires on the host clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +216,8 @@ pub struct ChannelPreviewView {
     pub expires_ms: i64,
     /// Count only. Warnings may contain private titles.
     pub warning_count: u32,
+    /// Distinct display reasons without unverified names or free text.
+    pub notices: Vec<ChannelReviewNotice>,
     /// Independent cursor initialization still required.
     pub needs_choice: bool,
 }
@@ -269,6 +342,7 @@ impl ScheduleSource {
 #[derive(Debug)]
 enum Input {
     Lineup(ChannelPreviewRequest),
+    Saved(Box<SavedInput>),
     Collection(CollectionChannelPreviewRequest),
     Personal(
         PersonalChannelPreviewRequest,
@@ -523,6 +597,9 @@ impl ChannelDraft {
     pub fn request(&self) -> Result<FeatureRequest, Error> {
         let post = |path: &str| FeatureRequest::post_read(path, MAX_BYTES);
         match &self.input {
+            Input::Saved(saved) => {
+                post(&format!("{ROOT}/preview")).with_body(&saved.request)
+            }
             Input::Lineup(v) => post(&format!("{ROOT}/preview")).with_body(v),
             Input::Collection(v) => post(routes::COLLECTION_PREVIEW)
                 .parameter(
@@ -649,6 +726,14 @@ impl ChannelDraft {
                 .unwrap_or_default()
                 .checked_add(1)
                 .ok_or(Refusal::Malformed)?;
+            let notices = ChannelReviewNotice::unique(
+                answer
+                    .warnings
+                    .iter()
+                    .chain(&answer.forecast.notices)
+                    .filter(|v| source_ids.contains(&v.source_id))
+                    .map(ChannelReviewNotice::personal),
+            );
             let forecast = self.client.project_forecast(
                 answer.forecast,
                 revision,
@@ -665,6 +750,7 @@ impl ChannelDraft {
                     title: answer.draft.title,
                     expires_ms: answer.expires_at,
                     warning_count: answer.warnings.len() as u32,
+                    notices,
                     needs_choice,
                 },
             )
@@ -672,6 +758,7 @@ impl ChannelDraft {
             let answer: ChannelPreview =
                 response::decode(status, retry_after, body, MAX_BYTES)?;
             let matches = match &self.input {
+                Input::Saved(input) => input.accepts(&answer),
                 Input::Lineup(expected) => {
                     expected == &answer.request
                         && answer.collection_source.is_none()
@@ -698,6 +785,7 @@ impl ChannelDraft {
                 Input::Personal(..) => false,
             };
             if !matches
+                || !saved::intact_filter(&answer.request, body, false)
                 || answer.schema_version != CHANNEL_SCHEMA_VERSION
                 || answer.entries.len()
                     > usize::from(answer.request.policy.max_entries)
@@ -723,6 +811,12 @@ impl ChannelDraft {
                         .checked_mul(1000)
                         .ok_or(Refusal::Malformed)?,
                     warning_count: answer.warnings.len() as u32,
+                    notices: ChannelReviewNotice::unique(
+                        answer
+                            .warnings
+                            .iter()
+                            .map(|s| ChannelReviewNotice::finite(s)),
+                    ),
                     needs_choice: false,
                 },
             )

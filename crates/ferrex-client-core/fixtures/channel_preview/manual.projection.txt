@@ -17,5 +17,6 @@ ChannelPreviewView {
     ],
     expires_ms: 1700000000000,
     warning_count: 0,
+    notices: [],
     needs_choice: false,
 }

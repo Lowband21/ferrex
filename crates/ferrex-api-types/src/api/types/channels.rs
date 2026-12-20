@@ -89,6 +89,43 @@ pub struct ChannelPreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_source: Option<CollectionSourceEvidence>,
 }
+impl ChannelPreview {
+    /// Compare a refreshed, non-collection selection with its saved source.
+    /// Titles, occurrence IDs and expanded episodes can change. Every
+    /// required movie or series must still contribute protected entries.
+    pub fn preserves_selection(&self, saved: &Self) -> bool {
+        let input = &self.request;
+        let original = &saved.request;
+        if self.collection_source.is_some()
+            || saved.collection_source.is_some()
+            || self.authoring_provenance != saved.authoring_provenance
+            || input.library_id != original.library_id
+            || input.additional_library_ids != original.additional_library_ids
+            || input.source != original.source
+            || input.policy != original.policy
+            || self.entries.len() > usize::from(original.policy.max_entries)
+        {
+            return false;
+        }
+        let required = saved
+            .entries
+            .iter()
+            .filter(|entry| entry.locked)
+            .map(|entry| entry.source_media_id)
+            .collect::<std::collections::HashSet<_>>();
+        let mut pending = required.clone();
+        for entry in &self.entries {
+            if required.contains(&entry.source_media_id) {
+                if !entry.locked {
+                    return false;
+                }
+                pending.remove(&entry.source_media_id);
+            }
+        }
+        pending.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SaveChannelRequest {

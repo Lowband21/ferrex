@@ -43,7 +43,7 @@ struct ChannelPicker: View {
     }
     private var explanation: String {
         switch purpose {
-        case .edit: allTitles ? "Search by name. Choose a whole series or open it to pick episodes."
+        case .edit: allTitles ? "Add a series for unwatched episodes, or open it to choose individual episodes."
                               : "Each series gets a turn in your schedule."
         case .follow: "Search for a series to add to Following."
         case .artwork: "Search by title for a poster, backdrop or episode still. Choosing artwork leaves your lineup unchanged."

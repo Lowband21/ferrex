@@ -1599,12 +1599,13 @@ pub fn update(
             match result {
                 Ok(preview) => {
                     if s.draft.as_ref().is_some_and(|d| {
-                        lineup::collection::accepts(
-                            d,
-                            &preview,
-                            scope.user,
-                            state.content_access.as_ref(),
-                        )
+                        s.matches_programming(d, &preview)
+                            && lineup::collection::accepts(
+                                d,
+                                &preview,
+                                scope.user,
+                                state.content_access.as_ref(),
+                            )
                     }) {
                         s.preview = Some(preview);
                         s.error = None;
@@ -1628,6 +1629,10 @@ pub fn update(
             let creating = s.save_attempt.is_none();
             if creating {
                 if let (Some(preview), Some(draft)) = (&s.preview, &s.draft) {
+                    if !s.matches_programming(draft, preview) {
+                        s.error = Some("The saved programming or its required titles changed. Reload the channel before saving.".into());
+                        return DomainUpdateResult::task(Task::none());
+                    }
                     if matches!(
                         preview.request.source,
                         ChannelSource::Collection { .. }

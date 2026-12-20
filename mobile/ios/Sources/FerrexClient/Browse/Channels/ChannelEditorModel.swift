@@ -69,6 +69,7 @@ struct ChannelPick: Identifiable {
 final class ChannelEditorModel {
     let kind: ChannelCreation
     let replacing: ChannelCard?
+    let savedSource: ChannelSavedSourceHandle?
     let options: ChannelEditorOptions
     let support: ChannelSupport
     let retained: Set<String>
@@ -108,6 +109,7 @@ final class ChannelEditorModel {
         case .new(let kind):
             self.kind = kind
             replacing = nil
+            savedSource = nil
             retained = []
             if kind == .reruns { title = kind.label }
             shuffle = opts.shuffled
@@ -116,6 +118,7 @@ final class ChannelEditorModel {
         case .editing(let selected):
             let detail = selected.detail
             replacing = detail.card
+            savedSource = selected.savedSource
             title = detail.card.title
             if let saved = detail.schedule {
                 kind = .personal
@@ -142,7 +145,7 @@ final class ChannelEditorModel {
                     maximumMinutes = filter.minutes.map { String($0) } ?? ""
                 }
                 collectionID = detail.lineup?.collection ?? ""
-                limit = Int(detail.lineup?.limit ?? caps.maxEntries)
+                limit = Int(selected.savedSource?.limit() ?? detail.lineup?.limit ?? caps.maxEntries)
                 items = detail.lineup?.items.map { ChannelPick(content: $0) } ?? []
             }
         }
@@ -192,6 +195,7 @@ final class ChannelEditorModel {
     var issue: String? {
         if trimmed.isEmpty { return "Name this channel to continue." }
         if trimmed.utf8.count > 200 { return "Choose a shorter name." }
+        if savedSource != nil { return nil }
         switch kind {
         case .personal, .reruns:
             if replacing == nil && sources.isEmpty { return "Add a series or collection." }
@@ -228,7 +232,7 @@ final class ChannelEditorModel {
     }
 
     func toggle(_ route: BrowseDetailRoute, title: String) {
-        guard let content = try? ContentId(route.item) else { return }
+        guard savedSource == nil, let content = try? ContentId(route.item) else { return }
         if let index = items.firstIndex(where: { $0.content == content }) {
             items.remove(at: index)
         } else if items.count < 50 {
@@ -237,7 +241,7 @@ final class ChannelEditorModel {
     }
 
     func load(_ features: LiveFeatureData, in session: FeatureSession) async {
-        guard let data = try? features.current(session) else { return }
+        guard savedSource == nil, let data = try? features.current(session) else { return }
         if kind == .manual {
             await data.librariesListed()
             guard features.session == session, !Task.isCancelled else { return }
@@ -293,6 +297,10 @@ final class ChannelEditorModel {
 
     func preview(_ features: LiveFeatureData, from directory: ChannelDirectory) async throws -> ChannelConfirmation {
         guard issue == nil, !uncertain, savedID == nil else { throw ChannelDeliveryError.refused }
+        if let savedSource {
+            guard let replacing else { throw ChannelDeliveryError.changed }
+            return try await features.previewChannel(title: trimmed, saved: savedSource, from: directory, replacing: replacing)
+        }
         switch kind {
         case .personal, .reruns:
             let schedule = ChannelSchedule(shuffle: shuffle, episodes: turn == .episodes ? UInt16(count) : nil,

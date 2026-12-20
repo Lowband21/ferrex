@@ -3,11 +3,12 @@ use super::ChannelClientHandle;
 use ferrex_client_core::{
     ResponseError,
     channels::{
-        ChannelBase, ChannelChange, ChannelDraft, ChannelEditorOptions,
-        ChannelEpisodeEdit, ChannelKind, ChannelLineupFilter, ChannelMutation,
-        ChannelPreviewView, ChannelProgramme, ChannelSchedule,
-        ChannelSeriesChoice, ConfirmedChannel, ScheduleProgress,
-        ScheduleRotation, ScheduleSource, ScheduleSourceKind,
+        ChannelBase, ChannelChange, ChannelDetail, ChannelDraft,
+        ChannelEditorOptions, ChannelEpisodeEdit, ChannelKind,
+        ChannelLineupFilter, ChannelMutation, ChannelPreviewView,
+        ChannelProgramme, ChannelReviewNotice, ChannelSavedSource,
+        ChannelSchedule, ChannelSeriesChoice, ConfirmedChannel,
+        ScheduleProgress, ScheduleRotation, ScheduleSource, ScheduleSourceKind,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::{ContentId, ContentRoute},
@@ -80,17 +81,84 @@ pub struct ChannelSchedule {
     pub sources: Vec<ScheduleSource>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ChannelReviewNotice {
+    Limited,
+    NoEpisodes,
+    Omitted,
+    Empty,
+    Unavailable { source: String },
+    Waiting { source: String },
+    StartingPoint { source: String },
+    Other,
+}
+
 #[uniffi::remote(Record)]
 pub struct ChannelPreviewView {
     pub title: String,
     pub programme: Vec<ChannelProgramme>,
     pub expires_ms: i64,
     pub warning_count: u32,
+    pub notices: Vec<ChannelReviewNotice>,
     pub needs_choice: bool,
 }
 
 #[derive(Debug, uniffi::Object)]
 pub struct ChannelDraftHandle(ChannelDraft);
+
+#[derive(Debug, uniffi::Object)]
+pub struct ChannelSavedSourceHandle(ChannelSavedSource);
+
+#[derive(Debug, uniffi::Record)]
+pub struct ChannelEditTarget {
+    pub detail: ChannelDetail,
+    pub saved: Option<Arc<ChannelSavedSourceHandle>>,
+}
+
+#[uniffi::export]
+impl ChannelSavedSourceHandle {
+    pub fn authored(&self) -> bool {
+        self.0.authored()
+    }
+
+    pub fn limit(&self) -> u16 {
+        self.0.limit()
+    }
+
+    pub fn preview(
+        &self,
+        grant: FeatureGrant,
+        base: ChannelBase,
+        title: String,
+    ) -> Result<Arc<ChannelDraftHandle>, FeatureRequestError> {
+        self.0
+            .preview(&grant, &base, &title)
+            .map(|draft| Arc::new(ChannelDraftHandle(draft)))
+    }
+}
+
+#[uniffi::export]
+impl ChannelClientHandle {
+    pub fn decode_for_edit(
+        &self,
+        channel: String,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<ChannelEditTarget, ResponseError> {
+        let (detail, saved) = self.0.decode_for_edit(
+            &channel,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )?;
+        Ok(ChannelEditTarget {
+            detail,
+            saved: saved
+                .map(|source| Arc::new(ChannelSavedSourceHandle(source))),
+        })
+    }
+}
 
 #[derive(Debug, uniffi::Object)]
 pub struct ConfirmedChannelHandle(ConfirmedChannel);
