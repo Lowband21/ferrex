@@ -434,6 +434,27 @@ impl Default for PlayerDomainState {
     profiling::all_functions
 )]
 impl PlayerDomainState {
+    /// The native EOF still belongs to this admitted installation. The
+    /// ordinary progress writer and party queue use the same boundary.
+    pub fn admits_playback_end(
+        &self,
+        attempt: u64,
+        generation: SessionGeneration,
+        sequence: u64,
+    ) -> bool {
+        !self.companion_start_unconfirmed
+            && (self.pending_identified_playback.is_none()
+                || self.identified_playback.is_some())
+            && attempt == self.playback_attempt
+            && generation == self.playback_generation
+            && self.delivered_eof != Some((attempt, generation))
+            && self.pending_eof.as_ref().is_some_and(|(origin, snapshot)| {
+                *origin == attempt
+                    && snapshot.generation == generation
+                    && snapshot.last_sequence.map_or(0, |s| s.get()) == sequence
+            })
+    }
+
     /// Invalidate older network/terminal deliveries before a replacement starts.
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
         self.companion_start_unconfirmed = false;

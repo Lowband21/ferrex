@@ -253,6 +253,24 @@ pub(crate) fn home_play_or_resume(
     {
         return Task::none();
     }
+    if crate::remote::party::continuous(state) {
+        let id = session.channel_id;
+        let title = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .boards
+            .get(&id)
+            .map_or_else(|| "Selected channel".to_owned(), |b| b.title.clone());
+        return crate::remote::party::offer_channel(
+            state,
+            id,
+            session.definition_revision,
+            title,
+        );
+    }
     let key = super::super::home_rows::ChannelKey {
         channel_id: session.channel_id,
         kind: super::super::home_rows::ChannelKind::Personal,

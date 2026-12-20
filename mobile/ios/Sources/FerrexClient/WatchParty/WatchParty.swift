@@ -9,7 +9,9 @@ import FerrexRemoteCoreFfi
 @MainActor
 @Observable
 final class WatchParty {
-    private static let empty = PartyView(available: false, joining: false, reconnecting: false,
+    private static let empty = PartyView(available: false, continuous: false, browsing: false,
+                                         searching: false, choosing: false, page: nil,
+                                         joining: false, reconnecting: false,
                                          current: nil, rooms: [], problem: nil)
     private(set) var state = WatchParty.empty
     private(set) var showing = false
@@ -17,6 +19,15 @@ final class WatchParty {
     private(set) var resolving = false
     private(set) var unsupported = false
     private(set) var code = ""
+    enum Panel: Equatable {
+        case people, queue, find, results
+        case choice(PartyResult)
+    }
+    var panel: Panel = .people
+    var query = ""
+    @ObservationIgnored private var reopenRoom = false
+    @ObservationIgnored private var replacing = false
+    @ObservationIgnored private var awaitingDismissal = false
 
     private struct Origin {
         let generation: Int
@@ -55,7 +66,7 @@ final class WatchParty {
         return player.status == .playing || player.status == .paused
     }
     var canControl: Bool {
-        guard let room, !state.reconnecting else { return false }
+        guard let room, room.media != nil, !state.reconnecting else { return false }
         return room.code != nil || (room.shared && !room.waiting)
     }
     var checking: Bool { state.joining || resolving }
@@ -68,10 +79,75 @@ final class WatchParty {
     }
 
     func dismiss() {
-        if (room == nil && state.joining) || resolving { retire() }
+        if room == nil && state.joining { retire() }
+        if resolving || (state.joining && state.browsing && !state.reconnecting) { cancelLoad() }
         showing = false
+        panel = .people
         code = ""
     }
+
+    func playerDismissed() {
+        guard reopenRoom else { return }
+        reopenRoom = false
+        if room != nil && state.browsing && !playingHere { showing = true }
+    }
+
+    /// Detail Play opens an explicit group choice. Guests can contribute
+    /// without disconnecting from the room or commandeering other screens.
+    func offer(_ request: DetailPlayRequest) -> Bool {
+        guard room?.programme != nil else { return false }
+        guard caller() == request.caller, !checking else { return true }
+        let subject = request.subject
+        open()
+        guard let item = DetailKey.canonical(subject.media), let file = DetailKey.canonical(subject.file.id) else {
+            notice = "This title isn’t available to the party."
+            return true
+        }
+        let target = PartyTarget(item: item, file: file, episode: subject.kind == .episode)
+        panel = .choice(PartyResult(choice: .item(target: target), title: request.title))
+        return true
+    }
+
+    func offerChannel(_ id: String, revision: UInt64, title: String) {
+        guard room?.programme != nil, !checking, let channel = DetailKey.canonical(id) else { return }
+        open()
+        panel = .choice(PartyResult(choice: .channel(channel: channel, revision: revision), title: title))
+    }
+
+    func back() {
+        switch panel {
+        case .choice(let value) where state.page?.results.contains(value) == true: panel = .results
+        case .results:
+            if case .titles? = state.page?.catalog { panel = .find }
+            else if case .episodes? = state.page?.catalog { find(.titles(query: query)) }
+            else { panel = .queue }
+        default: panel = .queue
+        }
+    }
+
+    func find(_ catalog: PartyCatalog, offset: UInt32 = 0) {
+        guard let room, room.programme != nil, !state.reconnecting, !state.searching else { return }
+        panel = .results
+        request(.find(room: room.room, catalog: catalog, offset: offset))
+    }
+
+    func choose(_ choice: PartyChoice, play: Bool) {
+        guard let room, room.programme != nil, !state.reconnecting, !state.choosing, !play || room.code != nil else { return }
+        request(.choose(room: room.room, revision: room.revision, choice: choice, play: play))
+    }
+
+    func editEntry(_ entry: String, revision: UInt64, _ change: PartyEdit) {
+        guard let room, room.code != nil, !state.reconnecting else { return }
+        panel = .queue
+        request(.edit(room: room.room, queueRevision: revision, entry: entry, change: change))
+    }
+
+    func stopForEveryone() {
+        guard let room, room.code != nil, room.media != nil, room.programme != nil, !state.reconnecting else { return }
+        request(.stop(room: room.room, revision: room.revision))
+    }
+
+    func watch() { step(.watch) }
 
     func edit(_ value: String) {
         code = String(value.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(6))
@@ -81,6 +157,10 @@ final class WatchParty {
     func refresh() { request(.discover) }
 
     func start() {
+        if state.continuous && !playingHere {
+            request(.open(shared: true))
+            return
+        }
         guard let player, canHost, let source = player.partySource,
               let seconds = player.position?.seconds, let us = WatchPartyOutput.microseconds(seconds) else {
             notice = "Start a movie or episode on this screen first."
@@ -105,8 +185,8 @@ final class WatchParty {
     }
 
     func seek(to seconds: Double) {
-        guard let room, let us = WatchPartyOutput.microseconds(seconds) else { return }
-        control(.seek(item: room.media.item, us: us))
+        guard let media = room?.media, let us = WatchPartyOutput.microseconds(seconds) else { return }
+        control(.seek(item: media.item, us: us))
     }
 
     private func control(_ action: FerrexRemoteCoreFfi.Action) {
@@ -137,7 +217,24 @@ final class WatchParty {
         dismiss()
     }
 
-    /// Close, navigation and an ordinary Play replace this exact installation.
+    /// Back releases just this renderer. EOF can only finish an occurrence
+    /// that is still bound to the current native installation.
+    func browse(finished: Bool = false) {
+        guard room?.programme != nil else { retire(); return }
+        let ended = finished && controlling
+        releasePlayer()
+        step(ended ? .finished : .browse)
+        showing = false
+        panel = .people
+    }
+
+    private func cancelLoad() {
+        let close = replacing
+        browse()
+        if close { player?.closePlayback() }
+    }
+
+    /// Single-title rooms still withdraw when the player closes.
     func retire() {
         if state.joining || room != nil { step(.withdraw) }
         clear()
@@ -158,6 +255,17 @@ final class WatchParty {
     }
 
     private func clear() {
+        let close = replacing
+        releasePlayer()
+        if close { player?.closePlayback() }
+        panel = .people
+        query = ""
+        reopenRoom = false
+    }
+
+    private func releasePlayer() {
+        replacing = false
+        awaitingDismissal = false
         load?.cancel()
         load = nil
         pending = nil
@@ -173,10 +281,20 @@ final class WatchParty {
     }
 
     private func failed() {
-        if let room { request(.leave(room: room.room)) }
-        clear()
-        notice = "Couldn’t open this copy. Check your access and join again."
-        showing = true
+        if room?.programme != nil {
+            let close = replacing || controlling
+            browse()
+            notice = "Couldn’t open this copy. Check access and return to playback to try again."
+            if close {
+                reopenRoom = true
+                player?.closePlayback()
+            } else { showing = true }
+        } else {
+            if let room { request(.leave(room: room.room)) }
+            clear()
+            notice = "Couldn’t open this copy. Check your access and join again."
+            showing = true
+        }
     }
 
     private func request(_ request: PartyRequest) {
@@ -193,6 +311,7 @@ final class WatchParty {
             unsupported = !state.available
             if showing && state.available && room == nil && !state.joining { refresh() }
         }
+        if old.choosing && !state.choosing && state.problem == nil { panel = .queue }
         if result.effect == .pause {
             output?.release(pause: true)
             if state.reconnecting, origin != nil, output == nil {
@@ -214,9 +333,33 @@ final class WatchParty {
             return
         }
         guard !state.reconnecting else { return }
+        if room.media == nil {
+            guard old.current?.media != nil || old.current == nil else { return }
+            let close = controlling || replacing || (origin?.generation == player?.playbackGeneration && playingHere)
+            releasePlayer()
+            if close {
+                reopenRoom = true
+                showing = false
+                player?.closePlayback()
+            } else { showing = true }
+            if panel != .queue { panel = .people }
+            return
+        }
         if case .load? = result.effect {
+            if old.current != nil {
+                // Even the same file played twice has a fresh occurrence.
+                // Invalidate old callbacks before resolving the new file.
+                let replace = controlling || replacing
+                releasePlayer()
+                if replace, let media = room.media {
+                    replacing = true
+                    player?.switchingPartyTitle(media.title)
+                }
+                guard let player, let caller = caller() else { failed(); return }
+                origin = Origin(generation: player.playbackGeneration, caller: caller, started: now())
+            }
             prepare(room)
-        } else if old.reconnecting && output == nil && origin != nil {
+        } else if old.reconnecting && output == nil && origin != nil && !state.browsing {
             prepare(room)
         } else if old.current == nil {
             bind(room)
@@ -226,19 +369,24 @@ final class WatchParty {
     }
 
     private func prepare(_ room: PartySnapshot) {
-        guard let origin, player?.playbackGeneration == origin.generation, caller() == origin.caller else { failed(); return }
+        guard let media = room.media, let origin, player?.playbackGeneration == origin.generation,
+              caller() == origin.caller else { failed(); return }
+        reopenRoom = false
         resolving = true
-        let media = room.media
         let item = ItemKey(kind: media.episode ? .episode : .movie, media: media.item, series: nil, library: nil)
         load?.cancel()
         load = Task { @MainActor [weak self, records] in
             let result = await records.record(for: item)
-            guard !Task.isCancelled, let self, self.room?.room == room.room, !self.state.reconnecting else { return }
+            guard !Task.isCancelled, let self, self.room?.room == room.room, !self.state.reconnecting,
+                  self.room?.programme?.occurrence == room.programme?.occurrence, !self.state.browsing else { return }
             guard let subject = Self.subject(result, media: media) else { self.failed(); return }
             self.pending = subject
             self.resolving = false
-            // Finish dismissing the browser's sheet before presenting the player.
-            self.showing = false
+            if self.showing {
+                // A browser sheet has to finish dismissing before the cover.
+                self.awaitingDismissal = true
+                self.showing = false
+            } else { self.launchPending() }
         }
     }
 
@@ -259,22 +407,33 @@ final class WatchParty {
     }
 
     func didDismiss() {
-        guard let pending, let origin, let room, let player else { return }
+        guard awaitingDismissal else { return }
+        awaitingDismissal = false
+        launchPending()
+    }
+
+    private func launchPending() {
+        guard let pending, let origin, let room, let media = room.media, let player, !state.browsing else { return }
         guard caller() == origin.caller, player.playbackGeneration == origin.generation,
               !state.reconnecting else { failed(); return }
         let time = link.estimate(now()).map { remoteTimelinePosition(timeline: room.timeline, serverUs: $0.serverUs) }
             ?? room.timeline.positionUs
         self.pending = nil
         self.origin = nil
+        replacing = false
+        panel = .people
         player.playInParty(DetailPlayRequest(target: .media(media: pending.media, progress: .absent),
                                              subject: pending, start: .at(seconds: Double(time) / 1_000_000),
-                                             mpv: false, caller: origin.caller, title: room.media.title))
-        guard self.room?.room == room.room else { return }
+                                             mpv: false, caller: origin.caller, title: media.title))
+        guard self.room?.room == room.room, !state.browsing else { return }
         bind(room)
     }
 
     private func bind(_ room: PartySnapshot) {
-        guard let player, let current = WatchPartyOutput(player, media: room.media, now: now()) else { failed(); return }
+        guard let player, let media = room.media, let current = WatchPartyOutput(player, media: media, now: now()) else {
+            failed()
+            return
+        }
         output = current
         code = ""
         current.retarget(room.timeline)
@@ -289,7 +448,13 @@ final class WatchParty {
             return true
         }
         // A call or lost audio output must not be undone by a follower tick.
-        live.owner.onPlaybackSafetyPause = { [weak self] in self?.leave() }
+        live.owner.onPlaybackSafetyPause = { [weak self] in
+            guard let self else { return }
+            if self.room?.programme != nil {
+                self.browse()
+                self.player?.closePlayback()
+            } else { self.leave() }
+        }
     }
 
     private func startTicker() {
@@ -307,7 +472,7 @@ final class WatchParty {
         let needed = showing || state.joining || room != nil
         link.pump(needed: needed)
         if !needed && !link.connected { ticker = nil; return nil }
-        if state.joining && time >= lastTick + 250_000 {
+        if (state.joining || state.searching || state.choosing) && time >= lastTick + 250_000 {
             lastTick = time
             step(.tick)
         }

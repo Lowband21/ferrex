@@ -1,0 +1,734 @@
+//! The room owns the sequence. Database lookups run on an authenticated
+//! link, never in the hub. Check the audience and the command's preconditions
+//! again when an answer arrives. No play or queue operation is retried by a
+//! reconnecting client.
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelRef {
+    pub owner: Uuid,
+    pub id: Uuid,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelItem {
+    pub item: Uuid,
+    pub episode: bool,
+    pub position_us: u64,
+}
+
+/// A private, read-only copy of a lineup, with no solo tickets or cursors.
+#[derive(Debug, Clone)]
+pub struct PartyChannel {
+    pub source: ChannelRef,
+    pub title: Text,
+    pub remaining: VecDeque<ChannelItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartySource {
+    Item(PartyTarget),
+    Tune(ChannelRef),
+    Next(ChannelRef, ChannelItem),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartyViewer {
+    pub account: Uuid,
+    pub hosting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartyLookup {
+    Admission {
+        target: Option<PartyTarget>,
+        creating: bool,
+        queued: Vec<(Uuid, PartyTarget)>,
+    },
+    Catalog {
+        catalog: PartyCatalog,
+        offset: u32,
+    },
+    Selection {
+        source: PartySource,
+        viewers: Vec<PartyViewer>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct Entry {
+    pub(super) id: Uuid,
+    title: Text,
+    source: PartySource,
+    pub(super) target: PartyTarget,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    Find,
+    Append,
+    Play {
+        revision: u64,
+        entry: Option<Uuid>,
+    },
+    Advance {
+        occurrence: Uuid,
+        entry: Option<Uuid>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct PendingSelection {
+    link: LinkId,
+    room: Uuid,
+    check: PartyCheck,
+    request: Uuid,
+    action: Operation,
+    deadline: u64,
+}
+
+impl Room {
+    pub(super) fn target(&self) -> Option<PartyTarget> {
+        self.media.as_ref().map(PartyMedia::target)
+    }
+
+    pub(super) fn programme(&self, key: DeviceKey) -> Option<PartyProgramme> {
+        if self.version < 2 {
+            return None;
+        }
+        let seat = self.screens.iter().find(|s| s.key == key)?;
+        Some(PartyProgramme {
+            occurrence: self.occurrence,
+            channel: self.channel.as_ref().map(|c| c.title.clone()),
+            queue_revision: self.queue_revision,
+            queue: self
+                .queue
+                .iter()
+                .map(|e| {
+                    let channel = matches!(e.source, PartySource::Tune(_));
+                    PartyEntry {
+                        id: e.id,
+                        title: seat
+                            .visible
+                            .contains(&e.id)
+                            .then(|| e.title.clone()),
+                        channel,
+                    }
+                })
+                .collect(),
+            blocked: self.blocked,
+        })
+    }
+
+    fn viewers(&self) -> Vec<PartyViewer> {
+        let mut viewers = Vec::with_capacity(self.screens.len());
+        for s in &self.screens {
+            let viewer = PartyViewer {
+                account: s.key.account_id,
+                hosting: s.key == self.host,
+            };
+            if !viewers.contains(&viewer) {
+                viewers.push(viewer);
+            }
+        }
+        viewers
+    }
+
+    fn replace(
+        &mut self,
+        now: Now,
+        occurrence: Option<Uuid>,
+        media: Option<PartyMedia>,
+        channel: Option<PartyChannel>,
+        position_us: u64,
+    ) {
+        self.occurrence = occurrence;
+        self.channel = channel;
+        self.media = media;
+        self.blocked = false;
+        self.anchor(now, self.media.is_some(), Some(position_us));
+        for s in &mut self.screens {
+            s.settled = false;
+            s.stalled_at = None;
+            s.holding = false;
+            s.health = if s.link.is_none() {
+                PartyHealth::Reconnecting
+            } else if self.media.is_some() {
+                PartyHealth::Loading
+            } else {
+                PartyHealth::Browsing
+            };
+        }
+    }
+
+    fn take_entry(&mut self, index: usize) {
+        let entry = self.queue.remove(index);
+        for screen in &mut self.screens {
+            screen.visible.retain(|id| *id != entry.id);
+        }
+        self.queue_revision += 1;
+    }
+
+    fn edit(
+        &mut self,
+        entry: Uuid,
+        change: PartyEdit,
+    ) -> Result<(), PartyProblem> {
+        let index = self
+            .queue
+            .iter()
+            .position(|e| e.id == entry)
+            .ok_or(PartyProblem::Changed)?;
+        match change {
+            PartyEdit::Earlier if index > 0 => {
+                self.queue.swap(index, index - 1)
+            }
+            PartyEdit::Later if index + 1 < self.queue.len() => {
+                self.queue.swap(index, index + 1)
+            }
+            PartyEdit::Remove => {
+                self.take_entry(index);
+                return Ok(());
+            }
+            _ => return Err(PartyProblem::Changed),
+        }
+        self.queue_revision += 1;
+        Ok(())
+    }
+
+    fn watching(&mut self, key: DeviceKey, watching: bool, now: Now) -> bool {
+        let waiting = self.waiting();
+        let Some(s) = self.screens.iter_mut().find(|s| s.key == key) else {
+            return false;
+        };
+        if (s.health == PartyHealth::Browsing) != watching {
+            return false;
+        }
+        s.health = if watching {
+            PartyHealth::Loading
+        } else {
+            PartyHealth::Browsing
+        };
+        s.holding = false;
+        s.stalled_at = None;
+        s.settled = false;
+        self.release_hold(waiting, now);
+        true
+    }
+
+    fn next_source(&self) -> Option<(PartySource, Option<Uuid>)> {
+        if let Some(channel) = &self.channel
+            && let Some(&item) = channel.remaining.front()
+        {
+            return Some((PartySource::Next(channel.source, item), None));
+        }
+        self.queue.first().map(|e| (e.source, Some(e.id)))
+    }
+
+    /// An output reports actual EOF, never a watch-history threshold. A
+    /// restricted viewer cannot skip a playing host. If the host has closed
+    /// the renderer the remaining screens can carry the programme forward.
+    fn accepts_finish(&self, key: DeviceKey, revision: u64, now: Now) -> bool {
+        if self.revision != revision
+            || self.waiting()
+            || !self
+                .screens
+                .iter()
+                .any(|s| s.key == key && s.health != PartyHealth::Browsing)
+        {
+            return false;
+        }
+        if key == self.host {
+            return true;
+        }
+        let near_end =
+            self.media.as_ref().and_then(|m| m.duration_us).is_some_and(
+                |end| {
+                    self.timeline.position_at(now.us).saturating_add(1_000_000)
+                        >= end
+                },
+            );
+        // Durations can be missing or longer than the actual decode. The last
+        // remaining output may finish the item without a metadata estimate.
+        let last_output = self.screens.iter().all(|s| {
+            s.key == key
+                || s.link.is_none()
+                || s.health == PartyHealth::Browsing
+        });
+        self.timeline.rate_ppm > 0 && (near_end || last_output)
+    }
+}
+
+impl HubCore {
+    pub(super) fn next_check(&mut self, lookup: PartyLookup) -> PartyCheck {
+        self.parties.checks += 1;
+        PartyCheck {
+            id: Uuid::new_v5(&self.boot_id, &self.parties.checks.to_be_bytes()),
+            lookup: Box::new(lookup),
+        }
+    }
+
+    pub(super) fn programme_request(
+        &mut self,
+        link: LinkId,
+        intent: IntentKey,
+        room: Uuid,
+        request: &PartyRequest,
+        now: Now,
+    ) -> bool {
+        let key = intent.controller;
+        let id = intent.id;
+        let r = self.parties.rooms.get_mut(&room).unwrap();
+        let host = r.host == key;
+        let result = match *request {
+            PartyRequest::Watching {
+                room: target,
+                occurrence,
+                watching,
+            } if target == room && Some(occurrence) == r.occurrence => {
+                if r.watching(key, watching, now) {
+                    // Only a local dismissal can park an unwatched timeline.
+                    // EOF below has its own authority to advance the queue.
+                    if !watching && !self.parties.advances.contains_key(&room) {
+                        r.pause_if_browsing(now);
+                    }
+                    self.parties.membership_revision += 1;
+                    self.broadcast_party(room, now);
+                }
+                if watching {
+                    // The actor binds membership to the occurrence before
+                    // delivering this acknowledgment to the returning player.
+                    self.party_send(
+                        link,
+                        PartyEvent::Watching { request: id },
+                        now,
+                    );
+                }
+                return true;
+            }
+            PartyRequest::Finished {
+                room: target,
+                occurrence,
+                revision,
+            } if target == room && Some(occurrence) == r.occurrence => {
+                let advance = r.accepts_finish(key, revision, now);
+                if r.watching(key, false, now) {
+                    self.parties.membership_revision += 1;
+                    self.broadcast_party(room, now);
+                }
+                if advance && !self.parties.advances.contains_key(&room) {
+                    self.advance_programme(room, link, now);
+                }
+                return true;
+            }
+            PartyRequest::Stop {
+                room: target,
+                revision,
+            } if target == room && revision == r.revision => {
+                if !host {
+                    Err(PartyProblem::HostOnly)
+                } else {
+                    self.parties.advances.remove(&room);
+                    r.replace(now, None, None, None, 0);
+                    self.parties.membership_revision += 1;
+                    Ok(())
+                }
+            }
+            PartyRequest::Edit {
+                room: target,
+                queue_revision,
+                entry,
+                change,
+            } if target == room && queue_revision == r.queue_revision => {
+                if !host {
+                    Err(PartyProblem::HostOnly)
+                } else {
+                    r.edit(entry, change)
+                }
+            }
+            PartyRequest::Find {
+                room: target,
+                ref catalog,
+                offset,
+            } if target == room && offset <= 100_000 => {
+                let lookup = PartyLookup::Catalog {
+                    catalog: catalog.clone(),
+                    offset,
+                };
+                self.check_selection(
+                    link,
+                    room,
+                    id,
+                    Operation::Find,
+                    lookup,
+                    now,
+                );
+                return true;
+            }
+            PartyRequest::Choose {
+                room: target,
+                revision,
+                ref choice,
+                play,
+            } if target == room => {
+                if play && !host {
+                    Err(PartyProblem::HostOnly)
+                } else if play && revision != r.revision {
+                    Err(PartyProblem::Changed)
+                } else if !play && r.queue.len() >= PARTY_QUEUE_LIMIT {
+                    Err(PartyProblem::QueueFull)
+                } else if self.parties.retired.contains(&intent) {
+                    Err(PartyProblem::Changed)
+                } else {
+                    let (source, entry) = match *choice {
+                        PartyChoice::Item { target } => {
+                            (PartySource::Item(target), None)
+                        }
+                        PartyChoice::Channel { channel, revision } => (
+                            PartySource::Tune(ChannelRef {
+                                owner: key.account_id,
+                                id: channel,
+                                revision,
+                            }),
+                            None,
+                        ),
+                        PartyChoice::Queued { entry } if play => {
+                            let Some(found) =
+                                r.queue.iter().find(|e| e.id == entry)
+                            else {
+                                self.refuse_party(
+                                    link,
+                                    id,
+                                    PartyProblem::Changed,
+                                    now,
+                                );
+                                return true;
+                            };
+                            (found.source, Some(entry))
+                        }
+                        _ => {
+                            self.refuse_party(
+                                link,
+                                id,
+                                PartyProblem::Changed,
+                                now,
+                            );
+                            return true;
+                        }
+                    };
+                    let lookup = PartyLookup::Selection {
+                        source,
+                        viewers: r.viewers(),
+                    };
+                    let operation = if play {
+                        Operation::Play { revision, entry }
+                    } else {
+                        Operation::Append
+                    };
+                    self.check_selection(
+                        link, room, id, operation, lookup, now,
+                    );
+                    return true;
+                }
+            }
+            _ => return false,
+        };
+        match result {
+            Ok(()) => self.broadcast_party(room, now),
+            Err(problem) => self.refuse_party(link, id, problem, now),
+        }
+        true
+    }
+
+    fn check_selection(
+        &mut self,
+        link: LinkId,
+        room: Uuid,
+        request: Uuid,
+        action: Operation,
+        lookup: PartyLookup,
+        now: Now,
+    ) {
+        let advance = matches!(action, Operation::Advance { .. });
+        if !advance && let Some(p) = self.parties.selections.get(&link) {
+            if p.request != request {
+                self.refuse_party(link, request, PartyProblem::Busy, now);
+            }
+            return;
+        }
+        let check = self.next_check(lookup);
+        let pending = PendingSelection {
+            link,
+            room,
+            request,
+            check: check.clone(),
+            action,
+            deadline: now.us.saturating_add(ACCESS_TIMEOUT),
+        };
+        if advance {
+            self.parties.advances.insert(room, pending);
+        } else {
+            self.parties.selections.insert(link, pending);
+        }
+        self.effects.push(Effect::CheckParty { link, check });
+    }
+
+    fn stop_at_end(&mut self, room: Uuid, blocked: bool, now: Now) {
+        if let Some(r) = self.parties.rooms.get_mut(&room) {
+            r.replace(now, None, None, None, 0);
+            r.blocked = blocked;
+            self.parties.membership_revision += 1;
+            self.broadcast_party(room, now);
+        }
+    }
+
+    fn advance_programme(&mut self, room: Uuid, link: LinkId, now: Now) {
+        let r = &self.parties.rooms[&room];
+        let Some(occurrence) = r.occurrence else {
+            return;
+        };
+        let Some((source, entry)) = r.next_source() else {
+            self.stop_at_end(room, false, now);
+            return;
+        };
+        let lookup = PartyLookup::Selection {
+            source,
+            viewers: r.viewers(),
+        };
+        self.check_selection(
+            link,
+            room,
+            Uuid::nil(),
+            Operation::Advance { occurrence, entry },
+            lookup,
+            now,
+        );
+    }
+
+    /// The EOF reporter was only lending its authenticated link for the
+    /// read. If it leaves, keep the advance with a remaining seat. The old
+    /// result is fenced by check ID, even if the same device reconnects.
+    pub(super) fn advance_link_lost(
+        &mut self,
+        room: Uuid,
+        link: LinkId,
+        now: Now,
+    ) {
+        if !self
+            .parties
+            .advances
+            .get(&room)
+            .is_some_and(|p| p.link == link)
+        {
+            return;
+        }
+        self.parties.advances.remove(&room);
+        if let Some(next) = self
+            .parties
+            .rooms
+            .get(&room)
+            .and_then(|r| r.screens.iter().find_map(|s| s.link))
+        {
+            self.advance_programme(room, next, now);
+        } else {
+            self.stop_at_end(room, true, now);
+        }
+    }
+
+    pub(super) fn selection_access(
+        &mut self,
+        link: LinkId,
+        check: PartyCheck,
+        grant: Option<PartyGrant>,
+        now: Now,
+    ) {
+        let automatic = self.parties.advances.iter().find_map(|(room, p)| {
+            (p.link == link && p.check == check).then_some(*room)
+        });
+        let pending = if let Some(room) = automatic {
+            self.parties.advances.remove(&room).unwrap()
+        } else if self
+            .parties
+            .selections
+            .get(&link)
+            .is_some_and(|p| p.check == check)
+        {
+            self.parties.selections.remove(&link).unwrap()
+        } else {
+            return;
+        };
+        let room = pending.room;
+        let request = pending.request;
+        let Some(r) = self.parties.rooms.get(&room) else {
+            return;
+        };
+        let Some(key) = self
+            .key_for(link)
+            .filter(|k| self.active_party(*k, link, room))
+        else {
+            if automatic.is_some() {
+                self.stop_at_end(room, true, now);
+            }
+            return;
+        };
+        if let Operation::Find = pending.action {
+            if let Some(page) = grant.and_then(|g| g.page) {
+                self.party_send(
+                    link,
+                    PartyEvent::Results { request, page },
+                    now,
+                );
+            } else {
+                self.refuse_party(
+                    link,
+                    request,
+                    PartyProblem::Unavailable,
+                    now,
+                );
+            }
+            return;
+        }
+        let PartyLookup::Selection { source, viewers } = *check.lookup else {
+            return;
+        };
+        if let Operation::Advance { occurrence, entry } = pending.action {
+            if r.occurrence != Some(occurrence) {
+                return;
+            }
+            if r.viewers() != viewers
+                || r.next_source() != Some((source, entry))
+            {
+                // A new viewer or a changed queue needs a new permission check.
+                self.advance_programme(room, link, now);
+                return;
+            }
+        }
+        let r = self.parties.rooms.get_mut(&room).unwrap();
+        let result = if r.viewers() != viewers {
+            Err(PartyProblem::Changed)
+        } else if let Some(grant) = grant {
+            r.apply_selection(key, pending.action, check.id, source, grant, now)
+        } else {
+            Err(PartyProblem::CannotShare)
+        };
+        match result {
+            Ok(()) => {
+                if !matches!(pending.action, Operation::Append) {
+                    self.parties.membership_revision += 1;
+                    self.parties.advances.remove(&room);
+                }
+                if automatic.is_none() {
+                    self.parties.retire(key, request);
+                    self.party_send(
+                        link,
+                        PartyEvent::Selected { request },
+                        now,
+                    );
+                }
+                self.broadcast_party(room, now);
+            }
+            Err(_) if automatic.is_some() => self.stop_at_end(room, true, now),
+            Err(problem) => self.refuse_party(link, request, problem, now),
+        }
+    }
+
+    pub(super) fn expire_selections(&mut self, now: Now) {
+        let expired = self
+            .parties
+            .selections
+            .values()
+            .chain(self.parties.advances.values())
+            .filter(|p| now.us >= p.deadline)
+            .map(|p| (p.link, p.check.clone()))
+            .collect::<Vec<_>>();
+        for (link, check) in expired {
+            self.selection_access(link, check, None, now);
+        }
+    }
+}
+
+impl Room {
+    fn apply_selection(
+        &mut self,
+        key: DeviceKey,
+        action: Operation,
+        id: Uuid,
+        source: PartySource,
+        grant: PartyGrant,
+        now: Now,
+    ) -> Result<(), PartyProblem> {
+        let media = grant.media.ok_or(PartyProblem::CannotShare)?;
+        let channel = match source {
+            PartySource::Item(target) if media.target() == target => None,
+            PartySource::Tune(reference)
+                if grant
+                    .channel
+                    .as_ref()
+                    .is_some_and(|c| c.source == reference)
+                    && self
+                        .screens
+                        .iter()
+                        .any(|s| s.key.account_id == reference.owner) =>
+            {
+                grant.channel
+            }
+            PartySource::Next(reference, item)
+                if matches!(action, Operation::Advance { .. })
+                    && item.item == media.item
+                    && item.episode == media.episode
+                    && self.channel.as_ref().is_some_and(|c| {
+                        c.source == reference
+                            && c.remaining.front() == Some(&item)
+                    }) =>
+            {
+                let mut current = self.channel.take().unwrap();
+                current.remaining.pop_front();
+                Some(current)
+            }
+            _ => return Err(PartyProblem::CannotShare),
+        };
+        let entry = match action {
+            Operation::Append => {
+                if self.queue.len() >= PARTY_QUEUE_LIMIT {
+                    return Err(PartyProblem::QueueFull);
+                }
+                for screen in &mut self.screens {
+                    screen.visible.push(id);
+                }
+                let target = media.target();
+                let title = channel.map_or(media.title, |c| c.title);
+                self.queue.push(Entry {
+                    id,
+                    title,
+                    source,
+                    target,
+                });
+                self.queue_revision += 1;
+                return Ok(());
+            }
+            Operation::Play { revision, entry }
+                if revision == self.revision && self.host == key =>
+            {
+                entry
+            }
+            Operation::Advance { entry, .. }
+                if entry.is_none()
+                    || self.queue.first().map(|e| e.id) == entry =>
+            {
+                entry
+            }
+            _ => return Err(PartyProblem::Changed),
+        };
+        if let Some(id) = entry {
+            let index = self
+                .queue
+                .iter()
+                .position(|e| e.id == id && e.source == source)
+                .ok_or(PartyProblem::Changed)?;
+            self.take_entry(index);
+        }
+        self.replace(now, Some(id), Some(media), channel, grant.position_us);
+        Ok(())
+    }
+}

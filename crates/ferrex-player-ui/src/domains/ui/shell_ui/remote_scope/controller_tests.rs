@@ -4506,7 +4506,20 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
     let snapshot = PartySnapshot {
         room,
         code: Some(Text::new("ABC234").unwrap()),
-        media,
+        programme: Some(ferrex_remote_core::party::PartyProgramme {
+            occurrence: Some(room),
+            channel: None,
+            queue_revision: 1,
+            blocked: false,
+            queue: (1..=12)
+                .map(|n| ferrex_remote_core::party::PartyEntry {
+                    id: Uuid::from_u128(n),
+                    title: Some(Text::new(format!("Episode {n}")).unwrap()),
+                    channel: false,
+                })
+                .collect(),
+        }),
+        media: Some(media),
         shared: true,
         waiting: false,
         members,
@@ -4538,6 +4551,49 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
         }
     };
     capture(&mut frame, "party-host.png");
+    frame.click_text("Queue · 12").await;
+    frame.layout_tick().await;
+    capture(&mut frame, "party-queue.png");
+    frame.assert_native_action_visible(&Id::from("party-find"));
+    let last_entry = Id::from(format!("party-entry-{}", Uuid::from_u128(12)));
+    for _ in 0..18 {
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+        frame.layout_tick().await;
+        if frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.id == last_entry && n.focused)
+        {
+            break;
+        }
+    }
+    frame.assert_native_action_visible(&last_entry);
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == last_entry)
+    );
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&Id::from("party-earlier"));
+    frame.assert_native_action_visible(&Id::from("party-play-now"));
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&last_entry);
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.focused && n.id == last_entry)
+    );
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
     let last_button = Id::from(format!("party-host-{last}"));
     let mut route = vec![];
     for _ in 0..20 {
@@ -4644,5 +4700,130 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
     frame.layout_tick().await;
     frame.assert_native_action_visible(&last_viewer);
     capture(&mut frame, "party-guest.png");
+    assert!(protocol.lock().await.try_recv().is_err());
+
+    // A remote user must be able to leave a series drill-down, even after
+    // the episode page has replaced the original private search results.
+    use ferrex_remote_core::party::{
+        PartyCatalog, PartyChoice, PartyPage, PartyResult,
+    };
+    let focused = |frame: &mut Frame, id: &'static str| {
+        let id = Id::from(id);
+        frame.assert_native_action_visible(&id);
+        assert!(
+            frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|n| n.focused && n.id == id),
+            "{id:?} expected, focused {:?}",
+            frame
+                .measurement()
+                .nodes
+                .iter()
+                .rev()
+                .find(|n| n.focused)
+                .map(|n| &n.id)
+        );
+    };
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    assert!(!remote::party::is_open(&frame.state));
+    let task = frame.output(DomainMessage::Remote(Remote::OpenController));
+    frame.drain(task).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&Id::from("party-queue"));
+    frame.click_text("Queue · 12").await;
+    frame.layout_tick().await;
+    focused(&mut frame, "party-find");
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    focused(&mut frame, "party-letter-A");
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    capture(&mut frame, "party-find.png");
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Up))
+        .await;
+    frame.layout_tick().await;
+    focused(&mut frame, "party-search");
+    frame.controller(SpatialAction::Activate).await;
+    let series = Uuid::new_v4();
+    for catalog in [
+        PartyCatalog::Titles {
+            query: Text::new("A").unwrap(),
+        },
+        PartyCatalog::Episodes { series },
+    ] {
+        let message = protocol.lock().await.try_recv();
+        let Ok(ClientFrame::Intent {
+            id,
+            intent:
+                Intent::Party {
+                    request:
+                        PartyRequest::Find {
+                            catalog: request, ..
+                        },
+                },
+        }) = message
+        else {
+            panic!("missing request for {catalog:?}, received {message:?}");
+        };
+        assert_eq!(request, catalog);
+        let episodes = matches!(catalog, PartyCatalog::Episodes { .. });
+        let item = PartyResult {
+            choice: PartyChoice::Item {
+                target: remote::party::test_client(&mut frame.state)
+                    .view()
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .target()
+                    .unwrap(),
+            },
+            title: Text::new("A movie").unwrap(),
+        };
+        let mut results = vec![item];
+        if !episodes {
+            results.push(PartyResult {
+                choice: PartyChoice::Series { series },
+                title: Text::new("A show").unwrap(),
+            });
+        }
+        let event = PartyEvent::Results {
+            request: id,
+            page: PartyPage {
+                catalog,
+                offset: 0,
+                more: false,
+                results,
+            },
+        };
+        frame.layout_tick().await;
+        let task = frame.output(DomainMessage::Remote(Remote::Wire {
+            received: std::time::Instant::now(),
+            frame: ferrex_remote_core::wire::ServerFrame::Party(event),
+        }));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        focused(&mut frame, "party-result-0");
+        if !episodes {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+            frame.layout_tick().await;
+            capture(&mut frame, "party-series.png");
+            focused(&mut frame, "party-result-1");
+            frame.controller(SpatialAction::Activate).await;
+        }
+    }
+    for target in ["party-result-1", "party-search", "party-find"] {
+        frame.controller(SpatialAction::Back).await;
+        frame.layout_tick().await;
+        if target == "party-result-1" {
+            capture(&mut frame, "party-back.png");
+        }
+        focused(&mut frame, target);
+    }
     assert!(protocol.lock().await.try_recv().is_err());
 }

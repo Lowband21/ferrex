@@ -15,6 +15,7 @@ final class WatchPartyTests: XCTestCase {
     private final class Peer: WatchPartySocket {
         let boot = UUID().uuidString.lowercased()
         let room = UUID().uuidString.lowercased()
+        var continuous = false
         var frames: [ClientFrame] = []
         private var queued: [NativeWebSocketMessage] = []
         private var waiting: CheckedContinuation<NativeWebSocketMessage, any Error>?
@@ -27,12 +28,17 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
+                XCTAssertEqual(hello.partyVersion, 2)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": 1, "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": continuous ? 2 : 1, "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
+            case .intent(let request, .party(.watching(_, _, true))):
+                try respond(["Party": ["Watching": ["request": request]]])
+            case .intent(let request, .party(.open)):
+                try respond(["Party": ["Joined": ["request": request, "snapshot": continuousState(1, occurrence: nil)]]])
             case .intent(let request, .party(.join(let code))):
                 XCTAssertEqual(code, "ABC234")
                 try respond(["Party": ["Joined": ["request": request, "snapshot": snapshot(1, shared: false)]]])
@@ -53,6 +59,32 @@ final class WatchPartyTests: XCTestCase {
                     "timeline": ["clock_id": boot, "anchor_us": 1_000_000, "position_us": 12_500_000,
                                  "rate_ppm": 0] as [String: Any],
                     "revision": revision, "sequence": revision]
+        }
+
+        func continuousState(_ revision: Int, occurrence: Int?) -> [String: Any] {
+            var value = snapshot(revision, shared: true)
+            value["members"] = [
+                ["id": LibraryFixtures.id(41), "name": "Host", "platform": "iPhone",
+                 "health": occurrence == nil ? "Browsing" : "Loading",
+                 "host": true, "can_host": true, "yours": true] as [String: Any]
+            ]
+            value["code"] = "ABC234"
+            var programme: [String: Any] = [
+                "queue_revision": 1, "blocked": false,
+                "queue": [["id": LibraryFixtures.id(8), "title": "Highlights", "channel": true] as [String: Any]]
+            ]
+            if let occurrence {
+                programme["occurrence"] = LibraryFixtures.id(occurrence)
+                programme["channel"] = "Late show"
+            } else {
+                value["media"] = nil
+            }
+            value["programme"] = programme
+            return value
+        }
+
+        func change(_ revision: Int, occurrence: Int?) throws {
+            try respond(["Party": ["Changed": ["snapshot": continuousState(revision, occurrence: occurrence)]]])
         }
 
         func respond(_ value: [String: Any]) throws {
@@ -194,6 +226,75 @@ final class WatchPartyTests: XCTestCase {
         player.controller.seek(to: 15)
         XCTAssertEqual(player.owner.seeks, [15])
         XCTAssertFalse(party.controlling)
+    }
+
+    @MainActor
+    func testBrowseReturnReplayAndExplicitStopPreserveTheSeatAndQueue() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.continuous = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset(); player.controller.close() }
+        party.open()
+        try await playerEventually { party.state.continuous }
+        party.start()
+        try await playerEventually { party.room != nil }
+        XCTAssertNil(party.room?.media)
+        party.dismiss()
+        player.controller.play(PlayerHarness.request())
+        guard case .choice(let offered) = party.panel else { return XCTFail("Detail Play bypassed the party") }
+        XCTAssertEqual(offered.title, "In Perpetuity")
+        XCTAssertTrue(player.owner.plays.isEmpty)
+        party.dismiss()
+
+        try peer.change(2, occurrence: 101)
+        try await playerEventually { player.owner.plays.count == 1 }
+        XCTAssertEqual(party.room?.programme?.channel, "Late show")
+        player.controller.close()
+        XCTAssertTrue(party.state.browsing)
+        XCTAssertFalse(player.controller.presented)
+        try peer.change(3, occurrence: 101)
+        try await playerEventually { party.room?.revision == 3 }
+        XCTAssertEqual(player.owner.plays.count, 1)
+        XCTAssertEqual(party.room?.code, "ABC234")
+
+        party.open()
+        party.watch()
+        try await playerEventually { !party.showing }
+        party.didDismiss()
+        try await playerEventually { player.owner.plays.count == 2 }
+        try peer.change(4, occurrence: 102)
+        try await playerEventually { player.owner.plays.count == 3 }
+        XCTAssertTrue(player.owner.plays.allSatisfy(\.startPaused))
+        XCTAssertEqual(player.owner.stops, 2)
+
+        party.stopForEveryone()
+        try await playerEventually {
+            peer.frames.contains { if case .intent(_, .party(.stop(let room, 4))) = $0 { return room == peer.room }; return false }
+        }
+        try peer.change(5, occurrence: nil)
+        try await playerEventually { !player.controller.presented }
+        party.playerDismissed()
+        XCTAssertTrue(party.showing)
+        XCTAssertEqual(party.room?.programme?.queue.first?.title, "Highlights")
+        XCTAssertFalse(peer.frames.contains { if case .intent(_, .party(.leave)) = $0 { return true }; return false })
+        try peer.change(6, occurrence: 103)
+        try await playerEventually { !party.showing }
+        try peer.change(7, occurrence: nil)
+        try await playerEventually { party.room?.revision == 7 }
+        party.didDismiss()
+        XCTAssertEqual(player.owner.plays.count, 3, "a late dismissal must not launch a stopped occurrence")
+
+        party.dismiss()
+        try peer.change(8, occurrence: 104)
+        try await playerEventually { player.owner.plays.count == 4 }
+        player.owner.phase = .ended
+        try await playerEventually {
+            peer.frames.contains { if case .intent(_, .party(.finished(_, let occurrence, 8))) = $0 {
+                return occurrence == LibraryFixtures.id(104)
+            }; return false }
+        }
+        XCTAssertEqual(party.room?.room, peer.room)
     }
 
     @MainActor

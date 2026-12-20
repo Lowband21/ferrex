@@ -27,6 +27,10 @@ import com.ferrex.remote.core.PartyRequest
 import com.ferrex.remote.core.PartyHealth
 import com.ferrex.remote.core.PartyMedia
 import com.ferrex.remote.core.PartyMember
+import com.ferrex.remote.core.PartyProgramme
+import com.ferrex.remote.core.PartyEdit
+import com.ferrex.remote.core.PartyEntry
+import com.ferrex.remote.core.PartyEvent
 import com.ferrex.remote.core.PartySnapshot
 import com.ferrex.remote.core.PlaybackTimeline
 import java.io.File
@@ -99,6 +103,7 @@ class WatchPartyInputTest {
             }
             val room = PartySnapshot(UUID.randomUUID().toString(),
                 PartyMedia(UUID.randomUUID().toString(), UUID.randomUUID().toString(), false, "Movie night", null),
+                com.ferrex.remote.core.PartyProgramme(UUID.randomUUID().toString(), null, 1u, emptyList(), false),
                 if (hosting) "ABC234" else null, members, false, false,
                 PlaybackTimeline(UUID.randomUUID().toString(), 0u, 0u, 0), 1u, 1u)
             withParty(tv = true, playing = true, roster = room) {
@@ -129,6 +134,64 @@ class WatchPartyInputTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    fun tvIdleHostCanReachAndReorderTheLastQueuedItem() = withParty(tv = true) {
+        click("party-start")
+        val admission = sent.single { it.request() == PartyRequest.Open(true) }
+        val entries = (1..12).map { PartyEntry(UUID.randomUUID().toString(), "Episode $it", false) }
+        val room = PartySnapshot(UUID.randomUUID().toString(), null, PartyProgramme(null, null, 8u, entries, false),
+            "ABC234", listOf(PartyMember(UUID.randomUUID().toString(), "Host", "TV", PartyHealth.BROWSING, true, true, true)),
+            true, false, PlaybackTimeline(boot, 0u, 0u, 0), 3u, 5u)
+        party.receive(PartyEvent.Joined(admission.id, room))
+        frame()
+        capture("tv-idle")
+        click("party-queue")
+        capture("tv-queue")
+        val last = "party-entry-${entries.last().id}"
+        for (index in 0..16) {
+            if (node(last).config.getOrNull(SemanticsProperties.Focused) == true) break
+            key(KeyEvent.KEYCODE_DPAD_DOWN)
+        }
+        assertTrue("Focus on final entry: ${focused()}", node(last).config[SemanticsProperties.Focused])
+        assertFullyVisible(last)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertFullyVisible("party-play-now")
+        click("party-earlier")
+        assertEquals(PartyRequest.Edit(room.room, 8u, entries.last().id, PartyEdit.EARLIER), sent.last().request())
+        assertTrue(node(last).config[SemanticsProperties.Focused])
+        assertFullyVisible(last)
+        back()
+        assertTrue(party.active && party.panel.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-port-mdpi")
+    fun phoneViewerCanQueueWithoutBeingOfferedHostActions() = withParty(tv = false) {
+        val roomId = UUID.randomUUID().toString()
+        party.joinOwn(roomId)
+        val admission = sent.last()
+        val room = PartySnapshot(roomId, null, PartyProgramme(null, null, 1u, emptyList(), false), null,
+            listOf(PartyMember(UUID.randomUUID().toString(), "Host", "TV", PartyHealth.BROWSING, true, false, false),
+                PartyMember(UUID.randomUUID().toString(), "Viewer", "Android", PartyHealth.BROWSING, false, false, true)),
+            false, false, PlaybackTimeline(boot, 0u, 0u, 0), 2u, 2u)
+        party.receive(PartyEvent.Joined(admission.id, room))
+        frame()
+        click("party-queue")
+        click("party-channels")
+        val choice = com.ferrex.remote.core.PartyChoice.Channel(UUID.randomUUID().toString(), 4u)
+        val channels = com.ferrex.remote.core.PartyCatalog.Channels
+        assertEquals(PartyRequest.Find(roomId, channels, 0u), sent.last().request())
+        party.receive(PartyEvent.Results(sent.last().id, com.ferrex.remote.core.PartyPage(channels, 0u, false,
+            listOf(com.ferrex.remote.core.PartyResult(choice, "Friday night")))))
+        frame()
+        click("party-result-0")
+        capture("phone-channel")
+        assertFalse(has("party-play-now"))
+        click("party-add")
+        assertEquals(PartyRequest.Choose(roomId, 2u, choice, false), sent.last().request())
+    }
+
     private fun ClientFrame.Intent.request() = (intent as Intent.Party).request
 
     private fun withParty(tv: Boolean, playing: Boolean = false, roster: PartySnapshot? = null, run: Window.() -> Unit) {
@@ -144,7 +207,7 @@ class WatchPartyInputTest {
         val party = WatchParty(host, scope, { null }, { 0L }, null,
             { sent.add(it as ClientFrame.Intent) }, adapter)
         try {
-            party.welcome(boot, 1u)
+            party.welcome(boot, 2u)
             party.open()
             scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
             controller.get().setContent(parent = recomposer) {
@@ -159,7 +222,7 @@ class WatchPartyInputTest {
             val activity = controller.get().window.decorView
             activity.dispatchWindowFocusChanged(false)
             requireNotNull(dialog.window).decorView.dispatchWindowFocusChanged(true)
-            val window = Window(dialog, party, sent, frames, activity, if (tv) 960 else 360, if (tv) 540 else 740)
+            val window = Window(dialog, party, sent, boot, frames, activity, if (tv) 960 else 360, if (tv) 540 else 740)
             try { window.frame(); window.run() } finally { window.close() }
         } finally {
             controller.pause().stop().destroy()
@@ -171,7 +234,7 @@ class WatchPartyInputTest {
     }
 
     private class Window(val dialog: Dialog, val party: WatchParty, val sent: List<ClientFrame.Intent>,
-        val frames: BroadcastFrameClock, val activity: View, val width: Int, val height: Int) {
+        val boot: String, val frames: BroadcastFrameClock, val activity: View, val width: Int, val height: Int) {
         private val root = requireNotNull(dialog.window).decorView
         private val surface = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         private var time = 0L
@@ -196,6 +259,7 @@ class WatchPartyInputTest {
                 }
             }
         }
+        fun has(tag: String) = nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         fun node(tag: String) = nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
         fun focused(): String {
             val focused = nodes().filter { it.config.getOrNull(SemanticsProperties.Focused) == true }

@@ -946,7 +946,10 @@ internal fun TvHomeScreen(
             current = pressed,
             launch = { resolved ->
                 playbackNotice = null
-                if (ordinaryPlayback == null) {
+                if (watchParty?.offerMedia(resolved) == true) {
+                    // Installing the party output owns the eventual navigation.
+                    Unit
+                } else if (ordinaryPlayback == null) {
                     // PlayStarted at admission (D15); Rust opens no layer for a stale caller (I2). A
                     // launch that fails ends only a layer this Play opened, never the one an installed
                     // player is still playing under.

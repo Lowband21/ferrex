@@ -612,7 +612,7 @@ internal class PlaybackSessionHost(
     fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false,
         reason: PlaybackEndReason = if (authorized) PlaybackEndReason.UserClosed else PlaybackEndReason.AuthorityLost,
         keepPlace: Boolean = false, flushChannel: Boolean = true) {
-        if(!priorityStop && authorized) onOrdinarySourceSelection()
+        if (!priorityStop && authorized && id == launchId) onOrdinarySourceSelection()
         val session = live?.takeIf { it.id == id }
         if (session == null) {
             if (id == launchId && live == null && reason != PlaybackEndReason.Replaced && !keepPlace && presentationVisit != null) {

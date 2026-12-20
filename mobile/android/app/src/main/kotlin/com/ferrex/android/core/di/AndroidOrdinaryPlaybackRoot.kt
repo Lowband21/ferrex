@@ -329,6 +329,8 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     /** Party transport never supplies viewing authority. Keep the same journal,
      * confirmed pauses, terminal receipts and recovery as a local Play. */
+    suspend fun awaitAdmission() { request?.join() }
+
     fun requestParty(route: PlaybackRouteContract, current: () -> Boolean, complete: (String?) -> Unit): Boolean =
         request(route, startPaused = true, callerCurrent = current, completeWhenStale = true,
             origin = PlaybackInputOrigin.Receiver) { result ->

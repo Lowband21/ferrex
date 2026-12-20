@@ -15,18 +15,31 @@ use ferrex_remote_core::{
 mod load_tests;
 #[cfg(all(test, feature = "mpv"))]
 mod native_tests;
+mod programme;
 mod view;
 pub(super) use view::{indicator, panel};
 
 #[derive(Clone)]
 pub enum Input {
     Open,
+    Close,
     Back,
     Code(String),
     Key(char),
     Erase,
     Copy,
     Start,
+    Watch,
+    Stop,
+    People,
+    Queue,
+    Find,
+    Query(String),
+    Letter(char),
+    Catalog(PartyCatalog, u32),
+    Select(PartyResult),
+    Choose(bool),
+    Edit(Uuid, PartyEdit),
     Join,
     JoinOwn(Uuid),
     Toggle,
@@ -65,6 +78,16 @@ enum Confirm {
     End(Uuid),
 }
 
+#[derive(Default)]
+enum Page {
+    #[default]
+    People,
+    Queue,
+    Find,
+    Results,
+    Selection(PartyResult),
+}
+
 struct Binding {
     attempt: u64,
     generation: SessionGeneration,
@@ -78,6 +101,7 @@ struct Loading {
     // playback path admits a new one, even for a repeat of the same file.
     original_attempt: u64,
     previous_native: SessionGeneration,
+    replacing: bool,
     // A dispatched load is pinned to this attempt. Fence even a second
     // launch of the same logical movie.
     attempt: Option<u64>,
@@ -87,6 +111,13 @@ pub(super) struct Party {
     client: PartyClient,
     open: bool,
     code: String,
+    page: Page,
+    query: String,
+    previous_page: Option<(PartyPage, usize)>,
+    show_previous: bool,
+    channel_results: bool,
+    ended: bool,
+    from_results: bool,
     copied: bool,
     details: Option<Uuid>,
     confirm: Option<Confirm>,
@@ -105,6 +136,13 @@ impl Default for Party {
             client: PartyClient::new(Uuid::new_v4()),
             open: false,
             code: String::new(),
+            page: Page::People,
+            query: String::new(),
+            previous_page: None,
+            show_previous: false,
+            channel_results: false,
+            ended: false,
+            from_results: false,
             copied: false,
             details: None,
             confirm: None,
@@ -123,6 +161,83 @@ pub fn active(state: &State) -> bool {
     current(state).is_some()
 }
 
+pub(crate) fn continuous(state: &State) -> bool {
+    current(state).is_some_and(|s| s.programme.is_some())
+}
+
+fn owns_renderer(state: &State) -> bool {
+    let party = &state.remote.party;
+    let p = &state.domains.player.state;
+    party.bound.as_ref().is_some_and(|b| same_output(state, b))
+        || party.loading.as_ref().is_some_and(|l| {
+            l.attempt == Some(p.playback_attempt)
+                || (l.replacing
+                    && l.attempt.is_none()
+                    && l.original_attempt == p.playback_attempt
+                    && l.previous_native == p.playback_generation)
+        })
+}
+
+pub(super) fn watching(state: &State) -> bool {
+    active(state) && !view(state).browsing
+}
+
+pub(super) fn exit_player(
+    state: &mut State,
+    ended: bool,
+) -> Task<DomainMessage> {
+    if !continuous(state) {
+        return withdraw(state);
+    }
+    if view(state).browsing && !returning(state) {
+        return Task::none();
+    }
+    state.remote.party.ended = ended;
+    step(
+        state,
+        if ended {
+            PartyInput::Finished
+        } else {
+            PartyInput::Browse
+        },
+    )
+}
+
+/// Observe exactly the same terminal event that the ordinary ledger will
+/// consume. A later Reset or a stopped decoder isn't a natural finish.
+pub(crate) fn terminal(
+    state: &mut State,
+    input: &PlayerMessage,
+) -> Task<DomainMessage> {
+    let PlayerMessage::PlaybackEnded {
+        attempt,
+        generation,
+        sequence,
+    } = input
+    else {
+        return Task::none();
+    };
+    let p = &state.domains.player.state;
+    // While hydrating a replacement the previous decoder is still ours to
+    // stop, but its late EOF must not advance the new occurrence.
+    let party = &state.remote.party;
+    let bound =
+        party.bound.as_ref().is_some_and(|b| {
+            b.attempt == *attempt && b.generation == *generation
+        }) || party.loading.as_ref().is_some_and(|l| {
+            l.attempt == Some(*attempt) && l.previous_native != *generation
+        });
+    if continuous(state)
+        && bound
+        && p.admits_playback_end(*attempt, *generation, *sequence)
+    {
+        return exit_player(state, true);
+    }
+    Task::none()
+}
+
+pub(crate) use programme::{offer_channel, offer_playback};
+
 pub(crate) fn is_open(state: &State) -> bool {
     state.remote.party.open
 }
@@ -131,6 +246,16 @@ pub(crate) fn is_open(state: &State) -> bool {
 /// Back, including an offscreen member of a long roster.
 pub(crate) fn preferred_focus(state: &State) -> iced::widget::Id {
     let party = &state.remote.party;
+    if let Page::Selection(result) = &party.page {
+        let queued = matches!(result.choice, PartyChoice::Queued { .. });
+        return iced::widget::Id::from(if !queued {
+            "party-add"
+        } else if current(state).is_some_and(PartySnapshot::host) {
+            "party-play-now"
+        } else {
+            "remote-close"
+        });
+    }
     if party.confirm.is_some() || admitting(state) {
         return iced::widget::Id::from("remote-close");
     }
@@ -155,16 +280,32 @@ pub(super) fn scene(state: &State) -> &'static str {
     } else if admitting(state) {
         "party-admission"
     } else if active(state) {
-        "party-members"
+        match state.remote.party.page {
+            Page::People => "party-members",
+            Page::Queue => "party-lineup",
+            Page::Find => "party-find",
+            Page::Results if state.remote.party.show_previous => {
+                "party-parent-results"
+            }
+            Page::Results if view(state).searching => "party-searching",
+            Page::Results => "party-results",
+            Page::Selection(_) => "party-choice",
+        }
     } else {
         "party-lobby"
     }
 }
 
+fn returning(state: &State) -> bool {
+    let v = view(state);
+    v.joining && v.browsing && !v.reconnecting
+}
+
 // The server can have admitted this screen while the client still
 // resolves its authorized reference. Back must cancel both phases.
-fn admitting(state: &State) -> bool {
+pub(super) fn admitting(state: &State) -> bool {
     (view(state).joining && !active(state))
+        || returning(state)
         || state
             .remote
             .party
@@ -281,14 +422,25 @@ fn request(state: &mut State, request: PartyRequest) -> Task<DomainMessage> {
 }
 
 fn fail_load(state: &mut State) -> Task<DomainMessage> {
-    let task = if let Some(room) = current(state).map(|r| r.room) {
+    let keep = continuous(state);
+    let task = if keep {
+        let owned = owns_renderer(state);
+        let browse = exit_player(state, false);
+        if owned {
+            Task::batch([browse, stop(state)])
+        } else {
+            browse
+        }
+    } else if let Some(room) = current(state).map(|r| r.room) {
         request(state, PartyRequest::Leave { room })
     } else {
         withdraw(state)
     };
-    state.remote.party.notice = Some(
-        "This screen couldn’t open the party’s copy. Check access and try joining again.",
-    );
+    state.remote.party.notice = Some(if keep {
+        "This screen couldn’t open this title. Check access and try Return to playback."
+    } else {
+        "This screen couldn’t open the party’s copy. Check access and try joining again."
+    });
     state.remote.party.open = true;
     state.remote.controller.open = true;
     task
@@ -296,6 +448,14 @@ fn fail_load(state: &mut State) -> Task<DomainMessage> {
 
 fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     let replacing = matches!(input, PartyInput::Withdraw);
+    let local_exit = matches!(input, PartyInput::Browse | PartyInput::Finished);
+    let chosen = matches!(
+        &input,
+        PartyInput::Received {
+            event: PartyEvent::Selected { .. }
+        }
+    ) && view(state).choosing;
+    let owned = owns_renderer(state);
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
     let update = state.remote.party.client.step(input, now);
@@ -306,6 +466,16 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         state.remote.send(frame);
     }
     let mut tasks = Vec::new();
+    if chosen && !update.view.choosing {
+        state.remote.party.page = Page::Queue;
+        state.remote.party.return_focus = Some("party-find".into());
+        state.remote.party.previous_page = None;
+    }
+    if local_exit {
+        release(state, false, &mut tasks);
+        state.remote.party.bound = None;
+        state.remote.party.loading = None;
+    }
     if before.is_some() && update.view.current.is_none() {
         release(
             state,
@@ -321,6 +491,10 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             tasks.push(stop(state));
         }
         state.remote.party.details = None;
+        state.remote.party.page = Page::People;
+        state.remote.party.query.clear();
+        state.remote.party.previous_page = None;
+        state.remote.party.ended = false;
         state.remote.party.bound = None;
         state.remote.party.return_focus = None;
         state.remote.party.loading = None;
@@ -346,6 +520,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         let starting = before.is_none();
         if starting {
             state.remote.party.code.clear();
+            state.remote.party.page = Page::People;
             state.remote.party.return_focus = None;
             state.remote.party.confirm = None;
             state.remote.party.notice = None;
@@ -353,6 +528,31 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
             state.remote.template = None;
             state.remote.continuation = None;
         }
+        if matches!(update.effect, Some(PartyEffect::Stop)) {
+            release(state, false, &mut tasks);
+            let party = &mut state.remote.party;
+            party.loading = None;
+            party.bound = None;
+            party.hosting = None;
+            party.confirm = None;
+            if owned || party.ended || starting {
+                party.page = Page::People;
+                party.return_focus = Some("party-queue".into());
+                party.open = true;
+                state.remote.controller.open = true;
+            }
+            party.ended = false;
+            if owned
+                || (starting
+                    && state.domains.player.state.current_media_id.is_some())
+            {
+                tasks.push(stop(state));
+            }
+        }
+        let Some(media) = room.media.as_ref().filter(|_| !update.view.browsing)
+        else {
+            return Task::batch(tasks);
+        };
         if matches!(update.effect, Some(PartyEffect::Load { .. }))
             || state
                 .remote
@@ -361,13 +561,18 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
                 .as_ref()
                 .is_some_and(|load| load.token.is_nil())
         {
-            return hydrate(state, &room.media);
+            release(state, true, &mut tasks);
+            state.remote.party.bound = None;
+            state.remote.party.ended = false;
+            state.remote.party.confirm = None;
+            tasks.push(hydrate(state, media, owned));
+            return Task::batch(tasks);
         }
         if starting {
             let p = &state.domains.player.state;
             if state.remote.party.hosting.take()
                 != Some((p.playback_attempt, p.playback_generation))
-                || source(state) != Some(room.media.target())
+                || source(state) != room.target()
             {
                 return fail_load(state);
             }
@@ -421,7 +626,11 @@ fn media_id(media: &PartyMedia) -> MediaID {
     }
 }
 
-fn hydrate(state: &mut State, media: &PartyMedia) -> Task<DomainMessage> {
+fn hydrate(
+    state: &mut State,
+    media: &PartyMedia,
+    replacing: bool,
+) -> Task<DomainMessage> {
     let Some(authority) = ContentTaskAuthority::capture(state) else {
         return fail_load(state);
     };
@@ -442,6 +651,7 @@ fn hydrate(state: &mut State, media: &PartyMedia) -> Task<DomainMessage> {
         started: Instant::now(),
         original_attempt: player.playback_attempt,
         previous_native: player.playback_generation,
+        replacing,
         attempt: None,
     });
     let run = state.remote.run;
@@ -480,13 +690,17 @@ fn launch(
         load.original_attempt != player.playback_attempt
             || load.previous_native != player.playback_generation
     }) {
-        return withdraw(state);
+        return exit_player(state, false);
     }
     let Some(room) = current(state) else {
         return Task::none();
     };
-    let id = media_id(&room.media);
-    let file = room.media.file;
+    let Some(target) = room.media.as_ref().filter(|_| !view(state).browsing)
+    else {
+        return Task::none();
+    };
+    let id = media_id(target);
+    let file = target.file;
     let at = server_now(state).map_or(room.timeline.position_us, |now| {
         room.timeline.position_at(now)
     });
@@ -515,12 +729,10 @@ fn launch(
     };
     let matches = match &media {
         Media::Movie(m) => {
-            !room.media.episode
-                && m.file.id == file
-                && m.id.0 == room.media.item
+            !target.episode && m.file.id == file && m.id.0 == target.item
         }
         Media::Episode(e) => {
-            room.media.episode && e.file.id == file && e.id.0 == room.media.item
+            target.episode && e.file.id == file && e.id.0 == target.item
         }
         _ => false,
     };
@@ -552,6 +764,7 @@ fn launch(
         load.attempt = Some(attempt);
     }
     state.remote.party.open = false;
+    state.remote.party.page = Page::People;
     state.remote.controller.open = false;
     result.task
 }
@@ -562,10 +775,10 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     if !state.remote.linked && view(state).available {
         tasks.push(disconnect(state));
     }
-    if view(state).joining {
+    if view(state).joining || view(state).searching || view(state).choosing {
         tasks.push(step(state, PartyInput::Tick));
     }
-    if !active(state) || view(state).reconnecting {
+    if !active(state) || view(state).reconnecting || view(state).browsing {
         return;
     }
     if let Some(load) = state.remote.party.loading.as_ref() {
@@ -597,7 +810,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
         {
             return;
         }
-        if source(state) != current(state).map(|s| s.media.target()) {
+        if source(state) != current(state).and_then(PartySnapshot::target) {
             tasks.push(fail_load(state));
             return;
         }
@@ -612,9 +825,9 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
         .bound
         .as_ref()
         .is_some_and(|b| same_output(state, b))
-        || source(state) != Some(room.media.target())
+        || source(state) != room.target()
     {
-        tasks.push(withdraw(state));
+        tasks.push(exit_player(state, false));
         return;
     }
     let (room, revision) = (room.room, room.revision);
@@ -648,7 +861,7 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
             return;
         }
         _ => {
-            tasks.push(withdraw(state));
+            tasks.push(exit_player(state, false));
             return;
         }
     };
@@ -746,6 +959,10 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     state.remote.party.notice = None;
     match input {
         Input::Open => return open(state),
+        Input::Close => {
+            state.remote.party.page = Page::People;
+            return controller::update(state, Message::CloseController);
+        }
         Input::Hydrated {
             token,
             authority,
@@ -756,7 +973,16 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                 return Task::none();
             }
             if admitting(state) {
-                return withdraw(state);
+                let owned = owns_renderer(state);
+                let task = exit_player(state, false);
+                return if owned {
+                    Task::batch([task, stop(state)])
+                } else {
+                    task
+                };
+            }
+            if programme::back(state) {
+                return Task::none();
             }
             state.remote.party.open = false;
             state.remote.party.code.clear();
@@ -806,6 +1032,11 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                     },
                 );
             }
+            if view(state).continuous
+                && state.domains.player.state.current_media_id.is_none()
+            {
+                return request(state, PartyRequest::Open { shared: true });
+            }
             state.remote.party.notice =
                 Some("Start a movie or episode on this screen first.");
         }
@@ -853,6 +1084,13 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
             };
             let (id, revision) = (room.room, room.revision);
             match command {
+                Input::Watch => return step(state, PartyInput::Watch),
+                Input::Stop if room.host() => {
+                    return request(
+                        state,
+                        PartyRequest::Stop { room: id, revision },
+                    );
+                }
                 Input::Toggle => {
                     return control(
                         state,
@@ -902,7 +1140,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
                 Input::Leave => {
                     return request(state, PartyRequest::Leave { room: id });
                 }
-                _ => {}
+                other => return programme::update(state, other),
             }
         }
     }
@@ -916,7 +1154,10 @@ pub fn intercept(
     input: &PlayerMessage,
 ) -> Option<Task<DomainMessage>> {
     let room = current(state)?;
-    let item = room.media.item;
+    if view(state).browsing {
+        return None;
+    }
+    let item = room.media.as_ref()?.item;
     let playing = room.timeline.rate_ppm > 0;
     let position = server_now(state).map_or(room.timeline.position_us, |now| {
         room.timeline.position_at(now)
@@ -1025,7 +1266,7 @@ pub fn intercept(
         | PlayerMessage::ToggleRepeat => {
             let task = open(state);
             state.remote.party.notice = Some(
-                "Leave the party to change titles, editions or playback speed.",
+                "Choose titles in the party queue. Leave to change edition or speed.",
             );
             return Some(task);
         }
@@ -1040,17 +1281,22 @@ pub(super) fn open_controller(state: &mut State) {
 
 pub(super) fn hide(state: &mut State) {
     if is_open(state) && admitting(state) {
-        let _ = withdraw(state);
+        let _ = exit_player(state, false);
     }
     state.remote.party.open = false;
     state.remote.party.return_focus = None;
     state.remote.party.details = None;
+    state.remote.party.page = Page::People;
+    state.remote.party.previous_page = None;
     state.remote.party.confirm = None;
     state.remote.party.code.clear();
 }
 
 pub(super) fn close_controller(state: &mut State) -> bool {
-    if is_open(state) && state.remote.party.confirm.take().is_some() {
+    if is_open(state)
+        && (state.remote.party.confirm.take().is_some()
+            || programme::back(state))
+    {
         return true;
     }
     hide(state);

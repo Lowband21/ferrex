@@ -40,6 +40,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.remote.core.*
 
 private fun PartyHealth.label() = when (this) {
+    PartyHealth.BROWSING -> "Browsing"
     PartyHealth.LOADING -> "Opening…"
     PartyHealth.ALIGNING -> "Syncing…"
     PartyHealth.BEST_EFFORT -> "Best effort"
@@ -51,6 +52,8 @@ private fun PartyHealth.label() = when (this) {
 private fun PartyProblem.label() = when (this) {
     PartyProblem.UNAVAILABLE -> "Check the code, your watch party permissions and access to this title on the same server."
     PartyProblem.BUSY -> "Finish the current device transfer or leave your other party first."
+    PartyProblem.QUEUE_FULL -> "The queue is full. Remove an item before adding another."
+    PartyProblem.CANNOT_SHARE -> "Every screen needs access to this title. Check the channel or choose another title."
     PartyProblem.FULL -> "This party already has ten screens."
     PartyProblem.TOO_MANY_ATTEMPTS -> "Too many tries. Wait a minute and try again."
     PartyProblem.HOST_ONLY -> "Only the host can change playback right now."
@@ -72,13 +75,14 @@ internal fun WatchPartyEntry(party: WatchParty, current: () -> Boolean = { true 
         Column(Modifier.weight(1f)) {
             Text("Watch party", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             val detail = if (room == null) "Start or join on this screen" else
-                "${room.members.size} watching  ·  " + (room.members.firstOrNull { it.yours }?.health?.label() ?: "Opening…")
+                "${room.members.size} screens  ·  " + (room.media?.title ?: "Nothing playing")
             Text(detail, color = T.Muted, fontSize = 14.sp)
         }
     }
 }
 
 private fun PartyHealth.detail() = when (this) {
+    PartyHealth.BROWSING -> "Still in the room. The next title opens on this screen, too."
     PartyHealth.LOADING -> "This screen is opening its copy of the title."
     PartyHealth.ALIGNING -> "The player is matching its position to the party clock."
     PartyHealth.READY -> "Recent playback positions match the party clock."
@@ -116,7 +120,17 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
 internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: Boolean, tv: Boolean) {
     val room = state.current
     val notice by party.notice.collectAsState()
-    val opening by party.openingTitle.collectAsState()
+    val offered by party.selection.collectAsState()
+    val pages = remember(party,room?.room) { PartyPages(offered) }
+    val pageFocus = remember { FocusRequester() }
+    LaunchedEffect(state.choosing, pages.submitted, state.problem) {
+        if (pages.submitted && !state.choosing) {
+            pages.submitted = false
+            if (state.problem == null && state.available) pages.queue()
+        }
+    }
+    val preparing by party.openingTitle.collectAsState()
+    val opening = preparing || state.joining && state.browsing && !state.reconnecting
     val unsupported by party.unsupported.collectAsState()
     var code by remember(party, room?.room) { mutableStateOf("") }
     var confirm by remember(room?.room, room?.code, playingHere) { mutableStateOf<Confirmation?>(null) }
@@ -126,7 +140,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
         if (confirm != null) {
             returnTo = confirm?.member
             confirm = null
-        } else party.dismiss()
+        } else if (opening || !pages.back()) party.dismiss()
     }
     val first = remember { FocusRequester() }
     val lobby = remember { FocusRequester() }
@@ -149,10 +163,23 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                             if (tv && confirm == null && room == null && state.available && !state.joining) {
                                 PartyAction("Refresh devices", onClick = party::discover)
                             }
-                            PartyAction(if (confirm != null || opening || state.joining && room == null) "Cancel" else "Close",
+                            PartyAction(when {
+                                confirm != null || opening || state.joining && room == null -> "Cancel"
+                                pages.page != PartyPanel.People -> "Back"
+                                else -> "Close"
+                            },
                                 modifier = Modifier.focusRequester(first).testTag("party-close"), onClick = cancel)
                         }
-                        key(room?.room, confirm) {
+                        if (room?.programme != null && !opening && confirm == null &&
+                            pages.page in listOf(PartyPanel.People, PartyPanel.Queue)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PartyAction("People · ${room.members.size}", Modifier.weight(1f).testTag("party-people"),
+                                    primary = pages.page == PartyPanel.People) { pages.people() }
+                                PartyAction("Queue · ${room.programme?.queue?.size ?: 0}", Modifier.weight(1f).testTag("party-queue"),
+                                    primary = pages.page == PartyPanel.Queue) { pages.queue() }
+                            }
+                        }
+                        key(room?.room, confirm, pages.page, pages.restoredPage, state.page?.offset) {
                             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 val question = confirm
@@ -167,14 +194,17 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                                         Text(it, color = T.Text, fontSize = 16.sp, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                                     }
                                     if (opening) Text(if (state.reconnecting) "Reconnecting…" else "Opening this title on your screen…", color = T.Muted)
-                                    else if (room != null) Room(party, room, state.reconnecting, tv, returnTo, restore) { confirm = it }
+                                    else if (room != null && pages.page != PartyPanel.People && room.programme != null) {
+                                        Programme(party, state, room, pages, tv, pageFocus)
+                                    }
+                                    else if (room != null) Room(party, room, state, tv, returnTo, restore) { confirm = it }
                                     else if (state.joining) Text("Checking access to this title…", color = T.Muted)
-                                    else if (state.available) Lobby(party, state.rooms, playingHere, tv, lobby, code, { code = it }) { confirm = it }
+                                    else if (state.available) Lobby(party, state.rooms, state.continuous, playingHere, tv, lobby, code, { code = it }) { confirm = it }
                                     else Text(if (unsupported) "This server doesn’t support watch parties yet." else "Connecting to your server…", color = T.Muted)
                                 }
                             }
                         }
-                        if (room != null && !opening && confirm == null) {
+                        if (room != null && pages.page == PartyPanel.People && !opening && confirm == null) {
                             HorizontalDivider(color = T.Muted.copy(alpha = .25f))
                             PartyAction("Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave")) {
                                 if (room.code != null && room.members.size > 1 && !room.hasSuccessor() && !state.reconnecting) {
@@ -188,7 +218,8 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
         }
         val hasFocus = LocalWindowInfo.current.isWindowFocused
         val input = LocalInputModeManager.current
-        LaunchedEffect(tv, hasFocus, room?.room, confirm, state.joining, state.available) {
+        LaunchedEffect(tv, hasFocus, room?.room, confirm, state.joining, state.available, opening,
+            pages.page, state.searching, state.choosing, pages.restoredPage) {
             if (tv && hasFocus) {
                 // A dialog acquires its own window and input mode after composition.
                 // A pointer used in the previous window must not strand the remote.
@@ -201,6 +232,12 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                 when {
                     restoreRow -> restore.requestFocus()
                     enteringCode -> lobby.requestFocus()
+                    pages.page != PartyPanel.People && !opening && !state.searching && !state.choosing &&
+                        !state.reconnecting -> {
+                        // A result can disappear or become an empty page before
+                        // the next frame. Keep a reachable exit in that case.
+                        try { pageFocus.requestFocus() } catch (_: IllegalStateException) { first.requestFocus() }
+                    }
                     else -> first.requestFocus()
                 }
                 returnTo = null
@@ -210,7 +247,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
 }
 
 @Composable
-private fun Lobby(party: WatchParty, rooms: List<PartyListing>, playingHere: Boolean, tv: Boolean,
+private fun Lobby(party: WatchParty, rooms: List<PartyListing>, continuous: Boolean, playingHere: Boolean, tv: Boolean,
     lobby: FocusRequester, code: String, updateCode: (String) -> Unit, ask: (Confirmation) -> Unit) {
     fun join(action: () -> Unit) {
         if (playingHere) ask(Confirmation("Replace what’s playing on this screen and join the party?", "Replace and join", accept = action))
@@ -220,6 +257,9 @@ private fun Lobby(party: WatchParty, rooms: List<PartyListing>, playingHere: Boo
     if (host) {
         PartyAction("Start a party here", primary = true, modifier = Modifier.fillMaxWidth().focusRequester(lobby).testTag("party-start"), onClick = party::start)
         Text("Pauses this scene while people join. Everyone can control playback until you switch to host only.", color = T.Muted)
+    } else if (continuous && !playingHere) {
+        PartyAction("Start a party", primary = true, modifier = Modifier.fillMaxWidth().testTag("party-start"), onClick = party::start)
+        Text("Invite people first, then pick a movie, episode or channel.", color = T.Muted)
     } else Text("Play a movie or episode here to host a party.", color = T.Muted)
     if (rooms.isNotEmpty()) {
         Text("On your devices", color = T.Text, fontWeight = FontWeight.SemiBold)
@@ -271,20 +311,28 @@ private fun PartySnapshot.hasSuccessor() = members.any { !it.yours && it.canHost
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Room(party: WatchParty, room: PartySnapshot, reconnecting: Boolean, tv: Boolean,
+private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: Boolean,
     restoreMember: String?, restore: FocusRequester, ask: (Confirmation) -> Unit) {
     val context = LocalContext.current
     val code = room.code
     val playing = room.timeline.ratePpm > 0
     val host = code != null
-    Text(room.media.title, color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+    val reconnecting = state.reconnecting
+    room.programme?.channel?.let { Text("Channel · $it", color = T.Teal) }
+    Text(room.media?.title ?: "Nothing playing", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
     Text(when {
         reconnecting -> "Reconnecting… This screen is paused."
+        room.programme?.blocked == true -> "The next item couldn’t play on every screen. Check the queue or choose another title."
+        room.media == null -> "Everyone stays in the party between titles."
         room.waiting -> "Waiting for buffering to finish. Playback will resume together."
         playing -> "Playing together"
         else -> "Paused"
     }, color = T.Muted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     if (!reconnecting) {
+        if (room.media != null && room.programme != null) {
+            if (state.browsing) PartyAction("Return to playback", Modifier.fillMaxWidth().testTag("party-return"), primary = true, onClick = party::watch)
+            if (host) PartyAction("Stop for everyone", Modifier.fillMaxWidth().testTag("party-stop"), onClick = party::stop)
+        }
         if (code != null) {
             Text("Invite people on your server", color = T.Muted)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -299,7 +347,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, reconnecting: Boolean, 
                 }
             }
         }
-        if (host || room.shared && !room.waiting) {
+        if (room.media != null && (host || room.shared && !room.waiting)) {
             PartyAction(when { room.waiting -> "Play anyway"; playing -> "Pause for all"; else -> "Play for all" },
                 primary = true, modifier = Modifier.fillMaxWidth().testTag("party-toggle"), onClick = party::toggle)
         }
@@ -307,7 +355,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, reconnecting: Boolean, 
         if (host) PartyAction(if (room.shared) "Switch to host only" else "Let everyone control playback",
             modifier = Modifier.fillMaxWidth(), onClick = party::share)
     }
-    Text("Watching  ·  ${room.members.size} of 10", fontWeight = FontWeight.SemiBold, color = T.Text)
+    Text("Screens  ·  ${room.members.size} of 10", fontWeight = FontWeight.SemiBold, color = T.Text)
     var expanded by remember(room.room) { mutableStateOf<String?>(null) }
     room.members.forEachIndexed { index, screen ->
         key(screen.id) {
@@ -345,7 +393,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, reconnecting: Boolean, 
         }
     }
     Text("Audio, subtitles and volume stay on this screen.", color = T.Muted)
-    if (!reconnecting) {
+    if (!reconnecting && !state.browsing && room.media != null) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             PartyAction("Resync here", onClick = party::resync)
@@ -370,7 +418,7 @@ private fun Code(code: String, modifier: Modifier) {
 }
 
 @Composable
-private fun PartyAction(label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit) {
+internal fun PartyAction(label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val background = when { focused -> T.Teal; primary -> T.PlayAction; else -> T.DetailsAction }
     Button(onClick, modifier.heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused },

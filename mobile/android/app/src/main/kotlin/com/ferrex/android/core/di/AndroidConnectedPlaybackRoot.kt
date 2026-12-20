@@ -155,6 +155,7 @@ internal class AndroidConnectedPlaybackRoot(
         if (!currentHome() || channelDispatchJob?.isActive == true || channels.admittedState().let {
                 !it.recoveryRestored || it.pending != null || it.sending
             }) return false
+        if (remote.party.offer(com.ferrex.remote.core.PartyChoice.Channel(card.channelId, card.definitionRevision.toULong()), card.title)) return true
         channelDispatchJob = scope.launch {
             val before = channelFeature.currentFence()
             if (before == null || !currentHome() || !channelFeature.open(before, card.channelId)) return@launch
@@ -193,6 +194,14 @@ internal class AndroidConnectedPlaybackRoot(
         if (closed.get() || !current(fence.binding) || channelDispatchJob?.isActive == true) return false
         val model = channelFeature.snapshot()
         if (model.fence != fence || (if (nextTurn) model.board?.canNextTurn != true else model.board?.localPlay?.action == null)) return false
+        if (!nextTurn && remote.party.continuous) {
+            val board = model.board ?: return false
+            val revision = when (board) {
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite -> board.definition.revision
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal -> board.definition.revision
+            }
+            return remote.party.offer(com.ferrex.remote.core.PartyChoice.Channel(board.board.channelId, revision.toULong()), board.board.title)
+        }
         channelDispatchFailureMutable.value = null
         channelDispatchJob = scope.launch {
             val result = try {
@@ -314,6 +323,9 @@ internal class AndroidConnectedPlaybackRoot(
         playback.admitVideo(item.id)
 
     private suspend fun resolvePartyPlayback(media: com.ferrex.remote.core.PartyMedia): PlaybackRouteContract? {
+        // A superseded Begin still owns its outcome. Wait for the receipt
+        // before the next scene competes for the ordinary admission slot.
+        ordinaryPlayback.awaitAdmission()
         val kind = if (media.episode) BrowseMediaType.Episode else BrowseMediaType.Movie
         val target = (playbackTargets.resolve(kind, media.item) as? PlaybackAdmission.Ready)?.value
         return target?.takeIf { it.identity.fileId == media.file && it.isCurrent() }?.route
@@ -696,7 +708,11 @@ internal class AndroidConnectedPlaybackRoot(
             }
         }
         remote = com.ferrex.android.core.remote.RemoteRuntime(context,auth,interceptor,host,companionHttp,scope,::admitRemotePlayback,
-            partyPlayback = com.ferrex.android.core.remote.PartyPlayback(::resolvePartyPlayback, ordinaryPlayback::requestParty),
+            partyPlayback = com.ferrex.android.core.remote.PartyPlayback(::resolvePartyPlayback, { route ->
+                val kind = if (route.mediaType == BrowseMediaType.Episode) com.ferrex.android.core.companion.wire.MediaId.Kind.Episode
+                    else com.ferrex.android.core.companion.wire.MediaId.Kind.Movie
+                companionMediaDisplay(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(route.logicalMediaId)))?.title
+            }, ordinaryPlayback::requestParty),
             definiteIdentityLoss = {
                 val state=connection.view.value?.state
                 state is com.ferrex.presentation.core.ConnectionState.SignedOut ||

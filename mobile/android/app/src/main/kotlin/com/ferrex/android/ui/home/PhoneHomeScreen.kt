@@ -1044,6 +1044,9 @@ internal fun PhoneHomeScreen(
                 playbackNoticeVisit = null
                 if (!companionRoot.playbackDestinationCurrent()) {
                     showPlaybackFailure("Playback destination changed")
+                } else if (connectedPlayback?.remote?.party?.offerMedia(route) == true) {
+                    // The caller stays in the browser until the server starts the scene.
+                    Unit
                 } else if (ordinaryPlayback == null) {
                     if (!routes.startPlayback(route, pressedCaller)) showPlaybackFailure("Playback authorization changed")
                 } else {

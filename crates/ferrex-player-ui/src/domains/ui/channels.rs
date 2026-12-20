@@ -429,6 +429,14 @@ pub(crate) fn home_play_or_resume(
         return Task::none();
     };
     let channel_id = definition.id;
+    if crate::remote::party::continuous(state) {
+        return crate::remote::party::offer_channel(
+            state,
+            channel_id,
+            definition.revision,
+            definition.preview.request.title,
+        );
+    }
     let active_personal = mode.mode.active_channel_id.is_some_and(|id| {
         mode.sessions.iter().any(|s|
         matches!(s, ChannelSessionDocument::Personal(s) if s.channel_id == id))
@@ -496,6 +504,35 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
+    if crate::remote::party::continuous(state)
+        && let (ChannelCommand::Start { channel_id }
+        | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::TakeOver { channel_id }
+        | ChannelCommand::Switch { channel_id, .. }) = &command
+    {
+        if let Some(d) = state
+            .domains
+            .ui
+            .state
+            .channels
+            .definitions
+            .iter()
+            .find(|d| d.id == *channel_id)
+        {
+            let (revision, title) =
+                (d.revision, d.preview.request.title.clone());
+            return crate::remote::party::offer_channel(
+                state,
+                *channel_id,
+                revision,
+                title,
+            );
+        }
+        return crate::remote::update(
+            state,
+            crate::remote::Message::OpenController,
+        );
+    }
     let local = if matches!(
         command,
         ChannelCommand::Start { .. }

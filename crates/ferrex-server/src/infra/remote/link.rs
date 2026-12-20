@@ -213,7 +213,7 @@ async fn serve_registered(
                     while let Some(check) = incoming.checks.recv().await {
                         let decision = if let Some(state) = &access {
                             tokio::time::timeout(Duration::from_secs(8),
-                                super::party::authorize(state, registration.key, check))
+                                super::party::authorize(state, registration.key, &check))
                                 .await.ok().flatten()
                         } else { None };
                         if !hub.party_access(link, check, decision).await {
@@ -365,6 +365,7 @@ mod tests {
     fn hello(name: &str) -> ClientFrame {
         ClientFrame::Hello(Hello {
             protocol: PROTOCOL,
+            party_version: None,
             run: Uuid::new_v4(),
             roles: Limited::new(vec![LinkRole::Output, LinkRole::Controller])
                 .unwrap(),
@@ -746,6 +747,7 @@ mod presence_tests {
         let (mut client, _) = connect_async(url).await.unwrap();
         let hello = ClientFrame::Hello(Hello {
             protocol: PROTOCOL,
+            party_version: None,
             run: Uuid::new_v4(),
             roles: Limited::new(vec![LinkRole::Output]).unwrap(),
             platform: Text::new("frozen-main-loop").unwrap(),

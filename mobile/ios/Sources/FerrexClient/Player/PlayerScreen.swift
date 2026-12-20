@@ -89,7 +89,7 @@ struct PlayerScreen: View {
                     .font(.title3.weight(.semibold))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Close player")
+            .accessibilityLabel(controller.party?.room?.programme == nil ? "Close player" : "Browse and stay in the party")
             Text(controller.title)
                 .font(.headline)
                 .lineLimit(1)

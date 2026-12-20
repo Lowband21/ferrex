@@ -1,17 +1,56 @@
 //! An opt-in extension of remote intents. Each screen keeps its own ordinary
-//! playback session. A room shares only one title and its server-clock timeline.
+//! playback session. A room outlives any one server-clock timeline.
 //! Nothing here grants another account access to a device or its queue.
 use crate::wire::{Action, PlaybackTimeline, Text};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const PARTY_VERSION: u16 = 1;
+pub const PARTY_VERSION: u16 = 2;
+pub const PARTY_QUEUE_LIMIT: usize = 32;
+pub const PARTY_PAGE_SIZE: usize = 12;
 pub const MAX_SCREENS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyRequest {
     Discover,
+    /// Create an empty room while browsing.
+    Open {
+        shared: bool,
+    },
+    Find {
+        room: Uuid,
+        catalog: PartyCatalog,
+        offset: u32,
+    },
+    /// The server resolves the title and each participant's permission.
+    Choose {
+        room: Uuid,
+        revision: u64,
+        choice: PartyChoice,
+        play: bool,
+    },
+    Edit {
+        room: Uuid,
+        queue_revision: u64,
+        entry: Uuid,
+        change: PartyEdit,
+    },
+    Stop {
+        room: Uuid,
+        revision: u64,
+    },
+    /// Leaving the player is local. A change of scene always starts every screen.
+    Watching {
+        room: Uuid,
+        occurrence: Uuid,
+        watching: bool,
+    },
+    Finished {
+        room: Uuid,
+        occurrence: Uuid,
+        revision: u64,
+    },
     Create {
         target: PartyTarget,
         position_us: u64,
@@ -66,6 +105,7 @@ pub enum PartyHealth {
     BestEffort,
     Buffering,
     Reconnecting,
+    Browsing,
 }
 
 /// Pin both the logical kind and the edition actually open on the host.
@@ -99,6 +139,69 @@ impl PartyMedia {
     }
 }
 
+/// The catalog and these choices are private to the selecting link. The
+/// shared queue carries opaque entry IDs, never someone else's channel IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PartyCatalog {
+    Titles { query: Text },
+    Episodes { series: Uuid },
+    Channels,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PartyChoice {
+    Item { target: PartyTarget },
+    Series { series: Uuid },
+    Channel { channel: Uuid, revision: u64 },
+    Queued { entry: Uuid },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PartyResult {
+    pub choice: PartyChoice,
+    pub title: Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PartyPage {
+    pub catalog: PartyCatalog,
+    pub offset: u32,
+    pub more: bool,
+    pub results: Vec<PartyResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PartyEdit {
+    Earlier,
+    Later,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PartyEntry {
+    pub id: Uuid,
+    /// A late joiner with more limited library access sees a placeholder.
+    pub title: Option<Text>,
+    pub channel: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PartyProgramme {
+    /// Unique even when the next choice is the same file.
+    pub occurrence: Option<Uuid>,
+    pub channel: Option<Text>,
+    pub queue_revision: u64,
+    pub queue: Vec<PartyEntry>,
+    pub blocked: bool,
+}
+
 /// Room-local identity, never an account or device UUID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -117,7 +220,10 @@ pub struct PartyMember {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PartySnapshot {
     pub room: Uuid,
-    pub media: PartyMedia,
+    pub media: Option<PartyMedia>,
+    /// A v1 room has exactly one file and no programme.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programme: Option<PartyProgramme>,
     /// Present only on the host's link.
     pub code: Option<Text>,
     pub members: Vec<PartyMember>,
@@ -135,7 +241,13 @@ impl PartySnapshot {
         self.code.is_some()
     }
     pub fn can_control(&self) -> bool {
-        self.host() || (self.shared && !self.waiting)
+        self.media.is_some() && (self.host() || (self.shared && !self.waiting))
+    }
+    pub fn occurrence(&self) -> Option<Uuid> {
+        self.programme.as_ref().and_then(|p| p.occurrence)
+    }
+    pub fn target(&self) -> Option<PartyTarget> {
+        self.media.as_ref().map(PartyMedia::target)
     }
 }
 
@@ -158,11 +270,24 @@ pub enum PartyProblem {
     Changed,
     Ended,
     Disconnected,
+    QueueFull,
+    CannotShare,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyEvent {
+    /// This screen can now open a delivery for the requested occurrence.
+    Watching {
+        request: Uuid,
+    },
+    Results {
+        request: Uuid,
+        page: PartyPage,
+    },
+    Selected {
+        request: Uuid,
+    },
     Rooms {
         request: Uuid,
         rooms: Vec<PartyListing>,

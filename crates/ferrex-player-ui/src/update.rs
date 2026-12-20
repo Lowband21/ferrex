@@ -117,7 +117,17 @@ pub fn update(
         | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))) {
         return crate::remote::update(state,crate::remote::Message::CloseController);
     }
-    let local_start = if matches!(&message, DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
+    if let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
+        playback,
+    )) = &message
+        && let Some(task) =
+            crate::remote::party::offer_playback(state, playback)
+    {
+        return task;
+    }
+    let local_start = if let DomainMessage::Player(input @ crate::domains::player::messages::PlayerMessage::PlaybackEnded { .. }) = &message {
+        crate::remote::party::terminal(state,input)
+    } else if matches!(&message, DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
         crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithId(_)
         | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdAt(..)
         | crate::domains::ui::playback_ui::PlaybackMessage::PlayMediaWithIdFromStart(_)

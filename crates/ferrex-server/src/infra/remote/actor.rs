@@ -237,7 +237,9 @@ impl RemoteHub {
         let link = registration.link;
         let key = registration.key;
         let (commands, rx) = mpsc::channel(64);
-        let (checks, checks_rx) = mpsc::channel(1);
+        // Admission renewal, an interactive choice and an EOF transition
+        // have independent deadlines on the same authenticated link.
+        let (checks, checks_rx) = mpsc::channel(3);
         let (roster, roster_rx) = watch::channel(None);
         let terminal = registration.terminal.clone();
         let terminal_rx = registration.observed.clone();
@@ -367,7 +369,7 @@ async fn run(
                 match effect {
                     Effect::CheckParty { link, check } => {
                         if let Some(out) = outputs.get(&link)
-                            && out.checks.try_send(check).is_err()
+                            && out.checks.try_send(check.clone()).is_err()
                         {
                             events.push_back(Event::PartyAccess {
                                 link,
@@ -455,6 +457,7 @@ mod device_count_tests {
                     &registration,
                     Hello {
                         protocol: PROTOCOL,
+                        party_version: None,
                         run: Uuid::new_v4(),
                         roles: Limited::new(vec![LinkRole::Controller])
                             .unwrap(),

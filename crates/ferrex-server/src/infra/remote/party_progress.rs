@@ -17,7 +17,8 @@ type Delivery = (Uuid, Uuid);
 
 #[derive(Clone, Copy, Debug)]
 struct Participation {
-    room: Uuid,
+    // Identifies one play of the exact cut, including repeat plays.
+    occurrence: Uuid,
     media: MediaID,
     delivery: Option<Delivery>,
 }
@@ -52,22 +53,26 @@ impl PartyProgress {
     ) {
         let mut groups = self.0.lock().unwrap();
         let mut old = std::mem::take(&mut groups.active);
-        for (key, room, target) in hub.party_memberships() {
+        for (key, occurrence, target) in hub.party_memberships() {
             let media = if target.episode {
                 MediaID::Episode(EpisodeID(target.item))
             } else {
                 MediaID::Movie(MovieID(target.item))
             };
-            let delivery = if old.get(&key).is_some_and(|g| g.room == room) {
-                old.remove(&key).and_then(|g| g.delivery)
-            } else {
-                // A new room has exactly one screen, the creator.
-                opening.filter(|(id, _)| *id == room).map(|(_, ids)| ids)
-            };
+            let delivery =
+                if old.get(&key).is_some_and(|g| g.occurrence == occurrence) {
+                    old.remove(&key).and_then(|g| g.delivery)
+                } else {
+                    // Only the creator's already-playing initial occurrence
+                    // adopts an existing delivery. Every new play needs a Begin.
+                    opening
+                        .filter(|(id, _)| *id == occurrence)
+                        .map(|(_, ids)| ids)
+                };
             groups.active.insert(
                 key,
                 Participation {
-                    room,
+                    occurrence,
                     media,
                     delivery,
                 },
@@ -80,26 +85,51 @@ impl PartyProgress {
         }
     }
 
-    /// Only a committed Begin may bind a joining screen. A late report
-    /// for its previous solo viewing of this title is still a solo event.
+    /// Capture the play before the database transaction. A repeated title
+    /// can already have a different occurrence when Begin returns.
+    pub(crate) fn starting(
+        &self,
+        account: Uuid,
+        device: Uuid,
+        media: MediaID,
+    ) -> Option<Uuid> {
+        let key = DeviceKey {
+            account_id: account,
+            client_device_id: device,
+        };
+        let groups = self.0.lock().unwrap();
+        groups
+            .active
+            .get(&key)
+            .filter(|g| g.media == media)
+            .map(|g| g.occurrence)
+    }
+
+    /// Only a committed Begin for the same play may bind a joining screen.
     pub(crate) fn issued(
         &self,
         account: Uuid,
         binding: &OrdinaryViewingBinding,
+        occurrence: Uuid,
     ) {
         let key = DeviceKey {
             account_id: account,
             client_device_id: binding.device_id,
         };
         let mut groups = self.0.lock().unwrap();
-        if let Some(group) = groups.active.get_mut(&key)
+        let delivery = (binding.viewing_id, binding.delivery_id);
+        // A retry can return the old Begin receipt after an item switch.
+        // Its final observation still belongs to the departed play.
+        if !groups.departed.contains_key(&(key, delivery))
+            && let Some(group) = groups.active.get_mut(&key)
+            && group.occurrence == occurrence
             && group.media == binding.media_id
         {
-            group.delivery = Some((binding.viewing_id, binding.delivery_id));
+            group.delivery = Some(delivery);
         }
     }
 
-    pub(crate) fn room(
+    pub(crate) fn occurrence(
         &self,
         account: Uuid,
         device: Uuid,
@@ -120,14 +150,14 @@ impl PartyProgress {
             .get(&key)
             .filter(|g| g.media == binding.media_id);
         if let Some(current) = active.filter(|g| g.delivery == Some(ids)) {
-            return Some(current.room);
+            return Some(current.occurrence);
         }
         if let Some((old, until)) = groups.departed.get(&(key, ids))
             && *until > Instant::now()
             && old.media == binding.media_id
         {
             return (terminal != OrdinaryViewingTerminal::Heartbeat)
-                .then_some(old.room);
+                .then_some(old.occurrence);
         }
         None
     }

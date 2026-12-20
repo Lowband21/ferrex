@@ -129,7 +129,7 @@ public final class WatchPartyLink {
         // remote launches, queue replacements or external volume commands.
         let state = DeviceState(name: "Ferrex on iOS", acceptsRemoteStart: false, background: false,
                                 volumePpm: 1_000_000, session: nil, lastIntents: [])
-        send(.hello(Hello(protocol: remoteProtocol(), run: run, roles: [.controller], platform: "ios",
+        send(.hello(Hello(protocol: remoteProtocol(), partyVersion: 2, run: run, roles: [.controller], platform: "ios",
                           caps: Caps(video: true, audio: false), state: state)))
     }
 

@@ -692,7 +692,7 @@ pub fn begin_series_continuation(
 }
 /// Local source selection uses the ordinary cancellation path before its new start.
 pub fn local_start(state: &mut State) -> Task<DomainMessage> {
-    let party = party::withdraw(state);
+    let party = party::exit_player(state, false);
     state.remote.continuation = None;
     state.remote.source_exit = None;
     let task = cancel_unpromoted(state);
@@ -740,6 +740,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             state.remote.last_ping = None;
             let hello = Hello {
                 protocol: PROTOCOL,
+                party_version: Some(ferrex_remote_core::party::PARTY_VERSION),
                 run: state.remote.run,
                 roles: Limited::new(vec![
                     LinkRole::Output,
@@ -1988,7 +1989,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             );
     let interval = Duration::from_millis(if shared && !loading {
         10
-    } else if party::active(state) && !loading {
+    } else if party::watching(state) && !loading {
         20
     } else {
         250

@@ -213,6 +213,30 @@ pub(super) fn update(
             .unwrap_or_else(Task::none);
         return Task::batch([bound, returned, synchronize(state), detail]);
     }
+    if crate::remote::party::continuous(state)
+        && let (personal::Message::Play(id)
+        | personal::Message::Resume(id)
+        | personal::Message::TakeOver(id)) = &message
+    {
+        let channels = &state.domains.ui.state.channels;
+        let listing = channels
+            .personal
+            .boards
+            .get(id)
+            .map(|b| (b.definition_revision, b.title.clone()))
+            .or_else(|| {
+                channels
+                    .personal_playback
+                    .definition(*id)
+                    .map(|d| (d.revision, d.title))
+            });
+        let offer = if let Some((revision, title)) = listing {
+            crate::remote::party::offer_channel(state, *id, revision, title)
+        } else {
+            crate::remote::update(state, crate::remote::Message::OpenController)
+        };
+        return Task::batch([bound, offer]);
+    }
     // Bind is a foundation event, never a way for a delayed task to rebind itself.
     if matches!(&message, personal::Message::Bind(a) if Some(a) != authority(state).as_ref())
     {

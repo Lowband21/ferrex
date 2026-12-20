@@ -1570,6 +1570,7 @@ async fn display_name_rename_racing_hello_is_pushed_and_offline_revoke_removes_r
     let hello = |platform: &str| {
         ClientFrame::Hello(Hello {
             protocol: PROTOCOL,
+            party_version: Some(ferrex_remote_core::party::PARTY_VERSION),
             run: Uuid::new_v4(),
             roles: Limited::new(vec![LinkRole::Output, LinkRole::Controller])
                 .unwrap(),
@@ -1887,7 +1888,10 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
 
     let (server, state, _temp) = spawn(pool.clone()).await?;
     let libraries = party_fixture::Libraries::new();
-    party_fixture::seed(&pool, libraries, 1, 0, false).await?;
+    party_fixture::seed(&pool, libraries, 4, 1, false).await?;
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,season_number,episode_number,name)
+        SELECT id,tmdb_series_id + 100 + episode_number,season_number,episode_number,'Part ' || episode_number FROM episode_references")
+        .execute(&pool).await?;
     party_fixture::refresh(&pool).await?;
     let mut url = server.server_address().unwrap();
     url.set_scheme("ws").unwrap();
@@ -1942,6 +1946,7 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
         let (mut socket, _) = connect_async(request).await?;
         let hello = ClientFrame::Hello(Hello {
             protocol: PROTOCOL,
+            party_version: Some(ferrex_remote_core::party::PARTY_VERSION),
             run: Uuid::new_v4(),
             roles: Limited::new(vec![LinkRole::Output, LinkRole::Controller])
                 .unwrap(),
@@ -1966,6 +1971,8 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
     }
     let [mut first, mut second, mut third]: [Socket; 3] =
         sockets.try_into().ok().unwrap();
+    // Movie 1 and series 1 intentionally share a UUID in this catalog.
+    // Use movie 2 for identified progress, which rejects ambiguous ownership.
     // The creator is already playing before anyone can join.
     let a = begin(&server, &logins[0]).await?;
     let prior = begin(&server, &logins[1]).await?;
@@ -1973,8 +1980,8 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
         &mut first,
         PartyRequest::Create {
             target: PartyTarget {
-                item: party_fixture::id(1),
-                file: party_fixture::movie_file(1),
+                item: party_fixture::id(2),
+                file: party_fixture::movie_file(2),
                 episode: false,
             },
             position_us: 3_500_000,
@@ -1986,8 +1993,11 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
     else {
         anyhow::bail!("creation refused")
     };
-    assert_eq!(snapshot.media.file, party_fixture::movie_file(1));
-    let code = snapshot.code.unwrap();
+    assert_eq!(
+        snapshot.media.as_ref().unwrap().file,
+        party_fixture::movie_file(2)
+    );
+    let code = snapshot.code.clone().unwrap();
     send(
         &mut second,
         PartyRequest::JoinOwn {
@@ -2012,7 +2022,7 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
         .update_policy(viewer, host, policy(2, libraries.movies))
         .await?;
     // An allowed library and a valid invitation cannot override a user-specific denial.
-    for permission in ["sync:join", "media:stream"] {
+    for permission in ["sync:join", "media:stream", "media:read"] {
         rbac.override_user_permission(viewer, permission, false, host, None)
             .await?;
         send(&mut third, PartyRequest::Join { code: code.clone() }).await?;
@@ -2031,7 +2041,7 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
     send(
         &mut third,
         PartyRequest::Create {
-            target: snapshot.media.target(),
+            target: snapshot.target().unwrap(),
             position_us: 0,
             shared: true,
         },
@@ -2091,13 +2101,20 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
         server: &TestServer,
         auth: &str,
     ) -> Result<OrdinaryViewingObservationRequest> {
+        begin_with_id(server, auth, Uuid::now_v7()).await
+    }
+    async fn begin_with_id(
+        server: &TestServer,
+        auth: &str,
+        command_id: Uuid,
+    ) -> Result<OrdinaryViewingObservationRequest> {
         let response = server
             .post("/api/v1/watch/viewings")
             .add_header("authorization", auth)
             .json(&BeginOrdinaryViewingRequest {
-                command_id: Uuid::now_v7(),
+                command_id,
                 media_id: ferrex_core::types::MediaID::Movie(
-                    ferrex_core::types::MovieID(party_fixture::id(1)),
+                    ferrex_core::types::MovieID(party_fixture::id(2)),
                 ),
                 intent: OrdinaryViewingStartIntent::Resume,
                 resume_viewing_id: None,
@@ -2194,5 +2211,413 @@ async fn watch_party_checks_each_viewer_and_keeps_account_rosters_private(
     // A fresh solo play on the departed device never inherits the group.
     let solo = begin(&server, &logins[1]).await?;
     assert!(finish(&server, &logins[1], &solo).await?.completion_applied);
+
+    // An empty room accepts the same screens without an ordinary delivery.
+    // Tune a private two-film channel then continue into a guest's queue entry.
+    use ferrex_core::{
+        api::types::channels::{
+            ChannelPreviewRequest, ChannelSource, SaveChannelRequest,
+        },
+        database::repositories::channels::PostgresChannelRepository,
+        types::{MediaID, MovieID},
+    };
+    async fn room_update(
+        socket: &mut Socket,
+        account: Uuid,
+        accept: impl Fn(&PartySnapshot) -> bool,
+    ) -> Result<PartySnapshot> {
+        loop {
+            match next(socket, account).await? {
+                PartyEvent::Changed { snapshot }
+                | PartyEvent::Joined { snapshot, .. }
+                    if accept(&snapshot) =>
+                {
+                    return Ok(snapshot);
+                }
+                PartyEvent::Refused { problem, .. } => {
+                    anyhow::bail!("party update refused {problem:?}")
+                }
+                _ => {}
+            }
+        }
+    }
+    async fn results(
+        socket: &mut Socket,
+        account: Uuid,
+        room: Uuid,
+        catalog: PartyCatalog,
+    ) -> Result<Vec<PartyResult>> {
+        send(
+            socket,
+            PartyRequest::Find {
+                room,
+                catalog: catalog.clone(),
+                offset: 0,
+            },
+        )
+        .await?;
+        loop {
+            match next(socket, account).await? {
+                PartyEvent::Results { page, .. } => return Ok(page.results),
+                PartyEvent::Refused { problem, .. } => {
+                    anyhow::bail!("catalog {catalog:?} refused {problem:?}")
+                }
+                _ => {}
+            }
+        }
+    }
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let preview = channels
+        .preview(
+            host,
+            ChannelPreviewRequest {
+                title: "Friday night".into(),
+                library_id: LibraryId(libraries.movies),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![
+                        MediaID::Movie(MovieID(party_fixture::id(3))),
+                        MediaID::Movie(MovieID(party_fixture::id(4))),
+                    ],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let channel = channels
+        .save(
+            host,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+        )
+        .await?;
+    let private = channels.session(host, channel.id).await?;
+    send(&mut first, PartyRequest::Open { shared: true }).await?;
+    let opened = room_update(&mut first, host, |s| s.media.is_none()).await?;
+    let room = opened.room;
+    send(
+        &mut third,
+        PartyRequest::Join {
+            code: opened.code.clone().unwrap(),
+        },
+    )
+    .await?;
+    room_update(&mut third, viewer, |s| s.room == room).await?;
+    send(&mut second, PartyRequest::JoinOwn { room }).await?;
+    room_update(&mut first, host, |s| s.members.len() == 3).await?;
+    assert!(
+        results(&mut third, viewer, room, PartyCatalog::Channels)
+            .await?
+            .is_empty()
+    );
+    let schedule =
+        results(&mut first, host, room, PartyCatalog::Channels).await?;
+    assert_eq!(schedule[0].title.as_str(), "Friday night");
+    let parent = ferrex_core::types::SeriesID(party_fixture::id(1));
+    let series = results(
+        &mut first,
+        host,
+        room,
+        PartyCatalog::Episodes { series: parent.0 },
+    )
+    .await?;
+    assert_eq!(series.len(), 3);
+    let choose = |choice, play| PartyRequest::Choose {
+        room,
+        revision: opened.revision,
+        choice,
+        play,
+    };
+    send(&mut first, choose(series[0].choice.clone(), true)).await?;
+    assert!(matches!(
+        next(&mut first, host).await?,
+        PartyEvent::Refused {
+            problem: PartyProblem::CannotShare,
+            ..
+        }
+    ));
+    let viewer_results = results(
+        &mut third,
+        viewer,
+        room,
+        PartyCatalog::Titles {
+            query: Text::new("Alpha").unwrap(),
+        },
+    )
+    .await?;
+    assert!(
+        !viewer_results
+            .iter()
+            .any(|item| matches!(item.choice, PartyChoice::Series { .. }))
+    );
+    let film = viewer_results.into_iter().find(|item|
+        matches!(item.choice,PartyChoice::Item{target} if target.file==party_fixture::movie_file(2))).context("authorized title")?;
+    send(&mut third, choose(film.choice.clone(), false)).await?;
+    room_update(&mut first, host, |s| {
+        s.programme.as_ref().unwrap().queue.len() == 1
+    })
+    .await?;
+    send(&mut first, choose(schedule[0].choice.clone(), true)).await?;
+    for n in [3, 4, 2] {
+        let mut occurrence = None;
+        let mut revision = 0;
+        for (socket, account) in [
+            (&mut first, host),
+            (&mut second, host),
+            (&mut third, viewer),
+        ] {
+            let playing = room_update(socket, account, |s| {
+                s.target()
+                    .is_some_and(|t| t.file == party_fixture::movie_file(n))
+            })
+            .await?;
+            assert_eq!(playing.room, room);
+            assert_eq!(playing.timeline.rate_ppm, 1_000_000);
+            assert_eq!(
+                playing.programme.as_ref().unwrap().channel.is_some(),
+                n != 2
+            );
+            assert_eq!(
+                playing.programme.as_ref().unwrap().queue.len(),
+                usize::from(n != 2)
+            );
+            if let Some(id) = occurrence {
+                assert_eq!(playing.occurrence(), Some(id));
+            }
+            occurrence = playing.occurrence();
+            revision = playing.revision;
+        }
+        if n != 2 {
+            send(
+                &mut first,
+                PartyRequest::Finished {
+                    room,
+                    occurrence: occurrence.unwrap(),
+                    revision,
+                },
+            )
+            .await?;
+        } else {
+            let occurrence = occurrence.unwrap();
+            for watching in [false, true] {
+                send(
+                    &mut first,
+                    PartyRequest::Watching {
+                        room,
+                        occurrence,
+                        watching,
+                    },
+                )
+                .await?;
+            }
+            while !matches!(
+                next(&mut first, host).await?,
+                PartyEvent::Watching { .. }
+            ) {}
+            let command = Uuid::now_v7();
+            let x = begin_with_id(&server, &logins[0], command).await?;
+            let y = begin(&server, &logins[1]).await?;
+            // A retry arriving after a repeat play must not move the old
+            // delivery into that play or count the same completion twice.
+            send(
+                &mut first,
+                PartyRequest::Choose {
+                    room,
+                    revision,
+                    choice: film.choice.clone(),
+                    play: true,
+                },
+            )
+            .await?;
+            let repeat = room_update(&mut first, host, |s| {
+                s.occurrence().is_some_and(|id| id != occurrence)
+            })
+            .await?;
+            assert_eq!(
+                repeat.media.as_ref().unwrap().file,
+                party_fixture::movie_file(2)
+            );
+            let retried = begin_with_id(&server, &logins[0], command).await?;
+            assert_eq!(retried.binding, x.binding);
+            send(
+                &mut first,
+                PartyRequest::Stop {
+                    room,
+                    revision: repeat.revision,
+                },
+            )
+            .await?;
+            let idle =
+                room_update(&mut third, viewer, |s| s.media.is_none()).await?;
+            assert_eq!(idle.members.len(), 3);
+            let (x, y) = tokio::try_join!(
+                finish(&server, &logins[0], &x),
+                finish(&server, &logins[1], &y)
+            )?;
+            assert_ne!(x.completion_applied, y.completion_applied);
+        }
+    }
+    assert_eq!(channels.session(host, channel.id).await?, private);
+
+    // A personal schedule is a forecast, not an instruction to advance
+    // the owner's independent viewing cursor. Rejoin before tuning to
+    // exercise title redaction and the fresh all-viewer check on start.
+    use ferrex_core::api::types::channels::{
+        COLLECTION_SOURCE_VERSION, CaughtUpBehavior, ChannelNegotiation,
+        ChannelProgressPolicy, CollectionProcessing, IndependentStart,
+        PERSONAL_CHANNELS_VERSION, PersonalChannelDraft,
+        PersonalChannelPreviewRequest, PersonalChannelSource, SourceEntry,
+        SourceOrder, TurnLength,
+    };
+    let versions = ChannelNegotiation {
+        personal_channels_version: Some(PERSONAL_CHANNELS_VERSION),
+        collection_source_version: Some(COLLECTION_SOURCE_VERSION),
+    };
+    let preview = channels
+        .personal_preview(
+            host,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title: "Episode night".into(),
+                    source_order: SourceOrder::Ordered,
+                    turn_length: TurnLength::OneItem,
+                    sources: vec![SourceEntry {
+                        source_id: Uuid::now_v7(),
+                        source: PersonalChannelSource::Series {
+                            media_id: MediaID::Series(parent),
+                        },
+                        collection_processing:
+                            CollectionProcessing::AfterEpisode,
+                        progress_policy: ChannelProgressPolicy::Independent,
+                        independent_start: Some(IndependentStart::Beginning),
+                        caught_up: CaughtUpBehavior::Wait,
+                    }],
+                },
+            },
+            versions,
+        )
+        .await?;
+    let station = channels
+        .save_personal(
+            host,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            versions,
+        )
+        .await?;
+    let personal = channels
+        .personal_session(host, station.id, versions)
+        .await?;
+    let choice = PartyChoice::Channel {
+        channel: station.id,
+        revision: station.revision,
+    };
+    send(&mut third, PartyRequest::Leave { room }).await?;
+    while !matches!(next(&mut third, viewer).await?, PartyEvent::Left { .. }) {}
+    let between = room_update(&mut first, host, |s| {
+        s.members.len() == 2 && s.media.is_none()
+    })
+    .await?;
+    send(
+        &mut first,
+        PartyRequest::Choose {
+            room,
+            revision: between.revision,
+            choice: choice.clone(),
+            play: false,
+        },
+    )
+    .await?;
+    let queued = room_update(&mut first, host, |s| {
+        !s.programme.as_ref().unwrap().queue.is_empty()
+    })
+    .await?;
+    let entry = &queued.programme.as_ref().unwrap().queue[0];
+    assert!(
+        entry.channel
+            && entry.title.as_ref().unwrap().as_str() == "Episode night"
+    );
+    send(
+        &mut third,
+        PartyRequest::Join {
+            code: opened.code.unwrap(),
+        },
+    )
+    .await?;
+    let redacted = room_update(&mut third, viewer, |s| s.room == room).await?;
+    assert!(redacted.programme.unwrap().queue[0].title.is_none());
+    let play = PartyRequest::Choose {
+        room,
+        revision: queued.revision,
+        choice: PartyChoice::Queued { entry: entry.id },
+        play: true,
+    };
+    room_update(&mut first, host, |s| s.members.len() == 3).await?;
+    send(&mut first, play.clone()).await?;
+    assert!(matches!(
+        next(&mut first, host).await?,
+        PartyEvent::Refused {
+            problem: PartyProblem::CannotShare,
+            ..
+        }
+    ));
+    send(&mut third, PartyRequest::Leave { room }).await?;
+    room_update(&mut first, host, |s| s.members.len() == 2).await?;
+    send(&mut first, play).await?;
+    for result in &series[..2] {
+        let PartyChoice::Item { target } = result.choice else {
+            panic!("playable episode")
+        };
+        let live =
+            room_update(&mut first, host, |s| s.target() == Some(target))
+                .await?;
+        let other =
+            room_update(&mut second, host, |s| s.target() == Some(target))
+                .await?;
+        assert_eq!(live.occurrence(), other.occurrence());
+        assert_eq!(
+            live.programme
+                .as_ref()
+                .unwrap()
+                .channel
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "Episode night"
+        );
+        if result == &series[0] {
+            send(
+                &mut first,
+                PartyRequest::Finished {
+                    room,
+                    revision: live.revision,
+                    occurrence: live.occurrence().unwrap(),
+                },
+            )
+            .await?;
+        } else {
+            send(
+                &mut first,
+                PartyRequest::Stop {
+                    room,
+                    revision: live.revision,
+                },
+            )
+            .await?;
+        }
+    }
+    room_update(&mut second, host, |s| s.media.is_none()).await?;
+    let after = channels
+        .personal_session(host, station.id, versions)
+        .await?;
+    assert_eq!(personal.revision, after.revision);
+    assert_eq!(personal.current_turn, after.current_turn);
+    assert_eq!(personal.future.turns, after.future.turns);
     Ok(())
 }

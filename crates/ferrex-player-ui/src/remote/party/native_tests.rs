@@ -111,12 +111,18 @@ impl Pair {
             ) {
                 match effect {
                     Effect::CheckParty { link, check } => {
-                        assert_eq!(check.target, self.media.target());
+                        assert!(
+                            matches!(&*check.lookup, ferrex_remote_core::hub::PartyLookup::Admission {target:Some(t),..} if *t==self.media.target())
+                        );
                         events.push_back(Event::PartyAccess {
                             link,
                             check,
                             grant: Some(Box::new(PartyGrant {
-                                media: self.media.clone(),
+                                media: Some(self.media.clone()),
+                                page: None,
+                                visible: vec![],
+                                channel: None,
+                                position_us: 0,
                                 can_host: true,
                                 can_join: true,
                                 name: Text::new("Viewer").unwrap(),
@@ -375,6 +381,42 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
             .iter()
             .any(|m| m.yours && m.id == seat)
     );
+    // The host backs out of its output. Even without a running host
+    // decoder, guest positions must keep advancing on the same anchor.
+    let before = pair.devices[1]
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .position;
+    drop(crate::remote::local_start(&mut pair.devices[0]));
+    drop(player(&mut pair.devices[0], PlayerMessage::NavigateBack));
+    pair.run_for(Duration::from_millis(1450)).await;
+    assert!(view(&pair.devices[0]).browsing);
+    let remaining = current(&pair.devices[1]).unwrap();
+    assert!(!remaining.host() && remaining.members.len() == 2);
+    assert!(
+        remaining
+            .members
+            .iter()
+            .any(|m| m.host && m.health == PartyHealth::Browsing)
+    );
+    let guest = pair.devices[1]
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap();
+    assert!(
+        guest.position > before + Duration::from_millis(950)
+            && guest.state == Native::Playing
+    );
+    drop(update(&mut pair.devices[0], Input::Stop));
+    pair.run_for(Duration::from_millis(500)).await;
+    assert!(pair.devices.iter().all(|s| {
+        current(s).is_some_and(|r| r.media.is_none() && r.members.len() == 2)
+    }));
     drop(update(&mut pair.devices[0], Input::Leave));
     pair.run_for(Duration::from_millis(400)).await;
     assert!(current(&pair.devices[1]).unwrap().host());

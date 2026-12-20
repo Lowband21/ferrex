@@ -1283,10 +1283,12 @@ impl RemoteScope<'_> {
                 (region.content.height - region.bounds.height).max(0.0);
             let old = region.translation.y.clamp(0.0, maximum);
             let top = (row.y - region.content.y).max(0.0);
+            // Native scroll translations round to a pixel. Round toward the
+            // outside edge so a fractional line height never clips focus.
             let y = if row.height > region.bounds.height || top < old {
-                top
+                top.floor()
             } else if top + row.height > old + region.bounds.height {
-                top + row.height - region.bounds.height
+                (top + row.height - region.bounds.height).ceil()
             } else {
                 old
             };

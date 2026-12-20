@@ -87,8 +87,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     init {
         adapter.party = party
         host.partyControl = party::intercept
-        host.onPartyExit = party::withdraw
-        host.onOrdinarySourceSelection = { party.withdraw(); adapter.localSelection() }
+        host.onPartyExit = party::browse
+        host.onOrdinarySourceSelection = { party.browse(); adapter.localSelection() }
         host.onOrdinaryDiscontinuity=adapter::discontinuity
         host.onNativePlaybackEnded = { end -> adapter.nativePlaybackEnded(end); party.ended(end) }
         runCatching { connectivity.registerDefaultNetworkCallback(network) }
@@ -101,7 +101,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
                     helloState=adapter.state
-                    link.send(ClientFrame.Hello(Hello(remoteProtocol(),run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
+                    link.send(ClientFrame.Hello(Hello(remoteProtocol(),2u,run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
                 is RemoteLink.Event.Update -> onUpdate(event.update,event.roster,event.receivedUs)
@@ -157,7 +157,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         }
         scope.launch { while(isActive) {
             val healthy=recoverLoop("remote playback sample") { adapter.sample(roster.roster.value) }
-            delay(if(healthy && party.active) 20 else if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
+            delay(if(healthy && party.watching) 20 else if(healthy && (adapter.shared || (com.ferrex.android.BuildConfig.DEBUG && qaNativeSampling))) 10 else 250)
         } }
     }
     /** The single main-loop entry for pushed server facts Rust already decoded and fenced. */

@@ -10,7 +10,7 @@ extension View {
         sheet(isPresented: Binding(get: {
             party?.showing == true && party?.playingHere == player
         }, set: { value in
-            if !value && party?.showing == true { party?.dismiss() }
+            if !value && party?.showing == true && party?.playingHere == player { party?.dismiss() }
         }), onDismiss: { party?.didDismiss() }) {
             if let party { WatchPartySheet(party: party) }
         }
@@ -46,6 +46,7 @@ private struct WatchPartySheet: View {
     let party: WatchParty
     @State private var confirmation: Decision?
     @State private var copied: String?
+    @State private var detent: PresentationDetent = .medium
     @FocusState private var editing: Bool
 
     private enum Decision {
@@ -77,8 +78,28 @@ private struct WatchPartySheet: View {
                         }
                     }
                 } else if let room = party.room {
-                    controls(room)
-                    people(room)
+                    if let programme = room.programme {
+                        if party.panel == .people || party.panel == .queue {
+                            Section {
+                                Picker("Watch party", selection: Binding(get: { party.panel == .queue },
+                                                                       set: { party.panel = $0 ? .queue : .people })) {
+                                    Text("People · \(room.members.count)").tag(false)
+                                    Text("Queue · \(programme.queue.count)").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                            }
+                            controls(room)
+                        }
+                        if party.panel == .people {
+                            people(room)
+                        } else {
+                            WatchPartyProgramme(party: party, room: room, programme: programme)
+                                .disabled(party.state.reconnecting)
+                        }
+                    } else {
+                        controls(room)
+                        people(room)
+                    }
                 } else if party.state.available {
                     lobby
                 } else if party.unsupported {
@@ -97,12 +118,17 @@ private struct WatchPartySheet: View {
             .navigationTitle("Watch party")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(party.resolving || (party.checking && party.room == nil) ? "Cancel" : "Close", action: party.dismiss)
+                if party.panel != .people && party.panel != .queue && !party.checking {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: party.back) { Label("Back", systemImage: "chevron.backward") }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(party.checking && !party.state.reconnecting ? "Cancel" : "Close", action: party.dismiss)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let room = party.room, !party.resolving {
+                if let room = party.room, !party.resolving && party.panel == .people {
                     Button("Leave party") {
                         if room.code != nil && room.members.count > 1 && !room.hasSuccessor && !party.state.reconnecting {
                             confirmation = .end(room.room)
@@ -127,7 +153,10 @@ private struct WatchPartySheet: View {
         .tint(ShellPalette.accent)
         .preferredColorScheme(.dark)
         .presentationDragIndicator(.visible)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .onChange(of: party.panel, initial: true) { _, page in
+            if page != .people { detent = .large }
+        }
         .accessibilityIdentifier("watch-party")
     }
 
@@ -139,6 +168,11 @@ private struct WatchPartySheet: View {
             } footer: {
                 Text("Pauses this scene while people join. Everyone can control playback until you switch to host only.")
             }
+        } else if party.state.continuous && !party.playingHere {
+            Section {
+                Button(action: party.start) { Label("Start a party", systemImage: "person.2.badge.plus") }
+                    .accessibilityIdentifier("party-start")
+            } footer: { Text("Invite people first, then pick a movie, episode or channel.") }
         }
         if !party.state.rooms.isEmpty {
             Section("On your devices") {
@@ -170,7 +204,7 @@ private struct WatchPartySheet: View {
         Section {
             Button(action: party.refresh) { Label("Refresh my devices", systemImage: "arrow.clockwise") }
         } footer: {
-            if !party.playingHere { Text("Play a movie or episode here to host a party.") }
+            if !party.playingHere && !party.state.continuous { Text("Play a movie or episode here to host a party.") }
         }
     }
 
@@ -184,11 +218,15 @@ private struct WatchPartySheet: View {
         let playing = room.timeline.ratePpm > 0
         Section {
             VStack(alignment: .leading, spacing: 5) {
-                Text(room.media.title).font(.headline)
-                Text(party.state.reconnecting ? "Reconnecting… This screen is paused." :
-                     room.waiting ? "Waiting for buffering to finish. Playback will resume together." :
-                     playing ? "Playing together" : "Paused")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if let channel = room.programme?.channel {
+                    Label(channel, systemImage: "tv").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text(room.media?.title ?? "Nothing playing").font(.headline)
+                Text(status(room)).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if party.state.browsing && room.media != nil && !party.state.reconnecting {
+                Button(action: party.watch) { Label("Return to playback", systemImage: "play.rectangle") }
+                    .accessibilityIdentifier("party-watch")
             }
             if party.canControl {
                 Button(action: party.toggle) {
@@ -197,7 +235,23 @@ private struct WatchPartySheet: View {
                 }
                 .accessibilityIdentifier("party-toggle")
             }
+            if room.code != nil && room.programme != nil && room.media != nil && !party.state.reconnecting {
+                Button(action: party.stopForEveryone) { Label("Stop for everyone", systemImage: "stop.fill") }
+                    .accessibilityHint("Keeps the party and its queue open")
+                    .accessibilityIdentifier("party-stop")
+            }
         }
+    }
+
+    private func status(_ room: PartySnapshot) -> String {
+        if party.state.reconnecting { return "Reconnecting to the party…" }
+        if room.programme?.blocked == true { return "The next title couldn’t play on every screen. Check the queue or pick another." }
+        if room.media == nil { return "Everyone stays in the party between titles." }
+        if room.waiting { return "Waiting for buffering to finish. Playback will resume together." }
+        return room.timeline.ratePpm > 0 ? "Playing together" : "Paused"
+    }
+
+    @ViewBuilder private func invitations(_ room: PartySnapshot) -> some View {
         if let code = room.code, !party.state.reconnecting {
             Section("Invite people on your server") {
                 HStack {
@@ -224,6 +278,7 @@ private struct WatchPartySheet: View {
     }
 
     @ViewBuilder private func people(_ room: PartySnapshot) -> some View {
+        invitations(room)
         Section {
             ForEach(Array(room.members.enumerated()), id: \.element.id) { index, member in
                 DisclosureGroup {
@@ -246,18 +301,20 @@ private struct WatchPartySheet: View {
                 }
             }
         } header: {
-            Text("Watching · \(room.members.count) of 10")
+            Text("Screens · \(room.members.count) of 10")
         } footer: {
             Text(room.code == nil ? "Audio, subtitles and volume stay on this screen."
                 : "Tap a screen for details or to change hosts. Audio, subtitles and volume stay on this screen.")
         }
         if !party.state.reconnecting {
             Section {
-                HStack {
-                    Button("Resync here", action: party.resync)
-                    Spacer()
-                    if let me = room.members.first(where: { $0.yours }) {
-                        Text(me.health.label).font(.subheadline).foregroundStyle(.secondary)
+                if party.controlling {
+                    HStack {
+                        Button("Resync here", action: party.resync)
+                        Spacer()
+                        if let me = room.members.first(where: { $0.yours }) {
+                            Text(me.health.label).font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if room.code != nil {
@@ -276,6 +333,7 @@ private struct WatchPartySheet: View {
 private extension PartyHealth {
     var detail: String {
         switch self {
+        case .browsing: "This screen stays in the party and will join the next title."
         case .loading: "This screen is opening its copy of the title."
         case .aligning: "The player is matching its position to the party clock."
         case .ready: "Recent playback positions match the party clock."
@@ -287,6 +345,7 @@ private extension PartyHealth {
 
     var label: String {
         switch self {
+        case .browsing: "Browsing"
         case .ready: "In sync"
         case .aligning: "Syncing…"
         case .bestEffort: "Best effort"
@@ -302,6 +361,8 @@ private extension PartyProblem {
         switch self {
         case .unavailable: "Check the code, your watch party permissions and access to this title on the same server."
         case .busy: "Finish the current device transfer or leave your other party first."
+        case .queueFull: "The queue is full. Remove an item before adding another."
+        case .cannotShare: "Every screen needs access. Check the channel or try another title."
         case .full: "This party already has ten screens."
         case .tooManyAttempts: "Too many tries. Wait a minute and try again."
         case .hostOnly: "Only the host can change playback right now."

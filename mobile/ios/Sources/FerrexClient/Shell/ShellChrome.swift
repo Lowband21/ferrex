@@ -50,7 +50,9 @@ struct ShellHeader: View {
             }
             Spacer(minLength: 8)
             if view.top.surface == .root, view.playback == nil, let party {
-                ShellIconButton(symbol: "person.2", label: "Watch party", action: party.open)
+                ShellIconButton(symbol: party.room == nil ? "person.2" : "person.2.fill",
+                                label: "Watch party", action: party.open)
+                    .accessibilityValue(party.room.map { "\($0.members.count) in party" } ?? "")
                     .accessibilityIdentifier("watch-party-open")
             }
             if view.destination == .home, view.top.surface == .root, view.playback == nil,

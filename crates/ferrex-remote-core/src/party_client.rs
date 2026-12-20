@@ -11,6 +11,12 @@ use uuid::Uuid;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PartyView {
     pub available: bool,
+    pub continuous: bool,
+    /// No local renderer. Other screens still follow the timeline.
+    pub browsing: bool,
+    pub searching: bool,
+    pub choosing: bool,
+    pub page: Option<PartyPage>,
     pub joining: bool,
     pub reconnecting: bool,
     pub current: Option<PartySnapshot>,
@@ -34,6 +40,9 @@ pub enum PartyInput {
     },
     /// Local stop, replacement or dismissal of a pending launch.
     Withdraw,
+    Browse,
+    Watch,
+    Finished,
     Tick,
 }
 
@@ -46,6 +55,8 @@ pub enum PartyEffect {
     },
     /// Stop any temporary corrections and wait paused at the current scene.
     Pause,
+    /// Dismiss only the renderer owned by this party.
+    Stop,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,8 +81,11 @@ pub struct PartyClient {
     next: u64,
     view: PartyView,
     pending: Option<Admission>,
+    returning: Option<(Uuid, u64)>,
     discovery: Option<Uuid>,
     control: Option<Uuid>,
+    search: Option<(Uuid, u64)>,
+    selection: Option<(Uuid, u64)>,
     /// If the link went away during Leave, retire the seat on reconnect.
     leaving: Option<Uuid>,
     cancelling: Option<Uuid>,
@@ -85,8 +99,11 @@ impl PartyClient {
             next: 0,
             view: PartyView::default(),
             pending: None,
+            returning: None,
             discovery: None,
             control: None,
+            search: None,
+            selection: None,
             leaving: None,
             cancelling: None,
         }
@@ -107,16 +124,27 @@ impl PartyClient {
     }
 
     fn clear(&mut self, problem: Option<PartyProblem>, out: &mut PartyStep) {
-        if self.view.current.is_some() {
+        if self.view.current.is_some() && !self.view.browsing {
             out.effect = Some(PartyEffect::Pause);
         }
+        self.reset_choices();
+        self.view.browsing = false;
         self.view.current = None;
         self.view.reconnecting = false;
         self.view.joining = false;
         self.view.rooms.clear();
         self.view.problem = problem;
         self.pending = None;
+        self.returning = None;
         self.control = None;
+    }
+
+    fn reset_choices(&mut self) {
+        self.view.searching = false;
+        self.view.choosing = false;
+        self.view.page = None;
+        self.search = None;
+        self.selection = None;
     }
 
     fn withdraw(&mut self, out: &mut PartyStep, now: u64) {
@@ -164,7 +192,8 @@ impl PartyClient {
             PartyRequest::Discover => {
                 self.discovery = Some(self.send(request, out));
             }
-            PartyRequest::Create { .. }
+            PartyRequest::Open { .. }
+            | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. } => {
@@ -182,8 +211,31 @@ impl PartyClient {
                 });
                 self.view.joining = true;
             }
+            PartyRequest::Find { .. } => {
+                if self.view.searching || self.view.choosing {
+                    return;
+                }
+                self.view.searching = true;
+                self.view.page = None;
+                self.search = Some((
+                    self.send(request, out),
+                    now.saturating_add(15_000_000),
+                ));
+            }
+            PartyRequest::Choose { .. } => {
+                if self.view.choosing {
+                    return;
+                }
+                self.view.choosing = true;
+                self.selection = Some((
+                    self.send(request, out),
+                    now.saturating_add(15_000_000),
+                ));
+            }
             PartyRequest::Report { .. } => {
-                self.send(request, out);
+                if !self.view.browsing {
+                    self.send(request, out);
+                }
             }
             _ => {
                 self.control = Some(self.send(request, out));
@@ -192,7 +244,19 @@ impl PartyClient {
     }
 
     fn valid(&self, snapshot: &PartySnapshot) -> bool {
-        Some(snapshot.timeline.clock_id) == self.boot
+        let programme_valid = match &snapshot.programme {
+            Some(p) => {
+                self.view.continuous
+                    && p.queue.len() <= PARTY_QUEUE_LIMIT
+                    && p.occurrence.is_some() == snapshot.media.is_some()
+                    && (snapshot.media.is_some()
+                        || (snapshot.timeline.rate_ppm == 0
+                            && p.channel.is_none()))
+            }
+            None => snapshot.media.is_some(),
+        };
+        programme_valid
+            && Some(snapshot.timeline.clock_id) == self.boot
             && matches!(snapshot.timeline.rate_ppm, 0 | 1_000_000)
             && snapshot.members.len() <= MAX_SCREENS
             && snapshot.members.iter().filter(|s| s.host).count() == 1
@@ -201,11 +265,149 @@ impl PartyClient {
                 == snapshot.members.iter().any(|s| s.host && s.yours)
     }
 
+    fn load(snapshot: &PartySnapshot, out: &mut PartyStep) {
+        out.effect = Some(match &snapshot.media {
+            Some(media) => PartyEffect::Load {
+                media: media.clone(),
+                position_us: snapshot.timeline.position_us,
+            },
+            None => PartyEffect::Stop,
+        });
+    }
+
+    /// A different occurrence, even for the same file, owns a new output.
+    /// Presence or queue changes can never resurrect a dismissed one.
+    fn update(
+        &mut self,
+        snapshot: &PartySnapshot,
+        resuming: bool,
+        out: &mut PartyStep,
+    ) -> bool {
+        let Some(old) = &self.view.current else {
+            return false;
+        };
+        if old.room != snapshot.room
+            || old.revision > snapshot.revision
+            || old.sequence > snapshot.sequence
+            || (!resuming && old.sequence == snapshot.sequence)
+        {
+            return false;
+        }
+        if old.occurrence() != snapshot.occurrence() {
+            if old.revision == snapshot.revision {
+                return false;
+            }
+            self.returning = None;
+            self.view.joining = false;
+            self.view.browsing = snapshot.media.is_none();
+            self.view.problem = None;
+            Self::load(snapshot, out);
+        } else if old.media != snapshot.media {
+            return false;
+        } else if resuming && let Some(occurrence) = snapshot.occurrence() {
+            self.send(
+                PartyRequest::Watching {
+                    room: snapshot.room,
+                    occurrence,
+                    watching: !self.view.browsing,
+                },
+                out,
+            );
+        }
+        true
+    }
+
+    fn local_player(
+        &mut self,
+        input: PartyInput,
+        out: &mut PartyStep,
+        now: u64,
+    ) {
+        let Some(snapshot) = &self.view.current else {
+            self.withdraw(out, now);
+            self.clear(None, out);
+            return;
+        };
+        let Some(occurrence) = snapshot.occurrence() else {
+            if snapshot.programme.is_none() {
+                self.withdraw(out, now);
+            }
+            return;
+        };
+        let watching = input == PartyInput::Watch;
+        if watching {
+            if !self.view.browsing
+                || self.view.joining
+                || !self.view.available
+                || self.view.reconnecting
+            {
+                return;
+            }
+            // The socket and Begin use independent transports. Wait for
+            // membership to be reinstated before opening a new delivery.
+            let request = PartyRequest::Watching {
+                room: snapshot.room,
+                occurrence,
+                watching: true,
+            };
+            self.returning =
+                Some((self.send(request, out), now.saturating_add(15_000_000)));
+            self.view.joining = true;
+            self.view.problem = None;
+            return;
+        }
+        if self.returning.take().is_some() {
+            self.view.joining = false;
+        } else if self.view.browsing {
+            return;
+        }
+        self.view.browsing = true;
+        if self.view.available && !self.view.reconnecting {
+            let room = snapshot.room;
+            let request = if input == PartyInput::Finished {
+                PartyRequest::Finished {
+                    room,
+                    occurrence,
+                    revision: snapshot.revision,
+                }
+            } else {
+                PartyRequest::Watching {
+                    room,
+                    occurrence,
+                    watching: false,
+                }
+            };
+            self.send(request, out);
+        }
+    }
+
     fn receive(&mut self, event: PartyEvent, out: &mut PartyStep) {
         if !self.view.available {
             return;
         }
         match event {
+            PartyEvent::Watching { request }
+                if self.returning.is_some_and(|(id, _)| id == request) =>
+            {
+                self.returning = None;
+                self.view.joining = false;
+                if let Some(snapshot) = &self.view.current {
+                    self.view.browsing = false;
+                    Self::load(snapshot, out);
+                }
+            }
+            PartyEvent::Results { request, page }
+                if self.search.is_some_and(|(id, _)| request == id) =>
+            {
+                self.view.searching = false;
+                self.view.page = Some(page);
+                self.search = None;
+            }
+            PartyEvent::Selected { request }
+                if self.selection.is_some_and(|(id, _)| request == id) =>
+            {
+                self.reset_choices();
+            }
             PartyEvent::Rooms { request, rooms }
                 if self.discovery == Some(request) =>
             {
@@ -233,18 +435,19 @@ impl PartyClient {
                 match &pending.request {
                     PartyRequest::Join { .. }
                     | PartyRequest::JoinOwn { .. } => {
-                        out.effect = Some(PartyEffect::Load {
-                            media: snapshot.media.clone(),
-                            position_us: snapshot.timeline.position_us,
-                        });
+                        self.view.browsing = snapshot.media.is_none();
+                        Self::load(&snapshot, out);
+                    }
+                    PartyRequest::Open { .. } if snapshot.media.is_none() => {
+                        self.view.browsing = true;
                     }
                     PartyRequest::Create { target, .. }
-                        if *target == snapshot.media.target() => {}
-                    PartyRequest::Resume { room }
-                        if *room == snapshot.room
-                            && self.view.current.as_ref().is_some_and(
-                                |old| old.media == snapshot.media,
-                            ) => {}
+                        if Some(*target) == snapshot.target() => {}
+                    PartyRequest::Resume { room } if *room == snapshot.room => {
+                        if !self.update(&snapshot, true, out) {
+                            return;
+                        }
+                    }
                     _ => return,
                 }
                 self.view.joining = false;
@@ -260,12 +463,7 @@ impl PartyClient {
             PartyEvent::Changed { snapshot }
                 if !self.view.reconnecting && self.valid(&snapshot) =>
             {
-                if self.view.current.as_ref().is_some_and(|old| {
-                    old.room == snapshot.room
-                        && old.media == snapshot.media
-                        && old.sequence < snapshot.sequence
-                        && old.revision <= snapshot.revision
-                }) {
+                if self.update(&snapshot, false, out) {
                     self.view.current = Some(snapshot);
                 }
             }
@@ -280,6 +478,18 @@ impl PartyClient {
             PartyEvent::Refused { request, problem } => {
                 if self.pending.as_ref().is_some_and(|p| p.id == request) {
                     self.clear(Some(problem), out);
+                } else if self.returning.is_some_and(|(id, _)| id == request) {
+                    self.returning = None;
+                    self.view.joining = false;
+                    self.view.problem = Some(problem);
+                } else if self.search.is_some_and(|(id, _)| id == request) {
+                    self.view.searching = false;
+                    self.search = None;
+                    self.view.problem = Some(problem);
+                } else if self.selection.is_some_and(|(id, _)| id == request) {
+                    self.view.choosing = false;
+                    self.selection = None;
+                    self.view.problem = Some(problem);
                 } else if self.control == Some(request)
                     || self.discovery == Some(request)
                 {
@@ -298,7 +508,9 @@ impl PartyClient {
         }
         match input {
             PartyInput::Welcome { boot, version } => {
-                self.view.available = version == Some(PARTY_VERSION);
+                self.view.available =
+                    matches!(version, Some(1 | PARTY_VERSION));
+                self.view.continuous = version == Some(PARTY_VERSION);
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available
                 {
@@ -336,6 +548,10 @@ impl PartyClient {
             }
             PartyInput::Disconnected => {
                 self.view.available = false;
+                if self.returning.take().is_some() {
+                    self.view.joining = false;
+                }
+                self.reset_choices();
                 self.view.rooms.clear();
                 self.discovery = None;
                 if self.view.current.is_some() {
@@ -352,7 +568,21 @@ impl PartyClient {
                 self.clear(None, &mut out);
                 out.effect = None;
             }
-            PartyInput::Tick => {}
+            PartyInput::Browse | PartyInput::Watch | PartyInput::Finished => {
+                self.local_player(input, &mut out, now);
+            }
+            PartyInput::Tick => {
+                if self.returning.is_some_and(|(_, until)| now >= until) {
+                    self.local_player(PartyInput::Browse, &mut out, now);
+                    self.view.problem = Some(PartyProblem::Disconnected);
+                }
+                if self.search.is_some_and(|(_, until)| now >= until)
+                    || self.selection.is_some_and(|(_, until)| now >= until)
+                {
+                    self.reset_choices();
+                    self.view.problem = Some(PartyProblem::Disconnected);
+                }
+            }
         }
         out.view = self.view.clone();
         out

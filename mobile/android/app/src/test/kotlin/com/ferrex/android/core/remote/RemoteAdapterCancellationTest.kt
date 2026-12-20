@@ -586,7 +586,7 @@ class RemoteAdapterCancellationTest {
         var starved = false
         val media = PartyMedia(id(), id(), true, "Episode", 60_000_000u)
         val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Episode, 3.0, false, "synthetic")
-        val room = PartySnapshot(id(), media, null, screens(), true, false,
+        val room = PartySnapshot(id(), media, null, null, screens(), true, false,
             PlaybackTimeline(boot, 0u, 13_000_000u, 0), 4u, 10u)
         val sent = mutableListOf<ClientFrame.Intent>()
         val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
@@ -640,7 +640,7 @@ class RemoteAdapterCancellationTest {
         var now = 1_000_000L
         val media = PartyMedia(id(), id(), false, "Movie", null)
         val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
-        val room = PartySnapshot(id(), media, null, screens(), true, false,
+        val room = PartySnapshot(id(), media, null, null, screens(), true, false,
             PlaybackTimeline(boot, 0u, 32_000_000u, 1_000_000), 3u, 4u)
         val sent = mutableListOf<ClientFrame.Intent>()
         val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
@@ -700,7 +700,7 @@ class RemoteAdapterCancellationTest {
             runCurrent()
             val player = made.last()
             val before = player.nativeCalls.toList()
-            val snapshot = PartySnapshot(id(), media, "ABC234",
+            val snapshot = PartySnapshot(id(), media, null, "ABC234",
                 listOf(PartyMember(id(), "Host", "Android", PartyHealth.LOADING, true, true, true)),
                 true, false, PlaybackTimeline(boot, 0u, 6_000_000u, 0), 1u, 1u)
             party.receive(PartyEvent.Joined(create.id, snapshot))
@@ -713,12 +713,66 @@ class RemoteAdapterCancellationTest {
         }
     }
 
+    @Test fun watchPartyBackKeepsTheSeatAndLateCloseCannotRetireTheNextCopy() = runTest(dispatcher) {
+        val host = host(backgroundScope)
+        val media = PartyMedia(id(), id(), false, "Movie", null)
+        val first = PartyProgramme(id(), null, 1u, emptyList(), false)
+        val room = PartySnapshot(id(), media, first, null, screens(), true, false,
+            PlaybackTimeline(boot, 0u, 12_000_000u, 1_000_000), 1u, 1u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val requests = mutableListOf<PartyMedia>()
+        val party = WatchParty(host, backgroundScope, { null }, { 0L }, playerPort(host) {
+            requests.add(it)
+            PlaybackRouteContract(it.file, it.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+        }, { sent.add(it as ClientFrame.Intent) }, adapter(host, backgroundScope) { error("no handoff") })
+        host.onOrdinarySourceSelection = party::browse
+        try {
+            party.welcome(boot, 2u)
+            party.joinOwn(room.room)
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            val old = host.launchId
+            assertNotNull(host.activeRoute)
+            host.finish(old)
+            assertEquals(PartyRequest.Watching(room.room, first.occurrence!!, false), (sent.last().intent as Intent.Party).request)
+            party.receive(PartyEvent.Changed(room.copy(sequence = 2u)))
+            runCurrent()
+            assertTrue(party.active && party.state.value.browsing)
+            assertNull(host.activeRoute)
+            party.watch()
+            runCurrent()
+            assertNull(host.activeRoute)
+            val pending = sent.last()
+            party.dismiss()
+            party.receive(PartyEvent.Watching(pending.id))
+            runCurrent()
+            assertNull(host.activeRoute)
+            assertTrue(party.active && party.state.value.browsing)
+            party.watch()
+            party.receive(PartyEvent.Watching(sent.last().id))
+            runCurrent()
+            assertEquals(12.0, host.activeRoute!!.startPositionSeconds!!, 0.001)
+            val second = first.copy(occurrence = id())
+            party.receive(PartyEvent.Changed(room.copy(programme = second, sequence = 3u, revision = 2u)))
+            runCurrent()
+            assertEquals(3, requests.size)
+            host.finish(old)
+            assertTrue(party.watching)
+            assertNotNull(host.activeRoute)
+            party.receive(PartyEvent.Changed(room.copy(media = null, programme = second.copy(occurrence = null),
+                timeline = room.timeline.copy(ratePpm = 0), sequence = 4u, revision = 3u)))
+            assertTrue(party.active && party.state.value.browsing && party.panel.value)
+            assertNull(host.activeRoute)
+            assertFalse(sent.any { (it.intent as Intent.Party).request is PartyRequest.Leave })
+        } finally { party.close() }
+    }
+
     @Test fun watchPartyDelayedAdmissionCannotReplaceANewerLocalLaunchOrPlayAnotherEdition() = runTest(dispatcher) {
         for (replaced in listOf(false, true)) {
             val host = host(backgroundScope)
             val gate = CompletableDeferred<Unit>()
             val media = PartyMedia(id(), id(), false, "Original", null)
-            val room = PartySnapshot(id(), media, null, screens(), true, false,
+            val room = PartySnapshot(id(), media, null, null, screens(), true, false,
                 PlaybackTimeline(boot, 0u, 0u, 1_000_000), 1u, 1u)
             val requests = mutableListOf<ClientFrame.Intent>()
             val party = WatchParty(host, backgroundScope, { null }, { 0L }, playerPort(host) {

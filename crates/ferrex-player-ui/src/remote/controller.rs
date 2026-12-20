@@ -289,6 +289,12 @@ pub(super) fn update(
             state.remote.controller.header_return = None;
         }
         Message::CloseController => {
+            if party::is_open(state)
+                && party::active(state)
+                && party::admitting(state)
+            {
+                return party::update(state, party::Input::Back);
+            }
             if party::close_controller(state) {
                 return Task::none();
             }

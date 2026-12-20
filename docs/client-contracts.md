@@ -513,53 +513,80 @@ alone is insufficient. Cancel the handle on authority or command replacement.
 
 ## Watch parties on the remote link
 
-A device-bound link opts in with `Intent::Party` only after its authenticated
-Welcome advertises `party_version = 1`. A missing or unfamiliar version disables
-parties. A server sends party events only to participating or requesting links.
-The ordinary one-member playback session, its queue, output ownership, account
-roster and handoff receipts keep their existing meanings.
+A device-bound link advertises `Hello.party_version = 2` and uses
+`Intent::Party` after an authenticated Welcome. The server negotiates version 1
+with older clients. They keep the single-title contract and cannot join a
+version 2 room. A current client can join a version 1 room. A missing or
+unrecognized Welcome version disables parties. Only requesting or participating
+links receive party events. The ordinary playback session, account roster,
+private queue, output ownership and handoff receipts retain their meanings.
 
-A party holds one movie or episode and its exact file for up to ten screens.
-Each participant is a separate authenticated device, including two devices on
-one account. A host shares a six-character code. Signed-in screens may discover
-rooms on their own account by device name. Neither route grants content access.
-The server resolves the typed item and file under each account at admission,
-on reconnect and every minute. It checks `media:stream` plus `sync:create`
-for a host or `sync:join` for a viewer. Only screens with hosting access can
-receive the code through transfer or automatic succession. Each player obtains
-its own stream and records its own ordinary viewing progress. Names, platform
-labels, room-local seat IDs, host status and readiness are shared. Private
-device names stay within the account. Only the current host receives the
-code. Keep codes out of logs, history and persisted preferences.
+A room has up to ten authenticated screens, including several devices on one
+account. Use `Open` to invite people while browsing, or `Create` to pause at
+the host’s current movie or episode. The host shares a six-character code.
+Other devices on the same account may discover the room by device name.
+Only the current host receives the code. Keep it out of logs, history and
+persisted preferences. Members share display names, platform labels,
+room-local seat IDs, host status and readiness. Device names stay private
+to the account.
 
-Creation pauses at the host's current scene. Play, pause and absolute seek
-compare the transport revision and establish a new anchor on the remote
-server clock. The host may restrict controls, transfer hosting or end the
-room. A regular remote targeting a member uses that member's permission.
-Leave before moving to a different title or handing playback off. Audio,
-subtitles, output gain and volume stay local. Late arrivals catch up. A
-previously settled screen that buffers for two seconds pauses the group until
-recovery or departure. A deliberate host action cancels the automatic resume.
+Each screen needs `media:read`, `media:stream` and either `sync:create` as
+host or `sync:join` as viewer. The server resolves the exact typed item and
+file at admission, on reconnect, every minute and at each programme change.
+Include disconnected seats within their grace period in the access check.
+An asynchronous selection must still match the audience when it commits.
+Each player obtains its own stream and records ordinary progress.
 
-Use `PartyClient` for pending requests, admission cancellation and reconnect
-under the same authority. Fence native loads by room, account, link generation
-and exact target. A disconnected player pauses. Rejoin on the same boot within
-30 seconds to keep the seat. Host departure promotes an eligible screen,
-preferring one still connected. The room ends if it becomes empty, has no
-eligible successor, reaches 24 hours or the server restarts. The shared
-timeline never proves native EOF or authorizes advancing a private queue.
+The server owns the programme. A room with no media has a paused clock and
+no occurrence. Every new play has a unique occurrence, even on a repeat.
+`Find` returns private pages of up to twelve results. Any participant can
+append to the 32-entry queue. Each entry has its own ID. Titles a new viewer
+cannot access stay hidden. Only the host can reorder or remove entries
+against the current queue revision, start a selection or stop playback for
+everyone. Stop drops the current occurrence and channel, retaining the queue,
+members and code. End closes the room.
 
-Each ordinary viewing keeps its own authenticated device, delivery, revision
-and exact command receipts. When several screens on one account qualify for
-completion in the same live room, the ledger records one contribution for that
-account. The server derives its identity from the room and account. The creator
-retains the current delivery and joiners open their own. A delayed observation
-from a guest's prior solo viewing stays with that viewing, even for the same
-file. If Leave or End beats a terminal HTTP observation, the server still
-recognizes that exact delivery for 30 seconds. A new solo delivery never
-inherits the room. This association is in memory and ends on server restart.
-The ledger still honors a committed receipt after this window. A playback
-clock or a seat alone earns no progress.
+A channel choice names a saved definition and revision on the selecting
+account. On tune, copy the remaining finite lineup or the protected personal
+turn and available forecast. Keep the cursor in the room. Recheck the
+definition, owner’s presence and audience access at each turn. Channel IDs,
+tickets and personal cursor writes stay out of the shared playback path.
+The rest of the party queue follows the channel. A blocked advance returns
+the room to idle and retains the queue.
+
+Use `PartyClient` for pending requests, cancellation and reconnect under the
+same authority. Fence loads by account, link generation, room, occurrence
+and exact target. Back sends `Watching(false)` for that occurrence. It
+releases this screen’s renderer and any buffering hold. When every screen
+is browsing, pause the shared clock at the last position. `Watch` waits for a
+matching `Watching` acknowledgment before opening the new delivery. Cancel
+retires that request, so a late acknowledgment cannot reopen the player.
+A new occurrence loads on every member screen, including
+browsing screens. Only native end-of-file for the current occurrence and
+revision can trigger automatic advance. A newer seek, pause, stop or explicit
+selection supersedes a pending advance.
+
+Play, pause and absolute seek compare the transport revision and establish a
+new anchor on the remote server clock. The host may restrict controls or
+transfer hosting. Ordinary remote control uses the target member’s permission.
+Leave before handing playback off. Audio, subtitles, gain and volume stay
+local. A previously settled screen that buffers for two seconds pauses the
+group until recovery or departure. A deliberate host action cancels automatic
+resume. A disconnected screen pauses and can reclaim its seat on the same
+boot within 30 seconds. Host departure promotes an eligible screen, preferring
+one still connected. A room ends when empty, without an eligible successor,
+after 24 hours or on server restart.
+
+Each ordinary viewing keeps its authenticated device, delivery, revision and
+command receipts. The ledger records one qualifying completion per account
+per occurrence. Only creation adopts an already playing delivery. Joiners and
+new occurrences open fresh deliveries. Associate Begin with the same play
+before and after its commit. A retry of a departed delivery stays with its
+previous play. A delayed observation for a prior solo
+viewing stays with that viewing, even for the same file. If a transition beats
+a terminal HTTP observation, the server recognizes the exact departed delivery
+for 30 seconds. This association is in memory. The ledger still honors a
+committed receipt after the window. A clock or seat alone earns no progress.
 
 Feed `PartyFollower` fresh observations from that screen only. A hard jump
 on a fine output reuses muted handoff acquisition. Subsequent small drift uses

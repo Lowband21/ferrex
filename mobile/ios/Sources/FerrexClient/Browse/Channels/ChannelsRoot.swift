@@ -21,6 +21,7 @@ struct ChannelsRoot: View {
 }
 
 private struct ChannelList: View {
+    @Environment(WatchParty.self) private var party: WatchParty?
     let features: LiveFeatureData
     let session: FeatureSession
     let navigator: PhoneShellBrowseNavigator
@@ -72,6 +73,12 @@ private struct ChannelList: View {
                         }
                         .buttonStyle(.borderless)
                         if let selected, selected.detail.card.id == card.id {
+                            if let party, party.room?.programme != nil && !card.archived && !card.unavailable {
+                                Button {
+                                    guard session == features.session else { return }
+                                    party.offerChannel(card.id, revision: card.revision, title: card.title)
+                                } label: { Label("Watch party…", systemImage: "person.2") }
+                            }
                             programme(selected)
                         }
                     }

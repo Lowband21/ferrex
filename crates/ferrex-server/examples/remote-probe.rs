@@ -98,6 +98,7 @@ async fn observe(args: &Args) -> Result<()> {
             .context("remote handshake failed")?;
     let hello = ClientFrame::Hello(Hello {
         protocol: PROTOCOL,
+        party_version: None,
         run: Uuid::new_v4(),
         roles: Limited::new(vec![LinkRole::Controller]).unwrap(),
         platform: Text::new("ferrexctl-virtual-controller").unwrap(),

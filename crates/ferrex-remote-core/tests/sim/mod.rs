@@ -60,6 +60,7 @@ pub fn session(n: u128, rendering: Rendering) -> Session {
 pub fn hello(state: DeviceState) -> Hello {
     Hello {
         protocol: PROTOCOL,
+        party_version: Some(ferrex_remote_core::party::PARTY_VERSION),
         run: uuid(10_000),
         roles: Limited::new(vec![LinkRole::Controller, LinkRole::Output])
             .unwrap(),

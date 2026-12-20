@@ -25,6 +25,7 @@ fn msg(input: Input) -> DomainMessage {
 
 fn health(health: PartyHealth) -> &'static str {
     match health {
+        PartyHealth::Browsing => "Browsing",
         PartyHealth::Loading => "Opening…",
         PartyHealth::Aligning => "Syncing…",
         PartyHealth::Ready => "In sync",
@@ -36,6 +37,9 @@ fn health(health: PartyHealth) -> &'static str {
 
 fn status_detail(health: PartyHealth) -> &'static str {
     match health {
+        PartyHealth::Browsing => {
+            "Still in the room. The next title opens on this screen, too."
+        }
         PartyHealth::Loading => "This screen is opening its copy of the title.",
         PartyHealth::Aligning => {
             "The player is matching its position to the party clock."
@@ -62,6 +66,12 @@ fn problem(reason: PartyProblem) -> &'static str {
         }
         PartyProblem::Busy => {
             "Finish the current device transfer or leave your other party first."
+        }
+        PartyProblem::CannotShare => {
+            "Every screen needs access to this title. Check the channel or try another choice."
+        }
+        PartyProblem::QueueFull => {
+            "The queue is full. Remove an item before adding another."
         }
         PartyProblem::Full => "This party already has ten screens.",
         PartyProblem::TooManyAttempts => {
@@ -117,18 +127,19 @@ impl<'s> Style<'s> {
         id: impl Into<widget::Id>,
         role: Button,
     ) -> Element<'a, DomainMessage> {
-        self.button(label, msg(message), id, role)
-    }
-
-    fn button<'a>(
-        &self,
-        label: impl Into<String>,
-        message: DomainMessage,
-        id: impl Into<widget::Id>,
-        role: Button,
-    ) -> Element<'a, DomainMessage> {
+        // Give each result the same horizontal centre. Otherwise spatial
+        // navigation can jump past a long series title to a shorter button.
+        let width = match &message {
+            Input::Select(_) => Length::Fill,
+            Input::Find => Length::FillPortion(3),
+            Input::Catalog(..) if matches!(role, Button::Text) => Length::Fill,
+            Input::Catalog(PartyCatalog::Channels, _) => Length::FillPortion(2),
+            _ => Length::Shrink,
+        };
+        let message = msg(message);
         let primary = matches!(role, Button::Primary);
         let b = button(text(label.into()).size(self.body))
+            .width(width)
             .on_press(message.clone())
             .padding([self.sizes.scale(10.), self.sizes.scale(15.)])
             .style(theme::resolved_button_style(self.colors, role));
@@ -180,6 +191,19 @@ fn lobby<'a>(
             "Start a party here", Input::Start, "party-start", Button::Primary,
         ))
             .push(style.detail("Pauses this scene while people join. Everyone can control playback until you switch to host only."));
+    } else if v.continuous
+        && state.domains.player.state.current_media_id.is_none()
+    {
+        body = body
+            .push(style.action(
+                "Start a party",
+                Input::Start,
+                "party-start",
+                Button::Primary,
+            ))
+            .push(style.detail(
+                "Invite people first, then pick a movie, episode or channel.",
+            ));
     } else {
         body = body.push(
             style.detail("Play a movie or episode here to host a party."),
@@ -200,11 +224,9 @@ fn lobby<'a>(
             ));
         }
     }
-    body =
-        body.push(text("Join with a code").size(style.title))
-            .push(style.detail(
-            "Ask the host for the six characters. Use the same Ferrex server.",
-        ));
+    body = body
+        .push(text("Join with a code").size(style.sizes.font.title))
+        .push(style.detail("Use the host’s six characters on this server."));
     let code = &state.remote.party.code;
     if state.interface_mode.is_tenfoot() {
         let mut characters = code
@@ -305,8 +327,17 @@ fn in_room<'a>(
     let gap = style.sizes.spacing.sm;
     let running = room.timeline.rate_ppm > 0;
     let disconnected = view(state).reconnecting;
+    if let Some(programme) = &room.programme
+        && !matches!(state.remote.party.page, Page::People | Page::Queue)
+    {
+        return choices(state, room, programme, style, body);
+    }
     let status = if disconnected {
         "Reconnecting… Playback is paused on this screen."
+    } else if room.programme.as_ref().is_some_and(|p| p.blocked) {
+        "The next title couldn’t play on every screen. Check the queue or choose another title."
+    } else if room.media.is_none() {
+        "Everyone stays in the party between titles."
     } else if room.waiting {
         "Waiting for buffering to finish. Playback will resume together."
     } else if state.remote.party.loading.is_some() {
@@ -316,15 +347,85 @@ fn in_room<'a>(
     } else {
         "Paused"
     };
-    body = body
-        .push(text(room.media.title.as_str()).size(style.sizes.font.title))
-        .push(style.detail(status));
+    if let Some(p) = &room.programme {
+        let people = matches!(state.remote.party.page, Page::People);
+        body = body.push(
+            row![
+                style.action(
+                    format!("People · {}", room.members.len()),
+                    Input::People,
+                    "party-people",
+                    if people {
+                        Button::Primary
+                    } else {
+                        Button::Secondary
+                    }
+                ),
+                style.action(
+                    format!("Queue · {}", p.queue.len()),
+                    Input::Queue,
+                    "party-queue",
+                    if !people {
+                        Button::Primary
+                    } else {
+                        Button::Secondary
+                    }
+                ),
+            ]
+            .spacing(gap)
+            .wrap(),
+        );
+        if let Some(name) = &p.channel {
+            body =
+                body.push(style.detail(format!("Channel · {}", name.as_str())));
+        }
+    }
+    body = body.push(
+        row![
+            text(
+                room.media
+                    .as_ref()
+                    .map_or("Nothing playing", |m| m.title.as_str())
+            )
+            .size(style.sizes.font.title),
+            style.detail(status),
+        ]
+        .spacing(style.sizes.spacing.md)
+        .align_y(Alignment::Center)
+        .wrap(),
+    );
+    if !disconnected && room.media.is_some() && room.programme.is_some() {
+        let mut actions = row![].spacing(gap);
+        if view(state).browsing {
+            actions = actions.push(style.action(
+                "Return to playback",
+                Input::Watch,
+                "party-return",
+                Button::Primary,
+            ));
+        }
+        if room.host() {
+            actions = actions.push(style.action(
+                "Stop for everyone",
+                Input::Stop,
+                "party-stop",
+                Button::Secondary,
+            ));
+        }
+        if view(state).browsing || room.host() {
+            body = body.push(actions.wrap());
+        }
+    }
+    if let Some(p) = &room.programme
+        && matches!(state.remote.party.page, Page::Queue)
+    {
+        return choices(state, room, p, style, body);
+    }
     if let Some(code) =
         room.code.as_ref().and_then(|v| normalized_code(v.as_str()))
         && !disconnected
     {
         body = body
-            .push(style.detail("Share this code with people on your server"))
             .push(
                 row![
                     text(format!("{}  {}", &code[..3], &code[3..]))
@@ -344,9 +445,10 @@ fn in_room<'a>(
                 .spacing(gap)
                 .align_y(Alignment::Center)
                 .wrap(),
-            );
+            )
+            .push(style.detail("Share this code with people on your server."));
     }
-    if !disconnected {
+    if !disconnected && room.media.is_some() {
         let mut actions = row![].spacing(gap);
         if room.can_control() {
             actions = actions.push(style.action(
@@ -393,7 +495,7 @@ fn in_room<'a>(
         ));
     }
     body = body.push(
-        text(format!("Watching  ·  {} of 10", room.members.len()))
+        text(format!("Screens  ·  {} of 10", room.members.len()))
             .size(style.body),
     );
     for (index, m) in room.members.iter().enumerate() {
@@ -575,6 +677,8 @@ pub(in crate::remote) fn panel<'a>(
         footer = footer.push(style.action(
             if admitting(state) {
                 "Cancel"
+            } else if !matches!(party.page, Page::People) {
+                "Back"
             } else {
                 "Back to devices"
             },
@@ -582,7 +686,10 @@ pub(in crate::remote) fn panel<'a>(
             "remote-close",
             Button::Secondary,
         ));
-        if v.current.is_some() && !admitting(state) {
+        if v.current.is_some()
+            && !admitting(state)
+            && matches!(party.page, Page::People)
+        {
             footer = footer.push(style.action(
                 "Leave party",
                 Input::Leave,
@@ -598,9 +705,9 @@ pub(in crate::remote) fn panel<'a>(
     .align_y(Alignment::Center)
     .spacing(sizes.spacing.sm);
     if party.confirm.is_none() && !admitting(state) {
-        header = header.push(style.button(
+        header = header.push(style.action(
             "Close",
-            DomainMessage::Remote(Message::CloseController),
+            Input::Close,
             "party-close",
             Button::Secondary,
         ));
@@ -641,6 +748,9 @@ pub(in crate::remote) fn indicator<'a>(
     };
     let v = view(state);
     let p = &state.domains.player.state;
+    if v.browsing {
+        return content;
+    }
     let important = v.reconnecting || room.waiting;
     if !important && !p.controls {
         return content;
@@ -669,4 +779,268 @@ pub(in crate::remote) fn indicator<'a>(
             .padding([style.sizes.spacing.md, style.sizes.spacing.sm])
     ]
     .into()
+}
+
+fn choices<'a>(
+    state: &'a State,
+    room: &'a PartySnapshot,
+    programme: &'a PartyProgramme,
+    style: &Style<'_>,
+    mut body: Body<'a>,
+) -> Body<'a> {
+    let v = view(state);
+    let gap = style.sizes.spacing.sm;
+    if v.reconnecting {
+        return body.push(style.detail("Reconnecting…"));
+    }
+    match &state.remote.party.page {
+        Page::Queue => {
+            body = body.push(
+                row![
+                    style.action(
+                        "Find a title",
+                        Input::Find,
+                        "party-find",
+                        Button::Primary
+                    ),
+                    style.action(
+                        "Channels",
+                        Input::Catalog(PartyCatalog::Channels, 0),
+                        "party-channels",
+                        Button::Secondary
+                    ),
+                ]
+                .spacing(gap),
+            );
+            if programme.queue.is_empty() {
+                return body.push(style.detail("The queue is empty. Anyone can add a title. The host chooses when to start."));
+            }
+            for (i, item) in programme.queue.iter().enumerate() {
+                let title = item
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| Text::new("Unavailable title").unwrap());
+                let label = format!(
+                    "{}  ·  {}{}",
+                    i + 1,
+                    if item.channel { "Channel · " } else { "" },
+                    title.as_str()
+                );
+                body = body.push(style.action(
+                    label,
+                    Input::Select(PartyResult {
+                        title,
+                        choice: PartyChoice::Queued { entry: item.id },
+                    }),
+                    format!("party-entry-{}", item.id),
+                    Button::Secondary,
+                ));
+            }
+            body = body.push(style.detail(if room.host() {
+                "Select a title to play, move or remove it. The queue advances when playback finishes."
+            } else {"Everyone can add titles. The host manages the order."}));
+        }
+        Page::Find => {
+            let query = &state.remote.party.query;
+            let search = Input::Catalog(
+                PartyCatalog::Titles {
+                    query: Text::new(query.trim()).unwrap(),
+                },
+                0,
+            );
+            body = body
+                .push(text("Find a movie, series or episode").size(style.body));
+            let field = text_input("Title", query)
+                .id("party-query")
+                .on_input(|t| msg(Input::Query(t)))
+                .style(theme::resolved_input_style(
+                    style.colors,
+                    theme::TextInput::style(),
+                ))
+                .size(style.body)
+                .padding(style.sizes.scale(12.));
+            let field = if query.trim().is_empty() {
+                field
+            } else {
+                field.on_submit(msg(search.clone()))
+            };
+            let submit =
+                style.action("Search", search, "party-search", Button::Primary);
+            // Up from the start of the TV keyboard should submit the query.
+            // In the editor Left and Right move the caret.
+            let controls = if state.interface_mode.is_tenfoot() {
+                row![submit, field]
+            } else {
+                row![field, submit]
+            };
+            body = body.push(controls.align_y(Alignment::Center).spacing(gap));
+            if state.interface_mode.is_tenfoot() {
+                for row in
+                    ["ABCDEFGH", "IJKLMNOP", "QRSTUVWX", "YZ012345", "6789"]
+                {
+                    let mut letters = row![].spacing(gap);
+                    for c in row.chars() {
+                        letters = letters.push(style.action(
+                            c.to_string(),
+                            Input::Letter(c),
+                            format!("party-letter-{c}"),
+                            Button::Secondary,
+                        ));
+                    }
+                    if row == "6789" {
+                        letters = letters
+                            .push(style.action(
+                                "Space",
+                                Input::Letter(' '),
+                                "party-space",
+                                Button::Secondary,
+                            ))
+                            .push(style.action(
+                                "Delete",
+                                Input::Letter('\u{8}'),
+                                "party-delete",
+                                Button::Secondary,
+                            ));
+                    }
+                    body = body.push(letters.wrap());
+                }
+            }
+        }
+        Page::Results => {
+            if v.searching && !state.remote.party.show_previous {
+                return body.push(style.detail("Finding titles…"));
+            }
+            let Some(page) = programme::page(state) else {
+                return body;
+            };
+            let heading = match &page.catalog {
+                PartyCatalog::Channels => "Your channels".into(),
+                PartyCatalog::Episodes { .. } => "Choose an episode".into(),
+                PartyCatalog::Titles { query } => {
+                    format!("Results for “{}”", query.as_str())
+                }
+            };
+            body = body.push(text(heading).size(style.sizes.font.title));
+            if page.results.is_empty() {
+                body = body.push(style.detail(
+                    if matches!(page.catalog, PartyCatalog::Channels) {
+                        "No saved channels are available on this account."
+                    } else {
+                        "No playable titles found. Try another search."
+                    },
+                ));
+            }
+            for (index, item) in page.results.iter().enumerate() {
+                let label = match item.choice {
+                    PartyChoice::Series { .. } => {
+                        format!("{}  ·  Episodes ›", item.title.as_str())
+                    }
+                    _ => item.title.as_str().to_owned(),
+                };
+                body = body.push(style.action(
+                    label,
+                    Input::Select(item.clone()),
+                    format!("party-result-{index}"),
+                    Button::Secondary,
+                ));
+            }
+            if page.offset > 0 {
+                body = body.push(style.action(
+                    "Previous page",
+                    Input::Catalog(
+                        page.catalog.clone(),
+                        page.offset.saturating_sub(PARTY_PAGE_SIZE as u32),
+                    ),
+                    "party-previous",
+                    Button::Text,
+                ));
+            }
+            if page.more {
+                body = body.push(style.action(
+                    "Next page",
+                    Input::Catalog(
+                        page.catalog.clone(),
+                        page.offset + PARTY_PAGE_SIZE as u32,
+                    ),
+                    "party-next",
+                    Button::Text,
+                ));
+            }
+        }
+        Page::Selection(result) => {
+            body = body
+                .push(text(result.title.as_str()).size(style.sizes.font.title));
+            if v.choosing {
+                return body
+                    .push(style.detail("Checking access on every screen…"));
+            }
+            let queued = if let PartyChoice::Queued { entry } = result.choice {
+                let Some(index) =
+                    programme.queue.iter().position(|e| e.id == entry)
+                else {
+                    return body.push(
+                        style.detail("That title is no longer in the queue."),
+                    );
+                };
+                Some((index, entry))
+            } else {
+                None
+            };
+            if matches!(result.choice, PartyChoice::Channel { .. })
+                || queued.is_some_and(|(i, _)| programme.queue[i].channel)
+            {
+                body = body.push(style.detail(
+                    "This party uses its own copy of the channel lineup.",
+                ));
+            }
+            if room.host() {
+                body = body.push(style.action(
+                    "Play for everyone",
+                    Input::Choose(true),
+                    "party-play-now",
+                    Button::Primary,
+                ));
+            }
+            if let Some((index, entry)) = queued {
+                if room.host() {
+                    let mut actions = row![].spacing(gap);
+                    if index > 0 {
+                        actions = actions.push(style.action(
+                            "Move up",
+                            Input::Edit(entry, PartyEdit::Earlier),
+                            "party-earlier",
+                            Button::Secondary,
+                        ));
+                    }
+                    if index + 1 < programme.queue.len() {
+                        actions = actions.push(style.action(
+                            "Move down",
+                            Input::Edit(entry, PartyEdit::Later),
+                            "party-later",
+                            Button::Secondary,
+                        ));
+                    }
+                    body = body.push(actions.wrap()).push(style.action(
+                        "Remove from queue",
+                        Input::Edit(entry, PartyEdit::Remove),
+                        "party-remove",
+                        Button::Text,
+                    ));
+                } else {
+                    body = body.push(
+                        style.detail("The host controls playback order."),
+                    );
+                }
+            } else {
+                body = body.push(style.action(
+                    "Add to queue",
+                    Input::Choose(false),
+                    "party-add",
+                    Button::Secondary,
+                ));
+            }
+        }
+        Page::People => {}
+    }
+    body
 }

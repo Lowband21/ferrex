@@ -1094,26 +1094,7 @@ where
             generation,
             sequence,
         } => {
-            if state.companion_start_unconfirmed
-                || (state.pending_identified_playback.is_some()
-                    && state.identified_playback.is_none())
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            if attempt != state.playback_attempt
-                || generation != state.playback_generation
-                || state.delivered_eof == Some((attempt, generation))
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            let Some((origin_attempt, snapshot)) = state.pending_eof.as_ref()
-            else {
-                return DomainUpdateResult::task(Task::none());
-            };
-            if *origin_attempt != attempt
-                || snapshot.generation != generation
-                || snapshot.last_sequence.map_or(0, |s| s.get()) != sequence
-            {
+            if !state.admits_playback_end(attempt, generation, sequence) {
                 return DomainUpdateResult::task(Task::none());
             }
             if !matches!(state.playback_context, PlaybackContext::Channel(_))

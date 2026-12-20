@@ -73,13 +73,20 @@ async fn watch_party_cold_guest_uses_the_live_grant_and_only_the_new_player() {
             waiting: false,
             revision: 3,
             sequence: 6,
-            media: PartyMedia {
+            programme: Some(PartyProgramme {
+                occurrence: Some(room),
+                channel: None,
+                queue_revision: 1,
+                queue: vec![],
+                blocked: false,
+            }),
+            media: Some(PartyMedia {
                 item: *id.as_uuid(),
                 file,
                 title: Text::new("Movie").unwrap(),
                 episode: false,
                 duration_us: None,
-            },
+            }),
             timeline: PlaybackTimeline {
                 clock_id: boot,
                 anchor_us: 100,
@@ -121,7 +128,7 @@ async fn watch_party_cold_guest_uses_the_live_grant_and_only_the_new_player() {
         }
         let task = crate::remote::update(&mut state, hydrated);
         if revoke {
-            assert!(!active(&state));
+            assert!(active(&state) && view(&state).browsing);
             assert_eq!(state.domains.player.state.playback_attempt, original);
             assert!(state.domains.ui.state.repo_accessor.get(&id).is_err());
             continue;

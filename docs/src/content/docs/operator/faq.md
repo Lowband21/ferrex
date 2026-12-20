@@ -24,18 +24,19 @@ The player communicates with mpv via IPC (Unix) or a named pipe (Windows) and ke
 ## How do we watch together on different screens?
 
 Sign in to the same Ferrex server on each screen. You can use separate accounts
-or the same account on several devices. Each screen needs permission to stream
-the same copy of the movie or episode. The server’s **User** role allows
-creating and joining parties by default. For a custom role, grant
-`sync:create` to hosts and `sync:join` to viewers alongside `media:stream`.
+or the same account on several devices. Up to ten screens can join. Each
+screen needs access to the same copy of the movie or episode. The **User**
+role includes the required permissions. For custom roles, grant `media:read`
+and `media:stream` with `sync:create` for hosts and `sync:join` for viewers.
 
-1. Play the title in Ferrex on one screen. Open **Watch party** and choose
-   **Start a party here**. Playback pauses at that scene.
-2. On another screen, open **Watch party**. Pick **On your devices** if you
-   see the party there, or enter the host’s six-character code. You can join
-   directly from browsing. Ferrex finds the title for you.
-3. Check the list of people and screens, then choose **Play for all**.
-   Someone arriving later catches up to the group.
+1. Open **Watch party** while browsing and choose **Start a party**. To share
+   a movie or episode you’re already watching, choose **Start a party here**
+   in the player. Playback pauses at that scene while people join.
+2. On another screen, open **Watch party**. Pick the room under **On your
+   devices** or enter the host’s six-character code. A late arrival catches
+   up automatically.
+3. Use **People** to share the code, see who’s watching and change hosts.
+   Choose **Play for all** to resume, or open **Queue** to pick a new title.
 
 | Device | Where to find Watch party |
 | --- | --- |
@@ -47,11 +48,36 @@ creating and joining parties by default. For a custom role, grant
 Everyone can play, pause and seek until the host chooses **Switch to host only**.
 Audio tracks, subtitles and volume are personal. People in the party see your
 display name, the type of screen and its playback status. Share the code only
-with people you want to invite. A party holds up to ten screens for one title.
+with people you want to invite.
 
-Each account keeps its own watch history. If two screens on your account
-finish the same title together, the party counts as one viewing. Leaving the
-party and starting a new viewing on your own counts separately.
+## How do we keep watching together?
+
+Open **Queue** and choose **Find a title** or **Channels**. Anyone can add
+a movie, episode or channel. The queue holds 32 entries. The host can move
+or remove an entry, or choose **Play for everyone** to start it immediately.
+When a title finishes, the next one starts automatically. An empty queue
+leaves the party open. If a title can’t play on every screen, check access
+or pick another title.
+
+A channel plays its own lineup before the rest of the queue. The party uses
+a copy of the channel’s current schedule. A personal channel includes the
+current turn and its available forecast. The channel owner needs to stay
+in the party. The personal channel keeps its own position.
+
+| Action | What happens |
+| --- | --- |
+| Back or close the player | Everyone else keeps watching. When all screens are browsing, playback pauses. Choose **Return to playback** to catch up, or browse until the next title opens. |
+| **Stop for everyone** | The host stops playback on all screens. The party, code and queue stay ready. |
+| **Leave party** | Only this screen leaves. If the host leaves, another eligible screen takes over. Without one, the party ends. |
+| **End for everyone** | The host pauses all screens and closes the party. |
+
+Each account keeps its own watch history. Two screens on one account
+finishing the same title together count as one viewing. Playing it again
+in the same party can earn another viewing.
+
+A party closes after 24 hours or a server restart. If you see only
+**Start a party here**, check that the server and clients have the update
+for continuous parties. Rooms created with older clients cover a single title.
 
 ## What if one screen falls behind?
 
@@ -62,12 +88,6 @@ it recovers. The host can choose **Play anyway**. A screen that loses its
 connection pauses locally and tries to reconnect. The server saves its place
 for 30 seconds after detecting the disconnect. If that expires, join again
 with the code.
-
-Use **Leave party** to leave on one screen. If the host leaves, another
-eligible screen takes over. With no eligible replacement, the party ends.
-The host can also choose **End for everyone** to pause all screens. To watch
-another title together, start a new party. A party closes after 24 hours or
-when the server restarts.
 
 ## What’s the default server port?
 

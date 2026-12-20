@@ -88,7 +88,7 @@ fn pending(effects: &[Effect]) -> PartyCheck {
     effects
         .iter()
         .find_map(|e| match e {
-            Effect::CheckParty { check, .. } => Some(*check),
+            Effect::CheckParty { check, .. } => Some(check.clone()),
             _ => None,
         })
         .unwrap()
@@ -101,13 +101,17 @@ fn grant(n: u128) -> Option<Box<PartyGrant>> {
         name: Text::new("Viewer").unwrap(),
         room: uuid(10),
         code: Text::new("ABCD23").unwrap(),
-        media: PartyMedia {
+        page: None,
+        visible: vec![],
+        channel: None,
+        position_us: 0,
+        media: Some(PartyMedia {
             item: uuid(500),
             file: uuid(501),
             episode: true,
             title: Text::new("The Relay").unwrap(),
             duration_us: Some(500_000_000),
-        },
+        }),
     }))
 }
 fn admit(
@@ -305,7 +309,7 @@ fn stale_wrong_file_and_revoked_admissions_never_publish_a_room() {
     );
     let check = pending(&send(&mut hub, 13, 2, join(), 5));
     let mut wrong = grant(3).unwrap();
-    wrong.media.file = uuid(9500);
+    wrong.media.as_mut().unwrap().file = uuid(9500);
     refused(
         &hub.step(
             Event::PartyAccess {
@@ -701,11 +705,25 @@ fn renewal_drops_a_screen_whose_stream_is_no_longer_authorized() {
         .iter()
         .find_map(|e| match e {
             Effect::CheckParty { link: to, check } if *to == link(3) => {
-                Some(*check)
+                Some(check.clone())
             }
             _ => None,
         })
         .expect("guest access renewal");
+    // An entry authorized for the whole room while renewal is in flight
+    // must not disappear behind a redaction on the host's next snapshot.
+    let host_check = renew
+        .iter()
+        .find_map(|e| match e {
+            Effect::CheckParty { link: to, check } if *to == link(1) => {
+                Some(check.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let add = pending(&send(&mut hub, 1, 50, pick(1, false), 60_000_110));
+    resolve(&mut hub, 1, add, 60_000_120);
+    resolve(&mut hub, 1, host_check, 60_000_130);
     let expired = hub.step(
         Event::PartyAccess {
             link: link(3),
@@ -714,7 +732,9 @@ fn renewal_drops_a_screen_whose_stream_is_no_longer_authorized() {
         },
         now(60_000_200),
     );
-    assert_eq!(snapshot(&expired, 1).members.len(), 1);
+    let remaining = snapshot(&expired, 1);
+    assert_eq!(remaining.members.len(), 1);
+    assert!(remaining.programme.unwrap().queue[0].title.is_some());
     assert!(expired.iter().any(|e| matches!(e, Effect::Send {
         link: to, frame: ServerFrame::Party(PartyEvent::Left {reason: Some(PartyProblem::Unavailable), .. })
     } if *to == link(3))));
@@ -785,4 +805,512 @@ fn competing_for_the_last_seat_and_reclaiming_it_after_a_delayed_ping_timeout()
     assert_eq!(successor.members.len(), 9);
     let seats = admit(&mut hub, 10, 45_100_000, join());
     assert_eq!(snapshot(&seats, 10).members.len(), 10);
+}
+
+fn pick(revision: u64, play: bool) -> PartyRequest {
+    PartyRequest::Choose {
+        room: uuid(10),
+        revision,
+        play,
+        choice: PartyChoice::Item {
+            target: grant(1).unwrap().media.unwrap().target(),
+        },
+    }
+}
+
+fn resolve(
+    hub: &mut HubCore,
+    n: u128,
+    check: PartyCheck,
+    us: u64,
+) -> Vec<Effect> {
+    hub.step(
+        Event::PartyAccess {
+            link: link(n),
+            check,
+            grant: grant(n),
+        },
+        now(us),
+    )
+}
+
+#[test]
+fn shared_queue_survives_stop_idle_admission_and_a_repeated_file() {
+    let mut hub = party();
+    admit(&mut hub, 3, 2, join());
+    refused(
+        &send(&mut hub, 3, 41, pick(1, true), 3),
+        PartyProblem::HostOnly,
+    );
+    let a = pending(&send(&mut hub, 3, 42, pick(1, false), 4));
+    let b = pending(&send(&mut hub, 1, 43, pick(1, false), 5));
+    resolve(&mut hub, 3, a, 6);
+    let roster = snapshot(&resolve(&mut hub, 1, b, 7), 1);
+    let p = roster.programme.unwrap();
+    assert_ne!(p.queue[0].id, p.queue[1].id);
+    refused(
+        &send(&mut hub, 3, 42, pick(1, false), 8),
+        PartyProblem::Changed,
+    );
+    let edit = PartyRequest::Edit {
+        room: uuid(10),
+        queue_revision: p.queue_revision,
+        entry: p.queue[1].id,
+        change: PartyEdit::Earlier,
+    };
+    refused(
+        &send(&mut hub, 3, 45, edit.clone(), 9),
+        PartyProblem::HostOnly,
+    );
+    send(&mut hub, 1, 46, edit.clone(), 10);
+    refused(&send(&mut hub, 1, 47, edit, 11), PartyProblem::Changed);
+    let stop = PartyRequest::Stop {
+        room: uuid(10),
+        revision: 1,
+    };
+    refused(
+        &send(&mut hub, 3, 48, stop.clone(), 12),
+        PartyProblem::HostOnly,
+    );
+    let in_flight = pending(&send(&mut hub, 1, 49, pick(1, true), 13));
+    let stopped = snapshot(&send(&mut hub, 1, 50, stop, 14), 3);
+    assert!(stopped.media.is_none() && !stopped.can_control());
+    assert_eq!(stopped.members.len(), 2);
+    assert_eq!(stopped.programme.unwrap().queue[0].id, p.queue[1].id);
+    assert_eq!(hub.party_memberships().count(), 0);
+    refused(&resolve(&mut hub, 1, in_flight, 15), PartyProblem::Changed);
+    let idle = pending(&send(&mut hub, 2, 51, join(), 16));
+    let mut seat = grant(2).unwrap();
+    seat.media = None;
+    let joined = hub.step(
+        Event::PartyAccess {
+            link: link(2),
+            check: idle,
+            grant: Some(seat),
+        },
+        now(17),
+    );
+    assert!(
+        snapshot(&joined, 2).programme.unwrap().queue[0]
+            .title
+            .is_none()
+    );
+    let start = PartyRequest::Choose {
+        room: uuid(10),
+        revision: 2,
+        play: true,
+        choice: PartyChoice::Queued {
+            entry: p.queue[1].id,
+        },
+    };
+    let check = pending(&send(&mut hub, 1, 52, start, 18));
+    let playing = snapshot(&resolve(&mut hub, 1, check, 19), 3);
+    assert_eq!(playing.members.len(), 3);
+    assert_eq!(playing.timeline.rate_ppm, 1_000_000);
+    assert_eq!(playing.programme.as_ref().unwrap().queue.len(), 1);
+    let occurrence = playing.occurrence().unwrap();
+    assert_ne!(occurrence, uuid(10));
+    assert_eq!(
+        hub.party_memberships()
+            .filter(|(_, id, _)| *id == occurrence)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn browsing_host_releases_stalls_and_guest_eof_advances_exactly_once() {
+    let mut hub = party();
+    admit(&mut hub, 3, 2, join());
+    let append = pending(&send(&mut hub, 3, 40, pick(1, false), 3));
+    resolve(&mut hub, 3, append, 4);
+    send(&mut hub, 1, 41, control(1, Action::Play), 5);
+    send(
+        &mut hub,
+        1,
+        42,
+        control(
+            2,
+            Action::Seek {
+                item: uuid(500),
+                us: 497_800_000,
+            },
+        ),
+        6,
+    );
+    for (i, health) in [PartyHealth::Ready, PartyHealth::Buffering]
+        .into_iter()
+        .enumerate()
+    {
+        send(
+            &mut hub,
+            1,
+            43 + i as u128,
+            PartyRequest::Report {
+                room: uuid(10),
+                revision: 3,
+                health,
+            },
+            7 + i as u64,
+        );
+    }
+    let held = snapshot(&hub.step(Event::Tick, now(2_000_009)), 3);
+    assert!(held.waiting);
+    let browse = PartyRequest::Watching {
+        room: held.room,
+        occurrence: held.occurrence().unwrap(),
+        watching: false,
+    };
+    let live = snapshot(&send(&mut hub, 1, 45, browse, 2_000_010), 3);
+    assert!(!live.waiting && live.members[0].host);
+    assert_eq!(live.members[0].health, PartyHealth::Browsing);
+    assert_eq!(live.timeline.rate_ppm, 1_000_000);
+    let end = PartyRequest::Finished {
+        room: held.room,
+        occurrence: held.occurrence().unwrap(),
+        revision: live.revision,
+    };
+    let auto = pending(&send(&mut hub, 3, 46, end.clone(), 2_200_010));
+    assert!(send(&mut hub, 3, 47, end.clone(), 2_200_011).is_empty());
+    let next = snapshot(&resolve(&mut hub, 3, auto, 2_200_012), 1);
+    assert_eq!(next.target(), live.target());
+    assert_ne!(next.occurrence(), live.occurrence());
+    assert_eq!(next.timeline.position_us, 0);
+    assert!(next.programme.as_ref().unwrap().queue.is_empty());
+    assert_eq!(next.members[0].health, PartyHealth::Loading);
+    refused(
+        &send(&mut hub, 1, 48, end, 2_200_013),
+        PartyProblem::Changed,
+    );
+    let finish = PartyRequest::Finished {
+        room: next.room,
+        occurrence: next.occurrence().unwrap(),
+        revision: next.revision,
+    };
+    let done = snapshot(&send(&mut hub, 1, 49, finish, 2_200_014), 3);
+    assert!(done.occurrence().is_none() && done.media.is_none());
+    assert_eq!(done.members.len(), 2);
+}
+
+#[test]
+fn the_last_screen_to_browse_parks_the_clock_and_retains_the_queue() {
+    let mut hub = party();
+    admit(&mut hub, 3, 2, join());
+    let add = pending(&send(&mut hub, 3, 90, pick(1, false), 3));
+    resolve(&mut hub, 3, add, 4);
+    let playing =
+        snapshot(&send(&mut hub, 1, 91, control(1, Action::Play), 5), 3);
+    let watching = |watching| PartyRequest::Watching {
+        room: playing.room,
+        occurrence: playing.occurrence().unwrap(),
+        watching,
+    };
+    let host_out =
+        snapshot(&send(&mut hub, 1, 92, watching(false), 1_000_005), 3);
+    assert_eq!(host_out.timeline, playing.timeline);
+    let parked =
+        snapshot(&send(&mut hub, 3, 93, watching(false), 2_000_005), 1);
+    assert_eq!(parked.timeline.rate_ppm, 0);
+    assert_eq!(parked.timeline.position_us, 44_000_000);
+    let back = snapshot(&send(&mut hub, 1, 94, watching(true), 8_000_005), 1);
+    assert_eq!(back.timeline.position_at(8_000_005), 44_000_000);
+    assert_eq!(back.programme, playing.programme);
+    assert_eq!(back.members.len(), 2);
+}
+
+#[test]
+fn selection_cannot_cross_an_unchecked_join_or_disclose_an_unshareable_title() {
+    let mut hub = party();
+    let before = pending(&send(&mut hub, 1, 40, pick(1, true), 2));
+    admit(&mut hub, 3, 3, join());
+    refused(&resolve(&mut hub, 1, before, 4), PartyProblem::Changed);
+    let check = pending(&send(&mut hub, 1, 41, pick(1, true), 5));
+    let denied = hub.step(
+        Event::PartyAccess {
+            link: link(1),
+            check,
+            grant: None,
+        },
+        now(6),
+    );
+    refused(&denied, PartyProblem::CannotShare);
+    let original =
+        snapshot(&send(&mut hub, 3, 42, control(1, Action::Play), 7), 3);
+    assert_eq!(original.occurrence(), Some(uuid(10)));
+    assert_eq!(original.members.len(), 2);
+}
+
+#[test]
+fn old_clients_keep_single_title_rooms_and_never_receive_an_idle_snapshot() {
+    let mut hub = party();
+    let mut legacy = hello(idle());
+    legacy.party_version = None;
+    let welcome = hub.step(
+        Event::Connect {
+            link: link(5),
+            key: DeviceKey {
+                account_id: device(1).account_id,
+                ..device(5)
+            },
+            hello: legacy,
+        },
+        now(2),
+    );
+    assert!(welcome.iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            frame: ServerFrame::Welcome {
+                party_version: Some(1),
+                ..
+            },
+            ..
+        }
+    )));
+    let discover = send(&mut hub, 5, 59, PartyRequest::Discover, 3);
+    assert!(discover.iter().any(|e| matches!(e, Effect::Send {
+        frame: ServerFrame::Party(PartyEvent::Rooms { rooms, .. }), ..
+    } if rooms.is_empty())));
+    refused(&send(&mut hub, 5, 60, join(), 3), PartyProblem::Unavailable);
+    let target = grant(5).unwrap().media.unwrap().target();
+    let check = pending(&send(
+        &mut hub,
+        5,
+        61,
+        PartyRequest::Create {
+            target,
+            position_us: 0,
+            shared: true,
+        },
+        4,
+    ));
+    let mut old = grant(5).unwrap();
+    old.room = uuid(20);
+    old.code = Text::new("DEFG23").unwrap();
+    let joined = hub.step(
+        Event::PartyAccess {
+            link: link(5),
+            check,
+            grant: Some(old),
+        },
+        now(5),
+    );
+    let snapshot = snapshot(&joined, 5);
+    let json = serde_json::to_value(snapshot).unwrap();
+    assert!(
+        json.get("programme").is_none() && json["media"]["file"].is_string()
+    );
+    refused(
+        &send(
+            &mut hub,
+            5,
+            62,
+            PartyRequest::Stop {
+                room: uuid(20),
+                revision: 1,
+            },
+            6,
+        ),
+        PartyProblem::Changed,
+    );
+}
+
+#[test]
+fn dismissed_output_follows_new_occurrences_but_not_roster_or_queue_edits() {
+    use ferrex_remote_core::party_client::*;
+    let mut hub = party();
+    let mut client = PartyClient::new(uuid(600));
+    client.step(
+        PartyInput::Welcome {
+            boot: uuid(999),
+            version: Some(PARTY_VERSION),
+        },
+        0,
+    );
+    let admitted = client.step(PartyInput::Request { request: join() }, 1);
+    let ClientFrame::Intent { id, .. } = admitted.outgoing[0] else {
+        panic!()
+    };
+    let first = snapshot(&admit(&mut hub, 3, 2, join()), 3);
+    client.step(
+        PartyInput::Received {
+            event: PartyEvent::Joined {
+                request: id,
+                snapshot: first,
+            },
+        },
+        2,
+    );
+    let browse = client.step(PartyInput::Browse, 3);
+    assert!(browse.view.browsing && browse.view.current.is_some());
+    send(
+        &mut hub,
+        3,
+        69,
+        PartyRequest::Watching {
+            room: uuid(10),
+            occurrence: uuid(10),
+            watching: false,
+        },
+        3,
+    );
+    assert_eq!(hub.party_memberships().count(), 1);
+    let changed = |snapshot| PartyInput::Received {
+        event: PartyEvent::Changed { snapshot },
+    };
+    let edit = pending(&send(&mut hub, 1, 42, pick(1, false), 4));
+    let queue = snapshot(&resolve(&mut hub, 1, edit, 5), 3);
+    assert!(client.step(changed(queue), 5).effect.is_none());
+    let back = client.step(PartyInput::Watch, 6);
+    assert!(back.effect.is_none() && back.view.joining && back.view.browsing);
+    let ClientFrame::Intent { id, ref intent } = back.outgoing[0] else {
+        panic!()
+    };
+    let Intent::Party { request } = intent else {
+        panic!()
+    };
+    let replies = send(&mut hub, 3, id.as_u128(), request.clone(), 6);
+    assert_eq!(hub.party_memberships().count(), 2);
+    let ack = replies
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Send {
+                frame: ServerFrame::Party(event @ PartyEvent::Watching { .. }),
+                ..
+            } => Some(event),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(
+        client.step(PartyInput::Received { event: ack }, 6).effect,
+        Some(PartyEffect::Load {
+            position_us: 42_000_000,
+            ..
+        })
+    ));
+    client.step(PartyInput::Browse, 7);
+    let retry = client.step(PartyInput::Watch, 7);
+    let ClientFrame::Intent { id, .. } = retry.outgoing[0] else {
+        panic!()
+    };
+    let cancelled = client.step(PartyInput::Browse, 7);
+    assert!(matches!(
+        cancelled.outgoing.as_slice(),
+        [ClientFrame::Intent {
+            intent: Intent::Party {
+                request: PartyRequest::Watching {
+                    watching: false,
+                    ..
+                }
+            },
+            ..
+        }]
+    ));
+    let late = client.step(
+        PartyInput::Received {
+            event: PartyEvent::Watching { request: id },
+        },
+        7,
+    );
+    assert!(late.effect.is_none() && late.view.browsing && !late.view.joining);
+    let play = pending(&send(&mut hub, 1, 43, pick(1, true), 8));
+    let restart = snapshot(&resolve(&mut hub, 1, play, 9), 3);
+    assert!(matches!(
+        client.step(changed(restart.clone()), 9).effect,
+        Some(PartyEffect::Load { position_us: 0, .. })
+    ));
+    let idle = snapshot(
+        &send(
+            &mut hub,
+            1,
+            44,
+            PartyRequest::Stop {
+                room: uuid(10),
+                revision: restart.revision,
+            },
+            10,
+        ),
+        3,
+    );
+    let stopped = client.step(changed(idle), 10);
+    assert_eq!(stopped.effect, Some(PartyEffect::Stop));
+    assert!(client.step(changed(restart), 11).effect.is_none());
+    assert!(client.view().current.as_ref().unwrap().media.is_none());
+}
+
+#[test]
+fn advance_rechecks_after_reporter_loss_and_cannot_win_over_a_seek() {
+    let mut hub = party();
+    admit(&mut hub, 3, 2, join());
+    let append = pending(&send(&mut hub, 3, 40, pick(1, false), 3));
+    resolve(&mut hub, 3, append, 4);
+    send(&mut hub, 1, 41, control(1, Action::Play), 5);
+    let finish = PartyRequest::Finished {
+        room: uuid(10),
+        occurrence: uuid(10),
+        revision: 2,
+    };
+    let attempt = pending(&send(&mut hub, 1, 42, finish, 6));
+    let sought = send(
+        &mut hub,
+        3,
+        43,
+        control(
+            2,
+            Action::Seek {
+                item: uuid(500),
+                us: 22_000_000,
+            },
+        ),
+        7,
+    );
+    assert_eq!(snapshot(&sought, 3).timeline.position_us, 22_000_000);
+    assert!(resolve(&mut hub, 1, attempt, 8).is_empty());
+    // The renderer can end before the advertised file duration. Once the
+    // host is browsing and the final output reaches EOF, no one is left to
+    // report another EOF for this occurrence.
+    let finish = PartyRequest::Finished {
+        room: uuid(10),
+        occurrence: uuid(10),
+        revision: 3,
+    };
+    let second = pending(&send(&mut hub, 3, 44, finish, 9));
+    let replacement =
+        pending(&hub.step(Event::Lost { link: link(3) }, now(10)));
+    assert_ne!(replacement.id, second.id);
+    assert!(resolve(&mut hub, 3, second, 11).is_empty());
+    let now_playing = snapshot(&resolve(&mut hub, 1, replacement, 12), 1);
+    assert_ne!(now_playing.occurrence(), Some(uuid(10)));
+    assert!(now_playing.programme.unwrap().queue.is_empty());
+}
+
+#[test]
+fn inaccessible_next_item_remains_queued_in_an_idle_room() {
+    let mut hub = party();
+    let append = pending(&send(&mut hub, 1, 40, pick(1, false), 2));
+    let queued = snapshot(&resolve(&mut hub, 1, append, 3), 1);
+    let guard = pending(&send(
+        &mut hub,
+        1,
+        41,
+        PartyRequest::Finished {
+            room: uuid(10),
+            occurrence: uuid(10),
+            revision: 1,
+        },
+        4,
+    ));
+    let denied = hub.step(
+        Event::PartyAccess {
+            link: link(1),
+            check: guard,
+            grant: None,
+        },
+        now(5),
+    );
+    let idle = snapshot(&denied, 1);
+    assert_eq!(idle.code, queued.code);
+    assert!(idle.media.is_none() && idle.timeline.rate_ppm == 0);
+    let programme = idle.programme.unwrap();
+    assert!(programme.blocked);
+    assert_eq!(programme.queue, queued.programme.unwrap().queue);
 }

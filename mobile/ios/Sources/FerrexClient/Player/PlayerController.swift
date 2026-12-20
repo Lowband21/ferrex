@@ -145,8 +145,19 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     // MARK: Play
 
     func play(_ request: DetailPlayRequest) {
+        if party?.offer(request) == true { return }
         party?.retire()
         activate(request, paused: false)
+    }
+
+    /// The server has replaced this occurrence. Stop the previous owner
+    /// immediately, retaining the cover until the new edition is resolved.
+    func switchingPartyTitle(_ title: String) {
+        replaceCurrent()
+        request = nil
+        lastSeconds = nil
+        self.title = title
+        status = .loading
     }
 
     func playInParty(_ request: DetailPlayRequest) {
@@ -182,7 +193,13 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// The user closed the player.
     func close() {
-        party?.retire()
+        guard busy else { return }
+        party?.browse()
+        closePlayback()
+    }
+
+    /// The room is already idle. Never turn this dismissal into another intent.
+    func closePlayback() {
         if request != nil, launched == nil, layer == nil { step(.back) }
         let played = launched != nil
         stopFollowing()
@@ -388,7 +405,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         case .paused: status = .paused
         case .ended: finish()
         case .stopped(let stop):
-            party?.retire()
+            party?.browse()
             if let failure = PlayerFailure(stop: stop, positionSeconds: lastSeconds, detail: detail) {
                 fail(failure)
             } else {
@@ -399,7 +416,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     /// The file played to its end; the owner wrote its whole duration.
     private func finish() {
-        party?.retire()
+        party?.browse(finished: true)
         stopFollowing()
         owner.stopPlayback()
         endLayer()
@@ -408,7 +425,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
     }
 
     private func fail(_ failure: PlayerFailure) {
-        party?.retire()
+        party?.browse()
         tap?.finish(.failed)
         tap = nil
         let played = launched != nil

@@ -3,6 +3,13 @@
 use super::*;
 use crate::party::*;
 
+mod programme;
+pub use programme::{
+    ChannelItem, ChannelRef, PartyChannel, PartyLookup, PartySource,
+    PartyViewer,
+};
+use programme::{Entry, PendingSelection};
+
 const ROOM_LIFETIME: u64 = 24 * 60 * 60 * SECOND;
 const GRACE: u64 = 30 * SECOND;
 const STALL: u64 = 2 * SECOND;
@@ -10,18 +17,20 @@ const ACCESS_INTERVAL: u64 = 60 * SECOND;
 const ACCESS_TIMEOUT: u64 = 10 * SECOND;
 const MAX_POSITION: u64 = 7 * ROOM_LIFETIME;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartyCheck {
     pub id: Uuid,
-    pub target: PartyTarget,
-    /// Only the creator keeps an existing solo delivery as the source.
-    pub creating: bool,
+    pub lookup: Box<PartyLookup>,
 }
 
 /// Issued by the link's content resolver, never deserialized from the peer.
 #[derive(Clone, Debug)]
 pub struct PartyGrant {
-    pub media: PartyMedia,
+    pub media: Option<PartyMedia>,
+    pub page: Option<PartyPage>,
+    pub channel: Option<PartyChannel>,
+    pub position_us: u64,
+    pub visible: Vec<Uuid>,
     pub can_host: bool,
     pub can_join: bool,
     pub name: Text,
@@ -68,6 +77,7 @@ struct Screen {
     stalled_at: Option<u64>,
     holding: bool,
     joined_by: Uuid,
+    visible: Vec<Uuid>,
 }
 
 #[derive(Debug)]
@@ -75,7 +85,13 @@ struct Room {
     id: Uuid,
     code: Text,
     expires: u64,
-    media: PartyMedia,
+    version: u16,
+    media: Option<PartyMedia>,
+    occurrence: Option<Uuid>,
+    channel: Option<PartyChannel>,
+    queue: Vec<Entry>,
+    queue_revision: u64,
+    blocked: bool,
     screens: Vec<Screen>,
     host: DeviceKey,
     shared: bool,
@@ -100,6 +116,7 @@ impl Room {
             room: self.id,
             code: (key == self.host).then(|| self.code.clone()),
             media: self.media.clone(),
+            programme: self.programme(key),
             shared: self.shared,
             waiting: self.waiting(),
             timeline: self.timeline,
@@ -124,11 +141,26 @@ impl Room {
     fn anchor(&mut self, now: Now, play: bool, seek: Option<u64>) {
         let position =
             seek.unwrap_or_else(|| self.timeline.position_at(now.us));
-        self.timeline.position_us =
-            position.min(self.media.duration_us.unwrap_or(MAX_POSITION));
+        self.timeline.position_us = position.min(
+            self.media
+                .as_ref()
+                .and_then(|m| m.duration_us)
+                .unwrap_or(MAX_POSITION),
+        );
         self.timeline.rate_ppm = if play { 1_000_000 } else { 0 };
         self.timeline.anchor_us = now.us;
         self.revision += 1;
+    }
+
+    fn pause_if_browsing(&mut self, now: Now) {
+        if self.timeline.rate_ppm > 0
+            && self
+                .screens
+                .iter()
+                .all(|s| s.health == PartyHealth::Browsing)
+        {
+            self.anchor(now, false, None);
+        }
     }
 
     fn release_hold(&mut self, was_waiting: bool, now: Now) {
@@ -143,6 +175,9 @@ impl Room {
         action: Action,
         now: Now,
     ) -> Result<(), PartyProblem> {
+        let Some(media) = &self.media else {
+            return Err(PartyProblem::Changed);
+        };
         if self.host != key && (!self.shared || self.waiting()) {
             return Err(PartyProblem::HostOnly);
         }
@@ -150,7 +185,7 @@ impl Room {
             Action::Play => (true, None),
             Action::Pause => (false, None),
             Action::Seek { item, us }
-                if item == self.media.item && us <= MAX_POSITION =>
+                if item == media.item && us <= MAX_POSITION =>
             {
                 (self.timeline.rate_ppm > 0, Some(us))
             }
@@ -180,7 +215,14 @@ impl Room {
         else {
             return false;
         };
-        if screen.health == health || health == PartyHealth::Reconnecting {
+        if screen.health == health
+            || self.media.is_none()
+            || screen.health == PartyHealth::Browsing
+            || matches!(
+                health,
+                PartyHealth::Reconnecting | PartyHealth::Browsing
+            )
+        {
             return false;
         }
         screen.health = health;
@@ -227,6 +269,8 @@ pub(super) struct Parties {
     membership: BTreeMap<DeviceKey, Uuid>,
     membership_revision: u64,
     pending: BTreeMap<LinkId, PendingAccess>,
+    selections: BTreeMap<LinkId, PendingSelection>,
+    advances: BTreeMap<Uuid, PendingSelection>,
     /// Per account across socket and device replacement.
     attempts: BTreeMap<Uuid, VecDeque<u64>>,
     /// A late duplicate create/join cannot reverse a subsequent Leave.
@@ -260,8 +304,10 @@ impl Parties {
         key: DeviceKey,
         devices: &BTreeMap<DeviceKey, LiveDevice>,
     ) -> Vec<PartyListing> {
+        let version = devices.get(&key).map_or(0, |d| d.party_version);
         self.rooms
             .values()
+            .filter(|room| room.version <= version)
             .filter_map(|room| {
                 let owner = room.screens.iter().find(|s| {
                     s.key.account_id == key.account_id
@@ -291,10 +337,15 @@ impl HubCore {
     pub fn party_memberships(
         &self,
     ) -> impl Iterator<Item = (DeviceKey, Uuid, PartyTarget)> + '_ {
-        self.parties
-            .membership
-            .iter()
-            .map(|(key, id)| (*key, *id, self.parties.rooms[id].media.target()))
+        self.parties.membership.iter().filter_map(|(key, id)| {
+            let room = &self.parties.rooms[id];
+            let screen = room.screens.iter().find(|s| s.key == *key)?;
+            (screen.health != PartyHealth::Browsing).then_some((
+                *key,
+                room.occurrence?,
+                room.target()?,
+            ))
+        })
     }
 
     fn party_send(&mut self, link: LinkId, event: PartyEvent, now: Now) {
@@ -330,21 +381,30 @@ impl HubCore {
         &mut self,
         link: LinkId,
         request: Uuid,
-        target: PartyTarget,
+        target: Option<PartyTarget>,
         admission: Admission,
         now: Now,
     ) {
-        self.parties.checks += 1;
-        let check = PartyCheck {
-            id: Uuid::new_v5(&self.boot_id, &self.parties.checks.to_be_bytes()),
+        let queued = match admission {
+            Admission::Create { .. } => Vec::new(),
+            Admission::Join { room, .. } | Admission::Refresh { room } => {
+                self.parties.rooms[&room]
+                    .queue
+                    .iter()
+                    .map(|e| (e.id, e.target))
+                    .collect()
+            }
+        };
+        let check = self.next_check(PartyLookup::Admission {
             target,
             creating: matches!(admission, Admission::Create { .. }),
-        };
+            queued,
+        });
         self.parties.pending.insert(
             link,
             PendingAccess {
                 request,
-                check,
+                check: check.clone(),
                 admission,
                 deadline: now.us.saturating_add(ACCESS_TIMEOUT),
             },
@@ -372,7 +432,8 @@ impl HubCore {
                     now,
                 );
             }
-            PartyRequest::Create { .. }
+            PartyRequest::Open { .. }
+            | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. } => {
@@ -425,7 +486,7 @@ impl HubCore {
                     return;
                 }
                 if let Some(room) = current {
-                    let target = self.parties.rooms[&room].media.target();
+                    let target = self.parties.rooms[&room].target();
                     self.request_access(
                         link,
                         id,
@@ -452,6 +513,21 @@ impl HubCore {
                     return;
                 }
                 let target = match request {
+                    PartyRequest::Open { shared }
+                        if self.devices[&key].party_version >= 2 =>
+                    {
+                        self.request_access(
+                            link,
+                            id,
+                            None,
+                            Admission::Create {
+                                position_us: 0,
+                                shared,
+                            },
+                            now,
+                        );
+                        return;
+                    }
                     PartyRequest::Create {
                         target,
                         position_us,
@@ -460,7 +536,7 @@ impl HubCore {
                         self.request_access(
                             link,
                             id,
-                            target,
+                            Some(target),
                             Admission::Create {
                                 position_us,
                                 shared,
@@ -486,11 +562,13 @@ impl HubCore {
                         .map(|r| (r, Via::OwnScreen)),
                     _ => None,
                 };
-                if let Some((room, via)) = target {
+                if let Some((room, via)) = target.filter(|(r, _)| {
+                    r.version <= self.devices[&key].party_version
+                }) {
                     self.request_access(
                         link,
                         id,
-                        room.media.target(),
+                        room.target(),
                         Admission::Join { room: room.id, via },
                         now,
                     );
@@ -538,6 +616,11 @@ impl HubCore {
                     self.refuse_party(link, id, unavailable, now);
                     return;
                 };
+                if self.parties.rooms[&room].version >= 2
+                    && self.programme_request(link, intent, room, &request, now)
+                {
+                    return;
+                }
                 let r = self.parties.rooms.get_mut(&room).unwrap();
                 let result = match request {
                     PartyRequest::Report {
@@ -556,7 +639,11 @@ impl HubCore {
                         revision,
                         action,
                     } if target == room && revision == r.revision => {
-                        r.control(key, action, now)
+                        // A newer transport decision wins over an in-flight
+                        // lookup triggered by a previous EOF.
+                        r.control(key, action, now).map(|()| {
+                            self.parties.advances.remove(&room);
+                        })
                     }
                     PartyRequest::Share {
                         room: target,
@@ -613,6 +700,13 @@ impl HubCore {
         grant: Option<PartyGrant>,
         now: Now,
     ) {
+        let PartyLookup::Admission {
+            target, ref queued, ..
+        } = *check.lookup
+        else {
+            self.selection_access(link, check, grant, now);
+            return;
+        };
         let Some(key) = self.key_for(link) else {
             return;
         };
@@ -633,23 +727,41 @@ impl HubCore {
             }
         };
         let result = grant.filter(|g| {
-            g.media.target() == check.target
+            g.media.as_ref().map(PartyMedia::target) == target
                 && if hosting { g.can_host } else { g.can_join }
         });
         if let Admission::Refresh { room } = pending.admission {
             if self.active_party(key, link, room) {
                 let room = self.parties.rooms.get_mut(&room).unwrap();
-                if let Some(grant) =
-                    result.filter(|g| g.media.target() == room.media.target())
-                {
+                // A slow refresh for a previous scene cannot evict this seat.
+                if room.target() != target {
+                    return;
+                }
+                if let Some(grant) = result {
                     if let Some(screen) =
                         room.screens.iter_mut().find(|s| s.key == key)
                     {
                         screen.refresh_at =
                             now.us.saturating_add(ACCESS_INTERVAL);
+                        // A concurrent append already checked this seat. A
+                        // slow refresh can only revoke titles it checked.
+                        let visible: Vec<_> = room
+                            .queue
+                            .iter()
+                            .map(|e| e.id)
+                            .filter(|id| {
+                                grant.visible.contains(id)
+                                    || (screen.visible.contains(id)
+                                        && !queued
+                                            .iter()
+                                            .any(|(checked, _)| checked == id))
+                            })
+                            .collect();
                         if screen.can_host != grant.can_host
                             || screen.name != grant.name
+                            || screen.visible != visible
                         {
+                            screen.visible = visible;
                             screen.can_host = grant.can_host;
                             screen.name = grant.name;
                             let id = room.id;
@@ -686,6 +798,12 @@ impl HubCore {
                         code: grant.code,
                         host: key,
                         shared,
+                        version: self.devices[&key].party_version,
+                        occurrence: grant.media.as_ref().map(|_| grant.room),
+                        channel: None,
+                        queue: Vec::new(),
+                        queue_revision: 1,
+                        blocked: false,
                         media: grant.media.clone(),
                         expires: now.us.saturating_add(ROOM_LIFETIME),
                         screens: Vec::new(),
@@ -693,7 +811,11 @@ impl HubCore {
                             clock_id: self.boot_id,
                             anchor_us: now.us,
                             position_us: position_us.min(
-                                grant.media.duration_us.unwrap_or(MAX_POSITION),
+                                grant
+                                    .media
+                                    .as_ref()
+                                    .and_then(|m| m.duration_us)
+                                    .unwrap_or(MAX_POSITION),
                             ),
                             rate_ppm: 0,
                         },
@@ -706,7 +828,8 @@ impl HubCore {
             Admission::Join { room, via } => {
                 let member = self.parties.membership.get(&key);
                 let Some(active) = self.parties.rooms.get(&room).filter(|r| {
-                    r.media.target() == check.target
+                    r.target() == target
+                        && r.version <= self.devices[&key].party_version
                         && match via {
                             Via::Resume => member == Some(&room),
                             Via::Code => member.is_none(),
@@ -735,8 +858,23 @@ impl HubCore {
             Admission::Refresh { .. } => unreachable!(),
         };
         let room = self.parties.rooms.get_mut(&room_id).unwrap();
-        let refresh_at = now.us.saturating_add(ACCESS_INTERVAL);
+        // A new seat must never inherit unchecked titles added while
+        // joining. Keep them redacted until a fresh read covers them.
+        let refresh_at = if room
+            .queue
+            .iter()
+            .any(|entry| !queued.iter().any(|(id, _)| *id == entry.id))
+        {
+            now.us
+        } else {
+            now.us.saturating_add(ACCESS_INTERVAL)
+        };
         let mut replaced = None;
+        let initial_health = if room.media.is_some() {
+            PartyHealth::Loading
+        } else {
+            PartyHealth::Browsing
+        };
         if let Some(screen) = room.screens.iter_mut().find(|s| s.key == key) {
             // Keep the stable screen ID, but only the most recent successful
             // admission can cancel it. A retry of that same ID is idempotent.
@@ -746,7 +884,8 @@ impl HubCore {
             }
             screen.can_host = grant.can_host;
             screen.name = grant.name;
-            screen.health = PartyHealth::Loading;
+            screen.visible = grant.visible;
+            screen.health = initial_health;
             screen.lost_at = None;
             screen.refresh_at = refresh_at;
             screen.link = Some(link);
@@ -764,7 +903,8 @@ impl HubCore {
                 name: grant.name,
                 can_host: grant.can_host,
                 platform: Text::new(platform).unwrap(),
-                health: PartyHealth::Loading,
+                visible: grant.visible,
+                health: initial_health,
                 refresh_at,
                 lost_at: None,
                 stalled_at: None,
@@ -773,9 +913,8 @@ impl HubCore {
                 joined_by: request,
             });
         }
-        if self.parties.membership.insert(key, room_id).is_none() {
-            self.parties.membership_revision += 1;
-        }
+        self.parties.membership.insert(key, room_id);
+        self.parties.membership_revision += 1;
         let snapshot = room.snapshot(key);
         if let Some(previous) = replaced {
             self.parties.retire(key, previous);
@@ -792,6 +931,7 @@ impl HubCore {
         now: Now,
     ) {
         self.parties.pending.remove(&link);
+        self.parties.selections.remove(&link);
         let Some(&id) = self.parties.membership.get(&key) else {
             return;
         };
@@ -811,6 +951,7 @@ impl HubCore {
             s.holding = false;
             room.release_hold(waiting, now);
             self.broadcast_party(id, now);
+            self.advance_link_lost(id, link, now);
         }
     }
 
@@ -826,6 +967,7 @@ impl HubCore {
         self.parties.retire(screen.key, screen.joined_by);
         if let Some(link) = screen.link {
             self.parties.pending.remove(&link);
+            self.parties.selections.remove(&link);
             self.party_send(link, PartyEvent::Left { room, reason }, now);
         }
     }
@@ -861,12 +1003,20 @@ impl HubCore {
                 room.revision += 1;
             }
             room.release_hold(waiting, now);
+            if !self.parties.advances.contains_key(&id) {
+                room.pause_if_browsing(now);
+            }
         }
+        let departed = screen.link;
         self.retire_screen(screen, id, reason, now);
         self.broadcast_party(id, now);
+        if let Some(link) = departed {
+            self.advance_link_lost(id, link, now);
+        }
     }
 
     fn end_party(&mut self, id: Uuid, now: Now) {
+        self.parties.advances.remove(&id);
         if let Some(room) = self.parties.rooms.remove(&id) {
             for screen in room.screens {
                 self.retire_screen(screen, id, Some(PartyProblem::Ended), now);
@@ -875,6 +1025,7 @@ impl HubCore {
     }
 
     pub(super) fn expire_parties(&mut self, now: Now) {
+        self.expire_selections(now);
         let parties = &mut self.parties;
         parties.attempts.retain(|_, attempts| {
             attempts.retain(|time| now.us.saturating_sub(*time) < 60 * SECOND);
@@ -901,7 +1052,7 @@ impl HubCore {
                     && now.us >= s.refresh_at
                     && !parties.pending.contains_key(&link)
                 {
-                    refresh.push((link, room.id, room.media.target()));
+                    refresh.push((link, room.id, room.target()));
                 }
             }
         }
@@ -909,7 +1060,7 @@ impl HubCore {
             .pending
             .iter()
             .filter_map(|(link, p)| {
-                (now.us >= p.deadline).then_some((*link, p.check))
+                (now.us >= p.deadline).then(|| (*link, p.check.clone()))
             })
             .collect();
         for (link, check) in timeouts {
@@ -967,9 +1118,11 @@ impl HubCore {
             && let Some(link) = self.devices.get(&target).and_then(|d| d.link)
             && self.active_party(target, link, id)
             && let Some(room) = self.parties.rooms.get_mut(&id)
-            && source.is_some_and(|s| s.session.item.id == room.media.item)
+            && let Some(media) = &room.media
+            && source.is_some_and(|s| s.session.item.id == media.item)
             && room.control(target, action.clone(), now).is_ok()
         {
+            self.parties.advances.remove(&id);
             self.broadcast_party(id, now);
             self.remember(key, IntentOutcome::Done);
             self.status(key, Status::Done, now);

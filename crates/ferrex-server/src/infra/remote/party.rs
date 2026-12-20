@@ -1,14 +1,17 @@
-//! A code identifies a room. Admission separately resolves a fresh corpus
-//! and the exact playable movie or episode under the asking user's account.
+//! Admission, private catalog reads and each new programme resolve content
+//! independently. Only the pure hub knows whether a result is still current.
+mod catalog;
+mod channels;
+
 use crate::infra::app_state::AppState;
 use ferrex_core::{
-    domain::users::rbac::permissions,
+    domain::{content_access::AuthorizedCorpus, users::rbac::permissions},
     sync_session::SyncSession,
     types::{EpisodeID, Media, MediaID, MovieID},
 };
 use ferrex_remote_core::{
-    hub::{PartyCheck, PartyGrant},
-    party::PartyMedia,
+    hub::{PartyCheck, PartyGrant, PartyLookup, PartySource, PartyViewer},
+    party::{PartyMedia, PartyTarget},
     wire::{DeviceKey, Text},
 };
 use uuid::Uuid;
@@ -19,14 +22,14 @@ pub(super) struct Access {
     pub existing: Option<(Uuid, Uuid)>,
 }
 
-pub(super) async fn authorize(
-    state: &AppState,
-    key: DeviceKey,
-    check: PartyCheck,
-) -> Option<Access> {
-    let account = key.account_id;
-    let target = check.target;
-    let item = target.item;
+struct Viewer {
+    corpus: AuthorizedCorpus,
+    can_host: bool,
+    can_join: bool,
+    name: Text,
+}
+
+async fn viewer(state: &AppState, account: Uuid) -> Option<Viewer> {
     let uow = state.unit_of_work();
     let user = uow.users.get_user_by_id(account).await.ok()??;
     if !user.is_active {
@@ -36,26 +39,52 @@ pub(super) async fn authorize(
     let can_host = rights.has_permission(permissions::SYNC_CREATE);
     let can_join = rights.has_permission(permissions::SYNC_JOIN);
     if !rights.has_permission(permissions::MEDIA_STREAM)
+        || !rights.has_permission(permissions::MEDIA_READ)
         || !(can_host || can_join)
     {
         return None;
     }
-    let corpus = uow.content_access.resolve_corpus(account).await.ok()?;
-    let id = if target.episode {
+    Some(Viewer {
+        corpus: uow.content_access.resolve_corpus(account).await.ok()?,
+        can_host,
+        can_join,
+        name: Text::new(user.display_name).ok()?,
+    })
+}
+
+async fn still_current(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+) -> Option<()> {
+    let current = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(corpus.account_id())
+        .await
+        .ok()?;
+    (current.server_id() == corpus.server_id()
+        && current.policy_revision() == corpus.policy_revision()
+        && current.corpus_revision() == corpus.corpus_revision())
+    .then_some(())
+}
+
+fn media_id(item: Uuid, episode: bool) -> MediaID {
+    if episode {
         MediaID::Episode(EpisodeID(item))
     } else {
         MediaID::Movie(MovieID(item))
-    };
-    let (_, reference) = uow
-        .media_refs
-        .get_media_reference_authorized(&corpus, &id)
-        .await
-        .ok()??;
-    let (title, file, episode) = match reference {
-        Media::Movie(m) if m.id.0 == item => {
-            (m.title.to_string(), m.file, false)
-        }
-        Media::Episode(e) if e.id.0 == item => (
+    }
+}
+
+fn label(title: String) -> Option<Text> {
+    Text::new(title.chars().take(256).collect::<String>()).ok()
+}
+
+fn playable(reference: Media) -> Option<PartyMedia> {
+    let (item, title, file, episode) = match reference {
+        Media::Movie(m) => (m.id.0, m.title.to_string(), m.file, false),
+        Media::Episode(e) => (
+            e.id.0,
             format!(
                 "S{:02} E{:02} · {}",
                 e.details.season_number,
@@ -67,46 +96,158 @@ pub(super) async fn authorize(
         ),
         _ => return None,
     };
-    if file.id != target.file || episode != target.episode {
-        return None;
-    }
     let duration_us = file
         .media_file_metadata
         .and_then(|m| m.duration)
         .filter(|d| d.is_finite() && *d > 0.0)
         .map(|s| (s * 1_000_000.0) as u64);
-    // Only creation inherits an already running delivery. Joining players
-    // issue their own Begin. A missing ordinary binding (e.g. legacy watch
-    // setup) never supplies proof of playback or denies media access.
-    let existing = if check.creating && can_host {
-        state
-            .postgres()
-            .current_ordinary_delivery_authorized(
-                &corpus,
-                key.client_device_id,
-                id,
-            )
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    let grant = Box::new(PartyGrant {
-        can_host,
-        can_join,
-        media: PartyMedia {
-            item,
-            file: file.id,
-            episode,
-            duration_us,
-            title: Text::new(title.chars().take(256).collect::<String>())
-                .ok()?,
-        },
-        name: Text::new(user.display_name).ok()?,
+    Some(PartyMedia {
+        item,
+        file: file.id,
+        episode,
+        duration_us,
+        title: label(title)?,
+    })
+}
+
+async fn resolve(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    id: MediaID,
+) -> Option<PartyMedia> {
+    let (_, reference) = state
+        .unit_of_work()
+        .media_refs
+        .get_media_reference_authorized(corpus, &id)
+        .await
+        .ok()??;
+    let media = playable(reference)?;
+    (media_id(media.item, media.episode) == id).then_some(media)
+}
+
+async fn exact(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    target: PartyTarget,
+) -> Option<PartyMedia> {
+    resolve(state, corpus, media_id(target.item, target.episode))
+        .await
+        .filter(|m| m.target() == target)
+}
+
+async fn check_viewers(
+    state: &AppState,
+    requester: &Viewer,
+    viewers: &[PartyViewer],
+    media: &PartyMedia,
+) -> Option<()> {
+    // Include disconnected seats in their grace period. Same-account viewers
+    // can have different roles and must still satisfy both permission checks.
+    for seat in viewers {
+        let other;
+        let user = if seat.account == requester.corpus.account_id() {
+            requester
+        } else {
+            other = viewer(state, seat.account).await?;
+            exact(state, &other.corpus, media.target()).await?;
+            &other
+        };
+        if !(if seat.hosting {
+            user.can_host
+        } else {
+            user.can_join
+        }) {
+            return None;
+        }
+        still_current(state, &user.corpus).await?;
+    }
+    Some(())
+}
+
+pub(super) async fn authorize(
+    state: &AppState,
+    key: DeviceKey,
+    check: &PartyCheck,
+) -> Option<Access> {
+    let user = viewer(state, key.account_id).await?;
+    let corpus = &user.corpus;
+    let mut grant = Box::new(PartyGrant {
+        can_host: user.can_host,
+        can_join: user.can_join,
+        media: None,
+        channel: None,
+        page: None,
+        visible: Vec::new(),
+        position_us: 0,
+        name: user.name.clone(),
         member: Uuid::new_v4(),
         room: Uuid::new_v4(),
         code: Text::new(SyncSession::generate_room_code()).ok()?,
     });
+    let mut existing = None;
+    match check.lookup.as_ref() {
+        PartyLookup::Admission {
+            target,
+            creating,
+            queued,
+        } => {
+            if let Some(target) = target {
+                grant.media = Some(exact(state, corpus, *target).await?);
+                // Only creation inherits an already running delivery. Every
+                // later occurrence opens fresh, ordinary, identified viewings.
+                if *creating && user.can_host {
+                    existing = state
+                        .postgres()
+                        .current_ordinary_delivery_authorized(
+                            corpus,
+                            key.client_device_id,
+                            media_id(target.item, target.episode),
+                        )
+                        .await
+                        .ok()
+                        .flatten();
+                }
+            }
+            for &(entry, target) in queued {
+                if exact(state, corpus, target).await.is_some() {
+                    grant.visible.push(entry);
+                }
+            }
+        }
+        PartyLookup::Catalog { catalog, offset } => {
+            grant.page =
+                Some(catalog::page(state, corpus, catalog, *offset).await?);
+        }
+        PartyLookup::Selection { source, viewers } => {
+            let media = match *source {
+                PartySource::Item(target) => {
+                    exact(state, corpus, target).await?
+                }
+                PartySource::Tune(channel) => {
+                    if !viewers.iter().any(|v| v.account == channel.owner) {
+                        return None;
+                    }
+                    let (item, lineup) = channels::tune(state, channel).await?;
+                    grant.channel = Some(lineup);
+                    grant.position_us = item.position_us;
+                    resolve(state, corpus, media_id(item.item, item.episode))
+                        .await?
+                }
+                PartySource::Next(channel, item) => {
+                    // A copied programme never authorizes its own next file.
+                    if !viewers.iter().any(|v| v.account == channel.owner) {
+                        return None;
+                    }
+                    channels::definition(state, channel).await?;
+                    grant.position_us = item.position_us;
+                    resolve(state, corpus, media_id(item.item, item.episode))
+                        .await?
+                }
+            };
+            check_viewers(state, &user, viewers, &media).await?;
+            grant.media = Some(media);
+        }
+    }
+    still_current(state, corpus).await?;
     Some(Access { grant, existing })
 }

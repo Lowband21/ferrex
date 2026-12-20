@@ -314,6 +314,8 @@ impl DeviceState {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Hello {
     pub protocol: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party_version: Option<u16>,
     pub run: Uuid,
     pub roles: Limited<LinkRole, 2>,
     pub platform: Text,

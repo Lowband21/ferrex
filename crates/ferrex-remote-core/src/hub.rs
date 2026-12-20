@@ -1,6 +1,9 @@
 mod parties;
 use crate::wire::*;
-pub use parties::{PartyCheck, PartyGrant};
+pub use parties::{
+    ChannelItem, ChannelRef, PartyChannel, PartyCheck, PartyGrant, PartyLookup,
+    PartySource, PartyViewer,
+};
 use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
@@ -82,6 +85,7 @@ struct LiveDevice {
     link: Option<LinkId>,
     lost_at: Option<u64>,
     last_ping: u64,
+    party_version: u16,
     caps: Caps,
     state: DeviceState,
     display_name: Option<Text>,
@@ -479,9 +483,16 @@ impl HubCore {
         }
         let display_name =
             self.devices.get(&key).and_then(|d| d.display_name.clone());
+        // Older links do not know how to represent an empty room. Keep
+        // their rooms separate so every snapshot is decodable by every seat.
+        let party_version = hello
+            .party_version
+            .unwrap_or(1)
+            .clamp(1, crate::party::PARTY_VERSION);
         self.devices.insert(
             key,
             LiveDevice {
+                party_version,
                 link: Some(link),
                 lost_at: None,
                 last_ping: now.us,
@@ -501,7 +512,7 @@ impl HubCore {
                 you: key,
                 boot_id: self.boot_id,
                 server_us: now.us,
-                party_version: Some(crate::party::PARTY_VERSION),
+                party_version: Some(party_version),
             },
             now,
         );

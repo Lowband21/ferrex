@@ -365,18 +365,18 @@ class AndroidOrdinaryPlaybackRootTest {
             PartyMember(id(), "Host", "Desktop", PartyHealth.READY, true, false, false),
             PartyMember(id(), "Viewer", "Android", PartyHealth.LOADING, false, false, true),
         )
-        val room = PartySnapshot(id(), media, null, members, true, false,
+        val occurrence = id()
+        val room = PartySnapshot(id(), media, com.ferrex.remote.core.PartyProgramme(occurrence, null, 1u, emptyList(), false), null, members, true, false,
             PlaybackTimeline(CH_CHANNEL, 0u, 43_000_000u, 0), 1u, 1u)
-        val playback = PartyPlayback({ f.route }, f.root::requestParty)
+        val playback = PartyPlayback({ f.root.awaitAdmission(); f.route }, request = f.root::requestParty)
         val party = WatchParty(f.host, backgroundScope, { null }, { 0L }, playback,
             { sent.add(it as ClientFrame.Intent) }, f.adapter())
-        f.host.onOrdinarySourceSelection = party::withdraw
+        f.host.onOrdinarySourceSelection = party::browse
         f.host.onNativePlaybackEnded = party::ended
         try {
-            f.release.countDown()
             val next = f.route.copy(targetMediaId = rxId(97).value, logicalMediaId = rxId(96).value)
             f.installQueue(listOf(f.route, next))
-            party.welcome(CH_CHANNEL, 1u)
+            party.welcome(CH_CHANNEL, 2u)
             party.join("ABC234")
             party.receive(PartyEvent.Joined(sent.single().id, room))
             settle { f.prepared.isNotEmpty() }
@@ -389,14 +389,34 @@ class AndroidOrdinaryPlaybackRootTest {
             f.queue!!.refresh()
             assertTrue(f.queue!!.state.value!!.canNext)
             f.events.ended()
-            settle { f.host.activeRoute == null }
-            assertFalse(party.active)
+            settle { f.observations.isNotEmpty() }
+            assertTrue(party.active && party.state.value.browsing)
             val terminal = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(f.observations.single())
             assertEquals(issued.commandId, terminal.binding.viewingId)
             assertEquals(OrdinaryTerminal.Eof, terminal.terminal)
             assertEquals(1, f.begins.size)
-            assertEquals(PartyRequest.Leave(room.room), (sent.last().intent as Intent.Party).request)
+            assertEquals(PartyRequest.Finished(room.room, occurrence, room.revision), (sent.last().intent as Intent.Party).request)
+
+            // The party replays the same episode before its earlier EOF
+            // gets an HTTP receipt. Hold the new Begin while that receipt
+            // arrives. It must not close the player or advance to private Next.
+            f.blockBegin = true
+            party.receive(PartyEvent.Changed(room.copy(programme = room.programme!!.copy(occurrence = id()),
+                timeline = room.timeline.copy(positionUs = 0u, ratePpm = 1_000_000), sequence = 2u, revision = 2u)))
+            settle { f.beginEntered.count == 0L }
+            f.release.countDown()
+            settle { f.records[issued.commandId]?.phase == OrdinaryJournalPhase.Closed }
+            f.beginRelease.countDown()
+            settle { f.prepared.size == 2 }
+            assertEquals(2, f.begins.size)
+            assertEquals(f.route.logicalMediaId, f.host.activeRoute?.logicalMediaId)
+            assertEquals(0L, f.prepared.last().startPositionMs)
+            assertFalse(f.prepared.last().playWhenReady)
+            assertTrue(party.watching)
+            assertFalse(sent.any { (it.intent as Intent.Party).request is PartyRequest.Leave })
         } finally {
+            f.release.countDown()
+            f.beginRelease.countDown()
             party.close()
             f.host.close()
             f.server.shutdown()

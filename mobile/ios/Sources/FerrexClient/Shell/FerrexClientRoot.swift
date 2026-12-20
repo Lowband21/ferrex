@@ -58,7 +58,10 @@ public struct FerrexClientRoot: View {
         // The player covers everything while it is presented; dismissing it closes playback.
         .fullScreenCover(isPresented: Binding(get: { app.player?.presented ?? false },
                                               set: { presented in if !presented { app.player?.close() } }),
-                         onDismiss: { app.links.resume() }) {
+                         onDismiss: {
+                             app.player?.party?.playerDismissed()
+                             app.links.resume()
+                         }) {
             if let player = app.player { PlayerScreen(controller: player) }
         }
         // The design system's appearance: dark, accent tint, primary text.
