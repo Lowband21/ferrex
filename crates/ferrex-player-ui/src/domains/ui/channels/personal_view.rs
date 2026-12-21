@@ -364,6 +364,14 @@ impl<'a> Context<'a> {
             .pop()?
     }
 
+    pub fn media_library(
+        self,
+        media: MediaID,
+    ) -> Option<ferrex_model::LibraryId> {
+        self.qualified(media, None)
+            .map(|record| record.key.library_id)
+    }
+
     pub fn selected_series_title(self, media: MediaID) -> Option<String> {
         let QualifiedMedia::Series(series) = self.qualified(media, None)?.media
         else {

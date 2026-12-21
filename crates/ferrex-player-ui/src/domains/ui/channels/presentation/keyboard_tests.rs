@@ -172,6 +172,7 @@ impl Frame {
         s.personal_finite = true;
         s.available = true;
         s.draft = Some(super::super::ChannelDraft {
+            item_libraries: Default::default(),
             editing: None,
             title: request.title.clone(),
             library_id: library,

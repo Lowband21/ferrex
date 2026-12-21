@@ -106,12 +106,50 @@ pub(super) fn expired(preview: &ChannelPreview) -> bool {
     preview.expires_at <= authoring::personal::now_ms() / 1000
 }
 
+/// A single-library manual selection establishes the source of each pick.
+/// For a mixed lineup only trust unambiguous records in the current grant.
+pub(super) fn saved_pick_libraries(
+    state: &State,
+) -> std::collections::HashMap<MediaID, LibraryId> {
+    let s = &state.domains.ui.state.channels;
+    let Some(definition) =
+        s.definitions.iter().find(|d| Some(d.id) == s.selected)
+    else {
+        return Default::default();
+    };
+    let request = &definition.preview.request;
+    let ChannelSource::Manual { media_ids } = &request.source else {
+        return Default::default();
+    };
+    let c = Context::new(state);
+    media_ids
+        .iter()
+        .filter_map(|&id| {
+            let library = if request.additional_library_ids.is_empty() {
+                request.library_id
+            } else {
+                c.media_library(id)?
+            };
+            Some((id, library))
+        })
+        .collect()
+}
+
 pub(super) const LIBRARY_LIMIT: usize = 50;
 impl ChannelDraft {
     pub(super) fn libraries(&self) -> impl Iterator<Item = LibraryId> + '_ {
         std::iter::once(self.library_id)
             .chain(self.additional_library_ids.iter().copied())
     }
+    pub(super) fn missing_library(&self, id: MediaID) -> Option<LibraryId> {
+        if !self.manual {
+            return None;
+        }
+        let library = *self.item_libraries.get(&id)?;
+        (!self.libraries().any(|selected| selected == library))
+            .then_some(library)
+    }
+
     pub(super) fn toggle_library(&mut self, id: LibraryId) -> bool {
         if self.library_id == id {
             if self.additional_library_ids.is_empty() {
@@ -244,6 +282,7 @@ pub(super) fn update(s: &mut ChannelsState, action: Action) {
                     draft.original_source = None;
                     draft.manual = true;
                     draft.items.clear();
+                    draft.item_libraries.clear();
                 }
                 Intent::ReplaceSource => return,
             }
@@ -833,9 +872,18 @@ pub(super) fn editor<'a>(
             d.additional_library_ids.len() + 1 < LIBRARY_LIMIT
         };
         ids.push(library.id);
+        let label = if !selected
+            && d.items
+                .iter()
+                .any(|(id, _)| d.missing_library(*id) == Some(library.id))
+        {
+            format!("{} · Needed", library.name)
+        } else {
+            library.name.clone()
+        };
         libraries = libraries.push(control(
             c,
-            &library.name,
+            label,
             ChannelsMessage::Library(library.id),
             enabled && available,
             selected,
@@ -1048,8 +1096,24 @@ fn selected<'a>(
         ]
         .spacing(c.scale(8.))
         .wrap();
+        let mut detail = format!("{:02}   ·   {}", index + 1, kind(*id));
+        if let Some(library) = draft.missing_library(*id) {
+            let name = c
+                .root
+                .domains
+                .library
+                .state
+                .libraries
+                .iter()
+                .find(|l| l.enabled && l.id == library)
+                .map(|l| l.name.as_str())
+                .unwrap_or("this title’s library");
+            detail.push_str(&format!(
+                "   ·   Select {name} to include this title"
+            ));
+        }
         let group = column![
-            c.muted(format!("{:02}   ·   {}", index + 1, kind(*id)), 14.),
+            c.muted(detail, 14.),
             c.label(
                 if matches!(id, MediaID::Series(_)) {
                     c.selected_series_title(*id)

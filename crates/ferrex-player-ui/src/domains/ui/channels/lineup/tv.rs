@@ -478,6 +478,7 @@ mod tests {
         let mut s = ChannelsState {
             draft_generation: Uuid::new_v4(),
             draft: Some(ChannelDraft {
+                item_libraries: Default::default(),
                 editing: None,
                 title: "Repeat".into(),
                 library_id: LibraryId(Uuid::new_v4()),

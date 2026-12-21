@@ -169,6 +169,8 @@ pub struct ChannelDraft {
     pub additional_library_ids: Vec<LibraryId>,
     pub manual: bool,
     pub items: Vec<(MediaID, String)>,
+    /// Local picker evidence follows a title across reorders and filter edits.
+    pub item_libraries: std::collections::HashMap<MediaID, LibraryId>,
     pub genre: String,
     pub max_runtime: String,
     pub filter_title: String,
@@ -179,6 +181,16 @@ impl ChannelDraft {
     fn request(&self) -> Result<ChannelPreviewRequest, String> {
         if self.title.trim().is_empty() {
             return Err("Give your channel a name".into());
+        }
+        if let Some(index) = self
+            .items
+            .iter()
+            .position(|(id, _)| self.missing_library(*id).is_some())
+        {
+            return Err(format!(
+                "Pick {} needs a library outside your selection. Include it or remove the title.",
+                index + 1
+            ));
         }
         let source = if let Some(source) = &self.original_source {
             source.clone()
@@ -1242,6 +1254,11 @@ pub fn update(
         _ => {}
     }
     let mut work = Task::none();
+    let item_libraries = if matches!(message, ChannelsMessage::Edit) {
+        lineup::saved_pick_libraries(state)
+    } else {
+        Default::default()
+    };
     let mut completed_terminal = None;
     let s = &mut state.domains.ui.state.channels;
     if (s.busy
@@ -1420,6 +1437,7 @@ pub fn update(
                 title: String::new(),
                 library_id,
                 additional_library_ids: vec![],
+                item_libraries: Default::default(),
                 manual: true,
                 items: vec![],
                 genre: String::new(),
@@ -1443,6 +1461,7 @@ pub fn update(
                     library_id: r.library_id,
                     additional_library_ids: r.additional_library_ids.clone(),
                     manual: matches!(r.source, ChannelSource::Manual { .. }),
+                    item_libraries,
                     items: match &r.source {
                         ChannelSource::Manual { media_ids } => media_ids
                             .iter()
@@ -1581,6 +1600,9 @@ pub fn update(
                     && !d.items.iter().any(|v| v.0 == item.media_id)
                     && !matches!(item.media_id, MediaID::Season(_))
                 {
+                    if let Some(library) = item.library_id {
+                        d.item_libraries.insert(item.media_id, library);
+                    }
                     d.items.push((item.media_id, item.title));
                     d.original_source = None;
                 }
@@ -1590,7 +1612,10 @@ pub fn update(
         ChannelsMessage::Remove(index) => {
             if let Some(d) = &mut s.draft {
                 if index < d.items.len() {
-                    d.items.remove(index);
+                    let (id, _) = d.items.remove(index);
+                    if !d.items.iter().any(|item| item.0 == id) {
+                        d.item_libraries.remove(&id);
+                    }
                     d.original_source = None;
                 }
             }

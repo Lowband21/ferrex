@@ -168,6 +168,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
             | PlayerScenario::DesktopChannelsPreview
     ) {
         s.draft = Some(ChannelDraft {
+            item_libraries: Default::default(),
             editing: None,
             title: preview.request.title.clone(),
             library_id: preview.request.library_id,

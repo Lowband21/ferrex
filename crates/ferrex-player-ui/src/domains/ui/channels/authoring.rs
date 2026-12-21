@@ -191,6 +191,7 @@ mod tests {
             additional_library_ids: vec![],
             manual: true,
             items: vec![(media, "Movie".into())],
+            item_libraries: [(media, library)].into(),
             genre: String::new(),
             max_runtime: String::new(),
             filter_title: String::new(),
@@ -397,6 +398,86 @@ mod tests {
         let draft = s.draft.as_ref().unwrap();
         assert_eq!(draft.items, row);
         assert_eq!(draft.libraries().collect::<Vec<_>>(), vec![library]);
+        assert_eq!(draft.missing_library(row[0].0), Some(original));
+        assert!(draft.hint().unwrap().contains("Pick 1"));
+        update(&mut state, ChannelsMessage::Preview);
+        let s = &state.domains.ui.state.channels;
+        assert!(!s.busy && s.preview_request.is_none());
+        update(&mut state, ChannelsMessage::Manual(false));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert!(draft.request().is_ok());
+        assert_eq!(draft.missing_library(row[0].0), None);
+        update(&mut state, ChannelsMessage::Manual(true));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert!(draft.request().is_err());
+        update(&mut state, ChannelsMessage::Library(original));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert!(draft.request().is_ok());
+        assert_eq!(draft.items, row);
+    }
+
+    #[tokio::test]
+    async fn order_changes_keep_the_library_of_saved_and_new_titles() {
+        let (mut state, definition, _) = fixture();
+        let original = definition.preview.request.library_id;
+        let first = definition.preview.entries[0].media_id;
+        let other = LibraryId(Uuid::new_v4());
+        let second = MediaID::Movie(MovieID(Uuid::new_v4()));
+        let s = &mut state.domains.ui.state.channels;
+        s.draft = None;
+        s.preview = None;
+        s.selected = Some(definition.id);
+        s.definitions.push(definition);
+        update(&mut state, ChannelsMessage::Edit);
+        update(&mut state, ChannelsMessage::Library(other));
+        update(&mut state, ChannelsMessage::Library(original));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        // The saved source remains verbatim up to the first content edit.
+        assert!(draft.original_source.is_some());
+        assert_eq!(draft.missing_library(first), Some(original));
+        assert!(draft.request().is_err());
+        let item = CollectionPickerItem {
+            media_id: second,
+            title: "New movie".into(),
+            subtitle: None,
+            media_kind: CollectionMediaKind::Movie,
+            library_id: Some(other),
+        };
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .picker_results
+            .push(item.clone());
+        update(&mut state, ChannelsMessage::Add(item));
+        update(&mut state, ChannelsMessage::Move(1, true));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert_eq!(draft.items[0].0, second);
+        assert!(draft.hint().unwrap().contains("Pick 2"));
+        update(
+            &mut state,
+            ChannelsMessage::AllLibraries(vec![original, other]),
+        );
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert_eq!(
+            draft.request().unwrap().source,
+            ChannelSource::Manual {
+                media_ids: vec![second, first]
+            }
+        );
+        update(&mut state, ChannelsMessage::Library(other));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert_eq!(draft.missing_library(second), Some(other));
+        update(&mut state, ChannelsMessage::Remove(0));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert!(!draft.item_libraries.contains_key(&second));
+        assert_eq!(
+            draft.request().unwrap().source,
+            ChannelSource::Manual {
+                media_ids: vec![first]
+            }
+        );
     }
 
     #[tokio::test]

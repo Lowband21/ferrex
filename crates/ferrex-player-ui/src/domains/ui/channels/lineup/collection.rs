@@ -387,6 +387,7 @@ mod tests {
     fn sample() -> (ChannelsState, CollectionId) {
         let collection_id = CollectionId(Uuid::new_v4());
         let draft = ChannelDraft {
+            item_libraries: Default::default(),
             editing: None,
             title: "Friday nights".into(),
             library_id: LibraryId(Uuid::new_v4()),

@@ -358,6 +358,7 @@ pub(crate) fn acceptance_fixture(
     s.definitions = vec![guide];
     s.selected = None;
     s.draft = Some(ChannelDraft {
+        item_libraries: Default::default(),
         editing: None,
         title: preview.request.title.clone(),
         library_id: preview.request.library_id,
