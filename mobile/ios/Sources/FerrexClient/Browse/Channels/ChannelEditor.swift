@@ -17,8 +17,10 @@ struct ChannelEditor: View {
     @State private var expired = false
     @State private var episodes: EpisodeTarget?
     @State private var previewChanged = false
+    @State private var clearEpisodes = false
     @State private var changingOrder = EditMode.inactive
 
+    private var canReorder: Bool { model.sources.count > 1 || (!model.useFilters && model.items.count > 1) }
     private var busy: Bool { reading || saving }
     private var nowMS: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
@@ -60,6 +62,9 @@ struct ChannelEditor: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden).background(ShellPalette.canvas)
             .environment(\.editMode, $changingOrder)
+            .onChange(of: canReorder) { _, available in
+                if !available { changingOrder = .inactive }
+            }
             .disabled(busy)
             .safeAreaInset(edge: .bottom) {
                 footer(model.issue ?? message, label: "Review lineup", enabled: model.issue == nil) { prepare() }
@@ -70,7 +75,7 @@ struct ChannelEditor: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Keep draft") { dismiss() }.disabled(busy)
                 }
-                if model.sources.count > 1 || (!model.useFilters && model.items.count > 1) {
+                if canReorder {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(changingOrder.isEditing ? "Done" : "Reorder") {
                             changingOrder = changingOrder.isEditing ? .inactive : .active
@@ -210,18 +215,36 @@ struct ChannelEditor: View {
         resetChoices
     }
 
+    private func undoEpisodes(_ key: String?) {
+        guard !busy, !model.uncertain, features.session == directory.session else { return }
+        model.undoEpisodeEdits(for: key)
+        previewChanged = true
+        message = nil
+        if review { prepare() }
+    }
+
     @ViewBuilder private var resetChoices: some View {
         if !model.episodeEdits.isEmpty {
             Section {
-                Button("Discard episode changes", role: .destructive) {
-                    model.episodeEdits.removeAll()
-                    previewChanged = true
-                    message = nil
-                    if review { prepare() }
-                }.disabled(busy)
+                if model.episodeEdits.count == 1, let item = model.episodeEdits.values.first {
+                    Button("Undo episode changes for \(item.title)") { undoEpisodes(item.id) }
+                } else {
+                    DisclosureGroup("Episode changes · \(model.episodeEdits.count)") {
+                        ForEach(model.episodeEdits.values.sorted { $0.id < $1.id }) { item in
+                            Button("Undo episode changes for \(item.title)") { undoEpisodes(item.id) }
+                        }
+                    }
+                    Button("Discard all episode changes", role: .destructive) { clearEpisodes = true }
+                        .confirmationDialog("Discard episode changes for every series?", isPresented: $clearEpisodes,
+                                            titleVisibility: .visible) {
+                            Button("Discard all episode changes", role: .destructive) { undoEpisodes(nil) }
+                            Button("Keep editing", role: .cancel) {}
+                        }
+                }
             } footer: {
                 Text("The rest of this draft stays in place.")
             }
+            .disabled(busy)
         }
     }
 
@@ -254,9 +277,22 @@ struct ChannelEditor: View {
     private var manual: some View {
         Section("Titles · \(model.items.count) of 50") {
             ForEach(model.items) { item in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title ?? (item.route == nil ? "Unavailable title" : "Checking title…"))
-                    if item.content.kind == .series { Text("Series · Unwatched episodes").font(.caption).foregroundStyle(GuideInk.quiet) }
+                let title = item.title ?? (item.route == nil ? "Unavailable title" : "Checking title…")
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title)
+                        if item.content.kind == .series {
+                            Text("Series · Unwatched episodes").font(.caption).foregroundStyle(GuideInk.quiet)
+                        }
+                    }
+                    if !changingOrder.isEditing {
+                        Spacer(minLength: 8)
+                        Button(role: .destructive) { model.items.removeAll { $0.id == item.id } } label: {
+                            Image(systemName: "minus.circle").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove \(title) from the lineup")
+                    }
                 }
             }
             .onMove { model.items.move(fromOffsets: $0, toOffset: $1) }
@@ -398,14 +434,16 @@ struct ChannelEditor: View {
                     ProgrammeLine(row: item, number: index + 1, source: source)
                 }
             }
-            if !model.uncertain { Button("Refresh preview") { prepare() }.disabled(busy) }
+            if !model.uncertain && !expired && !previewChanged {
+                Button("Refresh preview") { prepare() }.disabled(busy)
+            }
         }
         .scrollContentBackground(.hidden).background(ShellPalette.canvas)
         .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy || model.uncertain)
         .sheet(item: $episodes) { target in
             ChannelEpisodeEditor(choice: target.choice, wasEdited: model.episodeEdits[target.id] != nil) { edit in
-                model.episodeEdits[target.id] = edit
+                model.setEpisodeEdit(edit, for: target.choice)
                 previewChanged = true
                 prepare()
             }
@@ -414,9 +452,21 @@ struct ChannelEditor: View {
             if model.uncertain {
                 footer(message, label: "Return to guide", enabled: true) { dismiss() }
             } else {
-                footer(message ?? (expired ? "This preview expired. Refresh it before saving." : nil),
-                       label: model.replacing == nil ? "Create channel" : "Save changes",
-                       enabled: !expired && !previewChanged && !view.needsChoice) { submit(confirmation) }
+                if expired || previewChanged {
+                    footer(message ?? (previewChanged ? "Check the new episode choices." : "This preview expired."),
+                           label: "Refresh preview", enabled: true) {
+                        guard review, preview?.definition === confirmation.definition, expired || previewChanged else { return }
+                        prepare()
+                    }
+                } else if view.needsChoice {
+                    footer("Choose a starting point for each new source.", label: "Edit sources", enabled: true) {
+                        review = false
+                    }
+                } else {
+                    footer(message, label: model.replacing == nil ? "Create channel" : "Save changes",
+                           enabled: true) { submit(confirmation) }
+                        .id(ObjectIdentifier(confirmation.definition))
+                }
             }
         }
         .task(id: view.expiresMs) {
@@ -445,7 +495,7 @@ struct ChannelEditor: View {
                 expired = true
                 message = model.episodeEdits.isEmpty
                     ? "The preview couldn’t be confirmed. Check your selections and try again."
-                    : "The episode choices couldn’t be checked against these sources. Refresh the preview or discard episode changes."
+                    : "The episode choices couldn’t be checked against these sources. Refresh the preview or undo that series’ episode changes."
             }
         }
     }

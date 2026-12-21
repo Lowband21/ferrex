@@ -86,7 +86,33 @@ final class ChannelEditorModel {
     private var loadedLibraries = false
     var collectionID = ""
     var sources = [ScheduleSource]()
-    var episodeEdits = [String: ChannelEpisodeEdit]()
+    struct EpisodeChange: Identifiable {
+        let title: String
+        let edit: ChannelEpisodeEdit
+        var id: String { edit.key }
+    }
+
+    // A series can be in several collections or turns. Keep the label
+    // from the authorized review so an obsolete edit can be undone on its
+    // own even after that series stops appearing in the next preview.
+    private(set) var episodeEdits = [String: EpisodeChange]()
+
+    func setEpisodeEdit(_ edit: ChannelEpisodeEdit?, for choice: ChannelSeriesChoice) {
+        guard personal, choice.editable, let series = choice.series, !uncertain, !discarded, savedID == nil else { return }
+        if let edit {
+            guard edit.key == choice.key, edit.series == series, edit.revision == choice.revision else { return }
+            episodeEdits[choice.key] = EpisodeChange(title: choice.title ?? "Series", edit: edit)
+        } else {
+            episodeEdits.removeValue(forKey: choice.key)
+        }
+    }
+
+    func undoEpisodeEdits(for key: String?) {
+        guard !uncertain, !discarded, savedID == nil else { return }
+        if let key { episodeEdits.removeValue(forKey: key) }
+        else { episodeEdits.removeAll() }
+    }
+
     var personal: Bool { kind == .personal || kind == .reruns }
     var names = [String: String]()
     var shuffle = true
@@ -327,7 +353,7 @@ final class ChannelEditorModel {
             let schedule = ChannelSchedule(shuffle: shuffle, episodes: turn == .episodes ? UInt16(count) : nil,
                                            timeMs: turn == .duration ? durationMS : nil, sources: sources)
             return try await features.previewChannel(title: trimmed, schedule: schedule, from: directory, replacing: replacing,
-                                                     edits: episodeEdits.values.sorted { $0.key < $1.key })
+                                                     edits: episodeEdits.values.map(\.edit).sorted { $0.key < $1.key })
         case .manual:
             if useFilters {
                 guard let filter else { throw ChannelDeliveryError.refused }

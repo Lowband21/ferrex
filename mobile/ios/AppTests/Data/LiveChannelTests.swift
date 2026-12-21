@@ -520,6 +520,30 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testStaleEpisodeEditsCanBeUndoneBySeriesEvenWhenTheNextPreviewIsUnavailable() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let model = ChannelEditorModel(intent: .new(.personal), client: directory.client)
+        let coast = ChannelSeriesChoice(key: "a", series: id(11), title: "Coast", revision: 5, editable: true, ranges: nil)
+        let hills = ChannelSeriesChoice(key: "b", series: id(12), title: "Hills", revision: 4, editable: true, ranges: nil)
+        let skip = ChannelEpisodeEdit(key: "a", series: id(11), revision: 5, ranges: [])
+        model.setEpisodeEdit(skip, for: hills)
+        XCTAssertTrue(model.episodeEdits.isEmpty)
+        model.setEpisodeEdit(skip, for: coast)
+        model.setEpisodeEdit(ChannelEpisodeEdit(key: "b", series: id(12), revision: 4, ranges: [
+            ChannelEpisodeRange(season: 4, first: nil, last: nil)
+        ]), for: hills)
+        XCTAssertEqual(model.episodeEdits.count, 2)
+        model.undoEpisodeEdits(for: "a")
+        XCTAssertEqual(model.episodeEdits.count, 1)
+        XCTAssertEqual(model.episodeEdits["b"]?.title, "Hills")
+        XCTAssertEqual(model.episodeEdits["b"]?.edit.ranges?.first?.season, 4)
+        model.setEpisodeEdit(nil, for: hills)
+        XCTAssertTrue(model.episodeEdits.isEmpty)
+        XCTAssertFalse(fixture.json.requests.contains { $0.method == .put })
+    }
+
+    @MainActor
     func testFilterEditorRetainsTheOrderedLibraryScopeAndKeepsInvalidFieldsOutOfReview() async throws {
         let fixture = CorpusDataFixture()
         let directory = try await load(fixture)
