@@ -10,9 +10,14 @@ Rust outputs are reused through apple_cache.py's content-keyed cache.
 client / client-test: the product client (FerrexApp scheme) only; see client().
 release: an unsigned Release FerrexApp archive with the queue's version; see release().
 Outputs must be a fresh directory outside the checkout; tracked sources never change.
+Each Apple suite stages only what it builds (stage_suite): the client modes leave out the
+engineering app and tests, the engineering modes the product client. The landing queue
+keys each suite's native evidence on the same split, so both must change together.
+Every step prints an `apple_phase` line with its duration; provenance keeps them as `phases`.
 """
 import argparse
 import atexit
+import contextlib
 import hashlib
 import json
 import os
@@ -39,8 +44,38 @@ REMOTE_MODULE = "FerrexRemoteCoreFfi"
 TARGETS = ("aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios")
 LIBRARY = "libferrex_apple_ffi.a"
 CLIENT_MODES = ("client", "client-test", "release")
+ENGINEERING_MODES = ("apple", "apple-test")
 # The product app target and shared scheme scripts/project.py generates.
 CLIENT_APP = "FerrexApp"
+# Source modules only the product client builds (Package.swift's clientTargets).
+CLIENT_SOURCES = ("FerrexClient", "FerrexDesign")
+# Each step's duration, in order, for the log and provenance.
+PHASES = []
+
+
+@contextlib.contextmanager
+def phase(name):
+    """Time one build step: an `apple_phase` line in the log, and `phases` in provenance."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        seconds = round(time.monotonic() - started, 1)
+        PHASES.append({"phase": name, "seconds": seconds})
+        print(json.dumps({"apple_phase": name, "seconds": seconds}), flush=True)
+
+
+def stage_suite(mode):
+    """The Apple suite a mode builds: "client", "engineering", or None for both (host checks)."""
+    return "client" if mode in CLIENT_MODES else "engineering" if mode in ENGINEERING_MODES else None
+
+
+def staged_switch(manifest, name):
+    """Package.swift with one of its staging switches (`let NAME = true`) turned off."""
+    on, off = f"\nlet {name} = true\n", f"\nlet {name} = false\n"
+    if manifest.count(on) != 1:
+        raise SystemExit(f"Package.swift needs exactly one `let {name} = true` staging switch")
+    return manifest.replace(on, off)
 
 
 def run(*args, **kwargs):
@@ -123,7 +158,10 @@ def bindings(out, target, cache=None):
     return library, library_sha256, entry
 
 
-def package(out):
+def package(out, suite=None):
+    """The staged Swift package: both apps, or only `suite`'s ("client" or "engineering")."""
+    if suite not in (None, "client", "engineering"):
+        raise SystemExit(f"Unknown Apple suite: {suite}")
     stage = out / "FerrexApple"
     stage.mkdir()
     manifest = (IOS / "Package.swift").read_text()
@@ -131,14 +169,21 @@ def package(out):
     manifest = manifest.replace("// REMOTE_PRODUCTS", f'.library(name: "{REMOTE_MODULE}", targets: ["{REMOTE_MODULE}"]),' if remote else "")
     manifest = manifest.replace("// REMOTE_TARGETS", f'.target(name: "{REMOTE_MODULE}", dependencies: ["FerrexNative"]),' if remote else "")
     manifest = manifest.replace("// REMOTE_DEPENDENCY", f'"{REMOTE_MODULE}",' if remote else "")
+    if suite == "client":
+        manifest = staged_switch(manifest, "stagesEngineeringTests")
+    elif suite == "engineering":
+        manifest = staged_switch(manifest, "stagesClient")
     (stage / "Package.swift").write_text(manifest)
     for source in sorted((IOS / "Sources").iterdir()):
         # Every committed native module; never a stale generated binding directory.
         if source.is_dir() and source.name not in MODULES + (REMOTE_MODULE,):
+            if suite == "engineering" and source.name in CLIENT_SOURCES:
+                continue
             shutil.copytree(source, stage / "Sources" / source.name)
-    shutil.copytree(IOS / "Tests", stage / "Tests")
-    shutil.copytree(ROOT / "fixtures/presentation", stage / "Tests/PresentationFixtures/Corpus")
-    shutil.copytree(ROOT / "fixtures/remote", stage / "Tests/ClientContracts/RemoteCorpus")
+    if suite != "client":
+        shutil.copytree(IOS / "Tests", stage / "Tests")
+        shutil.copytree(ROOT / "fixtures/presentation", stage / "Tests/PresentationFixtures/Corpus")
+        shutil.copytree(ROOT / "fixtures/remote", stage / "Tests/ClientContracts/RemoteCorpus")
     for module in modules(out):
         path = stage / "Sources" / module
         path.mkdir(parents=True)
@@ -148,10 +193,12 @@ def package(out):
         if module == "FerrexPresentationFfi":
             source = "import FerrexPresentationCore\n" + source
         (path / (module + ".swift")).write_text(source)
-    count = generate_fixture_decoders(out / "bindings-a", stage / "Tests/PresentationFixtures/GeneratedFixtureDecoders.swift")
-    print(f"Generated fixture readers for {count} real Swift types", flush=True)
-    shutil.copytree(IOS / "EngineeringApp", stage / "EngineeringApp")
-    stage_client(out, stage)
+    if suite != "client":
+        count = generate_fixture_decoders(out / "bindings-a", stage / "Tests/PresentationFixtures/GeneratedFixtureDecoders.swift")
+        print(f"Generated fixture readers for {count} real Swift types", flush=True)
+        shutil.copytree(IOS / "EngineeringApp", stage / "EngineeringApp")
+    if suite != "engineering":
+        stage_client(out, stage)
     return stage
 
 
@@ -179,6 +226,11 @@ def stage_client(out, stage):
 
 def rust_slice(target, triple, env, cache):
     """One triple's static library and native link line: a verified cache entry, or Cargo (then stored)."""
+    with phase("rust " + triple):
+        return _rust_slice(target, triple, env, cache)
+
+
+def _rust_slice(target, triple, env, cache):
     command = ["cargo", "rustc", "--locked", "-p", "ferrex-apple-ffi", "--lib", "--crate-type", "staticlib",
                "--profile", "apple-ffi", "--target", triple, "--", "--print", "native-static-libs"]
     key = cache and cache.key("slice", env, command=command)
@@ -233,7 +285,8 @@ def apple(out, target, stage, triples=TARGETS, cache=None):
         run("xcrun", "lipo", "-create", *(slices[t] for t in simulators), "-output", simulator)
         libraries += ["-library", simulator, "-headers", out / "Headers"]
     (stage / "Artifacts").mkdir()
-    run("xcodebuild", "-create-xcframework", *libraries, "-output", stage / "Artifacts/FerrexNative.xcframework")
+    with phase("xcframework"):
+        run("xcodebuild", "-create-xcframework", *libraries, "-output", stage / "Artifacts/FerrexNative.xcframework")
 
 
 def boot_simulator(udid):
@@ -320,16 +373,19 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
     common = ("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
               "-configuration", "Debug", "-clonedSourcePackagesDirPath", out / "SourcePackages")
     if device:
-        run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
-            "CODE_SIGNING_ALLOWED=NO", "build")
+        with phase("device build"):
+            run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+                "CODE_SIGNING_ALLOWED=NO", "build")
         verify_clock_privacy(out, "device", product=CLIENT_APP)
     tests = None
     if simulator:
         try:
-            boot_simulator(args.simulator)
-            run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                       "-destination-timeout", "600", "-derivedDataPath", out / "DerivedData/simulator",
-                       "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS, "test")
+            with phase("simulator boot"):
+                boot_simulator(args.simulator)
+            with phase("simulator build and test"):
+                run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                           "-destination-timeout", "600", "-derivedDataPath", out / "DerivedData/simulator",
+                           "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS, "test")
             verify_clock_privacy(out, "simulator", product=CLIENT_APP)
             simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator" / (CLIENT_APP + ".app"), out)
         finally:
@@ -338,7 +394,7 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(triples), "device_build": device,
-                "rust_cache": cache.report() if cache else None,
+                "rust_cache": cache.report() if cache else None, "suite": "client", "phases": PHASES,
                 "client_tests": tests, "files": hashes(out), "simulator_tests_run": simulator,
                 "physical_tests_run": False, "host_swift_tests_run": False, "signed": False,
                 # "signed" means certificate signing; the simulator test host is signed ad hoc.
@@ -464,11 +520,14 @@ def main():
         print(json.dumps({"apple_build_free_bytes": free, "minimum_free_bytes": 8 * 2**30}), flush=True)
         if free < 8 * 2**30:
             raise SystemExit("Apple build needs 8 GiB free; reclaim this task's completed-job intermediates first")
-    library, library_sha256, cached_bindings = bindings(out, target, cache)
-    stage = package(out)
-    if args.media_fixtures:
-        stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
-    generate_project(stage, remote=REMOTE_MODULE in modules(out))
+    with phase("bindings"):
+        library, library_sha256, cached_bindings = bindings(out, target, cache)
+    suite = stage_suite(args.mode)
+    with phase("stage"):
+        stage = package(out, suite)
+        if args.media_fixtures:
+            stage_fixture_archive(args.media_fixtures, args.media_fixtures_sha256, stage, out)
+        generate_project(stage, remote=REMOTE_MODULE in modules(out), suite=suite)
     tools = {"rustc": output("rustc", "-vV"), "cargo": output("cargo", "--version")}
     if args.mode == "release":
         return release(args, out, target, library_sha256, stage, tools, revision, cache)
@@ -494,24 +553,34 @@ def main():
         tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
                      iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
                      iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
-        # Debug builds only the active architecture (project.py), so the
-        # simulator-only loop needs just this Mac's simulator slice.
-        triples = (simulator_triple(),) if args.simulator_only else TARGETS
+        # Debug builds only the active architecture (project.py), so the tests
+        # need just this Mac's simulator slice: the simulator-only loop builds
+        # only that, apple-test the device slice too. `apple` keeps the
+        # universal simulator slice for its XCFramework.
+        if args.simulator_only:
+            triples = (simulator_triple(),)
+        elif args.mode == "apple-test":
+            triples = (TARGETS[0], simulator_triple())
+        else:
+            triples = TARGETS
         apple(out, target, stage, triples, cache)
         project = stage / "FerrexEngineering.xcodeproj"
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
                   "-clonedSourcePackagesDirPath", out / "SourcePackages")
         if not args.simulator_only:
-            run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
-                "CODE_SIGNING_ALLOWED=NO", "build")
+            with phase("device build"):
+                run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+                    "CODE_SIGNING_ALLOWED=NO", "build")
             verify_clock_privacy(out, "device")
         if args.mode == "apple-test":
             try:
-                boot_simulator(args.simulator)
-                run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                    "-destination-timeout", "600",
-                    "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
-                    *simulator_signing.XCODEBUILD_SETTINGS, "test")
+                with phase("simulator boot"):
+                    boot_simulator(args.simulator)
+                with phase("simulator build and test"):
+                    run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                        "-destination-timeout", "600",
+                        "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
+                        *simulator_signing.XCODEBUILD_SETTINGS, "test")
                 verify_clock_privacy(out, "simulator")
                 simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
             finally:
@@ -522,6 +591,7 @@ def main():
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(triples) if args.mode in ("apple", "apple-test") else [],
                 "simulator_only": args.simulator_only, "rust_cache": cache.report() if cache else None,
+                "suite": suite, "phases": PHASES,
                 "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
                 "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

@@ -63,7 +63,8 @@ An isolated macOS queue worker can run the same command with `apple` instead of
 `host-bindings`. That adds a device arm64 slice and a universal arm64/x86_64
 simulator slice in `Artifacts/FerrexNative.xcframework`. It also builds the engineering app for a generic iOS device without signing.
 `apple-test --simulator UUID` additionally executes the hosted tests in that
-simulator and preserves `SimulatorTests.xcresult`;
+simulator and preserves `SimulatorTests.xcresult`. It builds only the device
+slice and this Mac's simulator slice, which is all its Debug builds link;
 physical testing additionally requires owner-authorized signing and installation.
 The current Linux queue cannot run that mode. Never bypass its isolation with
 an SSH host build. Absence of a configured Apple worker is a missing prerequisite,
@@ -98,6 +99,18 @@ environment. Swift edits and Cargo.lock changes outside the closure reuse it.
   30 GiB reserve free.
 - Each lookup prints an `apple_rust_cache` line (hit or miss, key, timings, the
   commit that built a reused entry); `provenance.json` keeps them as `rust_cache`.
+
+Each Apple suite stages only what it builds. `client-test`, `client` and
+`release` leave out `EngineeringApp` and `Tests` (except the shared
+`Tests/PresentationFixtures/FixtureJSON.swift` reader); `apple-test` and `apple`
+leave out `App`, `AppTests`, `Generated` and the `FerrexClient` and
+`FerrexDesign` modules. `Package.swift`'s `stagesClient` and
+`stagesEngineeringTests` switches drop the missing suite's targets from the staged
+copy, and `scripts/project.py` generates only that suite's app, tests and scheme.
+The landing queue keys each suite's native evidence on the same split, so a change
+to what a suite stages changes the queue's Apple input lists with it. Each step
+prints an `apple_phase` line with its duration; `provenance.json` keeps them as
+`phases`.
 
 The generated `FerrexEngineering.xcodeproj` links the local package, provides a
 shared app/test scheme, and includes every native test source. The app's probe

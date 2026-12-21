@@ -4,7 +4,8 @@
 Each app hosts its own unit tests under its own shared scheme (FerrexEngineering,
 FerrexApp). Used only against the assembled package. Native source, test and
 resource directories are scanned so peer-owned modules require no concurrent
-project-file edits.
+project-file edits. With `suite`, only that app, its tests and its scheme are
+generated, from a package build.py staged for that suite alone.
 """
 import hashlib
 import json
@@ -46,7 +47,10 @@ def simulator_entitlements(stage, target, bundle_id, committed=None):
     return path
 
 
-def generate(stage, *, remote=False):
+def generate(stage, *, remote=False, suite=None):
+    if suite not in (None, "client", "engineering"):
+        raise ValueError(f"Unknown Apple suite: {suite}")
+    engineering, client = suite != "client", suite != "engineering"
     objects = {}
 
     def add(label, isa, **values):
@@ -87,21 +91,23 @@ def generate(stage, *, remote=False):
     def build_file(path, kind):
         return add("build:" + path, "PBXBuildFile", fileRef=file(path, kind))
 
-    app_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
-                   for p in sorted((stage / "EngineeringApp").rglob("*.swift"))]
-    test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
-                    for p in sorted((stage / "Tests").rglob("*.swift"))]
-    resources = [build_file("Tests/PresentationFixtures/Corpus", "folder"),
-                 build_file("Tests/ClientContracts/RemoteCorpus", "folder")]
-    if (stage / "Tests/MediaCompatibility/GeneratedCorpus").is_dir():
-        resources.append(build_file("Tests/MediaCompatibility/GeneratedCorpus", "folder"))
+    app_sources, test_sources, resources = [], [], []
+    if engineering:
+        app_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
+                       for p in sorted((stage / "EngineeringApp").rglob("*.swift"))]
+        test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
+                        for p in sorted((stage / "Tests").rglob("*.swift"))]
+        resources = [build_file("Tests/PresentationFixtures/Corpus", "folder"),
+                     build_file("Tests/ClientContracts/RemoteCorpus", "folder")]
+        if (stage / "Tests/MediaCompatibility/GeneratedCorpus").is_dir():
+            resources.append(build_file("Tests/MediaCompatibility/GeneratedCorpus", "folder"))
     # Product client: FerrexApp hosts FerrexClientTests. App/FerrexApp and AppTests
     # are scanned recursively; the corpora are the copies build.py stages there.
     client_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
-                      for p in sorted((stage / "App" / CLIENT_APP).rglob("*.swift"))]
+                      for p in sorted((stage / "App" / CLIENT_APP).rglob("*.swift"))] if client else []
     client_resources, resource_names = [], {}
     resource_root = stage / "App" / CLIENT_APP / "Resources"
-    for p in sorted(resource_root.rglob("*")):
+    for p in sorted(resource_root.rglob("*")) if client else ():
         inner = p.relative_to(resource_root).parts
         # An asset catalog is one compiled item; any other directory only groups files.
         if any(part.startswith(".") for part in inner) or any(part.endswith(".xcassets") for part in inner[:-1]):
@@ -114,10 +120,12 @@ def generate(stage, *, remote=False):
         resource_names[p.name] = p.relative_to(stage)
         client_resources.append(build_file(str(p.relative_to(stage)),
                                            "folder.assetcatalog" if p.is_dir() else RESOURCE_TYPES.get(p.suffix, "file")))
-    client_test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
-                           for p in sorted((stage / "AppTests").rglob("*.swift"))]
-    client_test_resources = [build_file("AppTests/Fixtures/PresentationCorpus", "folder"),
-                             build_file("AppTests/Fixtures/RemoteCorpus", "folder")]
+    client_test_sources, client_test_resources = [], []
+    if client:
+        client_test_sources = [build_file(str(p.relative_to(stage)), "sourcecode.swift")
+                               for p in sorted((stage / "AppTests").rglob("*.swift"))]
+        client_test_resources = [build_file("AppTests/Fixtures/PresentationCorpus", "folder"),
+                                 build_file("AppTests/Fixtures/RemoteCorpus", "folder")]
     client_settings = {
         # Background audio (UIBackgroundModes) lives in a partial plist: the
         # generated-plist build settings cannot express it.
@@ -145,6 +153,7 @@ def generate(stage, *, remote=False):
     }
     products = []
     targets = []
+    named = {}
     # FerrexClientTests links what its host links, plus FlatBuffers. Linked by
     # the app and the tests, FerrexClient is built as one framework that holds
     # FerrexFoundation and the FFI modules. Linking those products into the
@@ -152,15 +161,21 @@ def generate(stage, *, remote=False):
     # test code threw then missed FerrexClient's typed catches. The bundle still
     # imports those modules from the build products directory. FlatBuffers is a
     # product FerrexClient links too, so it stays a single shared framework.
-    for name, source, resource, modules, kind, ext in (
-        ("FerrexEngineering", app_sources, [], ["FerrexFoundation"], "application", "app"),
-        ("FerrexFoundationTests", test_sources, resources,
-         ["FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi", "FlatBuffers"],
-         "bundle.unit-test", "xctest"),
-        (CLIENT_APP, client_sources, client_resources, ["FerrexClient", "FerrexDesign"], "application", "app"),
-        ("FerrexClientTests", client_test_sources, client_test_resources,
-         ["FerrexClient", "FerrexDesign", "FlatBuffers"], "bundle.unit-test", "xctest"),
-    ):
+    specs = []
+    if engineering:
+        specs += [
+            ("FerrexEngineering", app_sources, [], ["FerrexFoundation"], "application", "app"),
+            ("FerrexFoundationTests", test_sources, resources,
+             ["FerrexFoundation", "FerrexPresentationCore", "FerrexPresentationFfi", "FerrexConnectFfi", "FlatBuffers"],
+             "bundle.unit-test", "xctest"),
+        ]
+    if client:
+        specs += [
+            (CLIENT_APP, client_sources, client_resources, ["FerrexClient", "FerrexDesign"], "application", "app"),
+            ("FerrexClientTests", client_test_sources, client_test_resources,
+             ["FerrexClient", "FerrexDesign", "FlatBuffers"], "bundle.unit-test", "xctest"),
+        ]
+    for name, source, resource, modules, kind, ext in specs:
         if remote and name == "FerrexFoundationTests":
             modules = modules + ["FerrexRemoteCoreFfi"]
         dependencies = [add(name + m, "XCSwiftPackageProductDependency",
@@ -193,6 +208,7 @@ def generate(stage, *, remote=False):
                                   add(name + "resources", "PBXResourcesBuildPhase", buildActionMask=2147483647, files=resource, runOnlyForDeploymentPostprocessing=0)],
                      buildRules=[], dependencies=[], packageProductDependencies=dependencies)
         targets.append(target)
+        named[name] = target
     products_group = add("products", "PBXGroup", name="Products", children=products, sourceTree="<group>")
     group = add("root", "PBXGroup", children=group_files + [products_group], sourceTree="<group>")
     project = add("project", "PBXProject", buildConfigurationList=configurations("project", {
@@ -202,13 +218,16 @@ def generate(stage, *, remote=False):
         knownRegions=["en", "Base"], mainGroup=group, productRefGroup=products_group,
         projectDirPath="", projectRoot="", targets=targets, packageReferences=[package, flatbuffers],
         attributes={"BuildIndependentTargetsInParallel": "YES"})
-    proxy = add("test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
-                remoteGlobalIDString=targets[0], remoteInfo="FerrexEngineering")
-    objects[targets[1]]["dependencies"] = [add("test dependency", "PBXTargetDependency", target=targets[0], targetProxy=proxy)]
-    client_proxy = add("client test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
-                       remoteGlobalIDString=targets[2], remoteInfo=CLIENT_APP)
-    objects[targets[3]]["dependencies"] = [add("client test dependency", "PBXTargetDependency",
-                                               target=targets[2], targetProxy=client_proxy)]
+    if engineering:
+        proxy = add("test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
+                    remoteGlobalIDString=named["FerrexEngineering"], remoteInfo="FerrexEngineering")
+        objects[named["FerrexFoundationTests"]]["dependencies"] = [
+            add("test dependency", "PBXTargetDependency", target=named["FerrexEngineering"], targetProxy=proxy)]
+    if client:
+        client_proxy = add("client test proxy", "PBXContainerItemProxy", containerPortal=project, proxyType=1,
+                           remoteGlobalIDString=named[CLIENT_APP], remoteInfo=CLIENT_APP)
+        objects[named["FerrexClientTests"]]["dependencies"] = [add("client test dependency", "PBXTargetDependency",
+                                                                   target=named[CLIENT_APP], targetProxy=client_proxy)]
 
     def plist(value):
         if isinstance(value, dict):
@@ -225,12 +244,12 @@ def generate(stage, *, remote=False):
     path.mkdir(parents=True)
 
     def shared_scheme(name, app, tests):
-        """Build, run and archive targets[app]; test targets[tests]."""
+        """Build, run and archive the target named `app`; test the one named `tests`."""
         scheme = ET.Element("Scheme", LastUpgradeVersion="1600", version="1.3")
 
-        def reference(parent, index):
-            target = objects[targets[index]]
-            ET.SubElement(parent, "BuildableReference", BuildableIdentifier="primary", BlueprintIdentifier=targets[index],
+        def reference(parent, target_name):
+            target = objects[named[target_name]]
+            ET.SubElement(parent, "BuildableReference", BuildableIdentifier="primary", BlueprintIdentifier=named[target_name],
                           BuildableName=objects[target["productReference"]]["path"], BlueprintName=target["name"],
                           ReferencedContainer="container:FerrexEngineering.xcodeproj")
 
@@ -250,5 +269,7 @@ def generate(stage, *, remote=False):
         ET.indent(scheme)
         ET.ElementTree(scheme).write(path / (name + ".xcscheme"), encoding="utf-8", xml_declaration=True)
 
-    shared_scheme("FerrexEngineering", 0, 1)
-    shared_scheme(CLIENT_APP, 2, 3)
+    if engineering:
+        shared_scheme("FerrexEngineering", "FerrexEngineering", "FerrexFoundationTests")
+    if client:
+        shared_scheme(CLIENT_APP, CLIENT_APP, "FerrexClientTests")
