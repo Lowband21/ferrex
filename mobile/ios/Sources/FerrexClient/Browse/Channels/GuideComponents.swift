@@ -157,6 +157,7 @@ struct ProgrammeLine: View {
     let number: Int
     var prominent = false
     var compact = false
+    var source: String?
     var open: (() -> Void)?
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(\.dynamicTypeSize) private var type
@@ -165,7 +166,7 @@ struct ProgrammeLine: View {
 
     private var label: some View {
         HStack(alignment: .center, spacing: 12) {
-            if !prominent {
+            if !prominent && row.turn == nil {
                 Text(String(format: "%02d", number)).font(.caption.monospacedDigit().bold()).foregroundStyle(GuideInk.accent)
             }
             if let key = art?.image, let store, !type.isAccessibilitySize, !compact {
@@ -174,6 +175,9 @@ struct ProgrammeLine: View {
                     .frame(width: width, height: width * 1.5).clipShape(RoundedRectangle(cornerRadius: 6))
             }
             VStack(alignment: .leading, spacing: 6) {
+                if let turn = row.turn, row.route != nil {
+                    Text(turn.heading(source: source)).font(.caption.bold()).foregroundStyle(GuideInk.accent)
+                }
                 if let subtitle = art?.subtitle {
                     Text(subtitle).font(.subheadline.weight(.medium)).foregroundStyle(GuideInk.accent)
                 }
@@ -183,6 +187,9 @@ struct ProgrammeLine: View {
                     if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(GuideInk.quiet) }
                     if row.locked { Label("Required", systemImage: "lock.fill").font(.caption).foregroundStyle(GuideInk.accent) }
                     ChannelProgress(position: row.resumeMS ?? 0, duration: row.durationMS)
+                    if let turn = row.turn, turn.position == turn.count, let note = turn.note {
+                        Text(note).font(.caption).foregroundStyle(GuideInk.quiet)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,6 +222,28 @@ struct ProgrammeLine: View {
         if let kind = row.route?.kind { parts.append(kind == .episode ? "Episode" : "Movie") }
         if let ms = row.durationMS, ms > 0 {
             parts.append("\(ms / 60_000 + (ms % 60_000 == 0 ? 0 : 1)) min")
+        }
+        if row.turn?.independent == true { parts.append("Separate progress") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension ChannelTurnPosition {
+    var note: String? {
+        switch coverage {
+        case .complete: return nil
+        case .short: return "Fewer episodes are available for this turn."
+        case .previewLimit: return "This turn may continue beyond the preview."
+        }
+    }
+
+    func heading(source: String?) -> String {
+        var parts = ["Turn \(number)"]
+        if let source, !source.isEmpty { parts.append(source) }
+        if coverage == .previewLimit {
+            parts.append("Title \(position)")
+        } else if count > 1 {
+            parts.append("\(position) of \(count)")
         }
         return parts.joined(separator: " · ")
     }

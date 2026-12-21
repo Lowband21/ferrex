@@ -18,7 +18,7 @@ private final class ChannelPortDouble: ChannelPlaybackPort {
         if delayLineup { await withCheckedContinuation { waiting = $0 } }
         let item = ContentId(kind: .episode, mediaId: PlayerHarness.item)
         func row(_ key: String) -> ChannelProgramme {
-            ChannelProgramme(item: item, key: key, title: "Coast", durationMs: 90_000, resumeMs: 12_000, locked: false)
+            ChannelProgramme(item: item, key: key, title: "Coast", durationMs: 90_000, resumeMs: 12_000, locked: false, turn: nil)
         }
         let snapshot = ChannelPlaybackLineup(cursor: 1, replaying: false, entries: [nil, row("current"), row("repeat")],
             forecast: ChannelForecast(programme: [row("preview")], refreshAfterMs: 1000, stale: false, more: true))

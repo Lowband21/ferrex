@@ -281,10 +281,16 @@ struct ChannelEditor: View {
             return "A source"
         }
         switch notice {
-        case .limited: return "Some titles didn’t fit. Raise the lineup limit or adjust your picks."
-        case .noEpisodes: return "A series has no available unwatched episodes. Pick individual episodes to rewatch them."
+        case .limited: return model.savedSource == nil
+            ? "Some titles didn’t fit. Raise the lineup limit or adjust your picks."
+            : "The saved limit was reached. Check which titles fit before saving."
+        case .noEpisodes: return model.savedSource == nil && model.kind == .manual && !model.useFilters
+            ? "A series has no unwatched episodes available. Pick individual episodes to rewatch them."
+            : "A series has no unwatched episodes available for this lineup."
         case .omitted: return "An unavailable title was left out of the lineup."
-        case .empty: return "There’s nothing to play yet. Adjust your selection to include a playable title."
+        case .empty: return model.savedSource == nil
+            ? "There’s nothing to play yet. Adjust your selection to include a playable title."
+            : "There are no playable titles in this selection. Refresh after more titles become available."
         case .unavailable(let source): return "\(name(source)) is unavailable. Check the source before saving."
         case .waiting(let source): return "\(name(source)) is waiting for more titles."
         case .startingPoint(let source): return "Choose where to start \(name(source))."
@@ -359,7 +365,8 @@ struct ChannelEditor: View {
                     Text(model.personal ? "No turns yet. This channel can wait for new episodes." : "No playable titles in this preview.")
                 }
                 ForEach(Array(confirmation.rows.enumerated()), id: \.offset) { index, item in
-                    ProgrammeLine(row: item, number: index + 1)
+                    let source = item.turn.flatMap { turn in model.names[turn.sourceId] }
+                    ProgrammeLine(row: item, number: index + 1, source: source)
                 }
             }
             if !model.uncertain { Button("Refresh preview") { prepare() }.disabled(busy) }

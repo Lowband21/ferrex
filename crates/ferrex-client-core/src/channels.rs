@@ -116,6 +116,35 @@ pub struct ChannelCard {
     pub following: bool,
 }
 
+/// Whether the preview contains a complete turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelTurnCoverage {
+    /// All planned titles fit in the forecast.
+    Complete,
+    /// Fewer episodes were available than requested.
+    Short,
+    /// The preview limit was reached. Additional titles may follow.
+    PreviewLimit,
+}
+
+/// A position in one forecast. These ordinals never address a playback
+/// command. The same series can supply multiple distinct turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelTurnPosition {
+    /// One-based position of this turn in the preview.
+    pub number: u16,
+    /// Stable slot in the schedule, independent of the selected media.
+    pub source_id: String,
+    /// One-based position of this title in the turn.
+    pub position: u16,
+    /// Number of visible titles in this turn before local access checks.
+    pub count: u16,
+    /// A turn may be short or the preview itself may end here.
+    pub coverage: ChannelTurnCoverage,
+    /// Progress belongs to the channel alone.
+    pub independent: bool,
+}
+
 /// A channel occurrence, never a playback authorization. The host resolves
 /// the media in a batch before offering detail navigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +161,8 @@ pub struct ChannelProgramme {
     pub resume_ms: u64,
     /// Server-protected entry.
     pub locked: bool,
+    /// Only a forecast can have a preview position.
+    pub turn: Option<ChannelTurnPosition>,
 }
 
 /// A saved lineup's *source* constraints, independent of its expansion.
@@ -221,6 +252,7 @@ fn project(rows: &[ChannelEntry]) -> Result<Vec<ChannelProgramme>, Refusal> {
             duration_ms: r.duration_ms,
             resume_ms: r.resume_position_ms,
             locked: r.locked,
+            turn: None,
         })
         .collect())
 }
@@ -648,13 +680,16 @@ impl ChannelClient {
         }
         let mut keys = HashSet::new();
         let mut programme = Vec::new();
-        for turn in forecast.turns {
+        let turn_count = forecast.turns.len();
+        for (index, turn) in forecast.turns.into_iter().enumerate() {
             if turn.source_id.is_nil()
                 || !present(&turn.preview_turn_key, 512)
                 || !keys.insert(turn.preview_turn_key.clone())
             {
                 return Err(Refusal::Malformed);
             }
+            let count = u16::try_from(turn.items.len())
+                .map_err(|_| Refusal::Malformed)?;
             for (i, item) in turn.items.into_iter().enumerate() {
                 if !valid_media(item.media_id, item.canonical_media_key)
                     || !present(&item.title, 4096)
@@ -670,6 +705,25 @@ impl ChannelClient {
                         duration_ms: item.duration_ms,
                         resume_ms: item.resume_position_ms,
                         locked: false,
+                        turn: Some(ChannelTurnPosition {
+                            number: u16::try_from(index + 1)
+                                .map_err(|_| Refusal::Malformed)?,
+                            source_id: turn.source_id.to_string(),
+                            position: u16::try_from(i + 1)
+                                .map_err(|_| Refusal::Malformed)?,
+                            count,
+                            coverage: if !turn.partial {
+                                ChannelTurnCoverage::Complete
+                            } else if forecast.has_more
+                                && index + 1 == turn_count
+                            {
+                                ChannelTurnCoverage::PreviewLimit
+                            } else {
+                                ChannelTurnCoverage::Short
+                            },
+                            independent: turn.progress_policy
+                                == ChannelProgressPolicy::Independent,
+                        }),
                     });
                 }
             }

@@ -166,6 +166,30 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testForecastTurnPositionRequiresAVisibleReference() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        let features = fixture.data.features
+        let turn = ChannelTurnPosition(number: 2, sourceId: id(0xc01), position: 1, count: 1, coverage: .previewLimit, independent: true)
+        let item = ContentId(kind: .movie, mediaId: id(0x110))
+        let possible = ChannelProgramme(item: item, key: "second:0", title: "Harbour", durationMs: 91_000,
+                                        resumeMs: 0, locked: false, turn: turn)
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: ClientCoreCorpus.movieReference.body) as? [String: Any])
+        var data = try XCTUnwrap(envelope["data"] as? [String: Any])
+        data["items"] = [["media_id": ["Movie": id(0x110)], "library_id": NSNull(), "reference": NSNull()]] as [[String: Any]]
+        envelope["data"] = data
+        fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
+        let shown = try await features.channelRows([possible], in: directory.session)
+        XCTAssertEqual(shown.first?.turn, turn)
+        fixture.json.answer(resolve, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        let hidden = try await features.channelRows([possible], in: directory.session)
+        XCTAssertNil(hidden.first?.turn)
+        XCTAssertNil(hidden.first?.title)
+        XCTAssertEqual(hidden.first?.id, possible.key)
+        XCTAssertFalse(fixture.json.paths().contains(mode + "/commands"))
+    }
+
+    @MainActor
     func testPersonalForecastUsesVersionedQueriesAndHidesStaleTitles() async throws {
         let fixture = CorpusDataFixture()
         let directory = try await load(fixture)
@@ -543,14 +567,39 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testScheduleReadsNameRepeatedSourcesWithoutStartingPlaybackOrReusingAnOldGrant() async throws {
+        let fixture = CorpusDataFixture()
+        let directory = try await load(fixture)
+        await fixture.syncShows()
+        let features = fixture.data.features
+        let model = ChannelEditorModel(intent: .new(.personal), client: directory.client)
+        model.addSource(series: true, id: id(0x201), title: "Draft")
+        model.addSource(series: true, id: id(0x201), title: "Draft")
+        model.addSource(series: false, id: id(0xb1), title: "Draft")
+        XCTAssertEqual(model.sources.count, 3)
+        fixture.json.answer(resolve, corpus: ClientCoreCorpus.seriesReference)
+        fixture.json.answer("api/v1/collections", corpus: ClientCoreCorpus.collectionDirectory)
+        let names = await features.scheduleNames(model.sources, in: directory)
+        XCTAssertEqual(model.sources.compactMap { names[$0.sourceId] }, ["Severance", "Severance", "Weekend"])
+        XCTAssertEqual(fixture.json.count(resolve), 1)
+        XCTAssertEqual(fixture.json.count(mode + "/commands"), 0)
+        fixture.data.follow(.signedOut(server: LibraryFixtures.server, reason: .signedOut))
+        await fixture.ready()
+        let requests = fixture.json.requests.count
+        let oldNames = await features.scheduleNames(model.sources, in: directory)
+        XCTAssertTrue(oldNames.isEmpty)
+        XCTAssertEqual(fixture.json.requests.count, requests)
+    }
+
+    @MainActor
     func testForecastExpiryDoesNotDropOrDuplicateTheCommittedTurn() async throws {
         let fixture = CorpusDataFixture()
         let directory = try await load(fixture)
         let card = directory.cards[1]
         let item = ContentId(kind: .movie, mediaId: id(0x110))
-        let current = ChannelProgramme(item: item, key: "playing", title: "Bay", durationMs: 90_000, resumeMs: 12_000, locked: false)
-        let next = ChannelProgramme(item: item, key: "repeat", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false)
-        let possible = ChannelProgramme(item: item, key: "later", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false)
+        let current = ChannelProgramme(item: item, key: "playing", title: "Bay", durationMs: 90_000, resumeMs: 12_000, locked: false, turn: nil)
+        let next = ChannelProgramme(item: item, key: "repeat", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false, turn: nil)
+        let possible = ChannelProgramme(item: item, key: "later", title: "Bay", durationMs: 90_000, resumeMs: 0, locked: false, turn: nil)
         let detail = ChannelDetail(lineup: nil, schedule: nil, card: card, programme: [])
         let saved = ChannelSessionView(revision: 4, definitionRevision: card.revision, channelId: card.id, kind: .personal,
                                        phase: .paused, item: item, currentTitle: current.title, positionMs: 12_000, durationMs: 90_000)

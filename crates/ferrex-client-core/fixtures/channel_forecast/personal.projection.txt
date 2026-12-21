@@ -12,6 +12,16 @@ ChannelForecast {
             ),
             resume_ms: 40000,
             locked: false,
+            turn: Some(
+                ChannelTurnPosition {
+                    number: 1,
+                    source_id: "00000000-0000-4000-8000-000000000c01",
+                    position: 1,
+                    count: 1,
+                    coverage: Complete,
+                    independent: false,
+                },
+            ),
         },
     ],
     refresh_after_ms: 30000,

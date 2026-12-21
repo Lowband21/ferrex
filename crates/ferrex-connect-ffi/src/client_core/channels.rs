@@ -6,6 +6,7 @@ use ferrex_client_core::{
         ChannelKind, ChannelLineupFilter, ChannelLineupInput,
         ChannelMembership, ChannelModeView, ChannelPhase, ChannelProgramme,
         ChannelSessionProgramme, ChannelSessionView, ChannelSupport,
+        ChannelTurnCoverage, ChannelTurnPosition,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
     references::ContentId,
@@ -47,6 +48,23 @@ pub struct ChannelCard {
     pub following: bool,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ChannelTurnCoverage {
+    Complete,
+    Short,
+    PreviewLimit,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChannelTurnPosition {
+    pub number: u16,
+    pub source_id: String,
+    pub position: u16,
+    pub count: u16,
+    pub coverage: ChannelTurnCoverage,
+    pub independent: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct ChannelProgramme {
     pub item: ContentId,
@@ -55,6 +73,7 @@ pub struct ChannelProgramme {
     pub duration_ms: Option<u64>,
     pub resume_ms: u64,
     pub locked: bool,
+    pub turn: Option<ChannelTurnPosition>,
 }
 
 #[uniffi::remote(Record)]

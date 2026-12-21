@@ -20,6 +20,7 @@ struct ChannelRow: Sendable, Identifiable, Equatable {
     let resumeMS: UInt64?
     let durationMS: UInt64?
     let locked: Bool
+    var turn: ChannelTurnPosition? = nil
 }
 
 struct ChannelSelection: Sendable {
@@ -160,7 +161,7 @@ extension LiveFeatureData {
             let route = routes[item.item]?.detailRoute
             return ChannelRow(id: item.key, title: route == nil ? nil : item.title, route: route,
                               resumeMS: route == nil ? nil : item.resumeMs, durationMS: route == nil ? nil : item.durationMs,
-                              locked: route != nil && item.locked)
+                              locked: route != nil && item.locked, turn: route == nil ? nil : item.turn)
         }
     }
 
@@ -418,6 +419,32 @@ struct ChannelArtwork {
 }
 
 extension LiveFeatureData {
+    /// Read only when the viewer opens the schedule. A repeated series can
+    /// have a separate progress policy at each position in the rotation.
+    func scheduleNames(_ sources: [ScheduleSource], in visit: ChannelDirectory) async -> [String: String] {
+        let session = visit.session
+        guard let data = try? current(session) else { return [:] }
+        var names = [String: String]()
+        let series = sources.filter { $0.kind == .series }.map { ContentId(kind: .series, mediaId: $0.target) }
+        if !series.isEmpty, let routes = try? await data.resolve(series, in: session) {
+            for (item, resolved) in routes {
+                guard !Task.isCancelled, self.session == session else { return [:] }
+                guard let route = resolved.detailRoute, let name = await channelArtwork(route)?.subtitle else { continue }
+                for source in sources where source.kind == .series && source.target == item.mediaId {
+                    names[source.sourceId] = name
+                }
+            }
+        }
+        if !Task.isCancelled, visit.client.support().collections, sources.contains(where: { $0.kind == .collection }),
+           let headers = try? await directory(in: session) {
+            for source in sources where source.kind == .collection {
+                names[source.sourceId] = headers.first { $0.id == source.target && $0.owned && $0.personal }?.title
+            }
+        }
+        guard !Task.isCancelled, (try? current(session)) != nil else { return [:] }
+        return names
+    }
+
     func channelArtwork(_ route: BrowseDetailRoute) async -> ChannelArtwork? {
         guard let session, session.fullAccess, let data = try? current(session) else { return nil }
         let library = route.library.value

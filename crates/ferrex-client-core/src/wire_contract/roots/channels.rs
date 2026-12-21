@@ -433,6 +433,64 @@ fn forecasts_require_current_authority_and_revision_and_are_bounded() {
 }
 
 #[test]
+fn forecast_distinguishes_repeat_turns_and_reports_a_truncated_turn() {
+    use crate::channels::ChannelTurnCoverage::{Complete, PreviewLimit, Short};
+    // One source can recur, even with the same episode. A partial final
+    // turn must not be presented as a complete one-title turn.
+    let mut data = forecast();
+    let mut later = data.turns[0].clone();
+    later.preview_turn_key = "t2:next".into();
+    later.partial = true;
+    later.progress_policy = ChannelProgressPolicy::Independent;
+    let repeated = data.turns[0].items[0].clone();
+    data.turns[0].items.push(repeated);
+    data.turns.push(later);
+    let client = client();
+    let rows = client
+        .decode_forecast(6, 3, 200, None, &bytes(&data))
+        .unwrap()
+        .programme;
+    let positions: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let turn = row.turn.as_ref().unwrap();
+            assert_eq!(turn.source_id, id(0xc01).to_string());
+            (
+                turn.number,
+                turn.position,
+                turn.count,
+                turn.coverage,
+                turn.independent,
+            )
+        })
+        .collect();
+    assert_eq!(
+        positions,
+        [
+            (1, 1, 2, Complete, false),
+            (1, 2, 2, Complete, false),
+            (2, 1, 1, Short, true)
+        ]
+    );
+    assert_ne!(rows[0].key, rows[1].key);
+    assert_ne!(rows[1].key, rows[2].key);
+    data.has_more = true;
+    let capped = client
+        .decode_forecast(6, 3, 200, None, &bytes(&data))
+        .unwrap()
+        .programme;
+    assert_eq!(capped[2].turn.as_ref().unwrap().coverage, PreviewLimit);
+    data.stale = true;
+    assert!(
+        client
+            .decode_forecast(6, 3, 200, None, &bytes(&data))
+            .unwrap()
+            .programme
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_saved_ticket_must_match_its_occurrence() {
     let channel = id(0xca1).to_string();
     let client = client();

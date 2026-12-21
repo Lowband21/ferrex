@@ -61,6 +61,7 @@ fn item(
         duration_ms: row.duration_ms,
         resume_ms: row.initial_position_ms,
         locked: false,
+        turn: None,
     })
 }
 

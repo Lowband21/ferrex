@@ -149,7 +149,7 @@ struct ChannelBoard: View {
             } else {
                 Text(emptyHint).foregroundStyle(GuideInk.quiet)
             }
-            if let programme = selection.programme, card.kind == .personal && display.current != nil {
+            if let programme = selection.programme, card.kind == .personal, selection.current?.route != nil {
                 Text(programme.independent ? "Separate channel progress" : "Normal viewing progress")
                     .font(.caption).foregroundStyle(GuideInk.quiet)
             }
@@ -238,6 +238,10 @@ struct ChannelBoard: View {
             if let schedule = selection.detail.schedule {
                 Text("Schedule").font(.headline).accessibilityAddTraits(.isHeader)
                 Text(schedule.subtitle).foregroundStyle(GuideInk.quiet)
+                if !schedule.sources.isEmpty {
+                    GuideScheduleSources(features: features, directory: directory, sources: schedule.sources)
+                        .id("\(directory.visit)-\(card.id)-\(card.revision)")
+                }
                 if card.following, schedule.sources.contains(where: { $0.kind == .series && $0.progress == .ordinary }) {
                     Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.").font(.callout).foregroundStyle(GuideInk.quiet)
                 }
@@ -257,6 +261,48 @@ struct ChannelBoard: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+    }
+}
+
+private struct GuideScheduleSources: View {
+    let features: LiveFeatureData
+    let directory: ChannelDirectory
+    let sources: [ScheduleSource]
+    @State private var expanded = false
+    @State private var names: [String: String]?
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 12) {
+                if names == nil { ProgressView("Loading names…") }
+                ForEach(Array(sources.enumerated()), id: \.element.sourceId) { index, source in
+                    let kind = source.kind == .series ? "Series" : "Collection"
+                    let fallback = names == nil ? kind : "\(kind) · Name unavailable"
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(index + 1). \(names?[source.sourceId] ?? fallback)").font(.headline)
+                        if source.kind == .collection {
+                            Text("Switch series \(source.rotation.channelLabel.lowercased())")
+                        }
+                        Text(source.progress == .ordinary ? "Normal viewing progress" : "Separate channel progress")
+                        Text(source.repeatWhenCaughtUp ? "Repeat when caught up" : "Wait for new episodes")
+                    }
+                    .font(.subheadline)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Label("Sources & progress", systemImage: "list.bullet")
+                .frame(minHeight: 44)
+        }
+        .task(id: expanded) {
+            names = nil
+            guard expanded else { return }
+            let result = await features.scheduleNames(sources, in: directory)
+            guard !Task.isCancelled, expanded, features.session == directory.session else { return }
+            names = result
+        }
     }
 }
 

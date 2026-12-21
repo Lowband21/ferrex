@@ -13,6 +13,7 @@ ChannelPreviewView {
             ),
             resume_ms: 91500,
             locked: false,
+            turn: None,
         },
     ],
     expires_ms: 1700000000000,
