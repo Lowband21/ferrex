@@ -62,6 +62,7 @@ Common development tasks:
 
 ```bash
 just run-server       # run server (debug)
+just test-playback        # run headless session and input tests
 just check-player-native  # check embedded mpv and the patched compositor
 just run-player           # run the player with the compositor
 just fmt              # format

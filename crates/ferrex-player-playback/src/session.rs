@@ -181,7 +181,7 @@ impl MpvBackendSession {
     #[cfg(all(feature = "ui", target_os = "windows"))]
     fn fail_host_capture(
         &mut self,
-        window_id: iced::window::Id,
+        window_id: iced_core::window::Id,
         detail: String,
     ) {
         if let Some(presentation) = self.presentation.as_ref() {
@@ -683,7 +683,7 @@ impl PlaybackSession {
     /// failure transition for this session generation.
     pub fn native_host_capture_failed(
         &mut self,
-        window_id: iced::window::Id,
+        window_id: iced_core::window::Id,
         detail: String,
     ) {
         #[cfg(all(feature = "ui", target_os = "windows"))]
@@ -728,7 +728,7 @@ impl PlaybackSession {
     #[cfg(feature = "ui")]
     pub fn widget<'a, Theme>(
         &'a self,
-        _native_host_window: Option<iced::window::Id>,
+        _native_host_window: Option<iced_core::window::Id>,
     ) -> iced::Element<'a, crate::PlayerMessage, Theme, iced_wgpu::Renderer>
     where
         Theme: 'a,

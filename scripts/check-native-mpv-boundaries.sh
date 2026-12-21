@@ -65,6 +65,14 @@ fail_on_match \
   'desktop playback must stay inside the embedded mpv session' \
   crates/ferrex-player/src crates/ferrex-player-*/src
 
+# Keep the session test path independent of GPU, windowing and native linkage.
+headless_graph="$(cargo tree --locked -p ferrex-player-playback --no-default-features \
+  --edges normal,build,dev --prefix none)"
+if grep -E '^(iced|iced_wgpu|wgpu|winit|libmpv2-sys) v' <<<"$headless_graph"; then
+  printf '%s\n' 'Playback tests without the UI feature pulled in a renderer or native library' >&2
+  exit 1
+fi
+
 # Raw libmpv ownership stays in its isolated wrapper.
 fail_on_match \
   '\blibmpv2_sys\b' \

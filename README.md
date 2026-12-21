@@ -83,7 +83,7 @@ Unraid note: see the [Unraid deployment notes](https://ferrexmedia.org/operator/
 
 ### Development (build from source)
 
-Use `cargo check --locked -p ferrex-player` for a quick UI and playback logic check. In the Linux development shell, `just check-player-native` also checks the embedded renderer. See the [player build notes](crates/ferrex-player/README.md#build-prerequisites).
+Run `just test-playback` for fast session and input tests without a GPU or native player libraries. Use `cargo check --locked -p ferrex-player` to include the desktop UI. In the Linux development shell, `just check-player-native` also checks the embedded renderer. See the [player build notes](crates/ferrex-player/README.md#build-prerequisites).
 
 For Linux development, `nix develop` and `nix develop .#ferrex-player` provide the same shell. Use `nix develop .#server` for server and core work. Without Nix, see the [CI package list](.github/workflows/ci.yml) for Rust validation dependencies.
 

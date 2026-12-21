@@ -15,7 +15,7 @@ use ferrex_player_playback::{
     },
 };
 use futures::StreamExt;
-use iced::Task;
+use iced_runtime::Task;
 use uuid::Uuid;
 
 #[derive(Debug)]

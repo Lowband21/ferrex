@@ -8,7 +8,7 @@ pub mod subscriptions;
 
 use crate::contract::{ChapterId, EditionId, PlaybackSource, TrackId};
 use ferrex_core::player_prelude::{MediaFile, MediaID};
-use iced::ContentFit;
+use iced_core::ContentFit;
 use std::fmt;
 use std::time::Duration;
 
@@ -110,11 +110,11 @@ pub enum PlayerMessage {
     /// state updates to decoded-frame redraws.
     PlaybackEventsReady,
     /// Capture the renderer window's raw host on the Iced event-loop thread.
-    CaptureNativeVideoHost(iced::window::Id),
+    CaptureNativeVideoHost(iced_core::window::Id),
     /// Completion of one raw-host capture. The native handle itself never
     /// enters the message channel.
     NativeVideoHostCaptured {
-        window_id: iced::window::Id,
+        window_id: iced_core::window::Id,
         result: Result<(), String>,
     },
     /// Drain UI-thread-local presenter effects into `PlaybackSnapshot`.
@@ -141,7 +141,7 @@ pub enum PlayerMessage {
     QueueJump(String, u64),
     QueuePage(u32),
     ToggleDiagnostics,
-    MouseMoved(iced::Point),
+    MouseMoved(iced_core::Point),
     VideoClicked,
     VideoDoubleClicked,
 

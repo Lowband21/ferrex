@@ -112,7 +112,12 @@ Run both guards after changing desktop dependencies or playback selection.
 ```
 
 The mpv guard checks the lockfile across all targets, keeps raw bindings in
-their wrapper and rejects direct launches of a standalone player.
+their wrapper and rejects direct launches of a standalone player. It also
+checks that `just test-playback` can exercise sessions, subscriptions and
+input handling without pulling in windowing, GPU rendering or native
+linkage. Use `cargo test --locked -p ferrex-player-playback` to include
+the UI tests, or `just check-player-native` in the Linux development
+shell to check the compositor integration.
 
 The crate guard fails if non-UI player crates gain direct source imports, direct
 manifest dependencies, or normal transitive dependency edges to Iced and playback UI

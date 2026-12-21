@@ -14,7 +14,7 @@ use crate::{
     session::PlaybackSession,
 };
 use ferrex_core::player_prelude::{MediaFile, MediaID};
-use iced::ContentFit;
+use iced_core::ContentFit;
 use std::{
     fmt,
     time::{Duration, Instant},

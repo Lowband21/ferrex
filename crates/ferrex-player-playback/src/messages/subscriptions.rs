@@ -4,15 +4,19 @@ use crate::{
     state::SeekAmounts,
 };
 use futures::{StreamExt, stream::BoxStream};
-use iced::Subscription;
-use iced::event;
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced_core::{
+    Event,
+    event::Status,
+    keyboard::{self, Key, Modifiers, key::Named},
+    mouse, window,
+};
+use iced_futures::{Subscription, backend::default::time, event};
 
 /// State snapshot needed to compose playback subscriptions.
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackSubscriptionState {
     /// The Iced window owning the playback pointer surface, not other app windows.
-    pub input_window: Option<iced::window::Id>,
+    pub input_window: Option<window::Id>,
     pub seek_dragging: bool,
     pub is_player_view: bool,
     /// An in-process session owns an Iced/native presentation surface.
@@ -57,7 +61,7 @@ pub fn subscription(
         && state.controls_visible
     {
         subs.push(
-            iced::time::every(std::time::Duration::from_millis(500))
+            time::every(std::time::Duration::from_millis(500))
                 .map(|_| PlayerMessage::CheckControlsVisibility),
         );
     }
@@ -81,14 +85,14 @@ pub fn subscription(
         && state.playback_target == Some(PlaybackTarget::MPV_INTEGRATED)
     {
         subs.push(
-            iced::time::every(std::time::Duration::from_millis(16))
+            time::every(std::time::Duration::from_millis(16))
                 .map(|_| PlayerMessage::NativePresenterRefresh),
         );
     }
 
     if state.is_player_view && state.has_active_playback && state.is_playing {
         subs.push(
-            iced::time::every(std::time::Duration::from_secs(10))
+            time::every(std::time::Duration::from_secs(10))
                 .map(|_| PlayerMessage::ProgressHeartbeat),
         );
     }
@@ -104,26 +108,26 @@ pub fn subscription(
 }
 
 fn seek_capture_event(
-    input_window: iced::window::Id,
-    event_window: iced::window::Id,
-    event: iced::Event,
-    status: iced::event::Status,
+    input_window: window::Id,
+    event_window: window::Id,
+    event: Event,
+    status: Status,
 ) -> Option<PlayerMessage> {
     if input_window != event_window {
         return None;
     }
     match event {
-        iced::Event::Mouse(iced::mouse::Event::CursorLeft)
-        | iced::Event::Window(iced::window::Event::Unfocused) => {
+        Event::Mouse(mouse::Event::CursorLeft)
+        | Event::Window(window::Event::Unfocused) => {
             Some(PlayerMessage::SeekDragCancelled)
         }
         // Another widget can mark Captured even after MouseArea published its
         // normal release. Pinned Iced drains widget messages before subscription
         // output, so cancellation is a no-op after that release clears dragging.
         // Ignored releases remain exclusively on the normal widget path.
-        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-            iced::mouse::Button::Left,
-        )) if status == iced::event::Status::Captured => {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            if status == Status::Captured =>
+        {
             Some(PlayerMessage::SeekDragCancelled)
         }
         _ => None,
@@ -168,16 +172,16 @@ fn keyboard_shortcuts(
 }
 
 fn player_key_event(
-    input_window: iced::window::Id,
-    event_window: iced::window::Id,
-    event: iced::Event,
-    status: iced::event::Status,
+    input_window: window::Id,
+    event_window: window::Id,
+    event: Event,
+    status: Status,
     amounts: SeekAmounts,
 ) -> Option<PlayerMessage> {
-    if input_window != event_window || status == iced::event::Status::Captured {
+    if input_window != event_window || status == Status::Captured {
         return None;
     }
-    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+    let Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         modifiers,
         repeat,
@@ -248,11 +252,11 @@ mod tests {
 
     #[test]
     fn desktop_back_key_respects_window_capture_and_repeat() {
-        use iced::keyboard::key::{Code, Physical};
-        let owner = iced::window::Id::unique();
-        let other = iced::window::Id::unique();
+        use iced_core::keyboard::key::{Code, Physical};
+        let owner = window::Id::unique();
+        let other = window::Id::unique();
         let event = |repeat| {
-            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            Event::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(Named::Escape),
                 modified_key: Key::Named(Named::Escape),
                 physical_key: Physical::Code(Code::Escape),
@@ -267,7 +271,7 @@ mod tests {
                 owner,
                 owner,
                 event(false),
-                iced::event::Status::Ignored,
+                Status::Ignored,
                 SeekAmounts::default()
             ),
             Some(PlayerMessage::NavigateBack)
@@ -277,7 +281,7 @@ mod tests {
                 owner,
                 other,
                 event(false),
-                iced::event::Status::Ignored,
+                Status::Ignored,
                 SeekAmounts::default()
             )
             .is_none()
@@ -287,7 +291,7 @@ mod tests {
                 owner,
                 owner,
                 event(false),
-                iced::event::Status::Captured,
+                Status::Captured,
                 SeekAmounts::default()
             )
             .is_none()
@@ -297,7 +301,7 @@ mod tests {
                 owner,
                 owner,
                 event(true),
-                iced::event::Status::Ignored,
+                Status::Ignored,
                 SeekAmounts::default()
             )
             .is_none()
@@ -370,19 +374,14 @@ mod tests {
     #[test]
     fn seek_drag_capture_cleanup_is_window_scoped_and_preserves_normal_release()
     {
-        let owner = iced::window::Id::unique();
-        let other = iced::window::Id::unique();
-        let left_release = || {
-            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                iced::mouse::Button::Left,
-            ))
-        };
-        for status in
-            [iced::event::Status::Ignored, iced::event::Status::Captured]
-        {
+        let owner = window::Id::unique();
+        let other = window::Id::unique();
+        let left_release =
+            || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        for status in [Status::Ignored, Status::Captured] {
             for event in [
-                iced::Event::Mouse(iced::mouse::Event::CursorLeft),
-                iced::Event::Window(iced::window::Event::Unfocused),
+                Event::Mouse(mouse::Event::CursorLeft),
+                Event::Window(window::Event::Unfocused),
             ] {
                 assert!(
                     seek_capture_event(owner, other, event.clone(), status)
@@ -395,39 +394,24 @@ mod tests {
             }
         }
         assert!(
-            seek_capture_event(
-                owner,
-                owner,
-                left_release(),
-                iced::event::Status::Ignored
-            )
-            .is_none()
+            seek_capture_event(owner, owner, left_release(), Status::Ignored)
+                .is_none()
         );
         assert!(matches!(
-            seek_capture_event(
-                owner,
-                owner,
-                left_release(),
-                iced::event::Status::Captured
-            ),
+            seek_capture_event(owner, owner, left_release(), Status::Captured),
             Some(PlayerMessage::SeekDragCancelled)
         ));
         assert!(
-            seek_capture_event(
-                owner,
-                other,
-                left_release(),
-                iced::event::Status::Captured
-            )
-            .is_none()
+            seek_capture_event(owner, other, left_release(), Status::Captured)
+                .is_none()
         );
         // Entering a window is not a reason to cancel a new valid drag.
         assert!(
             seek_capture_event(
                 owner,
                 owner,
-                iced::Event::Mouse(iced::mouse::Event::CursorEntered),
-                iced::event::Status::Ignored
+                Event::Mouse(mouse::Event::CursorEntered),
+                Status::Ignored
             )
             .is_none()
         );

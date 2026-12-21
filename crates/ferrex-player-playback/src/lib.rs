@@ -58,7 +58,7 @@ pub mod windows_presenter;
 
 use ferrex_core::player_prelude::LibraryId;
 use ferrex_player_api::services::api::ApiService;
-use iced::Task;
+use iced_runtime::Task;
 use std::sync::Arc;
 
 /// Redact sensitive playback URLs for diagnostics.

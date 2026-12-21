@@ -24,7 +24,8 @@ use crate::{
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MovieID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_foundation::domain::DomainUpdateResult;
-use iced::{Task, window::Mode};
+use iced_core::{ContentFit, window::Mode};
+use iced_runtime::Task;
 use log::{debug, error, info, warn};
 use std::{
     sync::Arc,
@@ -446,11 +447,11 @@ fn apply_snapshot_to_domain(
     state.is_muted = snapshot.muted;
     state.playback_speed = snapshot.speed;
     state.content_fit = match snapshot.content_fit {
-        PlaybackContentFit::Contain => iced::ContentFit::Contain,
-        PlaybackContentFit::Cover => iced::ContentFit::Cover,
-        PlaybackContentFit::Fill => iced::ContentFit::Fill,
-        PlaybackContentFit::None => iced::ContentFit::None,
-        PlaybackContentFit::ScaleDown => iced::ContentFit::ScaleDown,
+        PlaybackContentFit::Contain => ContentFit::Contain,
+        PlaybackContentFit::Cover => ContentFit::Cover,
+        PlaybackContentFit::Fill => ContentFit::Fill,
+        PlaybackContentFit::None => ContentFit::None,
+        PlaybackContentFit::ScaleDown => ContentFit::ScaleDown,
     };
     // Iced owns the composited window's fullscreen state.
     if !snapshot.target.is_mpv_vulkan_composited() {
@@ -4299,7 +4300,7 @@ mod tests {
         assert_eq!(state.volume, 0.4);
         assert!(state.is_muted);
         assert_eq!(state.playback_speed, 1.25);
-        assert_eq!(state.content_fit, iced::ContentFit::Cover);
+        assert_eq!(state.content_fit, ContentFit::Cover);
     }
 
     #[test]
@@ -5446,7 +5447,7 @@ mod tests {
         assert!(!state.seek_bar_hovered);
         for message in [
             PlayerMessage::SeekRelease,
-            PlayerMessage::MouseMoved(iced::Point::new(
+            PlayerMessage::MouseMoved(iced_core::Point::new(
                 1279.0,
                 720.0 - crate::constants::player_controls::SEEK_BAR_CENTER_FROM_BOTTOM,
             )),

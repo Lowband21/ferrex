@@ -40,6 +40,10 @@ headless screenshots. It reports an unavailable renderer if asked to play.
 See the [CI package list](../../.github/workflows/ci.yml) for native build
 prerequisites. The workspace requires Rust 1.91 or later.
 
+For quick playback changes, run `just test-playback`. This runs the session,
+channel, input and transition tests without compiling the windowing or GPU
+stack. Use `cargo test --locked -p ferrex-player-playback` to include the UI.
+
 Playable packages enable `mpv-vulkan-composited` with Ferrex’s Iced
 compositor patch and LGPL libmpv with Vulkan render API 2.6. The `mpv`
 feature alone enables library linkage for development and probes.

@@ -345,6 +345,11 @@ test args="" pt_args="":
 log-tests args="" pt_args=test_output: prep-logs
     DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test --workspace --all-targets --no-fail-fast {{ args }} -- {{ pt_args }}
 
+# Exercise session logic without a windowing stack, GPU or linked libmpv.
+[no-cd]
+test-playback:
+    cargo test --locked -p ferrex-player-playback --no-default-features
+
 [no-cd]
 test-player:
     DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test -p ferrex-player --no-fail-fast

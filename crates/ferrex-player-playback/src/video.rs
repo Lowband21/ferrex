@@ -16,7 +16,8 @@ use crate::{
     update::{PlaybackUiShell, PlaybackUpdatePort},
 };
 
-use iced::Task;
+use iced_core::ContentFit;
+use iced_runtime::Task;
 #[cfg(feature = "mpv-vulkan-composited")]
 use std::sync::Arc;
 use std::time::Duration;
@@ -359,15 +360,13 @@ fn playback_target_label(target: PlaybackTarget) -> &'static str {
     }
 }
 
-pub(crate) fn playback_content_fit(
-    fit: iced::ContentFit,
-) -> PlaybackContentFit {
+pub(crate) fn playback_content_fit(fit: ContentFit) -> PlaybackContentFit {
     match fit {
-        iced::ContentFit::Contain => PlaybackContentFit::Contain,
-        iced::ContentFit::Cover => PlaybackContentFit::Cover,
-        iced::ContentFit::Fill => PlaybackContentFit::Fill,
-        iced::ContentFit::None => PlaybackContentFit::None,
-        iced::ContentFit::ScaleDown => PlaybackContentFit::ScaleDown,
+        ContentFit::Contain => PlaybackContentFit::Contain,
+        ContentFit::Cover => PlaybackContentFit::Cover,
+        ContentFit::Fill => PlaybackContentFit::Fill,
+        ContentFit::None => PlaybackContentFit::None,
+        ContentFit::ScaleDown => PlaybackContentFit::ScaleDown,
     }
 }
 

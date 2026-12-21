@@ -27,7 +27,7 @@ missing_debug_implementations = "warn"
 
 [features]
 default = ["ui"]
-ui = ["dep:iced_wgpu", "dep:lucide-icons"]
+ui = ["dep:iced", "dep:iced_wgpu", "dep:lucide-icons"]
 # Tests can provide observations without a renderer or native library.
 test-support = []
 mpv = ["ferrex-player-mpv/linked"]
@@ -44,7 +44,12 @@ ferrex-player-foundation = { workspace = true }
 ferrex-presentation = { path = "../ferrex-presentation" }
 ferrex-player-mpv = { workspace = true }
 
-iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = ["tokio", "image", "canvas", "advanced", "wgpu", "wayland", "batch", "lazy", "crisp"] }
+# Session logic only needs data types, subscriptions and tasks. The UI feature
+# owns windowing, widgets and GPU rendering.
+iced_core = { git = "https://github.com/Lowband21/iced-ferrex.git" }
+iced_futures = { git = "https://github.com/Lowband21/iced-ferrex.git", features = ["tokio"] }
+iced_runtime = { git = "https://github.com/Lowband21/iced-ferrex.git" }
+iced = { git = "https://github.com/Lowband21/iced-ferrex.git", optional = true, default-features = false, features = ["tokio", "image", "canvas", "advanced", "wgpu", "wayland", "batch", "lazy", "crisp"] }
 iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", features = ["image", "batch"], optional = true }
 lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = ["iced"], optional = true }
 
@@ -74,4 +79,3 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 serde_json.workspace = true
-iced_runtime = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_runtime" }
