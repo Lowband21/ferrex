@@ -1038,6 +1038,15 @@ impl PlaybackSession {
         }
     }
 
+    /// Only poll the legacy in-process decoder during preparation or playback.
+    pub fn needs_snapshot_tick(&self) -> bool {
+        match &self.backend {
+            BackendSession::Subwave(adapter) => adapter.needs_snapshot_tick(),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(_) => false,
+        }
+    }
+
     /// Whether snapshot changes arrive through a push signal instead of the
     /// migration-only bounded legacy synchronization timer.
     pub fn uses_event_driven_snapshots(&self) -> bool {

@@ -35,6 +35,9 @@ pub struct SubwavePlaybackAdapter {
     automatic_tracks: crate::automatic_tracks::AutomaticTracks,
     audio_output: crate::audio_output::AudioOutputMonitor,
     preparation: Option<(Instant, bool, Duration)>,
+    // Even without track selection the legacy provider can hold the
+    // decoder at zero until an asynchronous initial seek lands.
+    awaiting_autoplay: bool,
     video: SubwaveVideo,
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
@@ -458,6 +461,7 @@ impl SubwavePlaybackAdapter {
             audio_output: Default::default(),
             preparation: prepare
                 .then(|| (Instant::now(), source.start_paused(), start)),
+            awaiting_autoplay: !source.start_paused(),
             video,
             snapshot,
             next_sequence: EventSequence::FIRST,
@@ -556,6 +560,7 @@ impl SubwavePlaybackAdapter {
                 return Err(unsupported_extension("output gain"));
             }
             PlaybackCommand::SetPaused(paused) => {
+                self.awaiting_autoplay = !paused;
                 SubwaveAdapterCommand::SetPaused(defer_preparation_pause(
                     &mut self.preparation,
                     paused,
@@ -592,6 +597,15 @@ impl SubwavePlaybackAdapter {
         Ok(())
     }
 
+    pub(crate) fn needs_snapshot_tick(&self) -> bool {
+        // A real user pause needs no background polling. A transient pause
+        // during preparation must not turn off the only clock that releases it.
+        self.snapshot.has_active_session()
+            && (self.preparation.is_some()
+                || self.awaiting_autoplay
+                || !self.snapshot.is_paused())
+    }
+
     pub fn synchronize_core_properties(&mut self) {
         // Catalogs and the active output may change after initial demux/preroll.
         self.refresh_tracks();
@@ -610,6 +624,9 @@ impl SubwavePlaybackAdapter {
             eos,
         ) {
             self.record(event);
+        }
+        if self.snapshot.is_playing() {
+            self.awaiting_autoplay = false;
         }
     }
 

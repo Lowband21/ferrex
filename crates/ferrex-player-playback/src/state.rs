@@ -88,6 +88,9 @@ pub struct PlayerDomainState {
     pub pending_eof: Option<(u64, PlaybackSnapshot)>,
     pub delivered_eof: Option<(u64, SessionGeneration)>,
     pub channel_suspended: bool,
+    /// Suspension can replace the terminal clock with a paused snapshot
+    /// before the failure receipt arrives. Keep its cause on that directive.
+    pub interrupted_channel_directive: Option<uuid::Uuid>,
     pub playback_context: crate::channel_mode::PlaybackContext,
     pub identified_playback:
         Option<crate::channel_mode::IdentifiedPlaybackBinding>,
@@ -345,6 +348,7 @@ impl Default for PlayerDomainState {
             pending_eof: None,
             delivered_eof: None,
             channel_suspended: false,
+            interrupted_channel_directive: None,
             playback_context: Default::default(),
             companion_worker_joins: Default::default(),
             identified_playback: None,
@@ -518,6 +522,7 @@ impl PlayerDomainState {
         self.begin_playback_attempt();
         self.last_finished_attempt = Some(finished);
         self.channel_suspended = false;
+        self.interrupted_channel_directive = None;
         self.channel_item_navigation = false;
         self.channel_allows_turn_skip = false;
         self.playback_context = Default::default();

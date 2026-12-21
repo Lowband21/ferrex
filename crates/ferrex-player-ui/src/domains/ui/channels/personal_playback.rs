@@ -1569,6 +1569,12 @@ fn complete(
                     s.status == PersonalSessionStatus::NeedsAttention
                 })
             {
+                let interruption = session.ticket.as_ref().and_then(|ticket| {
+                    super::interrupted_stream(
+                        &state.domains.player.state,
+                        ticket.ticket.directive_id,
+                    )
+                });
                 let notice = session
                     .future
                     .notices
@@ -1576,9 +1582,11 @@ fn complete(
                     .find(|n| n.code == "channel_next_selection_failed")
                     .or_else(|| session.future.notices.first());
                 state.domains.ui.state.channels.personal_playback.error = Some(PersonalChannelError {
-                    code: ferrex_player_api::channels::PersonalChannelCode::OtherServer(notice.map(|n| n.code.clone()).unwrap_or_else(|| "channel_load_not_confirmed".into())),
+                    code: ferrex_player_api::channels::PersonalChannelCode::OtherServer(
+                        if interruption.is_some() { "channel_stream_interrupted".into() }
+                        else {notice.map(|n| n.code.clone()).unwrap_or_else(|| "channel_load_not_confirmed".into())}),
                     delivery: PersonalDelivery::ReadOnly, status: Some(200),
-                    message: notice.map(|n| n.message.clone()).or_else(|| Some("The next item could not start. Retry, skip, or exit the channel.".into())),
+                    message: interruption.map(str::to_owned).or_else(|| notice.map(|n| n.message.clone())).or_else(|| Some("The next item could not start. Retry, skip, or exit the channel.".into())),
                 });
             }
 

@@ -2167,7 +2167,9 @@ pub fn update(
                             complete_upcoming_apply(s, id);
                             s.error = s.mode.sessions.iter().find(|session| Some(session.channel_id) == s.mode.mode.active_channel_id)
                                 .filter(|session| session.status == ChannelSessionStatus::NeedsAttention)
-                                .map(|_| "The next item could not start. Retry, skip, or exit the channel.".into());
+                                .map(|session| session.ticket.as_ref()
+                                    .and_then(|ticket| interrupted_stream(&state.domains.player.state, ticket.directive_id))
+                                    .unwrap_or("The next item could not start. Retry, skip, or exit the channel.").into());
                             if switched {
                                 let api = state.api_service.clone();
                                 work = task(
@@ -2647,6 +2649,18 @@ pub(crate) fn with_player_recovery<'a>(
     )
 }
 use ferrex_player_playback::channel_mode as engine;
+
+fn interrupted_stream(
+    player: &ferrex_player_playback::state::PlayerDomainState,
+    directive: Uuid,
+) -> Option<&'static str> {
+    let engine::PlaybackContext::Channel(ticket) = &player.playback_context
+    else {
+        return None;
+    };
+    (ticket.directive_id == directive && player.interrupted_channel_directive == Some(directive))
+        .then_some("Playback stopped before the end. Retry this title from the last saved position.")
+}
 
 /// Bounds belong to the actual channel pane beneath shell/editor chrome.
 /// SizeProvider applies the user's scale once; system DPI stays with Iced.

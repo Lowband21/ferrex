@@ -2848,6 +2848,10 @@ impl MpvEventMapper {
                 }
                 Vec::new()
             }
+            // libmpv can clear both properties as it unloads the file
+            // in the same event batch as EndFile. Preserve the terminal
+            // clock until StartFile resets the duration.
+            "time-pos" | "duration" if self.terminal => Vec::new(),
             "time-pos" => node_nonnegative_f64(change.value.as_ref())
                 .and_then(duration_from_seconds)
                 .map(PlaybackEvent::PositionChanged)
@@ -5135,6 +5139,22 @@ mod tests {
             })),
             vec![PlaybackEvent::Ended(EndReason::Eof)]
         );
+        assert!(mapper.map_property(&property("duration", None)).is_empty());
+        assert!(
+            mapper
+                .map_property(&property("time-pos", Some(MpvNode::Double(0.0))))
+                .is_empty()
+        );
+        mapper.map_event(&MpvEvent::StartFile {
+            playlist_entry_id: 3,
+        });
+        assert_eq!(
+            mapper.map_property(&property(
+                "duration",
+                Some(MpvNode::Double(3.0))
+            )),
+            vec![PlaybackEvent::DurationChanged(Some(Duration::from_secs(3)))]
+        );
     }
 
     #[test]
@@ -5617,6 +5637,72 @@ mod tests {
                 MpvNode::String("downscale-big".to_string()),
             )
         );
+    }
+
+    /// Exercise the real worker and EndFile/property ordering on a complete
+    /// file and an otherwise identical MP4 with its last few seconds missing.
+    #[test]
+    #[ignore = "requires finite fast-start MP4s in FERREX_CHANNEL_DIAGNOSTIC_MOVIE and FERREX_CHANNEL_DIAGNOSTIC_INTERRUPTED"]
+    fn linked_channel_clock_survives_native_end_file() {
+        for (var, interrupted) in [
+            ("FERREX_CHANNEL_DIAGNOSTIC_MOVIE", false),
+            ("FERREX_CHANNEL_DIAGNOSTIC_INTERRUPTED", true),
+        ] {
+            let path = std::env::var_os(var).expect("missing diagnostic file");
+            let file =
+                url::Url::from_file_path(path).expect("absolute file path");
+            let mut adapter = MpvPlaybackAdapter::open_empty_for_target(
+                SessionGeneration::INITIAL,
+                PlaybackTarget::MPV_NATIVE_WINDOW,
+                #[cfg(feature = "mpv-vulkan-composited")]
+                None,
+            )
+            .expect("open idle libmpv");
+            // Decode in real time without opening a window on the viewer's display.
+            adapter
+                .worker()
+                .unwrap()
+                .command_async(["set", "vo", "null"])
+                .unwrap();
+            adapter
+                .apply_command(PlaybackCommand::Load(PlaybackSource::new(file)))
+                .unwrap();
+            wait_for_smoke_playback(&mut adapter, "channel load");
+            adapter
+                .apply_command(PlaybackCommand::SetPaused(false))
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                adapter.poll_events();
+                let snapshot = adapter.snapshot();
+                if snapshot.end_reason.is_some()
+                    || snapshot.state == PlaybackState::Failed
+                {
+                    eprintln!(
+                        "Channel native clock: {:?} {:?} / {:?}",
+                        snapshot.end_reason,
+                        snapshot.position,
+                        snapshot.duration
+                    );
+                    assert_eq!(snapshot.end_reason, Some(EndReason::Eof));
+                    assert!(
+                        snapshot.last_position_sequence.is_some()
+                            && snapshot.duration.is_some()
+                    );
+                    assert_eq!(
+                        crate::update::incomplete_channel_end(snapshot),
+                        interrupted
+                    );
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "channel playback timed out at {:?}",
+                    snapshot.position
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     #[test]

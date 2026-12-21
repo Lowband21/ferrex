@@ -507,6 +507,19 @@ fn apply_snapshot_to_domain(
     }
 }
 
+/// A demuxer can report EOF when a response or file is cut short.
+/// Use only the decoder's own position and duration. A catalogue estimate,
+/// a preview seek or crossing the watched threshold is never proof of EOF.
+/// Allow the last presented frame to trail the container's end slightly.
+pub(crate) fn incomplete_channel_end(snapshot: &PlaybackSnapshot) -> bool {
+    snapshot.state == PlaybackState::Ended
+        && snapshot.end_reason == Some(EndReason::Eof)
+        && snapshot.last_position_sequence.is_some()
+        && snapshot.duration.is_some_and(|duration| {
+            duration.saturating_sub(snapshot.position) > Duration::from_secs(2)
+        })
+}
+
 /// Handle a terminal snapshot exactly once for its generation. `Some` means
 /// the snapshot was terminal, including terminal states that intentionally
 /// produce no follow-up message.
@@ -545,6 +558,23 @@ where
         return Some(Task::none());
     }
     state.terminal_generation_handled = Some(snapshot.generation);
+    if let PlaybackContext::Channel(ticket) = &state.playback_context
+        && snapshot.generation == state.playback_generation
+        && incomplete_channel_end(snapshot)
+    {
+        state.interrupted_channel_directive = Some(ticket.directive_id);
+        // Block both local advancement and handoff to the connected EOF
+        // broker. Retry uses the last confirmed checkpoint on this ticket.
+        warn!(
+            "Channel stream ended early on {:?} at {:?} of {:?}",
+            snapshot.target.backend, snapshot.position, snapshot.duration
+        );
+        return Some(channel_snapshot_task::<P>(
+            state,
+            snapshot,
+            ChannelObservationKind::LoadFailed,
+        ));
+    }
     if snapshot.state == PlaybackState::Ended
         && snapshot.end_reason == Some(EndReason::Eof)
     {
@@ -2392,6 +2422,7 @@ where
             state.is_loading_video = false;
             state.pending_source_attempt = Some(attempt);
             state.channel_suspended = false;
+            state.interrupted_channel_directive = None;
             state.identified_playback =
                 state.pending_identified_playback.take();
             state.ordinary_recovery_pending = false;
@@ -6767,6 +6798,82 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn channel_truncated_stream_cannot_advance_or_publish_eof() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut ui = TestUi::default();
+        for personal in [true, false] {
+            // A late interruption inside both the watched and saved-resume
+            // thresholds must still leave the same delivery available.
+            let mut snapshot = m1_snapshot(1_784_000, Some(1_800_000));
+            let mut state = m1_personal_state(snapshot.clone());
+            if !personal {
+                state.identified_playback = None;
+            }
+            let original = state.playback_context.clone();
+            snapshot.state = PlaybackState::Ended;
+            snapshot.end_reason = Some(EndReason::Eof);
+            snapshot.last_sequence =
+                Some(crate::contract::EventSequence::new(4));
+            RECORDS.lock().unwrap().clear();
+            for _ in 0..2 {
+                drop(handle_synchronized_terminal::<RecordingPort>(
+                    &mut state, &mut ui, &snapshot,
+                ));
+            }
+            let records = std::mem::take(&mut *RECORDS.lock().unwrap());
+            assert_eq!(state.playback_context, original);
+            assert!(matches!(&original, PlaybackContext::Channel(ticket)
+                if state.interrupted_channel_directive == Some(ticket.directive_id)));
+            assert!(state.pending_eof.is_none());
+            assert!(!state.admits_playback_end(
+                state.playback_attempt,
+                snapshot.generation,
+                4
+            ));
+            if personal {
+                assert!(matches!(records.as_slice(),
+                    [RecordedMessage::Personal(PersonalChannelCommand::LoadFailed { ticket })]
+                    if Some(IdentifiedPlaybackBinding::PersonalChannel(ticket.clone())) == state.identified_playback));
+            } else {
+                assert!(matches!(records.as_slice(),
+                    [RecordedMessage::Channel(ChannelCommand::Observation(sample))]
+                    if sample.kind == ChannelObservationKind::LoadFailed
+                        && PlaybackContext::Channel(sample.ticket.clone()) == original));
+            }
+        }
+    }
+
+    #[test]
+    fn channel_last_frame_tolerance_does_not_create_or_suppress_an_end() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut ui = TestUi::default();
+        for duration in [None, Some(1_800_000)] {
+            let mut snapshot = m1_snapshot(1_799_850, duration);
+            let mut state = m1_personal_state(snapshot.clone());
+            assert!(
+                handle_synchronized_terminal::<RecordingPort>(
+                    &mut state, &mut ui, &snapshot
+                )
+                .is_none()
+            );
+            assert!(state.pending_eof.is_none());
+            snapshot.state = PlaybackState::Ended;
+            snapshot.end_reason = Some(EndReason::Eof);
+            snapshot.last_sequence =
+                Some(crate::contract::EventSequence::new(4));
+            drop(handle_synchronized_terminal::<RecordingPort>(
+                &mut state, &mut ui, &snapshot,
+            ));
+            assert!(state.admits_playback_end(
+                state.playback_attempt,
+                snapshot.generation,
+                4
+            ));
+        }
+        RECORDS.lock().unwrap().clear();
     }
 
     #[test]

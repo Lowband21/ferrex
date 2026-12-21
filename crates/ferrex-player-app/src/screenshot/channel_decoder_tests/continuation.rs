@@ -11,9 +11,19 @@ use ferrex_core::{
 #[test]
 #[ignore = "requires two explicit diagnostic clips, real decoder and isolated renderer/XDG"]
 fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
+    exercise_channel_end(false);
+}
+
+#[test]
+#[ignore = "requires two fast-start MP4 diagnostic clips, real decoder and isolated renderer/XDG"]
+fn native_channel_truncated_stream_keeps_retry_on_the_interrupted_title() {
+    exercise_channel_end(true);
+}
+
+fn exercise_channel_end(interrupted: bool) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
-    let clips = [
+    let mut clips = [
         "FERREX_CHANNEL_DIAGNOSTIC_MOVIE",
         "FERREX_CHANNEL_DIAGNOSTIC_EPISODE",
     ]
@@ -26,7 +36,19 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
             .expect("explicit evidence directory"),
     );
+    let evidence = if interrupted {
+        evidence.join("interrupted")
+    } else {
+        evidence
+    };
     fs::create_dir_all(&evidence).unwrap();
+    if interrupted {
+        // Keep the MP4 timing table but omit the tail of the actual stream.
+        // Leave the supplied file untouched, including when the run fails.
+        let bytes = fs::read(&clips[0]).unwrap();
+        clips[0] = evidence.join("interrupted.mp4");
+        fs::write(&clips[0], &bytes[..bytes.len() * 3 / 5]).unwrap();
+    }
     // Use one endpoint throughout this visit. Changing the URL after
     // sign-in correctly revokes all channel drafts and receipts.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -108,7 +130,7 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
             .collect(),
     );
     fs::write(evidence.join("fixture.json"), serde_json::to_vec_pretty(&json!({
-        "accepted":accepted,"mapping":mapping,"boundary":"Two synthetic eight-second clips; movie and authored episode identities only, not supplied library footage or the unchanged five-item program. No injected seek, EOF, duration or position events."
+        "accepted":accepted,"mapping":mapping,"interrupted":interrupted,"boundary":"Two synthetic eight-second clips; movie and authored episode identities only, not supplied library footage or the unchanged five-item program. No injected seek, EOF, duration or position events."
     })).unwrap()).unwrap();
     assert_eq!(state.server_url, server.url);
     state.domains.player.state.volume = 0.0;
@@ -238,6 +260,88 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
         &probe,
         &evidence.join("02-movie-playing.png"),
     );
+    if interrupted {
+        pump_until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &probe,
+            "incomplete channel stream offers recovery",
+            Duration::from_secs(18),
+            |v| {
+                v["player_view"] == true
+                    && v["busy"] == false
+                    && !v["error"].is_null()
+                    && session().status == ChannelSessionStatus::NeedsAttention
+            },
+        );
+        assert_eq!(session().ticket.as_ref(), Some(&movie_ticket));
+        let commands = api.channel_acceptance_command_requests();
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|r| matches!(
+                    r.command,
+                    ChannelCommand::LoadFailed { .. }
+                ))
+                .count(),
+            1
+        );
+        assert!(
+            !commands
+                .iter()
+                .any(|r| matches!(r.command, ChannelCommand::Advance { .. }))
+        );
+        assert!(
+            probe.lock().unwrap().latest["error"]
+                .as_str()
+                .is_some_and(|text| text.contains("stopped before the end"))
+        );
+        capture(
+            &mut emulator,
+            &program,
+            &probe,
+            &evidence.join("interrupted-stream.png"),
+        );
+        let saved = session().position_ms;
+        assert!(saved > 0 && saved < 6_000);
+        click(&mut emulator, &program, &mut receiver, r#"click "Retry""#);
+        pump_until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &probe,
+            "retry opens another decoder for the same title",
+            Duration::from_secs(12),
+            |v| {
+                v["generation"]
+                    .as_u64()
+                    .is_some_and(|g| g > movie_generation)
+                    && v["snapshot"]["state"] == "Playing"
+                    && v["snapshot"]["position_ms"]
+                        .as_u64()
+                        .is_some_and(|ms| ms > saved + 250)
+                    && v["error"].is_null()
+            },
+        );
+        let retry = session().ticket.unwrap();
+        assert_eq!(retry.media_id, movie_ticket.media_id);
+        assert_eq!(retry.occurrence_id, movie_ticket.occurrence_id);
+        assert_ne!(retry.directive_id, movie_ticket.directive_id);
+        assert_eq!(retry.resume_position_ms, saved);
+        emulator.update(&program, DomainMessage::Player(PlayerMessage::Stop));
+        pump_until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &probe,
+            "stop after interrupted title",
+            Duration::from_secs(8),
+            |v| v["channel_view"] == true && v["busy"] == false,
+        );
+        assert_eq!(session().cursor, 0);
+        return;
+    }
     emulator.update(&program, DomainMessage::Player(PlayerMessage::Pause));
     pump_until(
         &mut emulator,
@@ -287,11 +391,8 @@ fn native_channel_paused_next_natural_eof_restart_stop_returns_to_guide() {
                 && !v["snapshot"].is_null()
         },
     );
-    // A real controls-open action enables the production legacy snapshot
-    // cadence while we inspect position. Rendering continues independently;
-    // controls are allowed to hide again before the natural EOF.
-    emulator
-        .update(&program, DomainMessage::Player(PlayerMessage::ShowControls));
+    // Replacement must release preroll and advance the decoder clock even
+    // without the viewer waking the controls or nudging the new title.
     pump_until(
         &mut emulator,
         &program,
