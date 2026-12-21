@@ -633,10 +633,11 @@ impl PartyFollowerHandle {
         &self,
         now_us: u64,
         sample: Option<Sample>,
+        buffered_us: Option<u64>,
     ) -> crate::follow::PartySyncStep {
         self.0
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .advance(now_us, sample)
+            .advance_with_buffer(now_us, sample, buffered_us)
     }
 }

@@ -87,6 +87,17 @@ pub struct Lead {
     pub rate_measured: bool,
 }
 impl Lead {
+    // A measured start or seek on this output beats a platform seed,
+    // even if the other kind of jump has not been measured yet.
+    fn seek_delay_us(&self, from_pause: bool) -> u64 {
+        match (self.start_measured, self.seek_measured) {
+            (true, false) => self.start_us,
+            (false, true) => self.seek_us,
+            _ if from_pause => self.start_us,
+            _ => self.seek_us,
+        }
+    }
+
     /// Seeds for an output whose latency has not been measured yet. Adapters
     /// pass their platform's typical values; measurement replaces them.
     pub const fn seed(start_us: u64, seek_us: u64) -> Self {
@@ -497,28 +508,7 @@ impl Acquisition {
         from_pause: bool,
         acts: &mut Vec<Act>,
     ) {
-        // Until a kind of seek is measured, the other kind's measurement is the
-        // better estimate of this output's latency than a platform seed.
-        let (own, own_measured, other, other_measured) = if from_pause {
-            (
-                lead.start_us,
-                lead.start_measured,
-                lead.seek_us,
-                lead.seek_measured,
-            )
-        } else {
-            (
-                lead.seek_us,
-                lead.seek_measured,
-                lead.start_us,
-                lead.start_measured,
-            )
-        };
-        let ahead = if !own_measured && other_measured {
-            other
-        } else {
-            own
-        };
+        let ahead = lead.seek_delay_us(from_pause);
         let target = self.leader.position_at(now_us.saturating_add(ahead));
         self.act(
             now_us,

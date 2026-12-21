@@ -48,13 +48,13 @@ fn status_detail(health: PartyHealth) -> &'static str {
             "Recent playback positions match the party clock."
         }
         PartyHealth::BestEffort => {
-            "This screen follows the party clock, but the player can’t verify precise timing."
+            "Playback may drift while this screen follows the party clock."
         }
         PartyHealth::Buffering => {
-            "This player needs more video. A sustained stall can pause the party."
+            "This screen is buffering. Other screens can keep watching."
         }
         PartyHealth::Reconnecting => {
-            "This screen is paused while it reconnects to the server."
+            "This screen is reconnecting to the party."
         }
     }
 }
@@ -333,7 +333,7 @@ fn in_room<'a>(
         return choices(state, room, programme, style, body);
     }
     let status = if disconnected {
-        "Reconnecting… Playback is paused on this screen."
+        "Reconnecting to the party…"
     } else if room.programme.as_ref().is_some_and(|p| p.blocked) {
         "The next title couldn’t play on every screen. Check the queue or choose another title."
     } else if room.media.is_none() {

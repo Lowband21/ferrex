@@ -44,21 +44,23 @@ final class WatchPartyOutput {
 
     func resync() { follower?.resync() }
 
-    func release(pause: Bool) {
+    func release(pause: Bool, reconnecting: Bool = false) {
         follower = nil
         if let player, current {
             let owner = player.owner
             if pause { owner.pause() }
             if let ordinaryRate, owner.engine == engine {
-                owner.setRate(ordinaryRate)
+                owner.setRate(reconnecting && !pause ? 1 : ordinaryRate)
                 owner.setSynchronizationGain(1)
             }
         }
-        engine = nil
         lastServer = 0
-        lastLocal = 0
-        ordinaryRate = nil
         attenuation = nil
+        if !reconnecting {
+            engine = nil
+            lastLocal = 0
+            ordinaryRate = nil
+        }
     }
 
     static func microseconds(_ seconds: Double) -> UInt64? {
@@ -69,16 +71,27 @@ final class WatchPartyOutput {
 
     /// Poll AVPlayer's presentation clock directly. For VLCKit consume a
     /// native event once, at its original time, even if several ticks pass.
-    private func sample(_ owner: any PlaybackOwnerPort, now: UInt64, link: WatchPartyLink) -> (UInt64, Sample)? {
+    private func sample(_ owner: any PlaybackOwnerPort, now: UInt64, link: WatchPartyLink)
+        -> (now: UInt64, sample: Sample, buffered: UInt64?)? {
         let time: UInt64
         let position: UInt64
         let rendering: Rendering
         let speed: Double
         let uncertainty: UInt64
+        var buffered: UInt64?
         if engine == .primary {
             guard let item = owner.player.currentItem, item.status == .readyToPlay,
                   let us = Self.microseconds(item.currentTime().seconds) else { return nil }
             position = us
+            // A later disjoint range cannot carry playback across a gap.
+            for value in item.loadedTimeRanges {
+                let range = value.timeRangeValue
+                if let start = Self.microseconds(range.start.seconds), start <= position,
+                   let end = Self.microseconds(range.end.seconds), position <= end {
+                    buffered = end - position
+                    break
+                }
+            }
             time = now
             switch owner.player.timeControlStatus {
             case .playing: rendering = .playing
@@ -105,16 +118,18 @@ final class WatchPartyOutput {
         let sample = Sample(requestedUs: clock.requestedUs, serverUs: clock.observedUs, positionUs: position,
                             rendering: rendering, ratePpm: rate,
                             uncertaintyUs: clock.uncertaintyUs + min(uncertainty, .max - clock.uncertaintyUs))
-        return (clock.nowUs, sample)
+        return (clock.nowUs, sample, buffered)
     }
 
     func advance(_ time: UInt64, room: PartySnapshot, link: WatchPartyLink) -> PartyHealth? {
         guard current, let owner = player?.owner, let actual = owner.engine, owner.phase != .loading else { return nil }
-        if actual != engine || follower == nil {
+        if actual != engine {
             release(pause: false)
             engine = actual
             ordinaryRate = owner.rate
             if owner.rate != 1 { owner.setRate(1) }
+        }
+        if follower == nil {
             let seed = Lead(startUs: 300_000, seekUs: 200_000, settleUs: 1_000_000, rateGainPpm: 1_000_000,
                             startMeasured: false, seekMeasured: false, rateMeasured: false)
             follower = PartyFollowerHandle(target: room.timeline, lead: seed, fine: true)
@@ -126,11 +141,11 @@ final class WatchPartyOutput {
             if amount == 1 { attenuation = nil }
         }
         let read = sample(owner, now: time, link: link)
-        guard let server = read?.0 ?? link.estimate(time)?.serverUs else { return nil }
+        guard let server = read?.now ?? link.estimate(time)?.serverUs else { return nil }
         lastServer = max(server, lastServer)
         let output = read == nil && owner.phase == .buffering
             ? follower.buffering(nowUs: lastServer, requestedUs: server)
-            : follower.advance(nowUs: lastServer, sample: read?.1)
+            : follower.advance(nowUs: lastServer, sample: read?.sample, bufferedUs: read?.buffered)
         for action in output.actions {
             // A player operation can synchronously report an audio refusal,
             // releasing this follower before the next operation.
@@ -144,7 +159,6 @@ final class WatchPartyOutput {
                 attenuation = .muted
                 owner.setSynchronizationGain(0)
             case .unmute:
-                // Resetting an audible rate adjustment also sends Unmute.
                 if case .muted = attenuation { attenuation = .fading(from: time) }
             case .done: break
             }

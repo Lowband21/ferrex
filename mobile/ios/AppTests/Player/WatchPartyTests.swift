@@ -18,6 +18,7 @@ final class WatchPartyTests: XCTestCase {
         var continuous = false
         var frames: [ClientFrame] = []
         var playing = false
+        private(set) var lastPing: UInt64?
         private var queued: [NativeWebSocketMessage] = []
         private var waiting: CheckedContinuation<NativeWebSocketMessage, any Error>?
         private var closed = false
@@ -36,6 +37,7 @@ final class WatchPartyTests: XCTestCase {
                                          "boot_id": boot, "party_version": continuous ? 2 : 1, "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
+                lastPing = sent
             case .intent(let request, .party(.watching(_, _, true))):
                 try respond(["Party": ["Watching": ["request": request]]])
             case .intent(let request, .party(.open)):
@@ -305,7 +307,7 @@ final class WatchPartyTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalClockSettlesWithSpeedAndReleasesTheRightOutputDuringAHardJump() async throws {
+    func testLocalClockRecoversAudiblyAndKeepsPlayingThroughLinkLoss() async throws {
         let harness = PlayerHarness()
         let peer = Peer()
         peer.playing = true
@@ -333,6 +335,11 @@ final class WatchPartyTests: XCTestCase {
                                                      playing: true, rate: Double(owner.rate))
             }
             party.tick()
+            // Advance the socket alongside the decoder. Otherwise the
+            // synchronous clock loop starves the reader and fakes link loss.
+            if tick % 40 == 0 {
+                try await playerEventually("missing heartbeat") { peer.lastPing == time }
+            }
             if fastest == 1 && owner.rate > 1 { party.resync() }
             fastest = max(fastest, owner.rate)
             minimumGain = min(minimumGain, owner.gain)
@@ -350,17 +357,28 @@ final class WatchPartyTests: XCTestCase {
         // would turn that stationary clock into spurious seek requests.
         for _ in 0..<40 { party.tick(); time += 25_000 }
         XCTAssertTrue(owner.seeks.isEmpty)
-        // Fresh reads on a different part of the timeline require a seek.
-        for _ in 0..<30 {
+        // A moving clock far behind the room should get a single catch-up
+        // after sustained travel, without muting or stopping this player.
+        let recovery = time
+        let pauses = owner.pauses
+        for _ in 0..<80 {
             owner.localClock = LocalPlaybackClock(observedUS: time, positionUS: time + 2_000_000,
                                                  playing: true, rate: 1)
             party.tick()
+            XCTAssertEqual(owner.pauses, pauses)
+            XCTAssertEqual(owner.gain, 1)
             if !owner.seeks.isEmpty { break }
             time += 50_000
         }
+        XCTAssertGreaterThanOrEqual(time - recovery, 3_000_000)
+        XCTAssertFalse(party.state.reconnecting)
         XCTAssertEqual(owner.seeks.count, 1)
-        XCTAssertEqual(owner.gain, 0)
         XCTAssertEqual(owner.player.volume, before, "local alignment must not touch the idle AVPlayer")
+        peer.close()
+        try await playerEventually { party.state.reconnecting }
+        XCTAssertEqual(owner.pauses, pauses)
+        XCTAssertEqual(owner.rate, 1)
+        XCTAssertEqual(owner.gain, 1)
         party.leave()
         XCTAssertEqual(owner.rate, 1.25)
         XCTAssertEqual(owner.gain, 1)

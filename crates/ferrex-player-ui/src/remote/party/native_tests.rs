@@ -1,5 +1,5 @@
 //! Two independent decoder owners on a private display, joined through the
-//! real hub with delayed in-memory delivery and a preloaded test file.
+//! real hub with delayed in-memory delivery. Only the guest streams its file.
 //! WebSocket admission and file access have a separate server contract test.
 use super::*;
 use ferrex_core::player_prelude::{LibraryId, MediaFile};
@@ -10,6 +10,7 @@ use ferrex_player_playback::{
 use ferrex_remote_core::{
     Effect, Event, HubCore, LinkId, Now, hub::PartyGrant,
 };
+mod stream;
 
 struct Pair {
     started: Instant,
@@ -21,12 +22,13 @@ struct Pair {
     media: PartyMedia,
 }
 
-async fn screen(file: &MediaFile, volume: f64) -> Box<State> {
+async fn screen(file: &MediaFile, url: url::Url, volume: f64) -> Box<State> {
     let mut state = Box::new(
         crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
     );
+    let source = PlaybackSource::new(url);
     let mut video = open_playback_session(
-        &PlaybackSource::new(url::Url::from_file_path(&file.path).unwrap()),
+        &source,
         Duration::ZERO,
         SessionGeneration::INITIAL,
         BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
@@ -56,6 +58,7 @@ async fn screen(file: &MediaFile, volume: f64) -> Box<State> {
     let p = &mut state.domains.player.state;
     p.current_media_id = Some(file.media_id);
     p.current_media = Some(file.clone());
+    p.current_source = Some(source);
     p.volume = volume;
     p.playback_attempt = 1;
     p.playback_generation = SessionGeneration::INITIAL;
@@ -203,6 +206,52 @@ impl Pair {
         }
     }
 
+    async fn starve_guest(&mut self, resume: tokio::sync::watch::Sender<bool>) {
+        // Wait for the real decoder to run out of bytes, including the
+        // health report travelling back to the other screen.
+        let deadline = Instant::now() + Duration::from_secs(14);
+        while !current(&self.devices[0])
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| !m.yours && m.health == PartyHealth::Buffering)
+        {
+            assert!(Instant::now() < deadline, "guest never reported underrun");
+            self.run_for(Duration::from_millis(30)).await;
+        }
+        let host_position = |pair: &Self| {
+            pair.devices[0]
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .unwrap()
+                .position
+        };
+        let start = host_position(self);
+        for _ in 0..30 {
+            self.run_for(Duration::from_millis(100)).await;
+            assert!(current(&self.devices[0]).unwrap().timeline.rate_ppm > 0);
+            assert!(!self.devices[1].remote.muted_output);
+        }
+        let travelled = host_position(self).saturating_sub(start);
+        let stalled = self.devices[1]
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .unwrap();
+        eprintln!(
+            "underrun host_travel={travelled:?} guest_state={:?}",
+            stalled.state
+        );
+        assert!(travelled > Duration::from_millis(2500));
+        assert_eq!(stalled.state, Native::Buffering);
+        resume.send_replace(true);
+        self.run_for(Duration::from_secs(7)).await;
+        self.measure("recovered_stream", true).await;
+    }
+
     async fn measure(&mut self, label: &str, playing: bool) {
         let end = Instant::now() + Duration::from_secs(1);
         let mut errors = Vec::new();
@@ -279,7 +328,48 @@ impl Pair {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA pointing to a disposable silent video of at least 55 s"]
+#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn watch_party_host_installs_the_selected_stream_on_the_first_attempt() {
+    let mut state = load_tests::admitted_replacement(true).await;
+    let path = std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA").unwrap();
+    let source = PlaybackSource::new(url::Url::from_file_path(path).unwrap());
+    let p = &mut state.domains.player.state;
+    p.backend_request =
+        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    let attempt = p.playback_attempt;
+    let old = p.playback_generation;
+    drop(player(
+        &mut state,
+        PlayerMessage::StreamSourceResolved {
+            attempt,
+            result: Ok(source),
+        },
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let p = &mut state.domains.player.state;
+        p.video_opt
+            .as_mut()
+            .expect("selected stream")
+            .synchronize_snapshot();
+        let snapshot = p.playback_snapshot().unwrap();
+        let ready = snapshot.state == Native::Paused
+            && snapshot.position.as_secs_f64() > 9.0;
+        assert!(Instant::now() < deadline, "unexpected output: {snapshot:?}");
+        tick(&mut state, &mut vec![]);
+        assert!(watching(&state), "host left playback");
+        if ready && let Some(output) = &state.remote.party.bound {
+            assert_ne!(output.generation, old);
+            assert_eq!(output.attempt, attempt);
+            assert!(same_output(&state, output));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA pointing to a disposable 55 s faststart silent MP4"]
 async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
     let _ = env_logger::builder().is_test(true).try_init();
     let path = std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA").unwrap();
@@ -290,7 +380,13 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
         LibraryId(Uuid::new_v4()),
     )
     .unwrap();
-    let devices = [screen(&file, 0.34).await, screen(&file, 0.76).await];
+    let local = url::Url::from_file_path(&file.path).unwrap();
+    let (remote, resume) =
+        stream::interruptible(std::fs::read(&file.path).unwrap()).await;
+    let devices = [
+        screen(&file, local, 0.34).await,
+        screen(&file, remote, 0.76).await,
+    ];
     let mut pair = Pair {
         started: Instant::now(),
         devices,
@@ -320,16 +416,17 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
     ));
     pair.run_for(Duration::from_secs(7)).await;
     pair.measure("late_join", true).await;
+    pair.starve_guest(resume).await;
     drop(
         intercept(
             &mut pair.devices[1],
-            &PlayerMessage::SeekTo(Duration::from_secs(24)),
+            &PlayerMessage::SeekTo(Duration::from_secs(28)),
         )
         .unwrap(),
     );
     pair.run_for(Duration::from_secs(7)).await;
     assert!(
-        current(&pair.devices[0]).unwrap().timeline.position_us >= 24_000_000
+        current(&pair.devices[0]).unwrap().timeline.position_us >= 28_000_000
     );
     pair.measure("guest_seek", true).await;
     drop(intercept(&mut pair.devices[0], &PlayerMessage::Pause).unwrap());
@@ -346,6 +443,13 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
         .find(|m| m.yours)
         .unwrap()
         .id;
+    let before_loss = guest
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .position;
     drop(crate::remote::update(guest, Message::Disconnected));
     pair.downlink[1].clear();
     pair.uplink[1].clear();
@@ -358,16 +462,15 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
     pair.links[1] = LinkId(Uuid::new_v4());
     pair.run_for(Duration::from_millis(950)).await;
     assert!(view(&pair.devices[1]).reconnecting);
-    assert_eq!(
-        pair.devices[1]
-            .domains
-            .player
-            .state
-            .playback_snapshot()
-            .unwrap()
-            .state,
-        Native::Paused
-    );
+    let during_loss = pair.devices[1]
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap();
+    assert_eq!(during_loss.state, Native::Playing);
+    assert!(during_loss.position >= before_loss + Duration::from_millis(600));
+    assert!(!pair.devices[1].remote.muted_output);
     drop(crate::remote::update(
         &mut pair.devices[1],
         Message::Connected,

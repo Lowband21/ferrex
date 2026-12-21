@@ -554,9 +554,14 @@ impl PartyClient {
                 self.reset_choices();
                 self.view.rooms.clear();
                 self.discovery = None;
-                if self.view.current.is_some() {
+                if let Some(room) = &self.view.current {
                     self.view.reconnecting = true;
-                    out.effect = Some(PartyEffect::Pause);
+                    // The control socket and this device's authorized stream
+                    // have independent lifetimes. Suspend timing corrections,
+                    // but let a running decoder consume its existing stream.
+                    if !self.view.browsing && room.timeline.rate_ppm == 0 {
+                        out.effect = Some(PartyEffect::Pause);
+                    }
                 }
             }
             PartyInput::Request { request } => {

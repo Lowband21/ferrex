@@ -368,13 +368,16 @@ class AndroidOrdinaryPlaybackRootTest {
         val occurrence = id()
         val room = PartySnapshot(id(), media, com.ferrex.remote.core.PartyProgramme(occurrence, null, 1u, emptyList(), false), null, members, true, false,
             PlaybackTimeline(CH_CHANNEL, 0u, 43_000_000u, 0), 1u, 1u)
-        val playback = PartyPlayback({ f.root.awaitAdmission(); f.route }, request = f.root::requestParty)
+        val next = f.route.copy(targetMediaId = rxId(97).value, logicalMediaId = rxId(96).value)
+        val playback = PartyPlayback({ selected ->
+            f.root.awaitAdmission()
+            listOf(f.route, next).single { it.logicalMediaId == selected.item }
+        }, request = f.root::requestParty)
         val party = WatchParty(f.host, backgroundScope, { null }, { 0L }, playback,
             { sent.add(it as ClientFrame.Intent) }, f.adapter())
         f.host.onOrdinarySourceSelection = party::browse
         f.host.onNativePlaybackEnded = party::ended
         try {
-            val next = f.route.copy(targetMediaId = rxId(97).value, logicalMediaId = rxId(96).value)
             f.installQueue(listOf(f.route, next))
             party.welcome(CH_CHANNEL, 2u)
             party.join("ABC234")
@@ -413,6 +416,28 @@ class AndroidOrdinaryPlaybackRootTest {
             assertEquals(0L, f.prepared.last().startPositionMs)
             assertFalse(f.prepared.last().playWhenReady)
             assertTrue(party.watching)
+
+            // The host hands this screen control while the replay is still
+            // installed. Replace it from the room without waiting for EOF.
+            val promoted = requireNotNull(party.state.value.current).copy(code = "ABC234",
+                members = members.map { it.copy(host = it.yours, canHost = true) }, sequence = 3u, revision = 3u)
+            party.receive(PartyEvent.Changed(promoted))
+            val previous = f.events
+            val selected = media.copy(item = next.logicalMediaId, file = next.targetMediaId)
+            party.choose(com.ferrex.remote.core.PartyChoice.Item(
+                com.ferrex.remote.core.PartyTarget(selected.item, selected.file, true)), true)
+            val choice = sent.last()
+            assertTrue((choice.intent as Intent.Party).request is PartyRequest.Choose)
+            party.receive(PartyEvent.Selected(choice.id))
+            party.receive(PartyEvent.Changed(promoted.copy(media = selected, sequence = 4u, revision = 4u,
+                programme = promoted.programme!!.copy(occurrence = id()))))
+            settle { f.prepared.size == 3 }
+            previous.ended()
+            runCurrent()
+            assertTrue(party.watching)
+            assertNull(party.notice.value)
+            assertEquals(3, f.begins.size)
+            assertEquals(next.targetMediaId, f.host.activeRoute?.targetMediaId)
             assertFalse(sent.any { (it.intent as Intent.Party).request is PartyRequest.Leave })
         } finally {
             f.release.countDown()

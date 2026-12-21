@@ -83,13 +83,15 @@ for continuous parties. Rooms created with older clients cover a single title.
 
 ## What if one screen falls behind?
 
-Choose **Resync here** on that screen. *Best effort* means the player is
-following the shared clock but cannot verify tight alignment. If a screen
-that was playing keeps buffering, the group pauses and resumes together when
-it recovers. The host can choose **Play anyway**. A screen that loses its
-connection pauses locally and tries to reconnect. The server saves its place
-for 30 seconds after detecting the disconnect. If that expires, join again
-with the code.
+When you join or start another title, the player may pause briefly to get
+in sync. If one screen buffers, the others keep playing. *Best effort* means
+the player can’t confirm a close match to the party clock. Once playback is
+steady again, it gradually adjusts speed or skips ahead if it fell far behind.
+Choose **Resync here** to request a fresh alignment on that screen.
+
+If a screen loses its connection to the party, it can keep playing as long
+as it has video. The server saves its seat for 30 seconds after detecting the
+disconnect. If the seat expires, join again with the code.
 
 ## What’s the default server port?
 

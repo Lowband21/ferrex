@@ -149,9 +149,6 @@ impl Room {
         self.blocked = false;
         self.anchor(now, self.media.is_some(), Some(position_us));
         for s in &mut self.screens {
-            s.settled = false;
-            s.stalled_at = None;
-            s.holding = false;
             s.health = if s.link.is_none() {
                 PartyHealth::Reconnecting
             } else if self.media.is_some() {
@@ -197,8 +194,7 @@ impl Room {
         Ok(())
     }
 
-    fn watching(&mut self, key: DeviceKey, watching: bool, now: Now) -> bool {
-        let waiting = self.waiting();
+    fn watching(&mut self, key: DeviceKey, watching: bool) -> bool {
         let Some(s) = self.screens.iter_mut().find(|s| s.key == key) else {
             return false;
         };
@@ -210,10 +206,6 @@ impl Room {
         } else {
             PartyHealth::Browsing
         };
-        s.holding = false;
-        s.stalled_at = None;
-        s.settled = false;
-        self.release_hold(waiting, now);
         true
     }
 
@@ -231,7 +223,6 @@ impl Room {
     /// the renderer the remaining screens can carry the programme forward.
     fn accepts_finish(&self, key: DeviceKey, revision: u64, now: Now) -> bool {
         if self.revision != revision
-            || self.waiting()
             || !self
                 .screens
                 .iter()
@@ -287,7 +278,7 @@ impl HubCore {
                 occurrence,
                 watching,
             } if target == room && Some(occurrence) == r.occurrence => {
-                if r.watching(key, watching, now) {
+                if r.watching(key, watching) {
                     // Only a local dismissal can park an unwatched timeline.
                     // EOF below has its own authority to advance the queue.
                     if !watching && !self.parties.advances.contains_key(&room) {
@@ -313,7 +304,7 @@ impl HubCore {
                 revision,
             } if target == room && Some(occurrence) == r.occurrence => {
                 let advance = r.accepts_finish(key, revision, now);
-                if r.watching(key, false, now) {
+                if r.watching(key, false) {
                     self.parties.membership_revision += 1;
                     self.broadcast_party(room, now);
                 }

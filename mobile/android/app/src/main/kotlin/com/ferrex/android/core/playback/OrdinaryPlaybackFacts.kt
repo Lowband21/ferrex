@@ -11,7 +11,7 @@ import com.ferrex.android.core.playback.receiver.Media3NativeQueue
 internal data class OrdinaryPlaybackFacts(val launch: Long, val logicalId: String, val sampledUs: Long,val requestedUs: Long,
     val uncertaintyUs: Long, val positionUs: Long?, val playing: Boolean, val paused: Boolean,
     val loading: Boolean, val rendered: Boolean, val rate: Float, val volume: Float, val failure: String?,
-    val durationUs: Long? = null)
+    val durationUs: Long? = null, val bufferedUs: Long? = null)
 
 internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlaybackFacts? {
     val route=activeRoute ?: return null
@@ -31,11 +31,16 @@ internal suspend fun PlaybackSessionHost.sampleOrdinaryPlayback(): OrdinaryPlayb
     if (launchId!=launch || player!==actual || activeRoute!=route) return null
     val sampled=SystemClock.elapsedRealtimeNanos()/1000
     val ready=actual.playbackState==Player.STATE_READY
+    val position = if (ready) actual.currentPosition.coerceAtLeast(0) else null
+    val buffered = if (position != null && actual is ExoPlayer) {
+        actual.bufferedPosition.takeIf { it >= position }?.minus(position)
+    } else null
     return OrdinaryPlaybackFacts(launch,route.logicalMediaId,sent+(sampled-sent)/2,sent,(sampled-sent+1)/2,
-        (actual.currentPosition.coerceAtLeast(0)*1000).takeIf { ready },
+        position?.times(1000),
         actual.isPlaying,ready && !actual.playWhenReady,!ready && !ordinaryRenderingObserved,ordinaryRenderingObserved,
         actual.playbackParameters.speed,reportedVolume(actual.volume),(state.value as? PlaybackPlayerState.Error)?.failure?.message,
-        actual.duration.takeIf { ready && it != androidx.media3.common.C.TIME_UNSET && it > 0 }?.times(1000))
+        actual.duration.takeIf { ready && it != androidx.media3.common.C.TIME_UNSET && it > 0 }?.times(1000),
+        buffered?.times(1000))
 }
 internal fun PlaybackSessionHost.setOrdinaryRate(rate: Float): Boolean = dispatchControl(
     PlaybackControl.Parameters(PlaybackParameters(rate)),origin=PlaybackInputOrigin.Receiver)

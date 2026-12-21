@@ -1,7 +1,6 @@
 mod sim;
 use ferrex_remote_core::{hub::*, party::*, wire::*};
 use sim::*;
-use uuid::Uuid;
 
 fn now(us: u64) -> Now {
     Now {
@@ -401,7 +400,7 @@ fn join_only_screens_cannot_receive_host_authority_or_inherit_invites() {
 }
 
 #[test]
-fn control_races_stalls_and_host_override_share_one_clock() {
+fn buffering_cannot_move_the_shared_clock_or_override_an_explicit_pause() {
     let mut hub = party();
     admit(&mut hub, 3, 2, join());
     let playing = send(&mut hub, 3, 4, control(1, Action::Play), 100);
@@ -436,49 +435,48 @@ fn control_races_stalls_and_host_override_share_one_clock() {
         "late join doesn't stall the group"
     );
     send(&mut hub, 3, 7, report(2, PartyHealth::Ready), 2_100_000);
-    send(&mut hub, 3, 8, report(2, PartyHealth::Buffering), 2_200_000);
-    assert!(hub.step(Event::Tick, now(4_199_999)).is_empty());
-    let paused = snapshot(&hub.step(Event::Tick, now(4_200_000)), 1);
-    assert!(paused.waiting);
-    assert_eq!(paused.timeline.position_at(8_000_000), 46_199_900);
-    refused(
-        &send(&mut hub, 3, 9, control(3, Action::Play), 4_300_000),
-        PartyProblem::HostOnly,
+    let stalled =
+        send(&mut hub, 3, 8, report(2, PartyHealth::Buffering), 2_200_000);
+    let seen = snapshot(&stalled, 1);
+    assert!(!seen.waiting);
+    assert_eq!(seen.members[1].health, PartyHealth::Buffering);
+    assert!(hub.step(Event::Tick, now(5_000_000)).is_empty());
+    let recovered = send(
+        &mut hub,
+        3,
+        9,
+        report(2, PartyHealth::BestEffort),
+        5_100_000,
     );
-    let resumed =
-        send(&mut hub, 3, 10, report(3, PartyHealth::Ready), 5_000_000);
-    assert_eq!(
-        snapshot(&resumed, 3).timeline.position_at(6_000_000),
-        47_199_900
-    );
+    let live = snapshot(&recovered, 1);
+    assert_eq!(live.timeline, snapshot(&playing, 1).timeline);
+    assert_eq!(live.revision, 2);
+    assert_eq!(live.timeline.position_at(6_000_000), 47_999_900);
     send(
         &mut hub,
         3,
         11,
-        report(4, PartyHealth::Buffering),
+        report(2, PartyHealth::Buffering),
         6_000_000,
     );
-    hub.step(Event::Tick, now(8_000_000));
-    send(&mut hub, 1, 12, control(5, Action::Pause), 8_200_000);
-    let ready = send(&mut hub, 3, 13, report(6, PartyHealth::Ready), 8_300_000);
-    assert_eq!(
-        snapshot(&ready, 1).timeline.rate_ppm,
-        0,
-        "manual pause cancels auto-resume"
-    );
+    assert!(hub.step(Event::Tick, now(8_000_000)).is_empty());
+    let pause = send(&mut hub, 1, 12, control(2, Action::Pause), 8_200_000);
+    let ready = send(&mut hub, 3, 13, report(3, PartyHealth::Ready), 8_300_000);
+    assert_eq!(snapshot(&ready, 1).timeline, snapshot(&pause, 1).timeline);
+    assert_eq!(snapshot(&ready, 1).timeline.rate_ppm, 0);
     send(
         &mut hub,
         1,
         14,
         PartyRequest::Share {
             room: uuid(10),
-            revision: 6,
+            revision: 3,
             shared: false,
         },
         9_000_000,
     );
     refused(
-        &send(&mut hub, 3, 15, control(7, Action::Play), 9_100_000),
+        &send(&mut hub, 3, 15, control(4, Action::Play), 9_100_000),
         PartyProblem::HostOnly,
     );
     let seek = send(
@@ -486,7 +484,7 @@ fn control_races_stalls_and_host_override_share_one_clock() {
         1,
         16,
         control(
-            7,
+            4,
             Action::Seek {
                 item: uuid(500),
                 us: 999_000_000,
@@ -509,6 +507,7 @@ fn interrupted_join_reuses_the_original_request_and_late_admission_cannot_launch
     client.step(welcome.clone(), 0);
     let sent = client.step(PartyInput::Request { request: join() }, 1);
     let mut hub = party();
+    send(&mut hub, 1, 30, control(1, Action::Play), 2);
     let ClientFrame::Intent { id, .. } = sent.outgoing[0] else {
         panic!()
     };
@@ -569,9 +568,11 @@ fn interrupted_join_reuses_the_original_request_and_late_admission_cannot_launch
         Some(PartyEffect::Load { .. })
     ));
     assert_eq!(client.step(joined, 7).effect, None);
+    let disconnected = client.step(PartyInput::Disconnected, 8);
+    assert!(disconnected.view.reconnecting);
     assert_eq!(
-        client.step(PartyInput::Disconnected, 8).effect,
-        Some(PartyEffect::Pause)
+        disconnected.effect, None,
+        "keep the authorized output running"
     );
     let active = client.step(welcome, 9);
     assert!(matches!(
@@ -591,6 +592,7 @@ fn interrupted_join_reuses_the_original_request_and_late_admission_cannot_launch
         10,
     );
     assert!(restarted.view.current.is_none());
+    assert_eq!(restarted.effect, Some(PartyEffect::Pause));
     assert_eq!(restarted.view.problem, Some(PartyProblem::Ended));
     assert!(restarted.outgoing.is_empty());
 }
@@ -919,13 +921,13 @@ fn shared_queue_survives_stop_idle_admission_and_a_repeated_file() {
 }
 
 #[test]
-fn browsing_host_releases_stalls_and_guest_eof_advances_exactly_once() {
+fn a_buffering_host_can_browse_while_guest_eof_advances_exactly_once() {
     let mut hub = party();
     admit(&mut hub, 3, 2, join());
     let append = pending(&send(&mut hub, 3, 40, pick(1, false), 3));
     resolve(&mut hub, 3, append, 4);
     send(&mut hub, 1, 41, control(1, Action::Play), 5);
-    send(
+    let seek = send(
         &mut hub,
         1,
         42,
@@ -954,11 +956,11 @@ fn browsing_host_releases_stalls_and_guest_eof_advances_exactly_once() {
             7 + i as u64,
         );
     }
-    let held = snapshot(&hub.step(Event::Tick, now(2_000_009)), 3);
-    assert!(held.waiting);
+    assert!(hub.step(Event::Tick, now(2_000_009)).is_empty());
+    let playing = snapshot(&seek, 3);
     let browse = PartyRequest::Watching {
-        room: held.room,
-        occurrence: held.occurrence().unwrap(),
+        room: playing.room,
+        occurrence: playing.occurrence().unwrap(),
         watching: false,
     };
     let live = snapshot(&send(&mut hub, 1, 45, browse, 2_000_010), 3);
@@ -966,8 +968,8 @@ fn browsing_host_releases_stalls_and_guest_eof_advances_exactly_once() {
     assert_eq!(live.members[0].health, PartyHealth::Browsing);
     assert_eq!(live.timeline.rate_ppm, 1_000_000);
     let end = PartyRequest::Finished {
-        room: held.room,
-        occurrence: held.occurrence().unwrap(),
+        room: playing.room,
+        occurrence: playing.occurrence().unwrap(),
         revision: live.revision,
     };
     let auto = pending(&send(&mut hub, 3, 46, end.clone(), 2_200_010));

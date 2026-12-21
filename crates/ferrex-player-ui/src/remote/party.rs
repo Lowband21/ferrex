@@ -102,9 +102,30 @@ struct Loading {
     original_attempt: u64,
     previous_native: SessionGeneration,
     replacing: bool,
-    // A dispatched load is pinned to this attempt. Fence even a second
-    // launch of the same logical movie.
+    // Only the ordinary admission that owns this attempt can advance it.
     attempt: Option<u64>,
+}
+
+/// Retiring an identified viewing and installing the accepted stream each
+/// rotate the player attempt. Carry this load across those synchronous steps
+/// only. Never infer ownership at the next tick, even for the very same file.
+pub(crate) fn advance_admission(
+    state: &mut State,
+    from: u64,
+    id: MediaID,
+    file: Uuid,
+) {
+    let player = &state.domains.player.state;
+    if player.playback_attempt != from
+        && current(state)
+            .and_then(|s| s.media.as_ref())
+            .is_some_and(|m| media_id(m) == id && m.file == file)
+        && let Some(load) = &mut state.remote.party.loading
+        && load.attempt == Some(from)
+        && load.previous_native == player.playback_generation
+    {
+        load.attempt = Some(player.playback_attempt);
+    }
 }
 
 pub(super) struct Party {
@@ -371,7 +392,11 @@ fn release(
         return;
     };
     let same = same_output(state, binding);
-    let speed = binding.speed;
+    let speed = if view(state).reconnecting && !pause {
+        1.0
+    } else {
+        binding.speed
+    };
     state.remote.party.follower = None;
     if same {
         restore_output(state);
@@ -400,6 +425,12 @@ pub(super) fn withdraw(state: &mut State) -> Task<DomainMessage> {
 
 pub(super) fn disconnect(state: &mut State) -> Task<DomainMessage> {
     step(state, PartyInput::Disconnected)
+}
+
+pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
+    let mut tasks = Vec::new();
+    release(state, true, &mut tasks);
+    Task::batch(tasks)
 }
 
 pub(super) fn welcome(
@@ -456,6 +487,7 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         }
     ) && view(state).choosing;
     let owned = owns_renderer(state);
+    let reconnecting = view(state).reconnecting;
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
     let update = state.remote.party.client.step(input, now);
@@ -506,8 +538,12 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         }
     }
     if update.view.reconnecting {
-        if matches!(update.effect, Some(PartyEffect::Pause)) {
-            release(state, true, &mut tasks);
+        if !reconnecting {
+            release(
+                state,
+                matches!(update.effect, Some(PartyEffect::Pause)),
+                &mut tasks,
+            );
             if let Some(load) = &mut state.remote.party.loading
                 && load.attempt.is_none()
             {
@@ -882,7 +918,22 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     let Some(follower) = state.remote.party.follower.as_mut() else {
         return;
     };
-    let step = follower.advance(now, sample);
+    // The cache can run dry before the next position query completes.
+    // A buffering state invalidates progress even with a retained sample.
+    let step = if snapshot.state == Native::Buffering {
+        follower.buffering(now, now)
+    } else {
+        let ahead = snapshot
+            .buffer
+            .cached_duration
+            .filter(|_| {
+                p.current_source
+                    .as_ref()
+                    .is_some_and(|s| s.uri().scheme() != "file")
+            })
+            .map(|value| value.as_micros() as u64);
+        follower.advance_with_buffer(now, sample, ahead)
+    };
     apply_acts(state, step.actions, tasks);
     if let Some(health) = step.report {
         tasks.push(request(

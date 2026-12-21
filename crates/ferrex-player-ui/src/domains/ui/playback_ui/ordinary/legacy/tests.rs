@@ -62,7 +62,7 @@ async fn ordinary_legacy_same_title_new_external_or_tenfoot_delivery_keeps_progr
         let mut start = begin.start;
         start.attempt = state.domains.player.state.playback_attempt;
         start.external = external;
-        let _ = super::super::legacy_start(&mut state, start);
+        let _ = super::super::install(&mut state, start, None);
         let new = capture(&mut state)
             .expect("accepted compatibility start has distinct provenance");
         assert_ne!(old.delivery, new.delivery);

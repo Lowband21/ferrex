@@ -634,6 +634,61 @@ class RemoteAdapterCancellationTest {
         }
     }
 
+    @Test fun watchPartyReclaimsThePlayingOutputAndHonorsAPauseMissedWhileOffline() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var now = 1_000_000L
+        val media = PartyMedia(id(), id(), false, "Movie", null)
+        val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+        val room = PartySnapshot(id(), media, PartyProgramme(id(), null, 1u, emptyList(), false), null,
+            screens(), true, false, PlaybackTimeline(boot, 0u, 0u, 1_000_000), 3u, 4u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+            { error("No handoff") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0, now,
+                true, false, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        adapter.party = party
+        try {
+            party.welcome(boot, 2u)
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            val launch = host.launchId
+            val player = made.single()
+            player.nativeCalls.clear()
+            now += 30_000
+            adapter.sample(null)
+            for (paused in listOf(false, true)) {
+                party.disconnect()
+                assertTrue(party.state.value.reconnecting)
+                now += 1_000_000
+                adapter.sample(null)
+                assertTrue(player.nativeCalls.isEmpty())
+                party.welcome(boot, 2u)
+                val resume = sent.last()
+                assertEquals(PartyRequest.Resume(room.room), (resume.intent as Intent.Party).request)
+                val latest = if (paused) room.copy(sequence = 6u, revision = 4u,
+                    timeline = room.timeline.copy(ratePpm = 0, positionUs = 3_000_000u)) else room.copy(sequence = 5u)
+                party.receive(PartyEvent.Joined(resume.id, latest))
+                runCurrent()
+                assertFalse(party.state.value.reconnecting)
+                assertEquals(launch, host.launchId)
+                assertSame(player, made.single())
+                if (paused) assertEquals(listOf("playing:false"), player.nativeCalls)
+                else {
+                    now += 30_000
+                    adapter.sample(null)
+                    assertTrue(player.nativeCalls.isEmpty())
+                }
+            }
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
     @Test fun watchPartySystemPauseDuringCorrectionRetiresTheRemainingActionsOnThisScreen() = runTest(dispatcher) {
         val host = host(backgroundScope, native = true)
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }

@@ -12,7 +12,6 @@ use programme::{Entry, PendingSelection};
 
 const ROOM_LIFETIME: u64 = 24 * 60 * 60 * SECOND;
 const GRACE: u64 = 30 * SECOND;
-const STALL: u64 = 2 * SECOND;
 const ACCESS_INTERVAL: u64 = 60 * SECOND;
 const ACCESS_TIMEOUT: u64 = 10 * SECOND;
 const MAX_POSITION: u64 = 7 * ROOM_LIFETIME;
@@ -72,10 +71,6 @@ struct Screen {
     health: PartyHealth,
     refresh_at: u64,
     lost_at: Option<u64>,
-    /// Only a screen which has actually played can hold a running party.
-    settled: bool,
-    stalled_at: Option<u64>,
-    holding: bool,
     joined_by: Uuid,
     visible: Vec<Uuid>,
 }
@@ -107,10 +102,6 @@ impl Room {
             .any(|s| s.key.account_id == account && s.link.is_some())
     }
 
-    fn waiting(&self) -> bool {
-        self.screens.iter().any(|s| s.holding)
-    }
-
     fn snapshot(&self, key: DeviceKey) -> PartySnapshot {
         PartySnapshot {
             room: self.id,
@@ -118,7 +109,8 @@ impl Room {
             media: self.media.clone(),
             programme: self.programme(key),
             shared: self.shared,
-            waiting: self.waiting(),
+            // Older hubs used this wire field for an automatic group pause.
+            waiting: false,
             timeline: self.timeline,
             revision: self.revision,
             sequence: self.sequence,
@@ -163,12 +155,6 @@ impl Room {
         }
     }
 
-    fn release_hold(&mut self, was_waiting: bool, now: Now) {
-        if was_waiting && !self.waiting() {
-            self.anchor(now, true, None);
-        }
-    }
-
     fn control(
         &mut self,
         key: DeviceKey,
@@ -178,7 +164,7 @@ impl Room {
         let Some(media) = &self.media else {
             return Err(PartyProblem::Changed);
         };
-        if self.host != key && (!self.shared || self.waiting()) {
+        if self.host != key && !self.shared {
             return Err(PartyProblem::HostOnly);
         }
         let (play, seek) = match action {
@@ -191,26 +177,13 @@ impl Room {
             }
             _ => return Err(PartyProblem::Changed),
         };
-        // An explicit control cancels auto-resume. An overridden staller
-        // must recover before it may interrupt the room again.
-        for screen in &mut self.screens {
-            if screen.holding || screen.stalled_at.is_some() {
-                screen.settled = false;
-            }
-            screen.holding = false;
-            screen.stalled_at = None;
-        }
         self.anchor(now, play, seek);
         Ok(())
     }
 
-    fn report(
-        &mut self,
-        key: DeviceKey,
-        health: PartyHealth,
-        now: Now,
-    ) -> bool {
-        let waiting = self.waiting();
+    // Per-screen health is presence information. Only transport commands,
+    // programme changes and the last viewer browsing can move the clock.
+    fn report(&mut self, key: DeviceKey, health: PartyHealth) -> bool {
         let Some(screen) = self.screens.iter_mut().find(|s| s.key == key)
         else {
             return false;
@@ -226,39 +199,6 @@ impl Room {
             return false;
         }
         screen.health = health;
-        match health {
-            PartyHealth::Ready | PartyHealth::BestEffort => {
-                screen.settled = true;
-                screen.stalled_at = None;
-                screen.holding = false;
-            }
-            PartyHealth::Buffering
-                if screen.settled && self.timeline.rate_ppm > 0 =>
-            {
-                screen.stalled_at.get_or_insert(now.us);
-            }
-            _ => screen.stalled_at = None,
-        }
-        self.release_hold(waiting, now);
-        true
-    }
-
-    fn pause_for_stalls(&mut self, now: Now) -> bool {
-        if self.timeline.rate_ppm == 0 {
-            return false;
-        }
-        if !self.screens.iter().any(|s| {
-            s.stalled_at
-                .is_some_and(|at| now.us.saturating_sub(at) >= STALL)
-        }) {
-            return false;
-        }
-        for s in &mut self.screens {
-            if s.stalled_at.take().is_some() {
-                s.holding = true;
-            }
-        }
-        self.anchor(now, false, None);
         true
     }
 }
@@ -628,8 +568,7 @@ impl HubCore {
                         revision,
                         health,
                     } if target == room => {
-                        if revision == r.revision && r.report(key, health, now)
-                        {
+                        if revision == r.revision && r.report(key, health) {
                             self.broadcast_party(room, now);
                         }
                         return;
@@ -907,9 +846,6 @@ impl HubCore {
                 health: initial_health,
                 refresh_at,
                 lost_at: None,
-                stalled_at: None,
-                settled: false,
-                holding: false,
                 joined_by: request,
             });
         }
@@ -940,16 +876,11 @@ impl HubCore {
             return;
         }
         let room = self.parties.rooms.get_mut(&id).unwrap();
-        let waiting = room.waiting();
         if let Some(s) = room.screens.iter_mut().find(|s| s.link == Some(link))
         {
             s.link = None;
             s.health = PartyHealth::Reconnecting;
             s.lost_at = self.devices[&key].lost_at;
-            s.settled = false;
-            s.stalled_at = None;
-            s.holding = false;
-            room.release_hold(waiting, now);
             self.broadcast_party(id, now);
             self.advance_link_lost(id, link, now);
         }
@@ -982,7 +913,6 @@ impl HubCore {
             return;
         };
         let room = self.parties.rooms.get_mut(&id).unwrap();
-        let waiting = room.waiting();
         let index = room.screens.iter().position(|s| s.key == key).unwrap();
         let screen = room.screens.remove(index);
         if room.screens.is_empty() {
@@ -1002,7 +932,6 @@ impl HubCore {
                 room.host = successor.key;
                 room.revision += 1;
             }
-            room.release_hold(waiting, now);
             if !self.parties.advances.contains_key(&id) {
                 room.pause_if_browsing(now);
             }
@@ -1032,16 +961,12 @@ impl HubCore {
             !attempts.is_empty()
         });
         let mut ended = Vec::new();
-        let mut updates = Vec::new();
         let mut gone = Vec::new();
         let mut refresh = Vec::new();
-        for room in parties.rooms.values_mut() {
+        for room in parties.rooms.values() {
             if now.us >= room.expires {
                 ended.push(room.id);
                 continue;
-            }
-            if room.pause_for_stalls(now) {
-                updates.push(room.id);
             }
             for s in &room.screens {
                 if s.lost_at
@@ -1071,9 +996,6 @@ impl HubCore {
         }
         for key in gone {
             self.drop_member(key, None, now);
-        }
-        for id in updates {
-            self.broadcast_party(id, now);
         }
         for (link, room, target) in refresh {
             // Expiring a host can end this room while other checks were due.

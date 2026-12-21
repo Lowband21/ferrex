@@ -86,9 +86,9 @@ private fun PartyHealth.detail() = when (this) {
     PartyHealth.LOADING -> "This screen is opening its copy of the title."
     PartyHealth.ALIGNING -> "The player is matching its position to the party clock."
     PartyHealth.READY -> "Recent playback positions match the party clock."
-    PartyHealth.BEST_EFFORT -> "This screen follows the party clock, but the player can’t verify precise timing."
-    PartyHealth.BUFFERING -> "This player needs more video. A sustained stall can pause the party."
-    PartyHealth.RECONNECTING -> "This screen is paused while it reconnects to the server."
+    PartyHealth.BEST_EFFORT -> "Playback may drift while this screen follows the party clock."
+    PartyHealth.BUFFERING -> "This screen is buffering. Other screens can keep watching."
+    PartyHealth.RECONNECTING -> "This screen is reconnecting to the party."
 }
 
 private class Confirmation(val copy: String, val label: String, val member: String? = null, val accept: () -> Unit)
@@ -321,7 +321,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: B
     room.programme?.channel?.let { Text("Channel · $it", color = T.Teal) }
     Text(room.media?.title ?: "Nothing playing", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
     Text(when {
-        reconnecting -> "Reconnecting… This screen is paused."
+        reconnecting -> "Reconnecting to the party…"
         room.programme?.blocked == true -> "The next item couldn’t play on every screen. Check the queue or choose another title."
         room.media == null -> "Everyone stays in the party between titles."
         room.waiting -> "Waiting for buffering to finish. Playback will resume together."
@@ -429,4 +429,3 @@ internal fun PartyAction(label: String, modifier: Modifier = Modifier, primary: 
         Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
-

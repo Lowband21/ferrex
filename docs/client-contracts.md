@@ -557,7 +557,7 @@ the room to idle and retains the queue.
 Use `PartyClient` for pending requests, cancellation and reconnect under the
 same authority. Fence loads by account, link generation, room, occurrence
 and exact target. Back sends `Watching(false)` for that occurrence. It
-releases this screen’s renderer and any buffering hold. When every screen
+releases this screen’s renderer. When every screen
 is browsing, pause the shared clock at the last position. `Watch` waits for a
 matching `Watching` acknowledgment before opening the new delivery. Cancel
 retires that request, so a late acknowledgment cannot reopen the player.
@@ -570,17 +570,23 @@ Play, pause and absolute seek compare the transport revision and establish a
 new anchor on the remote server clock. The host may restrict controls or
 transfer hosting. Ordinary remote control uses the target member’s permission.
 Leave before handing playback off. Audio, subtitles, gain and volume stay
-local. A previously settled screen that buffers for two seconds pauses the
-group until recovery or departure. A deliberate host action cancels automatic
-resume. A disconnected screen pauses and can reclaim its seat on the same
-boot within 30 seconds. Host departure promotes an eligible screen, preferring
+local. Screen health describes playback and never changes the transport.
+Buffering on one screen leaves the other screens running. A screen that
+loses the control connection keeps its authorized output at normal speed
+if the room was playing. It can reclaim its seat on the same boot within
+30 seconds. Apply the latest state on return, including a pause, a changed
+occurrence or the end of the party. Loss of authority still stops playback.
+Host departure promotes an eligible screen, preferring
 one still connected. A room ends when empty, without an eligible successor,
 after 24 hours or on server restart.
 
 Each ordinary viewing keeps its authenticated device, delivery, revision and
 command receipts. The ledger records one qualifying completion per account
 per occurrence. Only creation adopts an already playing delivery. Joiners and
-new occurrences open fresh deliveries. Associate Begin with the same play
+new occurrences open fresh deliveries. During replacement, carry the pending
+load through retirement of the previous delivery and installation of its
+successor only while the exact attempt, target and renderer still match.
+Associate Begin with the same play
 before and after its commit. A retry of a departed delivery stays with its
 previous play. A delayed observation for a prior solo
 viewing stays with that viewing, even for the same file. If a transition beats
@@ -588,12 +594,17 @@ a terminal HTTP observation, the server recognizes the exact departed delivery
 for 30 seconds. This association is in memory. The ledger still honors a
 committed receipt after the window. A clock or seat alone earns no progress.
 
-Feed `PartyFollower` fresh observations from that screen only. A hard jump
-on a fine output reuses muted handoff acquisition. Subsequent small drift uses
-bounded rate correction, then another measurement at normal speed. Coarse
-players follow by play, pause and seek and report best effort. Send readiness
-changes for the current transport revision. Restore temporary rate and gain
-on every exit, including failed load, link loss and authority replacement.
+Feed `PartyFollower` fresh observations from that screen only. A paused join
+or deliberate jump can briefly use handoff acquisition. During playback,
+withdraw temporary corrections on starvation, stale samples or an uncertain
+clock. Wait for sustained native progress before correcting drift again.
+Use the contiguous buffer ahead when available. Back off on a low buffer
+and allow it to refill before skipping ahead.
+Fine outputs adjust speed by at most 3% while audible, then measure again at
+normal speed. A large miss can trigger one seek followed by a cooldown.
+Coarse players follow by play, pause and seek and report best effort. Send
+readiness changes for the current transport revision. Restore temporary rate
+and gain on every exit, including failed load, link loss and authority replacement.
 
 ## Retry, uncertain outcomes and recovery
 

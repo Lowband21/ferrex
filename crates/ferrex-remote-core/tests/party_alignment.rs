@@ -143,16 +143,22 @@ fn stale_and_timer_only_observations_cannot_earn_or_keep_readiness() {
     let start = follower.advance(100_000, Some(old));
     assert!(start.actions.contains(&Act::Mute));
     assert_eq!(start.report, Some(PartyHealth::Aligning));
+    let mut restored = Vec::new();
     for t in (200_000..6_100_000).step_by(10_000) {
         let step = follower.advance(t, Some(old));
+        if !step.actions.is_empty() {
+            assert!(
+                t <= 1_100_000,
+                "unverified acquisition must give up quickly"
+            );
+            restored.extend(step.actions);
+        }
         assert!(!matches!(
             step.report,
             Some(PartyHealth::Ready | PartyHealth::BestEffort)
         ));
     }
-    let fallback = follower.advance(6_100_000, None);
-    assert!(fallback.actions.contains(&Act::Unmute));
-    assert!(fallback.actions.contains(&Act::Rate { ppm: 1_000_000 }));
+    assert_eq!(restored, [Act::Rate { ppm: 1_000_000 }, Act::Unmute]);
     follower.retarget(target(0, false));
     let s = sample(6_300_000, 0, Rendering::Paused, 1_000_000);
     assert_ne!(
@@ -163,6 +169,123 @@ fn stale_and_timer_only_observations_cannot_earn_or_keep_readiness() {
         follower.advance(8_500_000, None).report,
         Some(PartyHealth::Buffering)
     );
+}
+
+#[test]
+fn repeated_stalls_and_unreliable_clocks_never_chase_the_live_position() {
+    let timeline = target(20_000_000, true);
+    let mut follower = PartyFollower::new(timeline, Lead::default(), true);
+    let mut position = timeline.position_us;
+    let mut health = None;
+    for t in (50_000..=20_000_000u64).step_by(50_000) {
+        // Alternating short bursts of playback, starvation with and without
+        // a position, and a decoder which says Playing on a frozen frame.
+        let starved = t <= 10_000_000 && t % 2_000_000 >= 1_300_000;
+        if !starved && !(10_000_000..13_000_000).contains(&t) {
+            position += 50_000;
+        }
+        let step = if starved && t % 100_000 == 0 {
+            follower.buffering(t, t - 2_000)
+        } else {
+            let mut read = sample(
+                t,
+                position,
+                if starved {
+                    Rendering::Buffering
+                } else {
+                    Rendering::Playing
+                },
+                1_000_000,
+            );
+            if t >= 13_000_000 {
+                read.uncertainty_us = 260_000;
+            }
+            follower.advance(t, Some(read))
+        };
+        assert!(
+            step.actions.is_empty(),
+            "interruption at {t}: {:?}",
+            step.actions
+        );
+        health = step.report.or(health);
+    }
+    assert_eq!(health, Some(PartyHealth::BestEffort));
+    assert!(timeline.position_at(20_000_000) > position + 5_000_000);
+
+    // Travel returns but only two seconds are buffered. Wait for a real
+    // refill, then simulate the decoder's 200 ms seek cost.
+    let mut jumps = 0;
+    let mut resume_at = 0;
+    for t in (20_050_000..=32_000_000u64).step_by(50_000) {
+        let state = if t <= resume_at {
+            Rendering::Buffering
+        } else {
+            position += 50_000;
+            Rendering::Playing
+        };
+        let buffered = if t < 25_000_000 { 2_000_000 } else { 8_000_000 };
+        let step = follower.advance_with_buffer(
+            t,
+            Some(sample(t, position, state, 1_000_000)),
+            Some(buffered),
+        );
+        for action in step.actions {
+            let Act::Seek { position_us } = action else {
+                panic!("interrupted: {action:?}")
+            };
+            assert!(t >= 25_000_000);
+            jumps += 1;
+            position = position_us;
+            resume_at = t + 200_000;
+        }
+        health = step.report.or(health);
+    }
+    assert_eq!(jumps, 1);
+    assert_eq!(position, timeline.position_at(32_000_000));
+    assert_eq!(health, Some(PartyHealth::Ready));
+}
+
+#[test]
+fn a_struggling_output_drops_its_rate_trim_then_recovers_without_a_jump() {
+    let timeline = target(5_000_000, true);
+    let mut follower = PartyFollower::new(timeline, Lead::default(), true);
+    let mut position = 4_900_000;
+    let mut rate = 1_000_000;
+    let mut trims = 0;
+    for t in (50_000..=36_000_000u64).step_by(50_000) {
+        let step = if t == 1_000_000 {
+            // Stop borrowing from the dwindling buffer before it runs dry.
+            assert!(rate > 1_000_000);
+            position += rate as u64 / 20;
+            follower.advance_with_buffer(
+                t,
+                Some(sample(t, position, Rendering::Playing, rate)),
+                Some(200_000),
+            )
+        } else if (1_050_000..1_450_000).contains(&t) {
+            follower.buffering(t, t - 1_000)
+        } else {
+            position += rate as u64 / 20;
+            follower
+                .advance(t, Some(sample(t, position, Rendering::Playing, rate)))
+        };
+        for action in step.actions {
+            let Act::Rate { ppm } = action else {
+                panic!("audible interruption: {action:?}")
+            };
+            assert!((1_000_000..=1_030_000).contains(&ppm));
+            if ppm > 1_000_000 {
+                trims += 1;
+            }
+            rate = ppm;
+        }
+        if (1_000_000..4_450_000).contains(&t) {
+            assert_eq!(rate, 1_000_000);
+        }
+    }
+    assert!(trims >= 2);
+    assert!(timeline.position_at(36_000_000).abs_diff(position) < 40_000);
+    assert_eq!(rate, 1_000_000);
 }
 
 #[test]

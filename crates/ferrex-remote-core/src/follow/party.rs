@@ -1,6 +1,6 @@
-//! Long-lived follower. Reuse handoff's muted acquisition for a hard jump,
-//! then keep measuring. Correct a small persistent lead without repeatedly
-//! seeking or muting audible playback. Only fresh samples establish readiness.
+//! Use handoff acquisition for a deliberate jump or a new paused renderer.
+//! Once a screen is running, correct only measured drift during sustained
+//! progress. Waiting for the network is never a reason to mute or seek.
 use super::{Acquisition, Act, Lead, SYNC_US, Sample, Window};
 use crate::{
     party::PartyHealth,
@@ -8,10 +8,26 @@ use crate::{
 };
 
 const NOMINAL: i32 = 1_000_000;
-const HARD_US: u64 = 350_000;
+const TRIM_LIMIT_US: u64 = 1_000_000;
 const SEEK_QUIET_US: u64 = 1_500_000;
-const FOLLOW_LIMIT_US: u64 = 6_000_000;
+const FOLLOW_LIMIT_US: u64 = 3_000_000;
 const MISSING_US: u64 = 2_000_000;
+// A seek can briefly report buffering during normal preroll. A longer
+// gap, or clock error comparable to a noticeable slip, needs fresh proof.
+const PREROLL_US: u64 = 650_000;
+const CLOCK_LIMIT_US: u64 = 125_000;
+const RECOVERY_US: u64 = 3_000_000;
+const JUMP_QUIET_US: u64 = 30_000_000;
+// Leave enough video after a skip for the decoder to refill. A long
+// outage may exceed the entire cache, even on a healthy connection.
+const BUFFER_RESERVE_US: u64 = 1_000_000;
+const REFILLED_US: u64 = 5_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Join,
+    Command,
+}
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -34,8 +50,10 @@ pub struct PartyFollower {
     after: u64,
     seek_after: u64,
     rate_until: Option<u64>,
-    refresh: bool,
-    reset: bool,
+    refresh: Option<Refresh>,
+    recovering: bool,
+    moving_since: Option<u64>,
+    jump_after: u64,
 }
 
 impl PartyFollower {
@@ -55,8 +73,10 @@ impl PartyFollower {
             after: 0,
             seek_after: 0,
             rate_until: None,
-            refresh: true,
-            reset: false,
+            refresh: Some(Refresh::Join),
+            recovering: false,
+            moving_since: None,
+            jump_after: 0,
         }
     }
 
@@ -71,12 +91,10 @@ impl PartyFollower {
     }
 
     pub fn resync(&mut self) {
-        self.reset |= self.acquisition.take().is_some()
-            || self.rate_until.take().is_some();
-        self.rate_until = None;
         self.window = Window::default();
+        self.moving_since = None;
         self.seek_after = 0;
-        self.refresh = true;
+        self.refresh = Some(Refresh::Command);
         self.last_report = None;
         self.ready_after = 0;
     }
@@ -103,12 +121,18 @@ impl PartyFollower {
     fn invalidate(&mut self, now: u64) {
         self.after = now;
         self.window = Window::default();
+        self.moving_since = None;
     }
 
-    fn restore(&mut self, now: u64, out: &mut PartySyncStep) {
-        self.invalidate(now);
-        out.actions.push(Act::Rate { ppm: NOMINAL });
-        out.actions.push(Act::Unmute);
+    fn cancel_correction(&mut self, now: u64, out: &mut PartySyncStep) {
+        let acquiring = self.acquisition.take();
+        if self.rate_until.take().is_some() || acquiring.is_some() {
+            self.invalidate(now);
+            out.actions.push(Act::Rate { ppm: NOMINAL });
+        }
+        if acquiring.is_some_and(|(_, a)| a.muted) {
+            out.actions.push(Act::Unmute);
+        }
     }
 
     fn acquire(&mut self, now: u64, out: &mut PartySyncStep) {
@@ -127,15 +151,10 @@ impl PartyFollower {
         self.report(PartyHealth::Aligning, out);
     }
 
-    /// Some queues explicitly report starvation without a position. That
-    /// is useful evidence for the hold timer, never an alignment sample.
+    /// A native starvation event can lack a position. It still invalidates
+    /// progression, but must never be counted as an alignment sample.
     pub fn buffering(&mut self, now: u64, requested: u64) -> PartySyncStep {
-        let mut out = self.advance(now, None);
-        if requested >= self.after && requested <= now {
-            self.window = Window::default();
-            self.report(PartyHealth::Buffering, &mut out);
-        }
-        out
+        self.observe(now, None, Some(requested), None)
     }
 
     pub fn advance(
@@ -143,10 +162,30 @@ impl PartyFollower {
         now: u64,
         sample: Option<Sample>,
     ) -> PartySyncStep {
+        self.advance_with_buffer(now, sample, None)
+    }
+
+    /// Contiguous playable time ahead of this observation, when the native
+    /// engine exposes it. An unknown buffer still requires measured travel.
+    pub fn advance_with_buffer(
+        &mut self,
+        now: u64,
+        sample: Option<Sample>,
+        buffered_us: Option<u64>,
+    ) -> PartySyncStep {
+        self.observe(now, sample, None, buffered_us)
+    }
+
+    fn observe(
+        &mut self,
+        now: u64,
+        sample: Option<Sample>,
+        starvation: Option<u64>,
+        buffered_us: Option<u64>,
+    ) -> PartySyncStep {
         let mut out = PartySyncStep::default();
-        if self.reset {
-            self.reset = false;
-            self.restore(now, &mut out);
+        if self.refresh == Some(Refresh::Command) {
+            self.cancel_correction(now, &mut out);
         }
         if self.rate_until.is_some_and(|until| now >= until) {
             self.rate_until = None;
@@ -160,28 +199,65 @@ impl PartyFollower {
                 && now.saturating_sub(s.server_us) < MISSING_US
                 && self.last_sample.is_none_or(|last| s.server_us > last)
         });
-        if let Some(s) = sample {
-            self.last_sample = Some(s.server_us);
-        }
         let missing = self
             .last_sample
             .is_some_and(|last| now.saturating_sub(last) >= MISSING_US);
+        let gap = self
+            .last_sample
+            .is_some_and(|last| now.saturating_sub(last) >= PREROLL_US);
+        let waiting = starvation.is_some_and(|requested| {
+            requested >= self.after
+                && requested <= now
+                && now - requested < MISSING_US
+                && self.last_sample.is_none_or(|last| requested >= last)
+        }) || sample.is_some_and(|s| {
+            matches!(s.rendering, Rendering::Loading | Rendering::Buffering)
+        });
+        let playing = self.target.rate_ppm > 0;
+        let uncertain =
+            sample.is_some_and(|s| s.uncertainty_us > CLOCK_LIMIT_US);
+        let preroll = self
+            .acquisition
+            .as_ref()
+            .is_some_and(|(start, _)| now.saturating_sub(*start) < PREROLL_US);
+        let timed_out = self.acquisition.as_ref().is_some_and(|(start, _)| {
+            now.saturating_sub(*start) >= FOLLOW_LIMIT_US
+        });
+        if let Some(s) = sample {
+            self.last_sample = Some(s.server_us);
+        }
+        let low_buffer = sample
+            .is_some_and(|s| s.rendering == Rendering::Playing)
+            && buffered_us.is_some_and(|ahead| ahead < BUFFER_RESERVE_US)
+            && !preroll;
+        if playing
+            && (uncertain
+                || low_buffer
+                || gap
+                || timed_out
+                || (waiting && !preroll && self.refresh.is_none()))
+        {
+            self.recovering = true;
+            self.moving_since = None;
+            self.window = Window::default();
+            self.cancel_correction(now, &mut out);
+        }
+        if waiting || missing && sample.is_none() {
+            self.window = Window::default();
+            self.moving_since = None;
+            let loading =
+                sample.is_some_and(|s| s.rendering == Rendering::Loading);
+            self.report(
+                if loading {
+                    PartyHealth::Loading
+                } else {
+                    PartyHealth::Buffering
+                },
+                &mut out,
+            );
+            return out;
+        }
         if let Some((start, mut follower)) = self.acquisition.take() {
-            if now.saturating_sub(start) >= FOLLOW_LIMIT_US {
-                // No native proof within budget: never leave a real output
-                // muted or accelerated indefinitely.
-                self.restore(now, &mut out);
-                self.seek_after = now.saturating_add(SEEK_QUIET_US);
-                self.report(
-                    if missing {
-                        PartyHealth::Buffering
-                    } else {
-                        PartyHealth::Aligning
-                    },
-                    &mut out,
-                );
-                return out;
-            }
             let acts = follower.step(now, sample, &mut self.lead);
             let mut health = PartyHealth::Aligning;
             for act in acts {
@@ -199,54 +275,42 @@ impl PartyFollower {
             if !follower.is_done() {
                 self.acquisition = Some((start, follower));
             }
-            if missing
-                || sample.is_some_and(|s| s.rendering == Rendering::Buffering)
-            {
-                health = PartyHealth::Buffering;
-            }
-            if sample.is_some() || missing || self.acquisition.is_none() {
+            if sample.is_some() || self.acquisition.is_none() {
                 self.report(health, &mut out);
             }
             return out;
         }
         let Some(s) = sample else {
-            if missing {
-                self.report(PartyHealth::Buffering, &mut out);
-            }
             return out;
         };
-        if matches!(s.rendering, Rendering::Loading | Rendering::Buffering) {
-            self.window = Window::default();
-            self.report(
-                if s.rendering == Rendering::Loading {
-                    PartyHealth::Loading
-                } else {
-                    PartyHealth::Buffering
-                },
-                &mut out,
-            );
-            return out;
-        }
 
-        let playing = self.target.rate_ppm > 0;
         let delta =
             self.target.position_at(s.server_us).abs_diff(s.position_us);
         let changed = playing != (s.rendering == Rendering::Playing);
-        let initial = std::mem::take(&mut self.refresh);
+        let initial = self.refresh.take();
         // A pause crosses the network while the decoder is still moving.
         // Correct that travel once on a confirmed paused read. Subsequent
         // reads may land one frame early (e.g. 42 ms at 24 fps) and must
         // not repeatedly seek to a timestamp between frames.
-        let correct_pause =
-            !playing && !changed && self.fine && initial && delta > 30_000;
+        let correct_pause = !playing
+            && !changed
+            && self.fine
+            && initial.is_some()
+            && delta > 30_000;
+        // A new link may already have an audible player. In that case
+        // measure drift first. Explicit seeks and paused joins are different.
+        let jump = initial == Some(Refresh::Command)
+            || initial == Some(Refresh::Join)
+                && (changed || !playing || !self.fine);
         let needs_seek = now >= self.seek_after
             && (correct_pause
-                || (initial && delta > 100_000)
+                || (jump && delta > 100_000)
                 || (!playing && delta > 75_000));
         if !playing && changed && !needs_seek {
             self.refresh = initial;
         }
-        if changed && !(needs_seek && self.fine && playing) {
+        if changed && !(needs_seek && self.fine && playing && !self.recovering)
+        {
             out.actions
                 .push(if playing { Act::Play } else { Act::Pause });
             self.invalidate(now);
@@ -257,18 +321,45 @@ impl PartyFollower {
             && self.rate_until.is_none()
             && playing
             && s.rate_ppm != NOMINAL
+            && out.actions.is_empty()
             && s.rendering == Rendering::Playing
         {
             out.actions.push(Act::Rate { ppm: NOMINAL });
             self.invalidate(now);
         }
         if needs_seek {
-            self.acquire(now, &mut out);
+            if playing && self.recovering {
+                // Honour the requested position once, without starting a
+                // muted acquisition loop on a link already under strain.
+                out.actions.push(Act::Seek {
+                    position_us: self.target.position_at(now),
+                });
+                self.invalidate(now);
+                self.seek_after = now.saturating_add(SEEK_QUIET_US);
+                self.report(PartyHealth::BestEffort, &mut out);
+            } else {
+                self.acquire(now, &mut out);
+            }
             return out;
         }
-        if changed || self.rate_until.is_some() {
+        if changed {
             return out;
         }
+        if playing && (uncertain || low_buffer) {
+            self.report(PartyHealth::BestEffort, &mut out);
+            return out;
+        }
+        self.follow(now, s, buffered_us, out)
+    }
+
+    fn follow(
+        &mut self,
+        now: u64,
+        s: Sample,
+        buffered_us: Option<u64>,
+        mut out: PartySyncStep,
+    ) -> PartySyncStep {
+        let playing = self.target.rate_ppm > 0;
         if !self.window.push(&s) {
             return out;
         }
@@ -281,29 +372,88 @@ impl PartyFollower {
             .map_or(0, |p| s.server_us.saturating_sub(p.server_us));
         if !steady && span < 500_000 {
             if self.last_report.is_none() {
-                self.report(PartyHealth::Aligning, &mut out);
+                self.report(
+                    if self.recovering {
+                        PartyHealth::BestEffort
+                    } else {
+                        PartyHealth::Aligning
+                    },
+                    &mut out,
+                );
             }
+            return out;
+        }
+        // A renderer may keep reporting Playing while its frame is frozen.
+        // Check actual travel, allowing for two 24 fps frame boundaries. A
+        // quiet timer alone, or a series of repeated frames, cannot reopen
+        // correction after a stall.
+        let moving_for = if playing {
+            let first = self.window.points.front().unwrap();
+            let travelled = s.position_us.saturating_sub(first.position_us);
+            if travelled.abs_diff(span) > 90_000 {
+                self.recovering = true;
+                self.moving_since = None;
+                self.cancel_correction(now, &mut out);
+                self.report(PartyHealth::BestEffort, &mut out);
+                return out;
+            }
+            let since = *self.moving_since.get_or_insert(first.server_us);
+            let elapsed = s.server_us.saturating_sub(since);
+            if self.recovering && elapsed < RECOVERY_US {
+                self.report(PartyHealth::BestEffort, &mut out);
+                return out;
+            }
+            self.recovering = false;
+            elapsed
+        } else {
+            0
+        };
+        if self.rate_until.is_some() {
             return out;
         }
         let Some(error) = self.window.error(&self.target) else {
             return out;
         };
         let magnitude = error.unsigned_abs();
-        if now >= self.seek_after
-            && magnitude > if self.fine { HARD_US } else { 200_000 }
+        let precise = magnitude > self.window.uncertainty();
+        let lead = if self.fine {
+            self.lead.seek_delay_us(false)
+        } else {
+            0
+        };
+        let refill = magnitude
+            .saturating_add(lead)
+            .saturating_add(BUFFER_RESERVE_US)
+            .min(REFILLED_US);
+        if playing
+            && precise
+            && moving_for >= SEEK_QUIET_US
+            && now >= self.jump_after.max(self.seek_after)
+            && buffered_us.is_none_or(|ahead| ahead >= refill)
+            && magnitude > if self.fine { TRIM_LIMIT_US } else { 350_000 }
         {
-            self.acquire(now, &mut out);
+            // A multi-second miss cannot be closed promptly at 3%. One
+            // audible jump, then a long cooldown even if the seek buffers.
+            out.actions.push(Act::Seek {
+                position_us: self.target.position_at(now.saturating_add(lead)),
+            });
+            self.jump_after = now.saturating_add(JUMP_QUIET_US);
+            self.seek_after = now.saturating_add(SEEK_QUIET_US);
+            self.invalidate(now);
+            self.report(PartyHealth::Aligning, &mut out);
         } else if self.fine
             && playing
             && steady
+            && precise
             && magnitude >= 40_000
-            && magnitude <= HARD_US
+            && (magnitude <= TRIM_LIMIT_US || now < self.jump_after)
             && now >= self.seek_after
         {
             // An audible trim is deliberately much gentler than the muted
             // handoff burst. Re-measure at normal rate before another trim.
             let offset = (magnitude / 2).clamp(10_000, 30_000);
-            let duration = (magnitude * 1_000_000 / offset).min(4_000_000);
+            let duration =
+                (magnitude.saturating_mul(1_000_000) / offset).min(4_000_000);
             out.actions.push(Act::Rate {
                 ppm: NOMINAL + error.signum() as i32 * offset as i32,
             });
@@ -319,10 +469,8 @@ impl PartyFollower {
                 && self.window.uncertainty() <= SYNC_US
             {
                 PartyHealth::Ready
-            } else if magnitude <= HARD_US {
-                PartyHealth::BestEffort
             } else {
-                PartyHealth::Aligning
+                PartyHealth::BestEffort
             };
             self.report(health, &mut out);
         }

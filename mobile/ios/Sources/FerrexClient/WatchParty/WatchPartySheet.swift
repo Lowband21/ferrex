@@ -337,9 +337,9 @@ private extension PartyHealth {
         case .loading: "This screen is opening its copy of the title."
         case .aligning: "The player is matching its position to the party clock."
         case .ready: "Recent playback positions match the party clock."
-        case .bestEffort: "This screen follows the party clock, but the player can’t verify precise timing."
-        case .buffering: "This player needs more video. A sustained stall can pause the party."
-        case .reconnecting: "This screen is paused while it reconnects to the server."
+        case .bestEffort: "Playback may drift while this screen follows the party clock."
+        case .buffering: "This screen is buffering. Other screens can keep watching."
+        case .reconnecting: "This screen is reconnecting to the party."
         }
     }
 

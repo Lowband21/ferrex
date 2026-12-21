@@ -281,7 +281,7 @@ internal class WatchParty(
         if (launch == host.launchId && (generation == null || generation == host.nativeGeneration)) {
             adapter.restorePartyOutput()
             if (pause) host.dispatchControl(PlaybackControl.SetPlaying(false), origin = PlaybackInputOrigin.Receiver)
-            host.setOrdinaryRate(speed)
+            host.setOrdinaryRate(if (keep && !pause) 1f else speed)
         }
         if (!keep) { launch = null; generation = null; preparing.value = false }
     }
@@ -328,7 +328,7 @@ internal class WatchParty(
         }
         if (next.browsing || room.media == null) return
         if (next.reconnecting) {
-            if (!previous.reconnecting) release(pause = true, keep = true)
+            if (!previous.reconnecting) release(pause = step.effect == PartyEffect.Pause, keep = true)
             return
         }
         when {
@@ -450,14 +450,15 @@ internal class WatchParty(
         val bufferingAt = mapped.requestedUs.takeIf {
             rendering == Rendering.BUFFERING && native.rendered && sample == null
         }
-        advance(room, mapped.nowUs, observation, bufferingAt)
+        advance(room, mapped.nowUs, observation, bufferingAt, native.bufferedUs?.toULongUs())
     }
 
-    private fun advance(room: PartySnapshot, now: ULong, sample: Sample?, bufferingAt: ULong? = null) {
+    private fun advance(room: PartySnapshot, now: ULong, sample: Sample?, bufferingAt: ULong? = null,
+                        bufferedUs: ULong? = null) {
         val output = follower ?: return
         stepAt = maxOf(now, stepAt)
         advancedAt = nowUs()
-        val step = if (bufferingAt != null) output.buffering(stepAt, bufferingAt) else output.advance(stepAt, sample)
+        val step = if (bufferingAt != null) output.buffering(stepAt, bufferingAt) else output.advance(stepAt, sample, bufferedUs)
         // Focus loss or EOF can withdraw synchronously during a seek.
         fun installed() = follower === output && current?.revision == room.revision && matches(room)
         if (step.actions.isNotEmpty()) adapter.applyPartyActions(step.actions, ::installed)

@@ -291,7 +291,11 @@ fn capture_api(state: &mut State) -> PersonalResult<PersonalChannelApi> {
     Ok(api)
 }
 
-fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
+fn install(
+    state: &mut State,
+    start: Start,
+    binding: Option<OrdinaryViewingBinding>,
+) -> Task<DomainMessage> {
     state.domains.player.state.start_paused = start.start_paused;
     state.domains.player.state.backend_request = start.backend;
     state.domains.player.state.last_valid_position =
@@ -300,9 +304,15 @@ fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
     state.domains.media.state.pending_resume_position = start.position;
     state.domains.player.state.pending_resume_position = start.position;
     let media_id = start.media.media_id;
-    update_player(
+    let file = start.media.id;
+    let task = update_player(
         state,
-        if start.external {
+        if let Some(binding) = binding {
+            PlayerMessage::PlayIdentifiedOrdinary {
+                binding,
+                media: start.media,
+            }
+        } else if start.external {
             PlayerMessage::ContinueMediaExternallyIfCurrent {
                 media: start.media,
                 media_id,
@@ -315,7 +325,14 @@ fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
                 attempt: start.attempt,
             }
         },
-    )
+    );
+    crate::remote::party::advance_admission(
+        state,
+        start.attempt,
+        media_id,
+        file,
+    );
+    task
 }
 pub(crate) fn catalog_title(state: &State, id: MediaID) -> Option<String> {
     let repo = &state.domains.ui.state.repo_accessor;
@@ -367,6 +384,12 @@ fn start(
     if recovery.is_none() && active(state) {
         // Capture the real final engine sample synchronously before replacement.
         tasks.push(update_player(state, PlayerMessage::ResetAfterStop));
+        crate::remote::party::advance_admission(
+            state,
+            start.attempt,
+            start.media.media_id,
+            start.media.id,
+        );
         start.attempt = state.domains.player.state.playback_attempt;
     }
     let Some(fence) = Fence::capture(state) else {
@@ -379,7 +402,7 @@ fn start(
                 && error.code == PersonalChannelCode::Unsupported
                 && !pending_samples(state) =>
         {
-            tasks.push(legacy_start(state, start));
+            tasks.push(install(state, start, None));
             return Task::batch(tasks);
         }
         Err(error) => {
@@ -667,7 +690,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 return result(Task::batch([housekeeping, drain(state)]));
             }
             match value {
-                Ok(None) => legacy_start(state, begin.start),
+                Ok(None) => install(state, begin.start, None),
                 Ok(Some(device)) => {
                     begin.device = Some(device);
                     match begin.api.prepare_ordinary_viewing(&begin.request) {
@@ -706,26 +729,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     if begin.deliver && begin.fence.is_current(state) {
                         state.ordinary_playback.connected_issued =
                             Some(binding.clone());
-                        let start = begin.start;
-                        state.domains.player.state.start_paused =
-                            start.start_paused;
-                        state.domains.player.state.backend_request =
-                            start.backend;
-                        state.domains.player.state.last_valid_position =
-                            start.position.unwrap_or(0.0) as f64;
-                        state.domains.player.state.last_valid_duration =
-                            start.duration;
-                        state.domains.media.state.pending_resume_position =
-                            start.position;
-                        state.domains.player.state.pending_resume_position =
-                            start.position;
-                        update_player(
-                            state,
-                            PlayerMessage::PlayIdentifiedOrdinary {
-                                binding,
-                                media: start.media,
-                            },
-                        )
+                        install(state, begin.start, Some(binding))
                     } else {
                         drain(state)
                     }

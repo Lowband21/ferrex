@@ -276,8 +276,7 @@ pub(crate) fn stream_interrupted(state: &mut State) -> Task<DomainMessage> {
 }
 
 pub fn revoke(state: &mut State) -> Task<DomainMessage> {
-    let task =
-        Task::batch([party::disconnect(state), cancel_unpromoted(state)]);
+    let task = Task::batch([party::revoke(state), cancel_unpromoted(state)]);
     state.remote.party = party::Party::default();
     state.remote.run = Uuid::new_v4();
     state.remote.linked = false;

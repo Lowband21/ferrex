@@ -323,9 +323,9 @@ final class WatchParty {
             if showing && state.available && room == nil && !state.joining { refresh() }
         }
         if old.choosing && !state.choosing && state.problem == nil { panel = .queue }
-        if result.effect == .pause {
-            output?.release(pause: true)
-            if state.reconnecting, origin != nil, output == nil {
+        if state.reconnecting && !old.reconnecting {
+            output?.release(pause: result.effect == .pause, reconnecting: true)
+            if origin != nil, output == nil {
                 // A resolver result captured on the old connection must not
                 // dismiss this sheet and launch while the seat is unconfirmed.
                 load?.cancel()
@@ -334,6 +334,8 @@ final class WatchParty {
                 resolving = true
                 showing = true
             }
+        } else if result.effect == .pause {
+            output?.release(pause: true)
         }
         guard let room else {
             if old.current != nil {
