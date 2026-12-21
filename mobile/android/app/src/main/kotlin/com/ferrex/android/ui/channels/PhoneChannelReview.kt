@@ -130,7 +130,7 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                         PreviewTitle(number + 1, listOfNotNull(seriesTitle(item.media_id), episode, item.title).joinToString(" · "),
                             item.duration_ms, item.resume_position_ms, false)
                     }
-                    if (turn.partial) Text("Only part of this turn is shown.", color = ChannelPhoneColors.Muted)
+                    if (turn.partial) Text(channelPartialTurnLabel(forecast.has_more && index == forecast.turns.lastIndex), color = ChannelPhoneColors.Muted)
                 }
             }
             if (forecast.has_more) item("more") { Text("More turns will appear as you watch.", color = ChannelPhoneColors.Muted) }

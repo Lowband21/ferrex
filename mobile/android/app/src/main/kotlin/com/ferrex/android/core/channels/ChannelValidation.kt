@@ -115,6 +115,7 @@ internal fun validSession(document: ChannelSessionDocument): Boolean = runCatchi
     when (document) {
         is ChannelSessionDocument.Finite -> document.session.let {
             channelUuid(it.id); channelUuid(it.lineup.id); require(it.position_ms >= 0 && it.lineup.entries.size <= 50 && it.cursor in 0..it.lineup.entries.size)
+            require(it.lineup.entries.distinctBy { row -> row.occurrence_id }.size == it.lineup.entries.size)
             it.lineup.entries.forEach(::validEntry); it.ticket?.validate()
         }
         is ChannelSessionDocument.Personal -> document.session.let {
@@ -124,6 +125,7 @@ internal fun validSession(document: ChannelSessionDocument): Boolean = runCatchi
             it.current_turn?.let { turn ->
                 channelUuid(turn.turn_id); channelUuid(turn.source_id); channelUuid(turn.round_id_at_commit)
                 require(turn.items.size in 1..50 && it.item_index in 0..turn.items.size)
+                require(turn.items.distinctBy { item -> item.occurrence_id }.size == turn.items.size)
                 turn.items.forEach { item ->
                     channelUuid(item.occurrence_id); channelUuid(item.viewing_id); item.canonical_media_key.validate()
                     require(item.media_id.kind in setOf("movie", "episode") && item.progress_policy == turn.progress_policy && item.initial_position_ms >= 0)
@@ -137,6 +139,7 @@ internal fun validForecast(binding: ChannelBinding, forecast: ChannelForecast, d
     require(forecast.definition_revision == definitionRevision && forecast.scheduler_revision >= 0 && forecast.watch_revision >= 0 &&
         forecast.policy_revision == binding.policyRevision && forecast.corpus_revision == binding.corpusRevision && forecast.refresh_after_ms > 0)
     require(forecast.turns.size <= 50 && forecast.turns.sumOf { it.items.size } <= 50)
+    require(forecast.turns.distinctBy { it.preview_turn_key }.size == forecast.turns.size)
     forecast.turns.forEach { turn ->
         channelUuid(turn.source_id); require(turn.preview_turn_key.isNotBlank())
         turn.items.forEach { item -> item.canonical_media_key.validate(); require(item.media_id.kind in setOf("movie", "episode") && item.resume_position_ms >= 0) }

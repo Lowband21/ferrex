@@ -188,6 +188,11 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
         if (!sending && pending != null && onDiscard != null) ChannelTextButton(onClick = onDiscard) { Text("Discard and reload") }
     }
 }
+// A partial turn can run out of eligible episodes, or simply reach the
+// preview limit. Only the last turn of a full forecast can be cut off.
+internal fun channelPartialTurnLabel(atPreviewLimit: Boolean): String = if (atPreviewLimit)
+    "This turn may continue beyond the preview." else "Fewer episodes are available for this turn."
+
 internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Normal viewing progress" else "Keep channel progress"
 internal fun SourceOrder.phoneLabel() = if (this == SourceOrder.Ordered) "In order" else "Shuffled rounds"
 internal fun CollectionProcessing.phoneLabel() = when (this) { CollectionProcessing.AfterEpisode -> "After each episode"; CollectionProcessing.AfterTurn -> "After each turn"; CollectionProcessing.AfterSeries -> "After each series" }

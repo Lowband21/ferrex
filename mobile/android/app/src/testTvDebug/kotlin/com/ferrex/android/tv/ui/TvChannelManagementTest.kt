@@ -63,7 +63,7 @@ class TvChannelManagementTest {
     private var binding = channelBinding()
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
     private val transport = FakeChannelTransport()
-    private enum class Visit { Guide, Upcoming, Following, Preview, Find, Reorder, Empty }
+    private enum class Visit { Guide, Programme, Upcoming, Following, Preview, Find, Reorder, Empty }
     private var visit = Visit.Guide
     private val previews = object : ChannelTransport by transport {
         private val rows = List(14) { index ->
@@ -76,14 +76,34 @@ class TvChannelManagementTest {
             FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("All night", CH_CHANNEL,
                 source = FiniteSource.Manual(rows.map { it.source_media_id })), rows, emptyList()), false))
 
+        private fun longSession(binding: ChannelBinding): ChannelSessionDocument.Personal {
+            val s = personalSession(binding)
+            val turn = requireNotNull(s.current_turn)
+            val another = turn.items.single().copy(occurrence_id = java.util.UUID(2, 55).toString(),
+                viewing_id = java.util.UUID(3, 99).toString(), title = "Still in this turn", duration_ms = 1_320_000)
+            val next = s.future.turns.single()
+            val titles = List(11) { index -> next.items.single().copy(title = "Chapter ${index + 1}",
+                canonical_media_key = CanonicalMediaKey.Episode("tmdb", 999, 3, index + 1), duration_ms = 1_320_000) }
+            return ChannelSessionDocument.Personal(s.copy(
+                current_turn = turn.copy(turn_length = TurnLength.EpisodeCount(2), items = turn.items + another),
+                future = s.future.copy(turns = listOf(next.copy(items = titles, partial = true)), has_more = false)))
+        }
+
+        override suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation, limit: Int): ChannelResult<ChannelForecast> =
+            if (visit == Visit.Programme) ChannelResult.Success(longSession(binding).session.future)
+            else transport.forecast(binding, channelId, negotiation, limit)
+
         override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument> =
             if (visit == Visit.Reorder) ChannelResult.Success(lineup) else transport.definition(binding, channelId, negotiation)
         override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> =
             if (visit == Visit.Reorder) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(order)))
+            else if (visit == Visit.Programme) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(longSession(binding))))
             else if (visit == Visit.Empty) ChannelResult.Success(ChannelModeResponse(ChannelMode(0, null, null, 0), emptyList()))
             else transport.mode(binding, negotiation)
         override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument> =
-            if (visit == Visit.Reorder) ChannelResult.Success(order) else transport.session(binding, channelId, negotiation)
+            if (visit == Visit.Reorder) ChannelResult.Success(order)
+            else if (visit == Visit.Programme) ChannelResult.Success(longSession(binding))
+            else transport.session(binding, channelId, negotiation)
 
         override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
             if (visit == Visit.Empty) return ChannelResult.Success(emptyList())
@@ -124,10 +144,11 @@ class TvChannelManagementTest {
     }, { _, _, _ -> if (visit == Visit.Find) ChannelMediaIdentity("The Good Place", 2, 4, null) else null }, scope)
     private var visible = true
     private var playRequests = 0
+    private val inspected = mutableListOf<TvChannelItemIntent>()
     private val bindings = TvChannelFeatureBindings(feature,
         playLocal = { playRequests++; true },
         nextTurn = { error("Unrequested skip") },
-        details = { error("Unrequested detail") })
+        details = { if (visit == Visit.Programme) inspected.add(it) else error("Unrequested detail") })
     private fun presented() = tvChannelPresentation(bindings) { visible }
 
     @Test fun aCoveredOrReplacedVisitCannotEditOrReplaceTheDraft() {
@@ -159,6 +180,9 @@ class TvChannelManagementTest {
             assertTrue(transport.mutations.isEmpty())
         } finally { scope.cancel() }
     }
+
+    @Test(timeout = 60_000)
+    fun remoteVisitsEachTitleInALongTurnAndCanInspectRepeatedMediaWithoutPlaying() = renderVisit(Visit.Programme)
 
     @Test(timeout = 60_000)
     fun openCreateKeepAndResumeFromTheTelevisionGuide() = renderVisit(Visit.Guide)
@@ -302,7 +326,7 @@ class TvChannelManagementTest {
         }
         try {
             controller.bind(binding)
-            if (visit == Visit.Reorder) controller.open(CH_CHANNEL)
+            if (visit == Visit.Reorder || visit == Visit.Programme) controller.open(CH_CHANNEL)
             if (visit == Visit.Preview) {
                 val movies = List(14) { CollectionMediaId("movie", java.util.UUID(0, it + 1L).toString()) }
                 val request = FinitePreviewRequest("All night", CH_CHANNEL, source = FiniteSource.Manual(movies))
@@ -344,6 +368,40 @@ class TvChannelManagementTest {
             }
             activity.visible()
             settle()
+            if (visit == Visit.Programme) {
+                settle()
+                picture("programme-committed")
+                val board = requireNotNull(feature.snapshot().board).board
+                assertEquals(11, board.future.single().items.size)
+                val shown = requireNotNull(board.current)
+                val preview = board.future.single()
+                val posters = board.copy(
+                    current = shown.copy(items = shown.items.mapIndexed { i, item -> item.copy(posterId = java.util.UUID(11, i.toLong()).toString()) }),
+                    future = listOf(preview.copy(items = preview.items.mapIndexed { i, item -> item.copy(posterId = java.util.UUID(12, i.toLong()).toString()) })))
+                val visible = setOf(preview.items.last().key)
+                assertEquals(setOf(11L to 0L, 12L to 10L).map { ImageRequestKey(java.util.UUID(it.first, it.second).toString(), BrowseImageCategory.Poster) }.toSet(),
+                    posters.tvProgrammePosters(visible))
+                assertEquals(1, posters.copy(forecastStale = true).tvProgrammePosters(visible).size)
+                val committed = controls().first { node -> node.labels().any { it.startsWith("Details for Still in this turn") } }
+                assertTrue(committed.config[SemanticsActions.RequestFocus].action!!.invoke())
+                settle()
+                assertFocused("Details for Still in this turn")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                for (number in 1..11) {
+                    press(KeyEvent.KEYCODE_DPAD_DOWN)
+                    settle()
+                    assertFocused("Details for Chapter $number")
+                    if (number == 5) picture("programme-middle")
+                }
+                picture("programme-end")
+                assertTrue(controls().any { node -> node.labels().any { "Fewer episodes" in it } })
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertEquals(listOf(shown.key, preview.key), inspected.map { it.turnKey })
+                assertEquals(listOf(shown.items.last().key, preview.items.last().key), inspected.map { it.item.key })
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
+                return
+            }
             if (visit == Visit.Upcoming) {
                 settle()
                 picture("review-begin")

@@ -587,6 +587,28 @@ class ChannelControllerTest {
         assertNull(controller.queueSession(CH_CHANNEL))
     }
 
+    @Test fun repeatedTitlesCanHaveDistinctRowsButConflictingRowKeysCannotEnterTheGuide() {
+        val binding = channelBinding()
+        val forecast = channelForecast(binding)
+        val next = forecast.turns.single()
+        assertTrue(validForecast(binding, forecast.copy(turns = listOf(next, next.copy(preview_turn_key = "later"))), 1))
+        assertFalse(validForecast(binding, forecast.copy(turns = listOf(next, next)), 1))
+
+        val saved = personalSession(binding)
+        val turn = requireNotNull(saved.current_turn)
+        val first = turn.items.first()
+        fun personal(second: CommittedTurnItem) = ChannelSessionDocument.Personal(saved.copy(
+            current_turn = turn.copy(items = listOf(first, second))))
+        assertTrue(validSession(personal(first.copy(occurrence_id = CH_SOURCE, viewing_id = CH_CHANNEL))))
+        assertFalse(validSession(personal(first)))
+
+        val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Derek", 1000, 700, CollectionMediaId("series", CH_MEDIA))
+        fun lineup(second: FiniteEntry) = ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1,
+            ChannelLineup(CH_TURN, 1, "hash", listOf(entry, second)), 0, false, 700, 1000, FiniteSessionStatus.Paused))
+        assertTrue(validSession(lineup(entry.copy(occurrence_id = CH_SOURCE))))
+        assertFalse(validSession(lineup(entry)))
+    }
+
     @Test fun forecastFailurePreservesCurrentTurnAndEpisodeIdentityRemainsExplicit() = runTest {
         val transport = FakeChannelTransport(); val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
         controller.bind(channelBinding()); runCurrent(); controller.open(CH_CHANNEL); runCurrent()

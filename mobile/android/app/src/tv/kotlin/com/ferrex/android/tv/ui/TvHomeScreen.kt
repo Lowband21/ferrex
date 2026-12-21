@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.channels.tvProgrammePosters
+
 import com.ferrex.android.tv.ui.channels.inspectableTurn
 
 import com.ferrex.android.tv.ui.channels.TvCollectionLayoutState
@@ -659,19 +661,15 @@ internal fun TvHomeScreen(
     val gridCardsForImages = remember(gridDemandIndex, libraryGridVisibleKeys, childScreen) {
         if (childScreen is TvHomeChild.Grid) gridDemandIndex.window(libraryGridVisibleKeys).map { it.first } else emptyList()
     }
-    // Only the visible turn keys matter; reading layoutInfo here would recompose the root per scrolled frame.
-    val channelForecastVisibleTurns by remember(channelForecastList) {
+    // Only the visible title keys matter; reading layoutInfo here would recompose the root per scrolled frame.
+    val channelForecastVisibleTitles by remember(channelForecastList) {
         derivedStateOf { channelForecastList.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
     }
     var channelEditorKeys by remember(scope, admittedChannels.binding) { mutableStateOf(emptySet<com.ferrex.android.core.image.ImageRequestKey>()) }
-    val channelImageKeys = remember(channelPresentation?.board, channelPresentation?.model?.authoring != null, channelEditorKeys, channelForecastVisibleTurns, channelVisible) {
+    val channelImageKeys = remember(channelPresentation?.board, channelPresentation?.model?.authoring != null, channelEditorKeys, channelForecastVisibleTitles, channelVisible) {
         if (!channelVisible) emptySet<com.ferrex.android.core.image.ImageRequestKey>()
         else if (channelPresentation?.model?.authoring != null || channelPresentation?.board == null) channelEditorKeys else {
-            val board = channelPresentation?.board?.board
-            val visibleTurns = channelForecastVisibleTurns
-            (board?.current?.items.orEmpty() + board?.future.orEmpty().filter { it.key in visibleTurns }.flatMap { it.items })
-                .mapNotNull { item -> item.posterId?.let { com.ferrex.android.core.image.ImageRequestKey(it,
-                    com.ferrex.android.core.image.BrowseImageCategory.Poster) } }.toSet()
+            channelPresentation?.board?.board?.tvProgrammePosters(channelForecastVisibleTitles).orEmpty()
         }
     }
     var homeChannelImageKeys by remember(scope) { mutableStateOf<Set<com.ferrex.android.core.image.ImageRequestKey>>(emptySet()) }

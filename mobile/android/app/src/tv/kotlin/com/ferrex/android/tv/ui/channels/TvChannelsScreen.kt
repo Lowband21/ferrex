@@ -132,10 +132,16 @@ internal fun TvChannelsScreen(
             if (manager != null && p.board != null) ChannelTools(p, manager, panels, options, focus)
             when (val board = p.board) {
                 is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
-                    currentLabel = if (board.updated?.canResume == true) "Current lineup" else "Saved lineup", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
+                    currentLabel = board.session?.takeIf { it.cursor in it.lineup.entries.indices }?.let {
+                        "Title ${it.cursor + 1} of ${it.lineup.entries.size}"
+                    } ?: "Saved lineup", nextLabel = board.advanceLabel, forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, panels, focus, images, imageLoader, scope,
-                    currentLabel = if (board.session?.replayingItem == true) "Replay" else "Personal channel", futureLabel = "Up next", nextLabel = board.advanceLabel, forecastList, currentScroll,
+                    currentLabel = when {
+                        board.session?.replayingItem == true -> "Replay"
+                        board.board.current != null -> "Current programme"
+                        else -> "Personal channel"
+                    }, nextLabel = board.advanceLabel, forecastList, currentScroll,
                     modifier = Modifier.weight(1f))
                 null -> when (p.state.scene.surface) {
                     ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f), panels, filters, onBack)
@@ -328,9 +334,10 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
 @Composable
 private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentation, panels: TvChannelPanels, focus: TvFocusRestorer,
     images: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?, scope: ServerCacheScope,
-    currentLabel: String, futureLabel: String, nextLabel: String, forecastList: LazyListState, currentScroll: androidx.compose.foundation.ScrollState, modifier: Modifier) {
+    currentLabel: String, nextLabel: String, forecastList: LazyListState, currentScroll: androidx.compose.foundation.ScrollState, modifier: Modifier) {
     val preferred = focus.state.lastTarget(focus.screen)?.surface
     val scrollScope = rememberCoroutineScope()
+    val upcoming = remember(p.board) { p.board?.upcomingTitles().orEmpty() }
     val previousEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollBackward } }
     val laterEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollForward } }
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -348,6 +355,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Identity(item, primary = true)
                             TvCompactText(if (item.progressPolicy == ProgressPolicy.Independent) "Channel progress" else "Viewing progress", TvCompactTextRole.Metadata)
+                            if (item.positionMs >= 1_000) TvCompactText("Resume at ${channelTime(item.positionMs)}", TvCompactTextRole.Control)
                             item.durationMs?.takeIf { it > 0 }?.let {
                                 val left = (it - item.positionMs).coerceAtLeast(0)
                                 LinearProgressIndicator(progress = { (item.positionMs.toFloat() / it).coerceIn(0f, 1f) },
@@ -365,18 +373,14 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
                     (p.board as? ChannelBoardReadModel.Finite)?.session?.status == FiniteSessionStatus.Exhausted -> "Lineup finished"
                     (p.board as? ChannelBoardReadModel.Personal)?.session?.status == PersonalSessionStatus.Waiting -> "Waiting for new episodes"
                     (p.board as? ChannelBoardReadModel.Personal)?.definition?.sources?.isEmpty() == true -> "Add a series or collection to begin"
+                    (p.board as? ChannelBoardReadModel.Personal)?.session?.status == PersonalSessionStatus.NeedsAttention -> "Needs attention"
                     else -> "Ready to start"
                 })
                 PlaybackActions(p, panels, focus, nextLabel, preferred)
             }
-            current.drop(1).forEach { item ->
-                TvCompactText(if ((p.board as? ChannelBoardReadModel.Personal)?.session?.replayNext != null) "Next title" else "Then, in this turn", TvCompactTextRole.Metadata)
-                MediaRow(item, images, imageLoader, scope)
-                if (p.detailsBound && !item.unavailable) DetailsAction(item, p, focus)
-            }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            TvCompactText(futureLabel, TvCompactTextRole.Section)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TvCompactText("Up next", TvCompactTextRole.Section)
             p.state.forecastFailure?.let { TvCompactText(it.displayMessage) }
             val stale = board.forecastStale && p.board is ChannelBoardReadModel.Personal
             if (stale) TvCompactText("Later turns may have changed")
@@ -394,32 +398,34 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
             }
             TvButtonRow(forecastActions, focusRestorer = focus, surfaceKey = "channel-forecast",
                 autoFocus = preferred == "channel-forecast", compact = true)
-            LazyColumn(Modifier.weight(1f), state = forecastList, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(board.future, key = { it.key }) { turn ->
-                    // Opening details is read-only. Forecast rows never issue a playback command.
-                    turn.items.forEach { item ->
-                        if (p.detailsBound && !stale && !item.unavailable) {
-                            val requester = remember(item.key) { FocusRequester() }
-                            val allowed = LocalTvFocusAllowed.current
-                            val target = focus.state.lastTarget(focus.screen)
-                            LaunchedEffect(allowed, target, item.key) {
-                                if (allowed && target?.surface == "channel-upcoming" && target.item == item.key)
-                                    runCatching { requester.requestFocus() }
-                            }
-                            TvCompactButton("Details", { p.actions.details(item.key, turn.key) }, Modifier.fillMaxWidth(),
-                                contentDescription = "Details for ${item.title}", focusRequester = requester,
-                                onFocused = { focus.record("channel-upcoming", item.key) }) {
-                                MediaRow(item, images, imageLoader, scope)
-                            }
-                        } else MediaRow(item, images, imageLoader, scope)
+            LazyColumn(Modifier.weight(1f).tvCompactFocusViewport(), state = forecastList,
+                contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(upcoming, key = { it.item.key }) { row ->
+                    val item = row.item
+                    if (p.detailsBound && !item.unavailable) {
+                        val requester = remember(item.key) { FocusRequester() }
+                        val allowed = LocalTvFocusAllowed.current
+                        val target = focus.state.lastTarget(focus.screen)
+                        LaunchedEffect(allowed, target, item.key) {
+                            if (allowed && target?.surface == "channel-upcoming" && target.item == item.key)
+                                runCatching { requester.requestFocus() }
+                        }
+                        TvCompactButton("Details", { p.actions.details(item.key, row.turnKey) }, Modifier.fillMaxWidth(),
+                            contentDescription = listOfNotNull("Details for ${item.title}", row.heading,
+                                item.seriesTitle, item.episodeLabel, if (item.required) "Required" else null, row.note).joinToString(". "),
+                            focusRequester = requester, onFocused = { focus.record("channel-upcoming", item.key) }) {
+                            MediaRow(row, images, imageLoader, scope)
+                        }
+                    } else Column(Modifier.fillMaxWidth().channelReadingStop()) {
+                        MediaRow(row, images, imageLoader, scope)
                     }
-                    if (turn.partial) TvCompactText("Only part of this turn is shown.", TvCompactTextRole.Metadata)
                 }
                 if (board.hasMore) item(key = "channel:more-forecast") { TvCompactText("More turns will appear as you watch.") }
-                else if (!stale && board.future.isEmpty()) item(key = "channel:end") {
+                else if (!stale && upcoming.isEmpty()) item(key = "channel:end") {
                     TvCompactText(if (p.board is ChannelBoardReadModel.Finite) "The lineup stops here." else "No upcoming turns.")
                 }
-                items(board.notices) { notice -> TvCompactText(notice.message) }
+                items(board.notices) { notice -> Column(Modifier.fillMaxWidth().channelReadingStop()) { TvCompactText(notice.message, maxLines = 4) } }
             }
         }
     }
@@ -478,16 +484,26 @@ private fun PlaybackActions(p: TvChannelPresentation, panels: TvChannelPanels, f
 }
 
 @Composable
-private fun MediaRow(item: ChannelItemPresentation, images: Map<ImageRequestKey, ImageResolution>,
+private fun MediaRow(row: TvUpcomingTitle, images: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?, scope: ServerCacheScope) {
+    val item = row.item
     val imageKey = item.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
     val art = rememberTvArtworkMaterial(imageKey, imageKey?.let(images::get), scope, loader)
-    TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 136.dp)) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
-            val poster = Modifier.width(72.dp).aspectRatio(2f / 3f)
+    TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 108.dp)) {
+        Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val poster = Modifier.width(62.dp).aspectRatio(2f / 3f)
             if (imageKey == null || loader == null) ChannelCover(item.seriesTitle ?: item.title, poster)
             else TvArtworkForeground(art, item.title, poster)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { Identity(item, false) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TvCompactText(row.heading, TvCompactTextRole.Control, color = ModernBrowseTheme.Teal, maxLines = 2)
+                Identity(item, false)
+                val time = listOfNotNull(
+                    item.positionMs.takeIf { it >= 1_000 }?.let { "Resume at ${channelTime(it)}" },
+                    item.durationMs?.takeIf { it > 0 }?.let { channelTime(it) },
+                ).joinToString(" · ")
+                if (time.isNotEmpty()) TvCompactText(time, TvCompactTextRole.Metadata)
+                row.note?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 3) }
+            }
         }
     }
 }

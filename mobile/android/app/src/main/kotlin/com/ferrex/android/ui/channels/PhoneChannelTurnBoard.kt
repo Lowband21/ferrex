@@ -129,7 +129,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         if (next != null) Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Up next", style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Accent)
                             next.items.forEach { ChannelTurnItem(it, artwork, prominent = true, onDetails = forecastDetails) }
-                            if (next.partial) Text("Only part of this turn is shown.", color = ChannelPhoneColors.Muted)
+                            if (next.partial) Text(channelPartialTurnLabel(board.hasMore && board.future.size == 1), color = ChannelPhoneColors.Muted)
                         }
                     }
                 }
@@ -156,7 +156,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         if (personal != null) Text("Turn ${index + if (next == null) 1 else 2} · ${turn.policy.phoneLabel()}",
                             style = MaterialTheme.typography.labelMedium, color = ChannelPhoneColors.Accent)
                         turn.items.forEach { ChannelTurnItem(it, artwork, onDetails = forecastDetails) }
-                        if (turn.partial) Text("Only part of this turn is shown.", color = ChannelPhoneColors.Muted)
+                        if (turn.partial) Text(channelPartialTurnLabel(board.hasMore && turn == board.future.lastOrNull()), color = ChannelPhoneColors.Muted)
                         HorizontalDivider(color = ChannelPhoneColors.Raised)
                     }
                 }
