@@ -69,7 +69,9 @@ struct ChannelPick: Identifiable {
 final class ChannelEditorModel {
     let kind: ChannelCreation
     let replacing: ChannelCard?
-    let savedSource: ChannelSavedSourceHandle?
+    private let originalSource: ChannelSavedSourceHandle?
+    private(set) var replacingSource = false
+    var savedSource: ChannelSavedSourceHandle? { replacingSource ? nil : originalSource }
     let options: ChannelEditorOptions
     let support: ChannelSupport
     let retained: Set<String>
@@ -109,7 +111,7 @@ final class ChannelEditorModel {
         case .new(let kind):
             self.kind = kind
             replacing = nil
-            savedSource = nil
+            originalSource = nil
             retained = []
             if kind == .reruns { title = kind.label }
             shuffle = opts.shuffled
@@ -118,7 +120,7 @@ final class ChannelEditorModel {
         case .editing(let selected):
             let detail = selected.detail
             replacing = detail.card
-            savedSource = selected.savedSource
+            originalSource = selected.savedSource
             title = detail.card.title
             if let saved = detail.schedule {
                 kind = .personal
@@ -149,6 +151,25 @@ final class ChannelEditorModel {
                 items = detail.lineup?.items.map { ChannelPick(content: $0) } ?? []
             }
         }
+    }
+
+    /// Retain the negotiated source handle even while drafting a new
+    /// selection. Reconstructing it from expanded episodes loses the rules.
+    @discardableResult
+    func setSourceReplacement(_ replace: Bool) -> Bool {
+        guard let originalSource, replacing != nil, kind == .manual, !uncertain, !discarded,
+              savedID == nil, replace != replacingSource else { return false }
+        items.removeAll()
+        useFilters = false
+        filterLibraries.removeAll()
+        libraries.removeAll()
+        loadedLibraries = false
+        genre = ""
+        matchingTitle = ""
+        maximumMinutes = ""
+        limit = Int(originalSource.limit())
+        replacingSource = replace
+        return true
     }
 
     var turnOptions: [ChannelTurnLength] {

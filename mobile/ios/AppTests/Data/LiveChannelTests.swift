@@ -488,6 +488,34 @@ final class LiveChannelTests: XCTestCase {
         let actual = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(actual["source"] as? [String: String], source)
         XCTAssertNil(actual["authoring_provenance"])
+
+        // Replacing the source is an explicit editor operation. It must not
+        // submit the last proposal preview, or leak its provenance to a new one.
+        XCTAssertTrue(model.setSourceReplacement(true))
+        XCTAssertNil(model.savedSource)
+        XCTAssertNotNil(model.issue)
+        XCTAssertEqual(model.replacing, card)
+        model.toggle(try XCTUnwrap(selected.rows.first?.route), title: "Harbour")
+        model.title = "Coast"
+        model.limit = 50
+        fixture.json.answer(root + "/preview", corpus: ClientCoreCorpus.channelPreview)
+        let replacement = try await model.preview(fixture.data.features, from: directory)
+        XCTAssertEqual(replacement.rows.first?.locked, false)
+        XCTAssertEqual(replacement.view.title, "Coast")
+        model.useFilters = true
+        model.matchingTitle = "Afternoon"
+        model.title = "Coast again"
+        XCTAssertTrue(model.setSourceReplacement(false))
+        XCTAssertEqual(model.limit, 7)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNil(model.filter)
+        XCTAssertEqual(model.savedSource?.authored(), true)
+        fixture.json.answer(root + "/preview", response)
+        let restored = try await model.preview(fixture.data.features, from: directory)
+        XCTAssertEqual(restored.rows.first?.locked, true)
+        XCTAssertEqual(restored.view.title, "Coast again")
+        model.uncertain = true
+        XCTAssertFalse(model.setSourceReplacement(true))
         XCTAssertFalse(fixture.json.requests.contains { $0.method == .put || $0.path == mode + "/commands" })
     }
 

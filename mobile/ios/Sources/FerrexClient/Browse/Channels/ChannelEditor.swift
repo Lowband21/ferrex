@@ -12,6 +12,7 @@ struct ChannelEditor: View {
     @State private var review = false
     @State private var message: String?
     @State private var discard = false
+    @State private var confirmSource = false
     @State private var refresh = 0
     @State private var expired = false
     @State private var episodes: EpisodeTarget?
@@ -36,12 +37,20 @@ struct ChannelEditor: View {
                         Label(saved.authored() ? "Saved programming" : "Advanced filters", systemImage: "lock")
                         Text(model.limit == 1 ? "Up to 1 title" : "Up to \(model.limit) titles")
                             .foregroundStyle(GuideInk.quiet)
+                        Button("Replace source…") { confirmSource = true }
                     } footer: {
                         Text(saved.authored()
                              ? "Required titles stay in the lineup. You can move them in Edit upcoming."
                              : "Review keeps the original filters, libraries and sort order.")
                     }
                 } else {
+                    if model.replacingSource {
+                        Section {
+                            Button("Restore original source") { confirmSource = true }
+                        } footer: {
+                            Text("Save after review to replace the original source. Your current run keeps its order.")
+                        }
+                    }
                     sourceInputs
                 }
                 Section {
@@ -68,6 +77,22 @@ struct ChannelEditor: View {
                         }.disabled(busy)
                     }
                 }
+            }
+            .confirmationDialog(model.replacingSource ? "Restore the original source?" : "Replace the saved source?",
+                                isPresented: $confirmSource, titleVisibility: .visible) {
+                Button(model.replacingSource ? "Restore source" : "Replace source", role: .destructive) {
+                    guard !busy, !review, features.session == directory.session,
+                          model.setSourceReplacement(!model.replacingSource) else { return }
+                    changingOrder = .inactive
+                    message = nil
+                    preview = nil
+                    expired = true
+                    refresh &+= 1
+                }
+                Button("Keep editing", role: .cancel) {}
+            } message: {
+                Text(model.replacingSource ? "Discard the new picks and filters and keep your edited channel name." :
+                     "Start with new picks or filters. Required titles from the old selection won’t carry over. You can restore the original source until you save.")
             }
             .confirmationDialog("Discard this draft?", isPresented: $discard, titleVisibility: .visible) {
                 Button("Discard changes", role: .destructive) { model.discarded = true; dismiss() }
@@ -325,6 +350,10 @@ struct ChannelEditor: View {
                        : "The current turn stays fixed. Upcoming turns can change with your viewing.")
                     : "The saved lineup plays in order and stops at the end. A session already in progress keeps its order.")
                     .foregroundStyle(GuideInk.quiet)
+                if model.replacingSource {
+                    Label("Saving replaces the original source with this selection.", systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(GuideInk.accent)
+                }
                 notices(view)
                 if confirmation.rows.contains(where: { $0.locked }) {
                     Label("Required titles can move within the lineup and must stay included.", systemImage: "lock.fill")
@@ -422,7 +451,8 @@ struct ChannelEditor: View {
     }
 
     private func submit(_ confirmation: ChannelConfirmation) {
-        guard !busy, !expired, !previewChanged, !model.uncertain, model.savedID == nil, features.session == directory.session else { return }
+        guard review, preview?.definition === confirmation.definition, !busy, !expired, !previewChanged,
+              !model.uncertain, model.savedID == nil, features.session == directory.session else { return }
         guard nowMS < confirmation.view.expiresMs else { expired = true; return }
         saving = true
         message = nil
