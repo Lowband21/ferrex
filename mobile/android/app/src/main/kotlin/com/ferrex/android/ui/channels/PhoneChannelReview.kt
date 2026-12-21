@@ -53,7 +53,7 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
         }
     }) {
         item("title") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().channelReadingStop(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (personal != null) "Personal channel · Preview" else "Saved lineup · Preview", color = ChannelPhoneColors.Accent)
                 ChannelHeading(model.form.draft.title())
                 Text(when {
@@ -72,7 +72,7 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Included episodes", style = MaterialTheme.typography.titleMedium)
                     Text("Choose seasons or ranges for series using separate progress.", color = ChannelPhoneColors.Muted)
-                    if (edits.isNotEmpty()) TextButton({ episodes.preview(null, null) }, enabled = !previewing && !sending) {
+                    if (edits.isNotEmpty()) ChannelTextButton({ episodes.preview(null, null) }, enabled = !previewing && !sending) {
                         Text("Undo all episode changes")
                     }
                 }
@@ -83,10 +83,10 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                     Text(series.selection.label(), color = ChannelPhoneColors.Muted)
                     val edited = series.canonical_series_key in edits
                     val preview = personal.preview?.preview_id
-                    TextButton({
+                    ChannelTextButton({
                         if (preview != null) episodes.navigate { EditingEpisodes(preview, series.canonical_series_key, series.selection) }
                     }, enabled = !sending && preview != null && (edited || edits.size < 50)) { Text("Choose episodes") }
-                    if (edited) TextButton({ episodes.preview(series, null) }, enabled = !sending) { Text("Undo change") }
+                    if (edited) ChannelTextButton({ episodes.preview(series, null) }, enabled = !sending) { Text("Undo change") }
                 }
             }
         }
@@ -95,10 +95,12 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                 val duration = finite.entries.mapNotNull { it.duration_ms }.takeIf { it.size == rows && rows > 0 }
                     ?.fold(0L) { sum, ms -> (sum + ms).coerceAtLeast(sum) }
                 val count = if (rows == 1) "1 title" else "$rows titles"
-                Text(listOfNotNull(count, duration?.let { "${it / 60_000} min" }).joinToString(" · "), style = MaterialTheme.typography.titleMedium)
-                if (finite.authoring_provenance != null || finite.request.source is FiniteSource.Proposal)
-                    Text("This lineup comes from saved programming. Required titles stay in the lineup.", color = ChannelPhoneColors.Muted)
-                finite.warnings.distinct().forEach { Text(it, color = ChannelPhoneColors.Accent) }
+                Column(Modifier.fillMaxWidth().channelReadingStop(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(listOfNotNull(count, duration?.let { "${it / 60_000} min" }).joinToString(" · "), style = MaterialTheme.typography.titleMedium)
+                    if (finite.authoring_provenance != null || finite.request.source is FiniteSource.Proposal)
+                        Text("This lineup comes from saved programming. Required titles stay in the lineup.", color = ChannelPhoneColors.Muted)
+                }
+                finite.warnings.distinct().forEach { Text(it, Modifier.channelReadingStop(), color = ChannelPhoneColors.Accent) }
             }
             itemsIndexed(finite.entries) { index, item ->
                 PreviewTitle(index + 1, labels(item.media_id) ?: item.title, item.duration_ms, item.resume_position_ms, item.locked)
@@ -108,13 +110,13 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
             val warnings = (forecast.notices + personal.preview?.warnings.orEmpty()).distinctBy { it.message }
             if (warnings.isNotEmpty()) item("warnings") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    warnings.forEach { Text(it.message, color = ChannelPhoneColors.Accent) }
+                    warnings.forEach { Text(it.message, Modifier.channelReadingStop(), color = ChannelPhoneColors.Accent) }
                 }
             }
             itemsIndexed(forecast.turns) { index, turn ->
                 val source = personal.sources.find { it.source.source_id == turn.source_id }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth().channelReadingStop(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (source != null) PhoneChannelSourceArtwork(source.source.source, source.collectionArtwork, source.posterId,
                             source.title, Modifier.width(38.dp).aspectRatio(2f / 3f), artwork)
                         Column(Modifier.weight(1f)) {
@@ -142,7 +144,7 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                 else -> "No playable titles. Change your selections to build a lineup."
             }, color = ChannelPhoneColors.Muted)
         }
-        item("refresh") { TextButton(refresh, enabled = model.canPreview && !previewing) { Text("Refresh preview") } }
+        item("refresh") { ChannelTextButton(refresh, enabled = model.canPreview && !previewing) { Text("Refresh preview") } }
     }
 }
 
@@ -166,7 +168,7 @@ internal fun UpdatedLineupSheet(choice: UpdatedChannelLineup, dismiss: () -> Uni
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(dismiss) { Text("Cancel") }
+                ChannelTextButton(dismiss) { Text("Cancel") }
                 ChannelButton("Start updated lineup", primary = true, onClick = start)
             }
         }
@@ -175,7 +177,7 @@ internal fun UpdatedLineupSheet(choice: UpdatedChannelLineup, dismiss: () -> Uni
 
 @Composable
 private fun PreviewTitle(number: Int, title: String, duration: Long?, start: Long, locked: Boolean) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().channelReadingStop(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(number.toString().padStart(2, '0'), color = ChannelPhoneColors.Accent, style = MaterialTheme.typography.labelLarge)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

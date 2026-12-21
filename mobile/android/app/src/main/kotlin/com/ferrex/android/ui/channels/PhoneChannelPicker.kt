@@ -14,11 +14,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.library.*
-import com.ferrex.android.ui.components.remoteFocusRing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -89,19 +90,19 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                             if (mode == "following") "Channels" else "Channel settings", onBack)
                         if (mode == "following") Text("Following keeps new episodes together and uses your regular watch progress. Choose a series to check its status.", color = ChannelPhoneColors.Muted)
                         if (mode == "personal" && collectionSupported) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(catalog == "collections", { change { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
-                            FilterChip(catalog == "series", { change { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
+                            ChannelFilterChip(catalog == "collections", { change { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
+                            ChannelFilterChip(catalog == "series", { change { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
                         }
                         if (!useCollections) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 candidates.forEach { info ->
-                                    FilterChip(info.id == chosen?.id, {
+                                    ChannelFilterChip(info.id == chosen?.id, {
                                         change { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }
                                     }, label = { Text(info.name) })
                                 }
                             }
                             if (chosen == null) Text("No compatible library is available.", color = ChannelPhoneColors.Muted)
-                            if (seriesId != null) TextButton({ change { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
+                            if (seriesId != null) ChannelTextButton({ change { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
                         }
                         ChannelInput(text, { value -> refresh = 0; onPickerState { it.copy(text = value, offset = 0) } },
                             Modifier.fillMaxWidth(), search = true,
@@ -110,7 +111,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                                 mode == "following" -> "Find a series"
                                 else -> "Search titles"
                             }, singleLine = true,
-                            trailingIcon = if (text.isEmpty()) null else ({ TextButton({ change { it.copy(text = "", offset = 0) } }, Modifier.remoteFocusRing(LocalChannelBackInShell.current)) { Text("Clear") } }))
+                            trailingIcon = if (text.isEmpty()) null else ({ ChannelTextButton({ change { it.copy(text = "", offset = 0) } }) { Text("Clear") } }))
                         val count = sourcePage?.matchingCount ?: manualPage?.matchingCount
                         if (!loading && count != null && count > 0) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -122,14 +123,14 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                                 }
                                 Text(if (useCollections) "$count $noun" else "$count $noun in the local catalogue",
                                     style = MaterialTheme.typography.bodySmall, color = ChannelPhoneColors.Muted, modifier = Modifier.weight(1f))
-                                TextButton({ refresh++ }) { Text("Refresh") }
+                                ChannelTextButton({ refresh++ }) { Text("Refresh") }
                             }
                         }
                     }
                 }
                 if (loading) item("loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
                 if (failed && !loading) item("failure") {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Sources unavailable.", Modifier.weight(1f)); TextButton({ refresh++ }) { Text("Refresh") } }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Sources unavailable.", Modifier.weight(1f)); ChannelTextButton({ refresh++ }) { Text("Refresh") } }
                 }
                 items(sourcePage?.items.orEmpty(), key = { it.key }) { option ->
                     var focused by remember { mutableStateOf(false) }
@@ -154,17 +155,25 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                     Column {
                         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             artwork(option.imageKey, option.title, Modifier.width(48.dp).aspectRatio(if (option.mediaId.kind == "episode") 16f / 9f else 2f / 3f))
+                            val episode = option.seasonNumber?.let { s ->
+                                "S${s.toString().padStart(2, '0')} E${option.episodeNumber.toString().padStart(2, '0')}"
+                            }
+                            val title = listOfNotNull(episode, option.title).joinToString(" · ")
                             Column(Modifier.weight(1f)) {
                                 option.seriesTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-                                Text(listOfNotNull(option.seasonNumber?.let { s -> "S${s.toString().padStart(2, '0')} E${option.episodeNumber.toString().padStart(2, '0')}" }, option.title).joinToString(" · "))
+                                Text(title)
                             }
                             val added = option.mediaId in selected
-                            FilterChip(selected = added, enabled = added || selected.size < 50, onClick = {
+                            val action = if (added) "Remove" else "Add"
+                            val item = listOfNotNull(option.seriesTitle, title).joinToString(", ")
+                            ChannelFilterChip(selected = added, enabled = added || selected.size < 50,
+                                modifier = Modifier.semantics { contentDescription = "$action $item" }, onClick = {
                                 if (added) feature.edit(editor.key, ChannelFormEdit.ManualMedia(selected - option.mediaId))
                                 else manual.key?.let { feature.addPickedManualMedia(editor.key, it, option.key) }
-                            }, label = { Text(if (added) "Remove" else "Add") })
+                            }, label = { Text(action) })
                         }
-                        if (option.mediaId.kind == "series") TextButton({ change { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } }) { Text("Episodes") }
+                        if (option.mediaId.kind == "series") ChannelTextButton({ change { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } },
+                            modifier = Modifier.semantics { contentDescription = "Choose episodes of ${option.title}" }) { Text("Episodes") }
                         HorizontalDivider(color = ChannelPhoneColors.Raised)
                     }
                 }
@@ -175,14 +184,14 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                             useCollections -> "No collections found."
                             else -> "No titles are loaded here yet. Refresh the library to check again."
                         }, color = ChannelPhoneColors.Muted)
-                        TextButton({ refresh++ }) { Text("Refresh") }
+                        ChannelTextButton({ refresh++ }) { Text("Refresh") }
                     }
                 }
                 val next = sourcePage?.nextOffset ?: manualPage?.nextOffset
                 if (next != null || offset > 0) item("page") {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (offset > 0) TextButton({ change { it.copy(offset = (it.offset - 100).coerceAtLeast(0)) } }) { Text("Previous") }
-                        if (next != null) TextButton({ change { it.copy(offset = next) } }) { Text("More") }
+                        if (offset > 0) ChannelTextButton({ change { it.copy(offset = (it.offset - 100).coerceAtLeast(0)) } }) { Text("Previous") }
+                        if (next != null) ChannelTextButton({ change { it.copy(offset = next) } }) { Text("More") }
                     }
                 }
             }

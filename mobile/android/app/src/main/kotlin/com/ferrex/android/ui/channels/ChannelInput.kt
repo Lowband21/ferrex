@@ -10,6 +10,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +43,7 @@ internal fun ChannelInput(
             color = ChannelPhoneColors.Surface, border = BorderStroke(1.dp, if (isError) tint else ChannelPhoneColors.Raised)) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(label, style = MaterialTheme.typography.labelLarge, color = tint)
-                if (!search || value.isNotEmpty()) Text(value.ifEmpty { placeholder ?: "Select to edit" },
+                if (!search || value.isNotEmpty()) Text(value.ifEmpty { placeholder?.let { "For example, $it" } ?: "Select to edit" },
                     maxLines = maxLines, overflow = TextOverflow.Ellipsis,
                     color = if (value.isEmpty()) ChannelPhoneColors.Muted else ChannelPhoneColors.Text)
             }
@@ -60,8 +62,9 @@ internal fun ChannelInput(
         text = {
             val field = remember { FocusRequester() }
             RemoteDialogFocus(true, field)
-            OutlinedTextField(input, { edit = it }, Modifier.fillMaxWidth().focusRequester(field).channelFieldNavigation(),
-                label = { Text(label) }, placeholder = if (placeholder == null) null else ({ Text(placeholder) }),
+            OutlinedTextField(input, { edit = it }, Modifier.fillMaxWidth().focusRequester(field)
+                .channelFieldNavigation().semantics { contentDescription = label },
+                placeholder = if (placeholder == null) null else ({ Text(placeholder) }),
                 singleLine = singleLine, maxLines = maxLines,
                 keyboardOptions = keyboardOptions.copy(imeAction = if (search) ImeAction.Search else ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { finish() }, onSearch = { finish() }))

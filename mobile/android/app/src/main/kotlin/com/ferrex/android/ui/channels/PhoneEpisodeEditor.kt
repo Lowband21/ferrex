@@ -59,7 +59,7 @@ internal fun PhoneEpisodeEditor(editor: EditingEpisodes, series: QualifiedEpisod
                     ChannelButton(if (editor.choice == IncludedEpisodes.All) "Use this selection" else "Add to selection", next != null) {
                         actions.navigate { current -> current?.proposal()?.let { current.apply(it) } ?: current }
                     }
-                    if (editor.pending) TextButton({ actions.navigate { it?.apply(it.choice) } }) { Text("Clear fields") }
+                    if (editor.pending) ChannelTextButton({ actions.navigate { it?.apply(it.choice) } }) { Text("Clear fields") }
                 }
                 HorizontalDivider()
                 Text(when {
@@ -67,7 +67,7 @@ internal fun PhoneEpisodeEditor(editor: EditingEpisodes, series: QualifiedEpisod
                     editor.windows.isEmpty() -> "No episodes selected. This series will be skipped."
                     else -> "Your selection"
                 }, style = MaterialTheme.typography.titleMedium)
-                if (editor.choice != IncludedEpisodes.All) TextButton({ actions.navigate { it?.apply(IncludedEpisodes.All) } }) {
+                if (editor.choice != IncludedEpisodes.All) ChannelTextButton({ actions.navigate { it?.apply(IncludedEpisodes.All) } }) {
                     Text("Include all episodes")
                 }
             }
@@ -75,7 +75,7 @@ internal fun PhoneEpisodeEditor(editor: EditingEpisodes, series: QualifiedEpisod
         itemsIndexed(editor.windows) { index, window ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(window.label(), Modifier.weight(1f))
-                TextButton({
+                ChannelTextButton({
                     actions.navigate { current ->
                         if (current?.windows?.getOrNull(index) == window)
                             current.copy(choice = IncludedEpisodes.Only(current.windows.filterIndexed { i, _ -> i != index }))

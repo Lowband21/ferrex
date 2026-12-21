@@ -71,41 +71,10 @@ internal fun TvChannelPanel(
         }
         is ChannelPanel.Updated -> TvUpdatedLineup(panel.choice, p, panels)
         is ChannelPanel.Upcoming -> TvUpcoming(panel.session, p, panels, manager, focus)
+        ChannelPanel.Create -> TvChannelChoices(p, manager, panels, library, options, enabled)
         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val cancel = TvButtonAction("cancel", "Cancel", TvActionRole.Back, onSelect = panels::back)
             val actions = when (panel) {
-                ChannelPanel.Create -> {
-                    TvCompactText("New channel", TvCompactTextRole.Heading)
-                    TvCompactText("How would you like to watch?", TvCompactTextRole.WideTitle)
-                    val caps = p.state.capabilities
-                    val policy = FiniteChannelPolicy(caps?.max_entries ?: 50)
-                    buildList {
-                        newPersonalDraft(caps)?.let { draft ->
-                            add(TvButtonAction("personal", "Personal channel", TvActionRole.Primary, enabled) {
-                                panels.act(manager.begin(draft))
-                            })
-                        }
-                        if (options.reruns(caps) != null) {
-                            add(TvButtonAction("reruns", "Favorite reruns", TvActionRole.Cache, enabled) {
-                                panels.act(manager.reruns(options))
-                            })
-                        }
-                        if (p.model.directory?.canCreateFinite == true) {
-                            add(TvButtonAction("lineup", "Build a lineup", TvActionRole.Cache, enabled) {
-                                panels.act(manager.begin(emptyFiniteManualDraft(library.libraries.singleOrNull()?.id.orEmpty(), policy)))
-                            })
-                            if (caps?.collectionSupported == true)
-                                add(TvButtonAction("collection", "From collection", TvActionRole.Cache, enabled) {
-                                    panels.act(manager.begin(emptyFiniteCollectionDraft("", policy)))
-                                })
-                        }
-                        if (caps?.personalSupported == true && caps.personal_channels?.follow == true)
-                            add(TvButtonAction("follow", "Follow a series", TvActionRole.Cache, enabled) {
-                                panels.open(ChannelPanel.Following)
-                            })
-                        add(cancel)
-                    }
-                }
                 is ChannelPanel.Archive -> {
                     val restore = panel.row.archived
                     TvCompactText(if (restore) "Restore this channel?" else "Archive this channel?", TvCompactTextRole.Heading)
@@ -126,8 +95,7 @@ internal fun TvChannelPanel(
                 }
                 else -> emptyList()
             }
-            if (panel == ChannelPanel.Create) TvChannelChoices(actions, cancel, p.state.capabilities?.collectionSupported == true)
-            else TvButtonRow(actions, focusRestorer = null, surfaceKey = "channel-confirm", autoFocus = true, compact = true)
+            TvButtonRow(actions, focusRestorer = null, surfaceKey = "channel-confirm", autoFocus = true, compact = true)
         }
     }
 }

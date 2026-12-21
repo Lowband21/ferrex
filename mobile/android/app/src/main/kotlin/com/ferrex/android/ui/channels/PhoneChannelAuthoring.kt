@@ -115,7 +115,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         val source = row.source
                         val title = row.title ?: sourceLabel(source.source) ?: if (source.source is PersonalSource.Collection) "Collection" else "Series"
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "Edit $title") { onSource(source.source_id) },
+                            Row(Modifier.fillMaxWidth().channelFocus().clickable(enabled = editable, onClickLabel = "Edit $title") { onSource(source.source_id) },
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 PhoneChannelSourceArtwork(source.source, row.collectionArtwork, row.posterId, title, Modifier.width(52.dp).aspectRatio(2f / 3f), artwork)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -129,7 +129,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 }
                                 Text("›", style = MaterialTheme.typography.titleLarge, color = ChannelPhoneColors.Accent)
                             }
-                            if (draft.sources.size > 1) ReorderTitle(index, draft.sources.size, editable) { to ->
+                            if (draft.sources.size > 1) ReorderTitle(title, index, draft.sources.size, editable) { to ->
                                 val ids = draft.sources.map { it.source_id }.toMutableList()
                                 ids.add(to, ids.removeAt(index))
                                 onEdit(ChannelFormEdit.SourceOrderIds(ids))
@@ -142,7 +142,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                             Text("Schedule", style = MaterialTheme.typography.titleLarge)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 model.choices.sourceOrders.forEach { order ->
-                                    FilterChip(order == draft.source_order, { onEdit(ChannelFormEdit.SourceOrderEdit(order)) },
+                                    ChannelFilterChip(order == draft.source_order, { onEdit(ChannelFormEdit.SourceOrderEdit(order)) },
                                         enabled = editable, label = { Text(order.phoneLabel()) })
                                 }
                             }
@@ -160,9 +160,9 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                     if (draft is ChannelAuthoringDraft.Finite && inputs != null) {
                         item("method") {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(manual != null, { onEdit(ChannelFormEdit.LineupMethod(false)) },
+                                ChannelFilterChip(manual != null, { onEdit(ChannelFormEdit.LineupMethod(false)) },
                                     label = { Text("Pick titles") }, enabled = editable)
-                                FilterChip(manual == null, { onEdit(ChannelFormEdit.LineupMethod(true)) },
+                                ChannelFilterChip(manual == null, { onEdit(ChannelFormEdit.LineupMethod(true)) },
                                     label = { Text("Use filters") }, enabled = editable)
                             }
                         }
@@ -173,7 +173,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     libraries.forEach { library ->
                                         val selected = library.id == draft.request.library_id || library.id in draft.request.additional_library_ids
-                                        FilterChip(selected, onClick = {
+                                        ChannelFilterChip(selected, onClick = {
                                             val ids = (listOf(draft.request.library_id).filter { it.isNotBlank() } + draft.request.additional_library_ids).toMutableList()
                                             if (selected) ids.remove(library.id) else ids.add(library.id)
                                             onEdit(ChannelFormEdit.Libraries(ids.firstOrNull().orEmpty(), ids.drop(1)))
@@ -194,14 +194,16 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         }
                         itemsIndexed(manual.media_ids, key = { index, media -> "$index:${media.kind}:${media.id}" }) { index, media ->
                             Column {
-                                Text("${index + 1} · ${labels(media) ?: media.kind.replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.titleMedium)
+                                val title = labels(media) ?: media.kind.replaceFirstChar { it.uppercase() }
+                                Text("${index + 1} · $title", style = MaterialTheme.typography.titleMedium)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (manual.media_ids.size > 1) ReorderTitle(index, manual.media_ids.size, editable) { to ->
+                                    if (manual.media_ids.size > 1) ReorderTitle(title, index, manual.media_ids.size, editable) { to ->
                                         val ids = manual.media_ids.toMutableList()
                                         ids.add(to, ids.removeAt(index))
                                         onEdit(ChannelFormEdit.ManualMedia(ids))
                                     }
-                                    TextButton({ onEdit(ChannelFormEdit.ManualMedia(manual.media_ids.filterIndexed { i, _ -> i != index })) }, enabled = editable) { Text("Remove") }
+                                    ChannelTextButton({ onEdit(ChannelFormEdit.ManualMedia(manual.media_ids.filterIndexed { i, _ -> i != index })) }, enabled = editable,
+                                        modifier = Modifier.semantics { contentDescription = "Remove $title at position ${index + 1}" }) { Text("Remove") }
                                 }
                                 HorizontalDivider(color = ChannelPhoneColors.Raised)
                             }
@@ -248,8 +250,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
         }
     }
     if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard these changes?") },
-        confirmButton = { TextButton({ confirmDiscard = false; onCancel() }) { Text("Discard") } },
-        dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } })
+        confirmButton = { ChannelTextButton({ confirmDiscard = false; onCancel() }, enabled = editable) { Text("Discard") } },
+        dismissButton = { ChannelKeepButton("Keep editing") { confirmDiscard = false } })
 }
 
 private fun titleLimitLabel(value: Int) = if (value == 1) "Up to 1 title" else "Up to $value titles"
@@ -260,19 +262,19 @@ private fun titleLimitLabel(value: Int) = if (value == 1) "Up to 1 title" else "
 private fun LineupLimit(value: Int, maximum: Int, picks: Int, enabled: Boolean, change: (Int) -> Unit) {
     Text(titleLimitLabel(value), style = MaterialTheme.typography.titleMedium)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalIconButton({ change(value - 1) }, enabled = enabled && value > 1) {
+        FilledTonalIconButton({ change(value - 1) }, modifier = Modifier.channelFocus(), enabled = enabled && value > 1) {
             Text("−", Modifier.clearAndSetSemantics { contentDescription = "Decrease lineup limit" },
                 style = MaterialTheme.typography.titleLarge)
         }
         Slider(value = value.toFloat(), onValueChange = {
             val next = it.roundToInt().coerceIn(1, maximum)
             if (next != value) change(next)
-        }, modifier = Modifier.weight(1f).semantics {
+        }, modifier = Modifier.weight(1f).channelFocus().semantics {
             contentDescription = "Lineup limit"
             stateDescription = titleLimitLabel(value)
         }, valueRange = 1f..maximum.toFloat(), steps = maximum - 2, enabled = enabled,
             colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent))
-        FilledTonalIconButton({ change(value + 1) }, enabled = enabled && value < maximum) {
+        FilledTonalIconButton({ change(value + 1) }, modifier = Modifier.channelFocus(), enabled = enabled && value < maximum) {
             Text("+", Modifier.clearAndSetSemantics { contentDescription = "Increase lineup limit" },
                 style = MaterialTheme.typography.titleLarge)
         }
@@ -301,11 +303,13 @@ private fun LineupFilters(inputs: ChannelLineupInputs, editable: Boolean, onEdit
         placeholder = "90", singleLine = true)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReorderTitle(index: Int, size: Int, enabled: Boolean, move: (Int) -> Unit) {
-    Row {
-        TextButton({ move(index - 1) }, enabled = enabled && index > 0) { Text("Move up") }
-        TextButton({ move(index + 1) }, enabled = enabled && index < size - 1) { Text("Move down") }
+private fun ReorderTitle(title: String, index: Int, size: Int, enabled: Boolean, move: (Int) -> Unit) {
+    val item = "$title at position ${index + 1} of $size"
+    FlowRow {
+        ChannelTextButton({ move(index - 1) }, enabled = enabled && index > 0, modifier = Modifier.semantics { contentDescription = "Move up, $item" }) { Text("Move up") }
+        ChannelTextButton({ move(index + 1) }, enabled = enabled && index < size - 1, modifier = Modifier.semantics { contentDescription = "Move down, $item" }) { Text("Move down") }
     }
 }
 
@@ -338,11 +342,17 @@ internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Per
         ChannelTurnLengthKind.ApproximateTime -> "Approximate time"
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Turn length", style = MaterialTheme.typography.titleMedium)
-        Box {
-            ChannelButton(label(input.kind) + "  ⌄", editable && offered.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { expanded = true }
-            DropdownMenu(expanded && editable, { expanded = false }) {
-                offered.forEach { kind -> DropdownMenuItem(text = { Text(label(kind)) }, onClick = { expanded = false; onEdit(ChannelFormEdit.TurnLengthKindEdit(kind)) }) }
+        if (LocalChannelBackInShell.current) {
+            ChannelChoices("Turn length", offered, input.kind, editable, ::label) {
+                onEdit(ChannelFormEdit.TurnLengthKindEdit(it))
+            }
+        } else {
+            Text("Turn length", style = MaterialTheme.typography.titleMedium)
+            Box {
+                ChannelButton(label(input.kind) + "  ⌄", editable && offered.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { expanded = true }
+                DropdownMenu(expanded && editable, { expanded = false }) {
+                    offered.forEach { kind -> DropdownMenuItem(text = { Text(label(kind)) }, onClick = { expanded = false; onEdit(ChannelFormEdit.TurnLengthKindEdit(kind)) }) }
+                }
             }
         }
         if (available) when (input.kind) {
@@ -388,8 +398,8 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
     if (removing && onRemove != null) AlertDialog(onDismissRequest = { removing = false },
         title = { Text("Remove $title?") },
         text = { Text("This source will leave the rotation when you save the channel.") },
-        dismissButton = { TextButton({ removing = false }) { Text("Keep source") } },
-        confirmButton = { TextButton({ removing = false; onRemove() }, enabled = editable) { Text("Remove") } })
+        dismissButton = { ChannelKeepButton("Keep source") { removing = false } },
+        confirmButton = { ChannelTextButton({ removing = false; onRemove() }, enabled = editable) { Text("Remove") } })
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         ChannelActionList(list, actions = {
             HorizontalDivider(color = ChannelPhoneColors.Raised)
@@ -436,7 +446,7 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     recovery()
                     Text("Review and save the channel to apply these settings to upcoming turns.", color = ChannelPhoneColors.Muted)
-                    if (onRemove != null) TextButton({ removing = true }, enabled = editable) { Text("Remove source", color = MaterialTheme.colorScheme.error) }
+                    if (onRemove != null) ChannelTextButton({ removing = true }, enabled = editable) { Text("Remove source", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }

@@ -63,7 +63,47 @@ class TvChannelManagementTest {
     private var binding = channelBinding()
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
     private val transport = FakeChannelTransport()
-    private val controller = ChannelController(transport, MemoryChannelStore(), scope, { it == binding }, object : ChannelEffects {
+    private enum class Visit { Guide, Upcoming, Following, Preview, Find, Reorder, Empty }
+    private var visit = Visit.Guide
+    private val previews = object : ChannelTransport by transport {
+        private val rows = List(14) { index ->
+            val id = finiteTicket().media_id
+            FiniteEntry(java.util.UUID(0, index + 1L).toString(), id, "Repeated title", 1_320_000, 0, id, index == 0)
+        }
+        private val order = ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1,
+            ChannelLineup(CH_TURN, 1, "hash", rows), 0, false, 0, 1_320_000, FiniteSessionStatus.Paused))
+        private val lineup = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1,
+            FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("All night", CH_CHANNEL,
+                source = FiniteSource.Manual(rows.map { it.source_media_id })), rows, emptyList()), false))
+
+        override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument> =
+            if (visit == Visit.Reorder) ChannelResult.Success(lineup) else transport.definition(binding, channelId, negotiation)
+        override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> =
+            if (visit == Visit.Reorder) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(order)))
+            else if (visit == Visit.Empty) ChannelResult.Success(ChannelModeResponse(ChannelMode(0, null, null, 0), emptyList()))
+            else transport.mode(binding, negotiation)
+        override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument> =
+            if (visit == Visit.Reorder) ChannelResult.Success(order) else transport.session(binding, channelId, negotiation)
+
+        override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+            if (visit == Visit.Empty) return ChannelResult.Success(emptyList())
+            if (visit == Visit.Reorder) return ChannelResult.Success(listOf(lineup))
+            if (visit != Visit.Find) return transport.list(binding, negotiation)
+            val others = List(4) { n ->
+                ChannelDocument.Personal(personalDefinition().copy(id = java.util.UUID(0, n + 1L).toString(), title = "Other show $n"))
+            }
+            return ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition())) + others)
+        }
+
+        override suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest): ChannelResult<FiniteChannelPreview> {
+            val ids = (request.source as FiniteSource.Manual).media_ids
+            val rows = ids.mapIndexed { index, media ->
+                FiniteEntry(java.util.UUID(1, index + 1L).toString(), media, "Feature ${index + 1}", 7_200_000, 0, media, index == 7)
+            }
+            return ChannelResult.Success(FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", request, rows, emptyList()))
+        }
+    }
+    private val controller = ChannelController(previews, MemoryChannelStore(), scope, { it == binding }, object : ChannelEffects {
         override fun onPlayback(context: ChannelPlaybackContext) = error("Management cannot start playback")
         override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
             error("No automatic writes")
@@ -81,7 +121,7 @@ class TvChannelManagementTest {
         override suspend fun nextTurn(expected: ChannelPlaybackContext) = error("No player")
         override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget) = error("No switch")
         override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = false
-    }, { _, _, _ -> null }, scope)
+    }, { _, _, _ -> if (visit == Visit.Find) ChannelMediaIdentity("The Good Place", 2, 4, null) else null }, scope)
     private var visible = true
     private var playRequests = 0
     private val bindings = TvChannelFeatureBindings(feature,
@@ -121,10 +161,22 @@ class TvChannelManagementTest {
     }
 
     @Test(timeout = 60_000)
-    fun openCreateKeepAndResumeFromTheTelevisionGuide() = renderVisit(review = false)
+    fun openCreateKeepAndResumeFromTheTelevisionGuide() = renderVisit(Visit.Guide)
 
     @Test(timeout = 60_000)
-    fun aLongOrderCanBeReviewedThroughTheLastRemovalWithoutFocusingApply() = renderVisit(review = true)
+    fun firstRunStartsAtTheCreationChoicesAndKeepsAnUnfinishedChannelReachable() = renderVisit(Visit.Empty)
+
+    @Test(timeout = 60_000)
+    fun theRemoteCanInspectEveryTitleBeforeSavingAndKeepTheDraft() = renderVisit(Visit.Preview)
+
+    @Test(timeout = 60_000)
+    fun aLongOrderCanBeReviewedThroughTheLastRemovalWithoutFocusingApply() = renderVisit(Visit.Upcoming)
+
+    @Test(timeout = 60_000)
+    fun moveTheRequiredOccurrenceToTheEndAndLeaveWithoutApplying() = renderVisit(Visit.Reorder)
+
+    @Test(timeout = 60_000)
+    fun findBySeriesAndCancelASecondSearchWithoutLeavingTheGuide() = renderVisit(Visit.Find)
 
     @Test(timeout = 60_000)
     fun followPickerCanOpenAnExistingChannelByRemoteWithoutPlayingOrSendingAWrite() {
@@ -136,14 +188,15 @@ class TvChannelManagementTest {
             transport.followingAnswer = {
                 ChannelResult.Success(FollowingResponse(listOf(FollowingMember(requireNotNull(show.canonicalSeries), CH_CHANNEL, CH_SOURCE))))
             }
-            renderVisit(review = false, library = LibraryRepositoryState(cache, listOf(LibraryInfo(CH_CHANNEL, "Shows", LibraryKind.Series))))
+            renderVisit(Visit.Following, library = LibraryRepositoryState(cache, listOf(LibraryInfo(CH_CHANNEL, "Shows", LibraryKind.Series))))
         } finally {
             ContentAccessAuthority.lapse()
         }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun renderVisit(review: Boolean, library: LibraryRepositoryState? = null) {
+    private fun renderVisit(screenToOpen: Visit, library: LibraryRepositoryState? = null) {
+        visit = screenToOpen
         // As in TvRowViewportTest, disable host tracing during Compose measure.
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)
@@ -249,6 +302,16 @@ class TvChannelManagementTest {
         }
         try {
             controller.bind(binding)
+            if (visit == Visit.Reorder) controller.open(CH_CHANNEL)
+            if (visit == Visit.Preview) {
+                val movies = List(14) { CollectionMediaId("movie", java.util.UUID(0, it + 1L).toString()) }
+                val request = FinitePreviewRequest("All night", CH_CHANNEL, source = FiniteSource.Manual(movies))
+                assertTrue(presented().management!!.begin(ChannelAuthoringDraft.Finite(request)))
+                val key = feature.snapshot().authoring!!.form.key
+                assertTrue(feature.previewCurrent(key))
+                assertTrue(feature.editNavigation(key) { it.copy(reviewing = true) })
+                assertTrue(feature.snapshot().authoring!!.canSave)
+            }
             val cache = ServerCacheScope.from(binding.origin, binding.route.identity.accountId)
             var kept = false
             activity.get().setContent(parent = recomposer) {
@@ -260,7 +323,7 @@ class TvChannelManagementTest {
                     CompositionLocalProvider(LocalSelectedBackground provides true, LocalActivityResultRegistryOwner provides withoutPicker) {
                         ArtworkHost(artwork, emptyMap(), null, remember { mutableStateMapOf() }, remote = true) {
                             Surface(color = ModernBrowseTheme.Canvas) {
-                                if (review) {
+                                if (visit == Visit.Upcoming) {
                                     val edit = remember {
                                         val media = finiteTicket().media_id
                                         val rows = List(30) {
@@ -281,7 +344,7 @@ class TvChannelManagementTest {
             }
             activity.visible()
             settle()
-            if (review) {
+            if (visit == Visit.Upcoming) {
                 settle()
                 picture("review-begin")
                 assertFocused("Keep editing")
@@ -301,7 +364,116 @@ class TvChannelManagementTest {
                 assertTrue(kept)
                 return
             }
-            if (library != null) {
+            if (visit == Visit.Preview) {
+                assertFocused("Back")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                val seen = mutableListOf<String>()
+                repeat(20) {
+                    if (seen.lastOrNull() != "Feature 14") {
+                        val labels = controls().filter { it.config.getOrNull(SemanticsProperties.Focused) == true }
+                            .flatMap { it.labels() }
+                        val title = labels.firstOrNull { it.startsWith("Feature ") }
+                        if (title == "Feature 8") {
+                            assertTrue(labels.any { "Required" in it })
+                            picture("editor-required")
+                        }
+                        if (title != null) seen += title
+                        if (title != "Feature 14") press(KeyEvent.KEYCODE_DPAD_DOWN)
+                    }
+                }
+                picture("editor-preview")
+                assertEquals((1..14).map { "Feature $it" }, seen)
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(transport.mutations.isEmpty())
+                press(KeyEvent.KEYCODE_DPAD_LEFT)
+                assertFocused("Back")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFalse(feature.snapshot().authoring!!.form.navigation.reviewing)
+                select("Discard")
+                assertFocused("Keep editing")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertNull(dialog())
+                assertEquals("All night", feature.snapshot().authoring!!.form.draft.title())
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
+                return
+            }
+            if (visit == Visit.Empty) {
+                picture("guide-empty")
+                assertFocused("Personal channel")
+                assertTrue(controls().any { "Refresh" in it.labels() })
+                assertTrue(controls().any { "Back" in it.labels() })
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Build a lineup")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(feature.snapshot().authoring?.form?.draft is ChannelAuthoringDraft.Finite)
+                select("Keep draft")
+                assertFocused("Continue draft")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(feature.snapshot().authoring?.form?.draft is ChannelAuthoringDraft.Finite)
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
+                return
+            }
+            if (visit == Visit.Reorder) {
+                select("Edit upcoming")
+                assertFocused("Cancel")
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertFocused("1. Repeated title. Required · 22:00")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFocused("Done")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Later")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Move to end")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                repeat(3) { settle() }
+                picture("review-jump")
+                assertTrue(controls().any { node -> node.labels().any { it.startsWith("14. Repeated title") && it.contains("Required · Previously 1") } })
+                press(KeyEvent.KEYCODE_BACK)
+                select("Review order")
+                assertFocused("Keep editing")
+                assertTrue(controls().any { node -> node.labels().any { it.endsWith("Previously 2") } })
+                press(KeyEvent.KEYCODE_BACK)
+                select("Discard…")
+                assertFocused("Keep editing")
+                select("Discard changes")
+                assertTrue(controls().any { "Edit upcoming" in it.labels() })
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
+                return
+            }
+            if (visit == Visit.Find) {
+                fun query(text: String) {
+                    val field = controls().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+                    assertEquals(true, field.config.getOrNull(SemanticsProperties.Focused))
+                    assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+                    settle()
+                }
+                fun showing(label: String) = controls().any { node -> node.labels().any { label in it } }
+                assertTrue(showing("Other show 0"))
+                select("Find")
+                query("good place")
+                assertTrue(showing("1 match in All"))
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                picture("guide-search")
+                assertFocused("Show results")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(showing("The Good Place · Derek"))
+                assertFalse(showing("Other show 0"))
+                select("Find")
+                query("Something else")
+                assertTrue(showing("0 matches in All"))
+                press(KeyEvent.KEYCODE_BACK)
+                assertTrue(showing("The Good Place · Derek"))
+                assertFalse(showing("Other show 0"))
+                select("Clear search")
+                assertTrue(showing("Other show 0"))
+                assertEquals(0, playRequests)
+                assertTrue(transport.mutations.isEmpty())
+                return
+            }
+            if (visit == Visit.Following) {
                 select("New channel")
                 assertFocused("Personal channel")
                 repeat(3) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }

@@ -94,14 +94,26 @@ internal fun TvChannelsScreen(
             val readyGuide = p.board == null && p.state.scene.surface == ChannelSurface.Directory &&
                 p.state.status == ChannelFeatureStatus.Ready && p.model.directory != null && manager != null
             if (manager != null && library != null && editorList != null && p.model.authoring != null) {
-                TvChannelEditor(p, manager, library, editorList, images, imageLoader, editorDemand, syncLibrary, focus)
+                val owner = p.model.authoring.form.key
+                key(owner.binding, owner.generation) {
+                    TvChannelEditor(p, manager, library, editorList, images, imageLoader, editorDemand, syncLibrary, focus)
+                }
                 return@Column
             }
             if (manager != null && library != null && panel != null) {
-                key(panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options, images, imageLoader, editorDemand) }
+                key(p.model.fence, panel) { TvChannelPanel(p, manager, panel, panels, focus, library, options, images, imageLoader, editorDemand) }
                 return@Column
             }
             panels.message?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
+            val directory = p.model.directory
+            if (readyGuide && directory != null && manager != null && library != null &&
+                directory.items.isEmpty() && directory.archived.isEmpty() && !directory.loading && filters.search.isEmpty() &&
+                (directory.canCreatePersonal || directory.canCreateFinite) && manager.feature.retainedForm() == null &&
+                directory.failure == null && p.state.failure == null && p.state.pending == null && !p.state.sending && p.state.recoveryRestored) {
+                TvChannelChoices(p, manager, panels, library, options, enabled = manager.active(),
+                    guideBack = onBack, autoFocus = directoryAutoFocus)
+                return@Column
+            }
             if (showHeader || p.board != null) TvCompactText(p.board?.board?.title ?: "Channels", TvCompactTextRole.Heading)
             p.state.failure?.let { TvCompactText(it.displayMessage) }
             if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")

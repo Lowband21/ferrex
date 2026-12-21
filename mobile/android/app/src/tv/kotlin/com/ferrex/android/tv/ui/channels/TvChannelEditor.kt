@@ -99,7 +99,9 @@ internal fun TvChannelEditor(
                     "Rename the lineup, then review the saved selection."
                 else -> "Choose titles, filters or a collection, then review the order."
             }, maxLines = 6)
-            TvCompactText("Move right to edit. Select a text field to type.", TvCompactTextRole.Metadata, maxLines = 3)
+            TvCompactText(if (step.reviewing && step.episodeEditor == null)
+                "Move right to the preview. Use Up and Down to read the titles."
+                else "Move right to edit. Select a text field to type.", TvCompactTextRole.Metadata, maxLines = 4)
         }
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
             PhoneChannelTheme {

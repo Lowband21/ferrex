@@ -1,6 +1,15 @@
 package com.ferrex.android.ui.channels
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.ferrex.android.ui.components.RemoteDialogFocus
+import com.ferrex.android.ui.components.remoteFocusRing
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
@@ -74,10 +83,38 @@ internal fun ChannelHeading(title: String, backLabel: String? = null, onBack: ()
         }
     }
 }
+/** Selection and D-pad focus are independent, especially on a selected chip. */
+@Composable
+internal fun Modifier.channelFocus() = remoteFocusRing(LocalChannelBackInShell.current)
+
+/** Give long, read-only previews a scroll path without creating fake buttons. */
+@Composable
+internal fun Modifier.channelReadingStop(): Modifier {
+    if (!LocalChannelBackInShell.current) return this
+    return remoteFocusRing(true).semantics(mergeDescendants = true) {}.focusable().padding(10.dp)
+}
+
+@Composable
+internal fun ChannelTextButton(onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    TextButton(onClick, modifier = modifier.channelFocus(), enabled = enabled, content = content)
+}
+
+@Composable
+internal fun ChannelKeepButton(label: String, onClick: () -> Unit) {
+    val keep = remember { FocusRequester() }
+    RemoteDialogFocus(LocalChannelBackInShell.current, keep)
+    TextButton(onClick, Modifier.focusRequester(keep).channelFocus()) { Text(label) }
+}
+
+@Composable
+internal fun ChannelFilterChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+    FilterChip(selected, onClick, label, modifier = modifier.channelFocus(), enabled = enabled)
+}
+
 @Composable
 internal fun ChannelButton(label: String, enabled: Boolean = true, primary: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    if (primary) Button(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp)) { Text(label, fontWeight = FontWeight.SemiBold) }
-    else FilledTonalButton(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp),
+    if (primary) Button(onClick, modifier.heightIn(min = 48.dp).channelFocus(), enabled, shape = RoundedCornerShape(4.dp)) { Text(label, fontWeight = FontWeight.SemiBold) }
+    else FilledTonalButton(onClick, modifier.heightIn(min = 48.dp).channelFocus(), enabled, shape = RoundedCornerShape(4.dp),
         colors = ButtonDefaults.filledTonalButtonColors(containerColor = ChannelPhoneColors.Raised, contentColor = ChannelPhoneColors.Text)) { Text(label) }
 }
 /** Reserve each button's full label and padding before sharing the remaining width. */
@@ -114,11 +151,11 @@ internal fun ChannelAuthoringActions(saveLabel: String, canSave: Boolean, onCanc
 }
 @Composable
 internal fun <T> ChannelChoices(label: String, choices: List<T>, selected: T?, enabled: Boolean, title: (T) -> String, onSelect: (T) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         choices.forEach { choice ->
-            Surface(onClick = { onSelect(choice) }, enabled = enabled, color = if (choice == selected) ChannelPhoneColors.Raised else ChannelPhoneColors.Surface,
-                shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(selected = choice == selected, onClick = { onSelect(choice) }, enabled = enabled, color = if (choice == selected) ChannelPhoneColors.Raised else ChannelPhoneColors.Surface,
+                shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth().channelFocus().semantics { role = Role.RadioButton }) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected == choice, onClick = null, enabled = enabled)
                     Text(title(choice), Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.bodyLarge)
@@ -146,9 +183,9 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
     Row(Modifier.fillMaxWidth().background(ChannelPhoneColors.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        else if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) TextButton(onClick = onRetry) { Text("Retry") }
-        else TextButton(onClick = onReload) { Text("Reload") }
-        if (!sending && pending != null && onDiscard != null) TextButton(onClick = onDiscard) { Text("Discard and reload") }
+        else if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) ChannelTextButton(onClick = onRetry) { Text("Retry") }
+        else ChannelTextButton(onClick = onReload) { Text("Reload") }
+        if (!sending && pending != null && onDiscard != null) ChannelTextButton(onClick = onDiscard) { Text("Discard and reload") }
     }
 }
 internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Normal viewing progress" else "Keep channel progress"
