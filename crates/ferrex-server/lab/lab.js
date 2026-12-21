@@ -69,7 +69,10 @@ async function loadIndex() {
   [state.recipes, state.snapshots, state.proposals] = results.slice(0, 3).map(list); state.capabilities = results[3];
   state.libraries = list(await api('/libraries'));
 }
+const reviewTimers = new Set();
 async function render() {
+  for (const timer of reviewTimers) clearTimeout(timer);
+  reviewTimers.clear();
   stopPolling(); const generation = ++state.generation;
   const route = location.hash.slice(1) || '/recipes';
   const page = route.startsWith('/compare') ? 'compare' : route === '/workbench' || route.startsWith('/recipes/') ? 'workbench' : 'recipes';
@@ -199,7 +202,7 @@ async function compareView() {
   comparison.addEventListener('change', () => navigate(`#/compare/${active.id}${comparison.value ? `/${comparison.value}` : ''}`));
   const runOther = mode => async () => { const proposal = await api(`/channel-proposals/${active.id}/fork`, 'POST', { expected_parent_hash: active.selection_hash, mode, locked_refs: active.locked_refs, excluded_refs: active.excluded_refs, items: null }); navigate(`#/compare/${active.id}/${proposal.id}`); };
   const controls = panel(null, el('div', { class: 'field-row' }, field('Compare the same candidate checkpoint', comparison), el('div', { class: 'actions' }, button('New baseline', runOther('deterministic'), 'quiet', active.status !== 'succeeded'), button('New model choice', runOther('model_choice'), 'quiet', active.status !== 'succeeded' || state.capabilities?.model_choice === false))));
-  const content = el('div', {}, heading('03 / Compare & refine', recipe.title, 'Keep what belongs. Replace what doesn’t. Refinements create new proposals and preserve the original.', button('Back to workbench', () => navigate(`#/recipes/${recipe.id}`), 'quiet')), controls, el('div', { class: proposals.length > 1 ? 'compare-grid' : '' }, ...proposals.map(proposal => proposalPanel(proposal, checkpoint, recipe))), el('div', { id: 'poll-status', class: 'inline-note', role: 'status' }));
+  const content = el('div', {}, heading('03 / Compare & refine', recipe.title, 'Check the selection, adjust the order or make a channel. Saving a refinement keeps the original proposal.', button('Back to workbench', () => navigate(`#/recipes/${recipe.id}`), 'quiet')), controls, el('div', { class: proposals.length > 1 ? 'compare-grid' : '' }, ...proposals.map(proposal => proposalPanel(proposal, checkpoint, recipe))), el('div', { id: 'poll-status', class: 'inline-note', role: 'status' }));
   if (proposals.length === 2 && proposals.every(p => p.status === 'succeeded')) {
     const [left, right] = proposals.map(p => p.items.map(item => item.reference));
     const kept = right.filter(ref => left.includes(ref));
@@ -215,6 +218,7 @@ async function compareView() {
 }
 function proposalPanel(proposal, checkpoint, recipe) {
   const box = panel(null);
+  box.classList.add('proposal');
   const title = el('div', { class: 'panel-heading' }, el('h2', {}, modeLabel(proposal.mode)), badge(proposal.status.toUpperCase(), proposal.status !== 'succeeded'));
   box.append(title, muted(`Proposal ${proposal.id.slice(-8)} · recipe revision ${proposal.recipe_revision}`));
   if (proposal.parent_id) box.append(muted(`Forked from ${proposal.parent_id.slice(-8)}. Candidate checkpoint reused; no new retrieval.`));
@@ -223,41 +227,58 @@ function proposalPanel(proposal, checkpoint, recipe) {
   const draft = editFor(proposal);
   const rows = el('div', { class: 'media-list' });
   const draftNotice = el('p', { class: 'inline-note' });
-  const previewArea = el('div');
-  function changed() { draft.dirty = true; state.previews.delete(proposal.id); previewArea.replaceChildren(); drawRows(); }
+  const channel = channelReview(proposal, checkpoint, recipe, draft);
+  box.append(button('Make a channel', channel.focus, 'channel-jump'));
+  function changed(index, focus) {
+    draft.dirty = true;
+    channel.changed();
+    drawRows();
+    // Rebuilding a row removes the active element. Keep keyboard users
+    // with the title they moved, even at either end of the order.
+    const row = rows.children[index];
+    const target = row.querySelector(focus);
+    if (target && !target.disabled) target.focus();
+    else {
+      row.tabIndex = -1;
+      row.focus();
+    }
+  }
   function drawRows() {
-    draftNotice.textContent = draft.dirty ? 'Unsaved refinement. Create a refined proposal before previewing a channel.' : 'Locks preserve membership. Inherited locks stay with this proposal family. Moving a title changes its proposed order.';
+    draftNotice.textContent = draft.dirty ? 'Save a refined proposal to review your new order, or reset your edits.' : 'Lock titles to keep them in the lineup. Use the arrows to change the order.';
     rows.replaceChildren(...draft.items.map((reference, index) => {
       const candidate = checkpoint.rows.find(row => row.reference === reference);
       if (!candidate) return muted(`Missing checkpoint reference ${reference}; saving will be rejected.`);
       const selected = proposal.items.find(item => item.reference === reference) || candidate;
       const replacement = select([['', 'Replace with…'], ...checkpoint.rows.filter(row => !draft.items.includes(row.reference) && !draft.excluded.has(row.reference)).map(row => [row.reference, row.media.title])]);
-      replacement.setAttribute('aria-label', `Replace ${candidate.media.title}`); replacement.disabled = draft.locked.has(reference);
-      replacement.addEventListener('change', () => { if (!replacement.value) return; draft.excluded.add(reference); draft.items[index] = replacement.value; changed(); });
+      replacement.setAttribute('aria-label', `Replace ${candidate.media.title}`);
+      replacement.addEventListener('change', () => { if (!replacement.value) return; draft.excluded.add(reference); draft.items[index] = replacement.value; changed(index, 'select'); });
       const inheritedLock = proposal.locked_refs.includes(reference);
-      const lock = button(inheritedLock ? 'Inherited lock' : draft.locked.has(reference) ? 'Unlock' : 'Lock', () => { draft.locked.has(reference) ? draft.locked.delete(reference) : draft.locked.add(reference); changed(); }, 'quiet', inheritedLock);
+      const lock = button(inheritedLock ? 'Required' : draft.locked.has(reference) ? 'Unlock' : 'Lock', () => { draft.locked.has(reference) ? draft.locked.delete(reference) : draft.locked.add(reference); changed(index, '[aria-pressed]'); }, 'quiet', inheritedLock);
       lock.setAttribute('aria-pressed', String(draft.locked.has(reference)));
-      const up = button('↑', () => { [draft.items[index - 1], draft.items[index]] = [draft.items[index], draft.items[index - 1]]; changed(); }, 'quiet', index === 0); up.setAttribute('aria-label', `Move ${candidate.media.title} earlier`);
-      const down = button('↓', () => { [draft.items[index + 1], draft.items[index]] = [draft.items[index], draft.items[index + 1]]; changed(); }, 'quiet', index === draft.items.length - 1); down.setAttribute('aria-label', `Move ${candidate.media.title} later`);
-      const row = mediaRow(selected, index, el('div', { class: 'stack' }, actions(lock, up, down), replacement)); row.classList.toggle('locked', draft.locked.has(reference)); return row;
+      lock.setAttribute('aria-label', lock.textContent + ' ' + candidate.media.title);
+      const up = button('↑', () => { [draft.items[index - 1], draft.items[index]] = [draft.items[index], draft.items[index - 1]]; changed(index - 1, '.move-up'); }, 'quiet', index === 0); up.setAttribute('aria-label', `Move ${candidate.media.title} earlier`);
+      const down = button('↓', () => { [draft.items[index + 1], draft.items[index]] = [draft.items[index], draft.items[index + 1]]; changed(index + 1, '.move-down'); }, 'quiet', index === draft.items.length - 1); down.setAttribute('aria-label', `Move ${candidate.media.title} later`);
+      up.classList.add('move-up');
+      down.classList.add('move-down');
+      const change = draft.locked.has(reference)
+        ? el('span', { class: 'lock-note' }, inheritedLock ? 'An earlier proposal locked this title. You can still move it.' : 'Unlock to replace this title.')
+        : replacement;
+      const row = mediaRow(selected, index, el('div', { class: 'stack' }, actions(lock, up, down), change));
+      row.classList.toggle('locked', draft.locked.has(reference));
+      return row;
     }));
   }
   drawRows();
   async function fork(mode) {
     const result = await api(`/channel-proposals/${proposal.id}/fork`, 'POST', { expected_parent_hash: proposal.selection_hash, mode, locked_refs: [...draft.locked], excluded_refs: [...draft.excluded], items: mode === 'manual' ? draft.items : null });
     state.edits.delete(proposal.id);
-    state.previews.delete(proposal.id);
+    if (!state.previews.get(proposal.id)?.sent) state.previews.delete(proposal.id);
     navigate(`#/compare/${result.id}/${proposal.id}`);
   }
   box.append(rows, draftNotice, actions(button('Save refined proposal', () => fork('manual'), 'primary'), button('Rerun with locks', () => fork('model_choice'), 'quiet', state.capabilities?.model_choice === false), button('Reset edits', () => { state.edits.delete(proposal.id); render(); }, 'quiet')));
-  if (proposal.alternates.length) box.append(el('details', {}, el('summary', {}, `${proposal.alternates.length} alternates`), proposal.alternates.map((row, index) => mediaRow(row, index))));
+  if (proposal.alternates.length) box.append(el('details', {}, el('summary', {}, proposal.alternates.length === 1 ? '1 alternate' : `${proposal.alternates.length} alternates`), proposal.alternates.map((row, index) => mediaRow(row, index))));
   box.append(el('details', {}, el('summary', {}, 'Grounding & provenance'), muted(`Candidate checkpoint ${proposal.candidate_id}`), el('code', {}, `Selection ${proposal.selection_hash}`), muted('Titles and factual summaries come from the immutable snapshot. Feedback is personal judgement.')));
-  box.append(el('div', { class: 'divider' }), feedbackForm(proposal), el('div', { class: 'divider' }), el('h3', {}, 'Make this a channel'), muted('Preview rechecks the accepted proposal against current library state. Save creates a stopped channel; it does not start playback.'), button('Preview channel', async () => {
-    if (draft.dirty) throw new Error('Save the refined proposal first, or reset your edits to preview the original.');
-    const snapshot = state.snapshots.find(s => s.id === checkpoint.snapshot_id) || await api(`/lab/snapshots/${checkpoint.snapshot_id}`);
-    const preview = await previewChannel(proposal, recipe, snapshot); state.previews.set(proposal.id, { preview, command: crypto.randomUUID() }); drawPreview(previewArea, proposal);
-  }, 'quiet'), previewArea);
-  if (state.previews.has(proposal.id)) drawPreview(previewArea, proposal);
+  box.append(channel.area, el('div', { class: 'divider' }), feedbackForm(proposal));
   return box;
 }
 function feedbackForm(proposal) {
@@ -273,9 +294,9 @@ function feedbackForm(proposal) {
     await api('/channel-feedback', 'POST', { proposal_id: proposal.id, compared_proposal_id: state.compare.find(p => p.id !== proposal.id)?.id || null, relevance: relevance.value ? Number(relevance.value) : null, cohesion: cohesion.value ? Number(cohesion.value) : null, preference: preference.value || null, would_save: wouldSave.value ? wouldSave.value === 'yes' : null, keep_refs: [...draft.locked].filter(ref => ratedRefs.has(ref)), remove_refs: [...draft.excluded].filter(ref => ratedRefs.has(ref)), note: note.value }); notify('Feedback recorded against the original proposal; your refinement remains in this tab.');
   }); } }, el('h3', {}, 'Your judgement'), el('div', { class: 'field-row' }, field('Relevance', relevance), field('Cohesion', cohesion)), field('Compared preference', preference), field('Worth watching?', wouldSave), field('Personal note', note), submit);
 }
-async function previewChannel(proposal, recipe, snapshot) {
-  try { return await api('/channels/preview', 'POST', { title: recipe.title, library_id: snapshot.library_id, source: { kind: 'proposal', proposal_id: proposal.id }, policy: proposal.policy }); }
-  catch (error) { if (error.status === 404) throw new Error('Channel preview is unavailable on this server. Your proposal is saved; channel saving requires the shared channel service.'); throw error; }
+async function previewChannel(proposal, title, snapshot) {
+  try { return await api('/channels/preview', 'POST', { title, library_id: snapshot.library_id, source: { kind: 'proposal', proposal_id: proposal.id }, policy: proposal.policy }); }
+  catch (error) { if (error.status === 404) throw new Error('The server could not preview this lineup. Your proposal is still saved.'); throw error; }
 }
 async function saveChannel(preview, command) {
   return api('/channels', 'POST', { preview_id: preview.preview_id, command_id: command });
@@ -308,33 +329,279 @@ async function verifySavedChannel(record) {
     api(`/channels/${encodeURIComponent(saved.id)}/session`),
   ]);
   verifyDefinition(definition, record.preview, saved.id);
-  if (definition.revision !== saved.revision) throw new Error('The channel revision changed before readback completed. Inspect the channel in desktop.');
+  if (definition.revision !== saved.revision) throw new Error('The channel revision changed before readback completed. Check the channel in Ferrex.');
   if (session.channel_id !== saved.id || session.lineup?.definition_revision !== saved.revision || session.lineup.content_hash !== await expectedLineupHash(record.preview) || canonicalJSON(session.lineup.entries) !== canonicalJSON(record.preview.entries)) throw new Error('The saved lineup differs from the accepted preview hash or ordered entries. Inspect the channel before starting it.');
   if (session.status !== 'paused' || session.ticket !== null) throw new Error('The channel is no longer stopped. Another client may have started it before readback completed.');
   return definition;
 }
-function drawPreview(container, proposal) {
-  const record = state.previews.get(proposal.id); if (!record) return;
-  const { preview } = record;
-  async function saveAndVerify() {
-    if (editFor(proposal).dirty) throw new Error('This preview no longer matches your edits. Save a refined proposal and preview again.');
-    if (!record.savedDefinition) record.savedDefinition = await saveChannel(preview, record.command);
-    try {
-      const channel = await verifySavedChannel(record);
-      state.previews.delete(proposal.id);
-      container.replaceChildren(el('div', { class: 'saved' }, el('strong', {}, 'Channel saved and verified.'), el('p', {}, `${channel.preview.entries.length} entries read back with the accepted content hash. The session is paused. Open Ferrex desktop and explicitly Start or Resume when you’re ready.`), el('code', {}, `Channel ${channel.id} · revision ${channel.revision}`), el('p', {}, el('code', {}, channel.preview.content_hash))));
-    } catch (error) {
-      const id = record.savedDefinition?.id || 'unknown';
-      container.replaceChildren(el('div', { class: 'notice error' }, el('strong', {}, 'Save returned, but readback is not verified.'), el('p', {}, `Channel ${id} may already be saved. ${error.message}`), button('Retry saved-channel verification', saveAndVerify, 'quiet')));
-      notify('Channel readback needs attention. Retry verification before creating another channel.', true);
+// Lab supplies a proposal identity. The server chooses concrete occurrences,
+// including the episodes contributed by each accepted series.
+function checkChannelPreview(preview, proposal, title, library) {
+  const expected = {
+    title, library_id: library, additional_library_ids: [],
+    source: { kind: 'proposal', proposal_id: proposal.id },
+    policy: { max_entries: 50, repeat: 'stop', ...proposal.policy },
+  };
+  const provenance = preview?.authoring_provenance;
+  const rows = preview?.entries;
+  if (!preview?.preview_id || !preview.content_hash || preview.schema_version !== 1 ||
+      !Number.isSafeInteger(preview.expires_at) || preview.expires_at <= 0 || preview.collection_source ||
+      canonicalJSON(preview.request) !== canonicalJSON(expected) ||
+      !provenance || provenance.proposal_id !== proposal.id || provenance.library_id !== library ||
+      !['recipe_id', 'recipe_revision', 'snapshot_hash', 'candidate_hash', 'selection_hash']
+        .every(key => provenance[key] === proposal[key]) ||
+      canonicalJSON(provenance.policy) !== canonicalJSON(proposal.policy) ||
+      !Array.isArray(rows) || rows.length > expected.policy.max_entries) {
+    throw new Error('This preview doesn’t match the proposal. Reopen the proposal and review it again.');
+  }
+  const selected = proposal.items.map(item => item.media.media_id);
+  const locked = proposal.items.filter(item => proposal.locked_refs.includes(item.reference)).map(item => item.media.media_id);
+  const required = new Set(locked.map(canonicalJSON));
+  const sources = new Set(selected.map(canonicalJSON));
+  const present = new Set();
+  const occurrences = new Set();
+  if (canonicalJSON(selected) !== canonicalJSON(provenance.media_ids) ||
+      canonicalJSON(locked) !== canonicalJSON(provenance.locked_media_ids)) {
+    throw new Error('The preview uses a different selection. Reopen the proposal to check the titles.');
+  }
+  for (const row of rows) {
+    const source = canonicalJSON(row.source_media_id);
+    const matches = row.source_media_id?.Series
+      ? Boolean(row.media_id?.Episode) : row.media_id?.Movie && source === canonicalJSON(row.media_id);
+    if (!matches || !row.occurrence_id || occurrences.has(row.occurrence_id) || !sources.has(source) ||
+        row.locked !== required.has(source) || typeof row.title !== 'string' ||
+        !Number.isSafeInteger(row.resume_position_ms) || row.resume_position_ms < 0 ||
+        (row.duration_ms != null && (!Number.isSafeInteger(row.duration_ms) || row.duration_ms < 0))) {
+      throw new Error('A title or its required status changed. Review the selection again.');
     }
+    occurrences.add(row.occurrence_id);
+    present.add(source);
   }
-  if (record.savedDefinition) {
-    container.replaceChildren(el('div', { class: 'panel preview' }, muted(`Channel ${record.savedDefinition.id || 'unknown'} was returned by Save. Verify it without issuing another save.`), button('Verify saved channel', saveAndVerify, 'primary')));
-    return;
+  if (locked.some(id => !present.has(canonicalJSON(id)))) {
+    throw new Error('A required selection is missing. Check the selection and title limit.');
   }
-  container.replaceChildren(el('div', { class: 'panel preview' }, el('h3', {}, 'Ready for review'), muted(`${preview.entries?.length ?? 0} concrete entries · stopped on save`), ...(preview.warnings || []).map(warning => muted(typeof warning === 'string' ? warning : JSON.stringify(warning))), el('details', {}, el('summary', {}, 'Inspect exact preview entries'), ...(preview.entries || []).map((entry, index) => muted(`${index + 1}. ${entry.title || JSON.stringify(entry)}`))), el('code', {}, preview.content_hash), el('div', { class: 'divider' }), button('Save stopped channel', saveAndVerify, 'primary')));
 }
+
+function channelTime(ms) {
+  const seconds = Math.floor(ms / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return `${hours ? hours + ':' + pad(minutes) : minutes}:${pad(seconds % 60)}`;
+}
+
+function reviewOrder(proposal, preview) {
+  const entries = preview.entries;
+  const required = entries.filter(row => row.locked).length;
+  const count = entries.length === 1 ? '1 title' : `${entries.length} titles`;
+  const summary = [count, required ? `${required} required` : null];
+  if (entries.length && entries.every(row => row.duration_ms > 0)) {
+    const remaining = entries.reduce((sum, row) => sum + Math.max(0, row.duration_ms - row.resume_position_ms), 0);
+    if (remaining > 0) summary.push(`${channelTime(remaining)} remaining`);
+  }
+  const names = new Map(proposal.items.map(item => [canonicalJSON(item.media.media_id), item.media.title]));
+  const order = el('ol', { class: 'channel-order', role: 'list', 'aria-label': 'Play order' });
+  const extended = entries.length > 4;
+  for (const [index, row] of entries.entries()) {
+    const series = row.source_media_id.Series && names.get(canonicalJSON(row.source_media_id));
+    const details = [
+      series || (row.media_id?.Movie ? 'Movie' : 'Episode'),
+      row.duration_ms > 0 ? channelTime(row.duration_ms) : null,
+      row.resume_position_ms > 0 ? `Resume at ${channelTime(row.resume_position_ms)}` : null,
+    ];
+    order.append(el('li', {},
+      el('span', { class: 'channel-number', 'aria-hidden': 'true' }, index + 1),
+      el('div', {}, el('strong', {}, row.title || 'Untitled'), muted(details.filter(Boolean).join(' · '))),
+      row.locked ? el('span', { class: 'channel-required' }, 'Required') : null));
+  }
+  let more;
+  if (extended) {
+    const label = `Show all ${entries.length} titles`;
+    order.classList.add('compact');
+    more = el('button', { type: 'button', class: 'channel-more quiet', 'aria-expanded': 'false', onclick: () => {
+      const compact = order.classList.toggle('compact');
+      more.textContent = compact ? label : 'Show fewer titles';
+      more.setAttribute('aria-expanded', String(!compact));
+      if (compact) more.scrollIntoView({ block: 'nearest' });
+      else {
+        const firstNewTitle = order.children[4];
+        firstNewTitle.tabIndex = -1;
+        firstNewTitle.focus({ preventScroll: true });
+        firstNewTitle.scrollIntoView({ block: 'nearest' });
+      }
+    } }, label);
+  }
+  return el('div', { class: 'channel-lineup' },
+    el('h4', {}, preview.request.title), muted(summary.filter(Boolean).join(' · ')),
+    required ? muted('Required titles can move but must stay in the lineup.') : null,
+    ...(preview.warnings || []).map(message => el('p', { class: 'channel-hint' }, message)),
+    entries.length ? order : empty('No playable titles', 'You can save this lineup and edit the channel before watching.'),
+    more, el('details', {}, el('summary', {}, 'Preview details'), el('code', {}, preview.content_hash)));
+}
+
+// Only one save operation can own a review. Changing a draft retires a
+// preview read, but never discards the receipt of a save already sent.
+function channelReview(proposal, checkpoint, recipe, draft) {
+  const area = el('section', { class: 'channel-review', tabIndex: -1, 'aria-label': 'Make a channel' });
+  const id = proposal.id;
+  const current = record => state.token && state.previews.get(id) === record;
+  const visible = () => area.isConnected && state.edits.get(id) === draft;
+  let expiry;
+  let name = draft.channelName ?? state.previews.get(id)?.title ?? recipe.title;
+  function show(...nodes) {
+    const focused = area.contains(document.activeElement);
+    clearTimeout(expiry);
+    reviewTimers.delete(expiry);
+    area.replaceChildren(...nodes);
+    if (focused) area.focus({ preventScroll: true });
+  }
+  function loading(record, initiated = false) {
+    show(el('p', { role: 'status' }, record.savedDefinition ? 'Checking the saved channel…' : record.sent ? 'Saving and checking the channel…' : 'Checking the play order…'));
+    if (initiated) area.focus({ preventScroll: true });
+    record.pending.then(() => {
+      if (!visible() || !current(record)) return;
+      const reading = area.contains(document.activeElement);
+      draw();
+      if (reading) area.scrollIntoView({ block: 'start' });
+    });
+  }
+  function request() {
+    const previous = state.previews.get(id);
+    if (!visible() || draft.dirty || previous?.sent || previous?.pending) return;
+    const record = { title: name.trim() };
+    state.previews.set(id, record);
+    record.pending = (async () => {
+      const snapshot = state.snapshots.find(item => item.id === checkpoint.snapshot_id) ||
+        await api(`/lab/snapshots/${checkpoint.snapshot_id}`);
+      if (!current(record)) return;
+      const preview = await previewChannel(proposal, record.title, snapshot);
+      if (!current(record)) return;
+      checkChannelPreview(preview, proposal, record.title, snapshot.library_id);
+      // A browser on a local network may allow a preview without exposing
+      // the APIs needed to give a save its identity and verify the result.
+      if (typeof globalThis.crypto?.randomUUID === 'function' &&
+          typeof globalThis.crypto?.subtle?.digest === 'function') {
+        record.command = crypto.randomUUID();
+      }
+      record.preview = preview;
+    })().catch(error => { record.error = error.message; }).finally(() => { record.pending = null; });
+    loading(record, true);
+  }
+  function save(record) {
+    if (!visible() || !current(record) || !record.command || record.pending || record.verified) return;
+    const firstSend = !record.sent;
+    if (firstSend && (draft.dirty || Date.now() >= record.preview.expires_at * 1000)) return draw();
+    record.sent = true;
+    record.error = null;
+    record.pending = (async () => {
+      if (!record.savedDefinition) record.savedDefinition = await saveChannel(record.preview, record.command);
+      if (current(record)) record.verified = await verifySavedChannel(record);
+    })().catch(error => {
+      if (firstSend && !record.savedDefinition && [400, 403, 404, 409, 422].includes(error.status)) {
+        // A definitive refusal permits a fresh preview. Ambiguous replies
+        // retain both identifiers, even after the preview expires.
+        record.sent = false;
+        record.preview = null;
+      }
+      record.error = error.message;
+    }).finally(() => { record.pending = null; });
+    loading(record, true);
+  }
+  function editName(record) {
+    if (!visible() || !current(record) || record.pending || (record.sent && !record.verified)) return;
+    state.previews.delete(id);
+    draw();
+    area.querySelector('input')?.focus();
+  }
+  function draw() {
+    const record = state.previews.get(id);
+    if (record?.pending) return loading(record);
+    if (record?.verified) {
+      const saved = record.verified;
+      const count = saved.preview.entries.length;
+      return show(el('div', { class: 'saved', role: 'status' },
+        el('h3', {}, 'Channel saved and verified'), el('strong', {}, saved.preview.request.title),
+        muted(`${count === 1 ? '1 title' : count + ' titles'} · Saved without starting playback.`),
+        el('p', {}, count ? 'Open Channels on your phone, TV or desktop and choose Play when you’re ready.'
+          : 'Open Channels and edit this lineup to add playable titles.'),
+        el('details', {}, el('summary', {}, 'Saved channel details'),
+          el('code', {}, `Channel ${saved.id} · revision ${saved.revision}`), el('code', {}, saved.preview.content_hash))),
+        button('Make another channel', () => editName(record), 'quiet'));
+    }
+    if (record?.sent) {
+      const saved = record.savedDefinition;
+      return show(el('div', { role: 'alert', class: 'channel-warning' },
+        el('h3', {}, saved ? 'Check the saved channel' : 'Save not confirmed'),
+        el('strong', {}, record.title),
+        muted(saved ? 'Ferrex received the save. Retry verification to check the order without creating another channel.'
+          : 'This channel may already exist. Retry the same save to avoid a duplicate.'),
+        el('details', {}, el('summary', {}, 'What happened?'), muted(record.error),
+          saved?.id ? el('code', {}, `Channel ${saved.id}`) : null)),
+        button(saved ? 'Retry verification' : 'Retry save', () => save(record), 'primary'));
+    }
+    if (draft.dirty) return show(el('h3', {}, 'Make a channel'),
+      muted('Save a refined proposal or reset your edits to review a lineup.'));
+    if (proposal.candidate_id !== checkpoint.id || proposal.recipe_id !== recipe.id) {
+      return show(button('Open this proposal to review it', () => navigate(`#/compare/${id}`)));
+    }
+    if (!record?.preview) {
+      const fieldName = input(name, 'text', { required: true, autocomplete: 'off' });
+      const review = el('button', { type: 'submit', class: 'primary' }, 'Review lineup');
+      const hint = el('small', { role: 'status' });
+      function validate() {
+        name = fieldName.value;
+        draft.channelName = name;
+        const size = new TextEncoder().encode(name.trim()).length;
+        hint.textContent = !size ? 'Enter a name to continue.' : size > 200 ? 'Choose a shorter name.' : '';
+        review.disabled = !!hint.textContent;
+      }
+      fieldName.addEventListener('input', validate);
+      validate();
+      return show(el('h3', {}, 'Make a channel'),
+        muted('Check which titles are available and how the series expand into episodes. You’ll review the order before saving.'),
+        record?.error ? el('p', { class: 'channel-warning', role: 'alert' }, record.error) : null,
+        el('form', { onsubmit: event => { event.preventDefault(); validate(); if (!review.disabled) request(); } },
+          field('Channel name', fieldName), hint, review));
+    }
+    const preview = record.preview;
+    const time = new Date(preview.expires_at * 1000);
+    const left = time.getTime() - Date.now();
+    const expired = left <= 0;
+    if (!record.command) {
+      return show(el('h3', {}, 'Review lineup'),
+        el('p', { class: 'channel-warning', role: 'status' },
+          'Preview only. To save and verify this lineup, open Channel Lab over HTTPS in a current browser.'),
+        reviewOrder(proposal, preview),
+        actions(button('Refresh preview', request, 'quiet'), button('Edit name', () => editName(record), 'quiet')));
+    }
+    show(el('h3', {}, 'Review lineup'), reviewOrder(proposal, preview),
+      el('p', { class: 'channel-hint', role: 'status' }, expired ? 'Preview expired. Check the play order again before saving.'
+        : 'Save to Channels without starting playback. Review by ',
+        expired ? null : el('time', { dateTime: time.toISOString() }, time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))),
+      actions(expired ? button('Refresh preview', request, 'primary') : button('Save channel', () => save(record), 'primary'),
+        button('Edit name', () => editName(record), 'quiet'),
+        expired ? null : button('Refresh preview', request, 'quiet')));
+    if (!expired) expiry = setTimeout(() => {
+      if (visible() && current(record) && !record.sent && !record.pending) draw();
+    }, Math.min(left + 1, 2_147_483_647));
+    if (!expired) reviewTimers.add(expiry);
+  }
+  draw();
+  return {
+    area,
+    focus() {
+      area.scrollIntoView({ block: 'start' });
+      (area.querySelector('input') || area).focus({ preventScroll: true });
+    },
+    changed() {
+      if (!state.previews.get(id)?.sent) {
+        state.previews.delete(id);
+        draw();
+      }
+    },
+  };
+}
+
 function startPolling() {
   if (!state.compare.some(proposal => !terminal.has(proposal.status))) return;
   const poll = { count: 0, stopped: false, timer: null, deadline: Date.now() + 120000 }; state.poll = poll;
