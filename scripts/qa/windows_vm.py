@@ -393,6 +393,50 @@ if ($process.ExitCode -ne 0) {{ throw "the player exited with $($process.ExitCod
                  script=script, checks=tuple(checks), fetch=(log, f"{name}.stdout.log"))
 
 
+def installer_scene(name):
+    """The release installer: a silent per-user install, the clip played from the installed copy on
+    the composited path, then a silent uninstall that leaves nothing of the player behind."""
+    log = f"{name}.stderr.log"
+    script = f"""
+$installed = Join-Path $env:LOCALAPPDATA 'Programs\\Ferrex Player'
+$setup = Start-Process -FilePath "$Job\\release\\ferrex-player-windows-x86_64-setup.exe" -ArgumentList '/S' -PassThru -Wait
+if ($setup.ExitCode -ne 0) {{ throw "the installer exited with $($setup.ExitCode)" }}
+foreach ($file in @('ferrex-player.exe', 'libmpv-2.dll', 'uninstall.exe')) {{
+    if (-not (Test-Path -LiteralPath (Join-Path $installed $file))) {{ throw "the install has no $file" }}
+}}
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Ferrex Player.lnk'
+if (-not (Test-Path -LiteralPath $shortcut)) {{ throw 'the install made no Start-menu entry' }}
+$entry = Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FerrexPlayer'
+Log "installed $($entry.DisplayName) $($entry.DisplayVersion) in $installed"
+
+$control = Join-Path $Out '{name}-control'
+New-Item -ItemType Directory -Force -Path $control | Out-Null
+$process = Start-Program '{name}' (Join-Path $installed 'ferrex-player.exe') @() {composited_env(name, "tracks-720p.mkv")}
+Wait-MainWindow $process 90 | Out-Null
+Wait-PlayerState $control {{ param($s) $s.playing -and $s.target -match 'GpuComposited' }} 'composited playback' 120 30 | Out-Null
+Hide-Controls
+Checkpoint '{name}' $process | Out-Null
+Send-PlayerCommand $control finish
+if (-not $process.WaitForExit(30000)) {{ throw 'the player did not exit after finish' }}
+
+$remove = Start-Process -FilePath (Join-Path $installed 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait
+# The uninstaller copies itself away and returns at once; wait for the folder to go.
+$deadline = (Get-Date).AddSeconds(30)
+while ((Test-Path -LiteralPath $installed) -and (Get-Date) -lt $deadline) {{ Start-Sleep -Milliseconds 500 }}
+if (Test-Path -LiteralPath $installed) {{ throw "the uninstall left $installed" }}
+if (Test-Path -LiteralPath $shortcut) {{ throw 'the uninstall left the Start-menu entry' }}
+Log 'uninstalled'
+"""
+    return Scene(
+        name=name, about="the release installer: silent install, playback from the installed copy, silent uninstall",
+        needs=("release", "media"), vulkan=True, helpers=True, script=script,
+        checks=(("shot", name), ("bars", name, TESTSRC2_BARS),
+                ("log", log, r"FERREX_SMOKE event=playback_ready .*GpuComposited"),
+                ("log", log, r"FERREX_(HDR_)?SMOKE event=complete status=passed")),
+        fetch=(log,),
+    )
+
+
 def no_vulkan_scene(name):
     """The composited build with no Vulkan driver, as on a PC whose GPU has none: the player says why
     in its log and opens its UI on Direct3D 12."""
@@ -471,6 +515,7 @@ Checkpoint 'probes-desktop' | Out-Null
     composited_scene("composited-150", scale=150, about="the composited scene at 150% display scale"),
     hdr_clip_scene("composited-hdr10"),
     no_vulkan_scene("composited-no-vulkan"),
+    installer_scene("installer"),
 )}
 DEFAULT_SCENES = ("probes", "mpv-d3d11", "mpv-vulkan", "player-dx12", "player-vulkan", "composited",
                   "composited-150", "composited-hdr10", "composited-no-vulkan")
@@ -709,6 +754,12 @@ def make_job(work, scenes, args):
         dlls = stage(job / "mpv", [libmpv / "bin" / "mpv.exe", libmpv / "bin" / "libmpv-2.dll"],
                      [libmpv / "bin", sysroot / "bin"], objdump)
         say("mpv bundle: mpv.exe, libmpv-2.dll with", len(dlls), "DLLs")
+    if "release" in needs:
+        if not args.release_dir:
+            raise Failure("the installer scene needs --release-dir, the folder `nix build .#ferrex-player-windows` made")
+        (job / "release").mkdir()
+        shutil.copyfile(Path(args.release_dir) / "ferrex-player-windows-x86_64-setup.exe",
+                        job / "release" / "ferrex-player-windows-x86_64-setup.exe")
     if "media" in needs:
         (job / "media").mkdir()
         for name, path in make_media(work / "media"):
@@ -897,6 +948,8 @@ def main(argv=None):
                     help="ferrex-player features for its Windows build (default: mpv-vulkan-composited)")
     go.add_argument("--release", action="store_true", help="build the player in the release profile")
     go.add_argument("--exe", help="a ferrex-player.exe already built, instead of building one")
+    go.add_argument("--release-dir", help="the Windows release (nix build .#ferrex-player-windows), for the "
+                    "installer scene")
     go.add_argument("--keep-debug", action="store_true", help="stage the player with its debug information")
     go.add_argument("--timeout", type=int, default=1200, help="seconds the job may take (default 1200)")
     go.add_argument("--cold", action="store_true",

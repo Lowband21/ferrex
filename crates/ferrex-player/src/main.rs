@@ -1,3 +1,10 @@
+// Release builds on Windows are GUI programs: no console window opens beside the player. Their
+// output still reaches a parent's redirected handles, as the test VM collects it.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 fn main() -> ferrex_player::Result {
     match ferrex_player::screenshot::run_command_from_args(std::env::args_os())
     {

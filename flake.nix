@@ -45,7 +45,7 @@
           };
         in
         import ./nix/windows {
-          inherit pkgs;
+          inherit pkgs crane;
           icedCompositor = {
             baseRev = icedFerrexCompositorBaseRev;
             patch = icedFerrexCompositorPatch;
@@ -460,6 +460,33 @@
                 else
                   pinnedGitCheckout packages checkout;
             };
+
+          # The Windows release's vendored dependencies: iced with the custom-compositor seam and
+          # the image-queue patch, as the Windows dev builds take them (nix/windows/iced.nix).
+          windowsPlayerCargoVendorDir = craneLibPlayer.vendorCargoDeps {
+            inherit src;
+            overrideVendorGitCheckout =
+              packages: checkout:
+              if nixpkgs.lib.any
+                (package: nixpkgs.lib.hasPrefix
+                  "git+https://github.com/Lowband21/iced-ferrex.git" (package.source or ""))
+                packages
+              then
+                assert nixpkgs.lib.assertMsg
+                  (nixpkgs.lib.all
+                    (package: (package.source or "") == icedFerrexCompositorSource)
+                    packages)
+                  "Ferrex's Iced custom-compositor patch base no longer matches Cargo.lock";
+                checkout.overrideAttrs (old: {
+                  patches = (old.patches or [ ]) ++ [ icedFerrexCompositorPatch icedMacImageQueuePatch ];
+                  postPatch = (old.postPatch or "") + ''
+                    grep -Fq 'pub fn run_with_compositor<' winit/src/lib.rs
+                    grep -Fq 'pub fn with_image_submit(' wgpu/src/engine.rs
+                  '';
+                })
+              else
+                pinnedGitCheckout packages checkout;
+          };
 
           cargoCommonArgs = {
             inherit src;
@@ -988,6 +1015,15 @@
           ferrex-server-unwrapped = ferrexServerBin;
           ferrexctl = ferrexCtlBin;
           ferrex-connect-directory = ferrexConnectDirectoryBin;
+        }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # Windows release: ferrex-player-windows-x86_64.zip and its -setup.exe installer.
+          ferrex-player-windows = (windowsFor system).release {
+            inherit src;
+            cargoVendorDir = windowsPlayerCargoVendorDir;
+            version = releaseVersion;
+            revision = releaseRevision;
+          };
         }
       );
 

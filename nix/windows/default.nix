@@ -4,6 +4,7 @@
   pkgs,
   rustToolchain,
   icedCompositor,
+  crane,
 }:
 let
   sysroot = pkgs.callPackage ./sysroot.nix { set = "sysroot"; };
@@ -22,8 +23,34 @@ let
     # Picked up by scripts/dev/player-cargo.py for the Windows compositor.
     FERREX_WINDOWS_CARGO_CONFIG = "${iced.config}";
   };
+  # The release's compiler: the crane packages' stable 1.92 with the Windows target, not the dev
+  # shells' toolchain (nix/dev-toolchain.nix).
+  releaseToolchain = pkgs.rust-bin.stable."1.92.0".default.override {
+    targets = [ toolchain.rustTarget ];
+  };
 in
 {
+  # Ferrex Player's Windows release artifacts (release.nix), from the flake's source and its
+  # vendored Cargo dependencies with Windows' iced patches.
+  release =
+    {
+      src,
+      cargoVendorDir,
+      version,
+      revision,
+    }:
+    pkgs.callPackage ./release.nix {
+      craneLib = (crane.mkLib pkgs).overrideToolchain releaseToolchain;
+      inherit
+        toolchain
+        libmpv
+        src
+        cargoVendorDir
+        version
+        revision
+        ;
+      icon = ../../flatpak/icons/512x512/apps/io.github.lowband21.FerrexPlayer.png;
+    };
   inherit
     sysroot
     lavapipe
