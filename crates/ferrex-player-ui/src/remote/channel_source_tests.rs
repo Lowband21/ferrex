@@ -15,13 +15,7 @@ fn observe(
     sequence: u64,
     generation: Option<u64>,
 ) {
-    let snapshot = state
-        .domains
-        .player
-        .state
-        .external_mpv_snapshot
-        .as_mut()
-        .unwrap();
+    let snapshot = state.domains.player.state.test_snapshot.as_mut().unwrap();
     let generation = generation
         .map(SessionGeneration::new)
         .unwrap_or(snapshot.generation);
@@ -46,13 +40,7 @@ fn acknowledge(state: &mut State, controls: &Controls, sequence: u64) {
         .pop_front()
         .expect("actual native setter awaiting acknowledgement");
     observe(state, paused, sequence, None);
-    let snapshot = state
-        .domains
-        .player
-        .state
-        .external_mpv_snapshot
-        .as_mut()
-        .unwrap();
+    let snapshot = state.domains.player.state.test_snapshot.as_mut().unwrap();
     let requested = Instant::now();
     snapshot.native_sample =
         Some(ferrex_player_playback::contract::NativePositionSample {

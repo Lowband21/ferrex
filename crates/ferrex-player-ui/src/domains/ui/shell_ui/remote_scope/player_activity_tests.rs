@@ -4,8 +4,7 @@
 use super::*;
 use ferrex_player_playback::{
     contract::{
-        BackendRequest, PlaybackSource, PlaybackState, PlaybackTarget,
-        SessionGeneration,
+        BackendRequest, PlaybackSource, PlaybackState, SessionGeneration,
     },
     video::open_playback_session,
 };
@@ -49,7 +48,7 @@ async fn synthetic_session() -> ferrex_player_playback::session::PlaybackSession
         &source,
         Duration::ZERO,
         SessionGeneration::INITIAL,
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+        BackendRequest::NativeWindowProbe,
     )
     .expect("real isolated libmpv session");
     session.set_muted(true);

@@ -56,7 +56,7 @@ If you need special build options, create `flathub.json`:
 git add .
 git commit -m "Add io.github.lowband21.FerrexPlayer"
 git push origin io.github.lowband21.FerrexPlayer
-gh pr create --title "Add io.github.lowband21.FerrexPlayer" --body "Ferrex Player - Native media player with zero-copy HDR on Wayland"
+gh pr create --title "Add io.github.lowband21.FerrexPlayer" --body "Ferrex Player - Watch your Ferrex library on Wayland with embedded mpv"
 ```
 
 ### 6. Wait for Review

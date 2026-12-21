@@ -7,10 +7,8 @@
 use crate::{
     channel_mode::PlaybackContext,
     contract::{
-        AudioTrack, BackendKind, BackendRequest, EndReason,
-        PlaybackCapabilities, PlaybackCommand, PlaybackSnapshot,
-        PlaybackSource, PlaybackState, PlaybackTarget, SessionGeneration,
-        SubtitleTrack, TrackId,
+        AudioTrack, BackendRequest, PlaybackCommand, PlaybackSnapshot,
+        PlaybackSource, SessionGeneration, SubtitleTrack, TrackId,
     },
     diagnostics::{PlaybackDiagnosticSnapshot, redact_playback_url},
     session::PlaybackSession,
@@ -123,7 +121,7 @@ pub struct PlayerDomainState {
     pub current_media_id: Option<MediaID>,
     /// Catalog presentation metadata scoped to the requested media identity.
     pub presentation_title: Option<(MediaID, String)>,
-    /// Compatibility URI used by legacy streaming/external-player code.
+    /// URI mirror for stream selection without authentication material.
     /// In-process backends consume `current_source` so credentials can travel
     /// in headers instead of this URL.
     pub current_url: Option<url::Url>,
@@ -235,15 +233,9 @@ pub struct PlayerDomainState {
     pub is_loading_video: bool, // Flag to prevent duplicate video loading
     pub source_duration: Option<f64>, // Original source video duration (never changes)
 
-    /// Process owner for the explicit legacy external-mpv compatibility path.
-    /// Playback state exposed to domain/view policy lives in
-    /// `external_mpv_snapshot`, not in this native handle.
-    pub external_mpv_handle:
-        Option<Box<crate::external_mpv::ExternalMpvHandle>>,
-    /// Backend-neutral projection of the retained external process. Keeping a
-    /// snapshot beside the process owner lets views, progress persistence, and
-    /// episode policy use the same state model as in-process backends.
-    pub external_mpv_snapshot: Option<PlaybackSnapshot>,
+    /// Snapshot fixture for reducer and UI tests without a native session.
+    #[cfg(any(test, feature = "test-support"))]
+    pub test_snapshot: Option<PlaybackSnapshot>,
 }
 
 /// Existing playback/navigation identities captured before asynchronous completion.
@@ -328,8 +320,6 @@ impl fmt::Debug for PlayerDomainState {
             .field("is_hdr_content", &self.is_hdr_content)
             .field("is_loading_video", &self.is_loading_video)
             .field("source_duration", &self.source_duration)
-            .field("external_mpv_handle", &self.external_mpv_handle)
-            .field("external_mpv_snapshot", &self.external_mpv_snapshot)
             .finish()
     }
 }
@@ -438,8 +428,8 @@ impl Default for PlayerDomainState {
             is_hdr_content: false,
             is_loading_video: false,
             source_duration: None,
-            external_mpv_handle: None,
-            external_mpv_snapshot: None,
+            #[cfg(any(test, feature = "test-support"))]
+            test_snapshot: None,
         }
     }
 }
@@ -609,23 +599,19 @@ impl PlayerDomainState {
         self.is_loading_video = false;
         self.source_duration = None;
         self.content_fit = ContentFit::Contain;
-        self.clear_external_playback();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.test_snapshot = None;
+        }
     }
 
-    /// Replace the current in-process source and keep the compatibility URI
-    /// synchronized for code that does not yet understand authenticated
-    /// headers.
+    /// Preserve local track choices across a retry of the same source.
     pub fn playback_track_intent(
         &self,
     ) -> Option<crate::contract::TrackPreferenceIntent> {
         self.video_opt
             .as_ref()
             .and_then(|video| video.track_intent())
-            .or_else(|| {
-                self.external_mpv_handle
-                    .as_ref()
-                    .and_then(|handle| handle.track_intent())
-            })
             .or_else(|| {
                 self.current_source
                     .as_ref()
@@ -663,10 +649,10 @@ impl PlayerDomainState {
     }
 
     pub fn playback_snapshot(&self) -> Option<&PlaybackSnapshot> {
-        self.video_opt
-            .as_ref()
-            .map(PlaybackSession::snapshot)
-            .or(self.external_mpv_snapshot.as_ref())
+        let live = self.video_opt.as_ref().map(PlaybackSession::snapshot);
+        #[cfg(any(test, feature = "test-support"))]
+        let live = live.or(self.test_snapshot.as_ref());
+        live
     }
 
     /// Channel seeking requires observed completion, in addition to seek support.
@@ -710,26 +696,9 @@ impl PlayerDomainState {
             // player layouts. Small embedded videos may request only
             // their intrinsic size. Centre them without shrinking the
             // transport controls, pointer hit area or lineup panel.
-            iced::widget::container(
-                session.widget(self.content_fit, native_host_window),
-            )
-            .center(iced::Length::Fill)
-            .into()
-        })
-    }
-
-    /// Whether the selected snapshot belongs to the retained external process.
-    pub fn is_external_playback(&self) -> bool {
-        self.playback_snapshot().is_some_and(|snapshot| {
-            snapshot.target.backend == BackendKind::ExternalMpv
-        })
-    }
-
-    /// Whether external-mpv polling should remain active.
-    pub fn external_playback_active(&self) -> bool {
-        self.external_mpv_snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.target.backend == BackendKind::ExternalMpv
-                && snapshot.state.is_active()
+            iced::widget::container(session.widget(native_host_window))
+                .center(iced::Length::Fill)
+                .into()
         })
     }
 
@@ -739,99 +708,8 @@ impl PlayerDomainState {
             .is_some_and(PlaybackSnapshot::has_active_session)
     }
 
-    /// Start the reduced external-player lifecycle after process creation.
-    pub fn begin_external_playback(
-        &mut self,
-        generation: SessionGeneration,
-        position: f64,
-        duration: f64,
-        fullscreen: bool,
-    ) {
-        let mut snapshot = PlaybackSnapshot::new(
-            generation,
-            PlaybackTarget::EXTERNAL_MPV,
-            PlaybackCapabilities {
-                seek: true,
-                fullscreen: true,
-                native_window_fallback: true,
-                ..PlaybackCapabilities::default()
-            },
-        );
-        snapshot.state = PlaybackState::Loading;
-        snapshot.position =
-            valid_external_duration(position).unwrap_or(Duration::ZERO);
-        snapshot.duration = valid_external_duration(duration)
-            .filter(|duration| *duration > Duration::ZERO);
-        snapshot.fullscreen = fullscreen;
-        self.external_mpv_snapshot = Some(snapshot);
-    }
-
-    /// Mark the spawned process ready without exposing its native handle.
-    pub fn mark_external_playback_started(&mut self) {
-        if let Some(snapshot) = self.external_mpv_snapshot.as_mut()
-            && snapshot.state == PlaybackState::Loading
-        {
-            snapshot.state = PlaybackState::Playing;
-            snapshot.end_reason = None;
-        }
-    }
-
-    /// Reduce one copied IPC observation into the external snapshot.
-    pub fn update_external_playback_snapshot(
-        &mut self,
-        position: f64,
-        duration: f64,
-    ) {
-        let Some(snapshot) = self.external_mpv_snapshot.as_mut() else {
-            return;
-        };
-        if let Some(position) = valid_external_duration(position) {
-            snapshot.position = position;
-        }
-        if let Some(duration) = valid_external_duration(duration)
-            && duration > Duration::ZERO
-        {
-            snapshot.duration = Some(duration);
-        }
-        if snapshot.state.is_active() {
-            snapshot.state = PlaybackState::Playing;
-        }
-    }
-
-    /// Capture the final copied IPC state before dropping the process owner.
-    pub fn finish_external_playback(
-        &mut self,
-        position: f64,
-        duration: f64,
-        fullscreen: bool,
-        reason: EndReason,
-    ) {
-        self.update_external_playback_snapshot(position, duration);
-        if let Some(snapshot) = self.external_mpv_snapshot.as_mut() {
-            snapshot.state = PlaybackState::Ended;
-            snapshot.end_reason = Some(reason);
-            snapshot.fullscreen = fullscreen;
-        }
-    }
-
-    /// Drop the external process owner and its reduced lifecycle together.
-    pub fn clear_external_playback(&mut self) {
-        self.external_mpv_handle = None;
-        self.external_mpv_snapshot = None;
-    }
-
     pub fn playback_diagnostics(&self) -> Option<PlaybackDiagnosticSnapshot> {
-        self.video_opt
-            .as_ref()
-            .map(PlaybackSession::diagnostics)
-            .or_else(|| {
-                self.external_mpv_snapshot.as_ref().map(|snapshot| {
-                    PlaybackDiagnosticSnapshot::from_snapshot(
-                        snapshot,
-                        BackendRequest::Exact(PlaybackTarget::EXTERNAL_MPV),
-                    )
-                })
-            })
+        self.video_opt.as_ref().map(PlaybackSession::diagnostics)
     }
 
     pub fn is_playing(&self) -> bool {
@@ -879,8 +757,12 @@ impl PlayerDomainState {
         }
     }
 
-    /// Stop native/internal playback and release the video handle without resetting all state
+    /// Stop embedded playback and release the session without resetting navigation.
     pub fn stop_native_playback(&mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.test_snapshot = None;
+        }
         if let Some(mut video) = self.video_opt.take() {
             let _ = video.apply_command(PlaybackCommand::Stop);
             drop(video);
@@ -891,12 +773,6 @@ impl PlayerDomainState {
         self.pending_seek_position = None;
         self.last_seek_time = None;
     }
-}
-
-fn valid_external_duration(seconds: f64) -> Option<Duration> {
-    (seconds.is_finite() && seconds >= 0.0)
-        .then(|| Duration::try_from_secs_f64(seconds).ok())
-        .flatten()
 }
 
 #[cfg(test)]
@@ -948,74 +824,6 @@ mod tests {
         state.reset();
 
         assert!(!state.menu_is_open());
-    }
-
-    #[test]
-    fn external_process_lifecycle_reduces_into_the_neutral_snapshot() {
-        let mut state = PlayerDomainState::default();
-        let generation = SessionGeneration::new(9);
-
-        state.begin_external_playback(
-            generation,
-            f64::NAN,
-            f64::INFINITY,
-            true,
-        );
-        let snapshot = state.playback_snapshot().expect("external snapshot");
-        assert_eq!(snapshot.generation, generation);
-        assert_eq!(snapshot.target, PlaybackTarget::EXTERNAL_MPV);
-        assert_eq!(snapshot.state, PlaybackState::Loading);
-        assert_eq!(snapshot.position, Duration::ZERO);
-        assert_eq!(snapshot.duration, None);
-        assert!(snapshot.fullscreen);
-        assert!(state.external_playback_active());
-
-        state.mark_external_playback_started();
-        state.update_external_playback_snapshot(12.5, 100.0);
-        let snapshot = state.playback_snapshot().expect("updated snapshot");
-        assert_eq!(snapshot.state, PlaybackState::Playing);
-        assert_eq!(snapshot.position, Duration::from_millis(12_500));
-        assert_eq!(snapshot.duration, Some(Duration::from_secs(100)));
-        assert!(state.is_external_playback());
-        assert!(state.has_active_playback());
-
-        state.finish_external_playback(42.0, 100.0, false, EndReason::Eof);
-        let snapshot = state.playback_snapshot().expect("terminal snapshot");
-        assert_eq!(snapshot.state, PlaybackState::Ended);
-        assert_eq!(snapshot.end_reason, Some(EndReason::Eof));
-        assert!(!state.external_playback_active());
-        let diagnostics = state
-            .playback_diagnostics()
-            .expect("external playback remains diagnosable after exit");
-        assert_eq!(diagnostics.selected_target, PlaybackTarget::EXTERNAL_MPV);
-        assert_eq!(
-            diagnostics.requested_backend,
-            BackendRequest::Exact(PlaybackTarget::EXTERNAL_MPV)
-        );
-        assert_eq!(
-            diagnostics.summary().selected_backend,
-            "mpv (external process)"
-        );
-
-        state.clear_external_playback();
-        assert!(state.playback_snapshot().is_none());
-    }
-
-    #[test]
-    fn reset_clears_external_snapshot_ownership() {
-        let mut state = PlayerDomainState::default();
-        state.begin_external_playback(
-            SessionGeneration::new(4),
-            3.0,
-            20.0,
-            false,
-        );
-
-        state.reset();
-
-        assert!(state.external_mpv_snapshot.is_none());
-        assert!(state.external_mpv_handle.is_none());
-        assert!(!state.is_external_playback());
     }
 
     #[test]

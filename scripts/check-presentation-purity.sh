@@ -19,7 +19,9 @@ fail() {
 # ferrex-model is admitted only because it no longer depends on tmdb-api;
 # rule 2 below keeps that true.
 core_allow='^(serde|thiserror|uuid|ferrex-player-foundation|ferrex-model|uniffi)$'
-ffi_allow='^(ferrex-presentation|serde|thiserror|uuid|ferrex-player-foundation|ferrex-model|uniffi)$'
+# The FFI layer shares wire types with remote-core. Check that crate's direct
+# dependencies too, and keep its entire tree subject to the runtime ban below.
+ffi_allow='^(ferrex-remote-core|ferrex-presentation|serde|thiserror|uuid|ferrex-player-foundation|ferrex-model|uniffi)$'
 
 metadata="$(cargo metadata --format-version 1 --no-deps --locked)"
 
@@ -42,8 +44,9 @@ check_direct() {
 
 check_direct ferrex-presentation "$core_allow"
 check_direct ferrex-presentation-ffi "$ffi_allow"
+check_direct ferrex-remote-core '^(serde|serde_json|uuid|uniffi)$'
 
-banned_tree='^(tokio|tokio-[[:alnum:]_-]+|reqwest|hyper|hyper-[[:alnum:]_-]+|mio|async-std|rustls|tmdb-api|sqlx|iced|iced_[[:alnum:]_-]+|subwave[[:alnum:]_-]*|chrono|rand|ferrex-core) v'
+banned_tree='^(tokio|tokio-[[:alnum:]_-]+|reqwest|hyper|hyper-[[:alnum:]_-]+|mio|async-std|rustls|tmdb-api|sqlx|iced|iced_[[:alnum:]_-]+|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*|chrono|rand|ferrex-core) v'
 for crate in ferrex-presentation ferrex-presentation-ffi; do
   tree="$(cargo tree --locked -p "$crate" --all-features --edges normal,build --prefix none)"
   if printf '%s\n' "$tree" | grep -E "$banned_tree"; then

@@ -74,7 +74,6 @@ pub(super) async fn fixture() -> (State, Begin, OrdinaryViewingBinding) {
                 library_id: LibraryId(Uuid::new_v4()),
             },
             attempt: state.domains.player.state.playback_attempt,
-            external: false,
             replay: true,
             position: Some(0.0),
             duration: 100.0,
@@ -362,7 +361,7 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         snapshot.position = std::time::Duration::from_millis(42_000);
         snapshot.duration = Some(std::time::Duration::from_secs(100));
         snapshot.last_position_sequence = Some(event);
-        state.domains.player.state.external_mpv_snapshot = Some(snapshot);
+        state.domains.player.state.test_snapshot = Some(snapshot);
         let queue = state
             .domains
             .player
@@ -485,7 +484,7 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
                 .domains
                 .player
                 .state
-                .external_mpv_snapshot
+                .test_snapshot
                 .as_mut()
                 .unwrap()
                 .last_position_sequence = Some(event);
@@ -559,22 +558,10 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             })
         );
 
-        let sample = state
-            .domains
-            .player
-            .state
-            .external_mpv_snapshot
-            .as_mut()
-            .unwrap();
+        let sample = state.domains.player.state.test_snapshot.as_mut().unwrap();
         sample.generation = generation.next().unwrap();
         assert_eq!(connected_inputs(&state), (context.clone(), None));
-        let sample = state
-            .domains
-            .player
-            .state
-            .external_mpv_snapshot
-            .as_mut()
-            .unwrap();
+        let sample = state.domains.player.state.test_snapshot.as_mut().unwrap();
         sample.generation = generation;
         sample.last_position_sequence = event.next();
         assert_eq!(connected_inputs(&state), (context.clone(), None));
@@ -582,7 +569,7 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             .domains
             .player
             .state
-            .external_mpv_snapshot
+            .test_snapshot
             .as_mut()
             .unwrap()
             .last_position_sequence = Some(event);

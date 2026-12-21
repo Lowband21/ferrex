@@ -1,74 +1,59 @@
-//! Backend-neutral playback session handle used by player state and views.
+//! Embedded libmpv session handle used by player state and views.
 
-use std::time::Duration;
+use std::{
+    ops::{Deref, DerefMut},
+    time::Duration,
+};
 
-#[cfg(feature = "mpv")]
-use std::ops::{Deref, DerefMut};
-
-#[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
+#[cfg(all(feature = "ui", target_os = "windows"))]
 use crate::contract::PresenterEvent;
-#[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
+#[cfg(not(all(feature = "ui", target_os = "windows")))]
+use crate::contract::embedded_playback_unavailable;
+#[cfg(all(feature = "ui", target_os = "windows"))]
 use crate::native_presentation::NativePresentation;
 use crate::{
     contract::{
         BackendRequest, ChapterId, EditionId, PlaybackCommand, PlaybackError,
         PlaybackEventSignal, PlaybackFilePath, PlaybackScreenshotMode,
-        PlaybackSnapshot, TrackCatalog, TrackId, VideoProfileName,
+        PlaybackSnapshot, PlaybackTarget, TrackCatalog, TrackId,
+        VideoProfileName,
     },
     diagnostics::PlaybackDiagnosticSnapshot,
-    subwave_adapter::SubwavePlaybackAdapter,
-};
-#[cfg(feature = "mpv")]
-use crate::{
-    contract::{FallbackReason, PlaybackErrorKind, PlaybackTarget},
     mpv_adapter::MpvPlaybackAdapter,
 };
 
 /// Active in-process playback session.
 ///
-/// Backend variants remain private so domain and view code cannot branch on a
-/// concrete engine. Capability and target differences are read from
-/// [`PlaybackSnapshot`].
+/// Presentation capabilities come from the current playback snapshot.
 pub struct PlaybackSession {
     native_owner_id: uuid::Uuid,
     companion_retirement: Option<u64>,
     companion_retirement_counter: u64,
     companion_revision: Option<u64>,
     requested_backend: BackendRequest,
-    backend: BackendSession,
-}
-
-enum BackendSession {
-    Subwave(Box<SubwavePlaybackAdapter>),
-    #[cfg(feature = "mpv")]
-    Mpv(Box<MpvBackendSession>),
+    backend: MpvBackendSession,
 }
 
 /// Preflight result that chooses the mpv option set before its worker starts.
 /// A live platform presenter is retained here only on supported UI targets.
-#[cfg(feature = "mpv")]
 pub(crate) struct MpvPresentationPlan {
     target: PlaybackTarget,
-    fallback: Option<FallbackReason>,
     #[cfg(all(feature = "ui", target_os = "windows"))]
     presentation: Option<NativePresentation>,
 }
 
-#[cfg(feature = "mpv")]
 impl MpvPresentationPlan {
     pub(crate) const fn target(&self) -> PlaybackTarget {
         self.target
     }
 }
 
-#[cfg(feature = "mpv")]
 struct MpvBackendSession {
     adapter: Box<MpvPlaybackAdapter>,
     #[cfg(all(feature = "ui", target_os = "windows"))]
     presentation: Option<NativePresentation>,
 }
 
-#[cfg(feature = "mpv")]
 impl Deref for MpvBackendSession {
     type Target = MpvPlaybackAdapter;
 
@@ -77,14 +62,12 @@ impl Deref for MpvBackendSession {
     }
 }
 
-#[cfg(feature = "mpv")]
 impl DerefMut for MpvBackendSession {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.adapter
     }
 }
 
-#[cfg(feature = "mpv")]
 impl MpvBackendSession {
     fn new(adapter: MpvPlaybackAdapter, plan: MpvPresentationPlan) -> Self {
         #[cfg(all(feature = "ui", target_os = "windows"))]
@@ -144,6 +127,13 @@ impl MpvBackendSession {
     }
 
     fn poll_events(&mut self) {
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if self.adapter.snapshot().presenter
+            == crate::contract::PresenterState::Failed
+        {
+            // Preserve the terminal error until the shell has dismissed the overlay.
+            return;
+        }
         self.adapter.poll_events();
         #[cfg(all(feature = "ui", target_os = "windows"))]
         if let Err(error) = self.synchronize_presenter() {
@@ -175,31 +165,15 @@ impl MpvBackendSession {
                 .apply_command(PlaybackCommand::SetFullscreen(fullscreen))?;
         }
 
-        let events = presentation.drain_events();
-        let mut fallback = false;
-        for event in events {
-            let fallback_reason = match &event {
-                PresenterEvent::FallbackRequested(reason) => {
-                    Some(reason.clone())
-                }
-                _ => None,
-            };
+        for event in presentation.drain_events() {
+            let failed = matches!(&event, PresenterEvent::Failure(_));
             self.adapter
                 .record_event(crate::contract::PlaybackEvent::Presenter(event));
-            if let Some(reason) = fallback_reason {
-                if reason.to == PlaybackTarget::MPV_NATIVE_WINDOW {
-                    self.adapter.commit_native_window_fallback(reason);
-                } else {
-                    self.adapter.record_event(
-                        crate::contract::PlaybackEvent::Fallback(reason),
-                    );
-                }
-                fallback = true;
+            if failed {
+                presentation.detach();
+                self.presentation = None;
+                break;
             }
-        }
-        if fallback {
-            presentation.detach();
-            self.presentation = None;
         }
         Ok(())
     }
@@ -257,86 +231,38 @@ impl std::fmt::Debug for PlaybackSession {
 }
 
 impl PlaybackSession {
-    /// Resolve integrated presenter availability before libmpv receives its
-    /// immutable startup option set. A failed preflight therefore starts the
-    /// ordinary native-window path with OSC and native input enabled.
-    #[cfg(feature = "mpv")]
+    /// Resolve the host before libmpv receives immutable startup options.
     pub(crate) fn preflight_mpv_presentation(
-        requested_target: PlaybackTarget,
-        generation: crate::contract::SessionGeneration,
-    ) -> MpvPresentationPlan {
-        if cfg!(target_os = "macos")
-            || requested_target != PlaybackTarget::MPV_INTEGRATED
-        {
-            return MpvPresentationPlan {
-                target: requested_target,
-                fallback: None,
-                #[cfg(all(feature = "ui", target_os = "windows"))]
-                presentation: None,
-            };
-        }
-
+        target: PlaybackTarget,
+        _generation: crate::contract::SessionGeneration,
+    ) -> Result<MpvPresentationPlan, PlaybackError> {
         #[cfg(all(feature = "ui", target_os = "windows"))]
-        {
-            return match NativePresentation::try_new(generation) {
-                Ok(presentation) => MpvPresentationPlan {
-                    target: requested_target,
-                    fallback: None,
-                    presentation: Some(presentation),
-                },
-                Err(reason) => MpvPresentationPlan {
-                    target: PlaybackTarget::MPV_NATIVE_WINDOW,
-                    fallback: Some(reason),
-                    presentation: None,
-                },
-            };
-        }
-
+        let presentation = target
+            .uses_native_presenter()
+            .then(|| NativePresentation::try_new(_generation))
+            .transpose()?;
         #[cfg(not(all(feature = "ui", target_os = "windows")))]
-        {
-            let _ = generation;
-            MpvPresentationPlan {
-                target: PlaybackTarget::MPV_NATIVE_WINDOW,
-                fallback: Some(FallbackReason {
-                    code: crate::contract::FallbackReasonCode::UnsupportedPlatform,
-                    from: Some(PlaybackTarget::MPV_INTEGRATED),
-                    to: PlaybackTarget::MPV_NATIVE_WINDOW,
-                    detail: "integrated mpv presentation is unavailable on this UI target"
-                        .to_owned(),
-                }),
-            }
+        if target.uses_native_presenter() {
+            return Err(embedded_playback_unavailable(
+                "The integrated presenter is unavailable on this platform.",
+            ));
         }
+        Ok(MpvPresentationPlan {
+            target,
+            #[cfg(all(feature = "ui", target_os = "windows"))]
+            presentation,
+        })
     }
 
-    pub(crate) fn from_subwave(
-        adapter: SubwavePlaybackAdapter,
-        requested_backend: BackendRequest,
-    ) -> Self {
-        Self {
-            requested_backend,
-            backend: BackendSession::Subwave(Box::new(adapter)),
-            companion_revision: Some(1),
-            native_owner_id: uuid::Uuid::new_v4(),
-            companion_retirement: None,
-            companion_retirement_counter: 0,
-        }
-    }
-
-    #[cfg(feature = "mpv")]
     pub(crate) fn from_mpv(
-        mut adapter: MpvPlaybackAdapter,
+        adapter: MpvPlaybackAdapter,
         requested_backend: BackendRequest,
-        mut plan: MpvPresentationPlan,
+        plan: MpvPresentationPlan,
     ) -> Self {
         debug_assert_eq!(adapter.snapshot().target, plan.target);
-        if let Some(reason) = plan.fallback.take() {
-            adapter.record_fallback(reason);
-        }
         Self {
             requested_backend,
-            backend: BackendSession::Mpv(Box::new(MpvBackendSession::new(
-                adapter, plan,
-            ))),
+            backend: MpvBackendSession::new(adapter, plan),
             companion_revision: Some(1),
             native_owner_id: uuid::Uuid::new_v4(),
             companion_retirement: None,
@@ -345,24 +271,12 @@ impl PlaybackSession {
     }
 
     pub fn snapshot(&self) -> &PlaybackSnapshot {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.snapshot(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.snapshot(),
-        }
+        self.backend.snapshot()
     }
 
     /// Redacted backend, lifecycle, version, and native-output observations.
     pub fn diagnostics(&self) -> PlaybackDiagnosticSnapshot {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.diagnostics(self.requested_backend)
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.diagnostics(self.requested_backend)
-            }
-        }
+        self.backend.diagnostics(self.requested_backend)
     }
 
     pub fn apply_command(
@@ -370,42 +284,20 @@ impl PlaybackSession {
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
         self.invalidate_companion_execution();
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => adapter.apply_command(command),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.apply_command(command),
-        }
+        self.backend.apply_command(command)
     }
 
     /// Request a new native position observation, including stationary paused playback.
     pub fn request_position_sample(&mut self) {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.request_position_sample()
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.request_position_sample(),
-        }
+        self.backend.request_position_sample()
     }
 
     pub fn synchronize_snapshot(&mut self) {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.synchronize_core_properties();
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.poll_events(),
-        }
+        self.backend.poll_events()
     }
 
     pub(crate) fn companion_revision(&self) -> Option<u64> {
-        let backend = match &self.backend {
-            BackendSession::Subwave(_) => Some(0),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.backend_companion_revision()
-            }
-        };
+        let backend = self.backend.backend_companion_revision();
         self.companion_revision?.checked_add(backend?)
     }
 
@@ -416,28 +308,7 @@ impl PlaybackSession {
         self.is_empty_native_source()
     }
     pub(crate) fn is_empty_native_source(&self) -> bool {
-        match &self.backend {
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.is_empty_companion_runtime()
-            }
-            _ => false,
-        }
-    }
-    pub(crate) fn submit_companion_start(
-        &mut self,
-        correlation: uuid::Uuid,
-        source: &crate::contract::PlaybackSource,
-        start: Duration,
-        deadline: std::time::Instant,
-    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
-        self.submit_companion_start_with_preferences(
-            correlation,
-            source,
-            start,
-            deadline,
-            Default::default(),
-        )
+        self.backend.is_empty_companion_runtime()
     }
     pub(crate) fn submit_companion_start_with_preferences(
         &mut self,
@@ -455,29 +326,19 @@ impl PlaybackSession {
             .companion_revision
             .and_then(|n| n.checked_add(1))
             .ok_or(ReceiverRejection::Unavailable)?;
-        match &mut self.backend {
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                #[cfg(all(feature = "ui", target_os = "windows"))]
-                if let Some(presentation) = adapter.presentation.as_ref() {
-                    presentation.begin_media_load();
-                }
-                adapter.submit_companion_start_with_preferences(
-                    correlation,
-                    source,
-                    start,
-                    deadline,
-                    preferences,
-                )?;
-                self.companion_revision = Some(next);
-                Ok(())
-            }
-            _ => {
-                let _ =
-                    (correlation, source, start, deadline, next, preferences);
-                Err(ReceiverRejection::Unsupported)
-            }
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if let Some(presentation) = self.backend.presentation.as_ref() {
+            presentation.begin_media_load();
         }
+        self.backend.submit_companion_start_with_preferences(
+            correlation,
+            source,
+            start,
+            deadline,
+            preferences,
+        )?;
+        self.companion_revision = Some(next);
+        Ok(())
     }
     pub(crate) fn take_companion_start(
         &mut self,
@@ -488,38 +349,22 @@ impl PlaybackSession {
             (),
         >,
     > {
-        match &mut self.backend {
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.take_companion_start(correlation)
-            }
-            _ => {
-                let _ = correlation;
-                Some(Err(()))
-            }
-        }
+        self.backend.take_companion_start(correlation)
     }
 
     pub(crate) fn invalidate_companion_execution(&mut self) {
         self.companion_revision =
             self.companion_revision.and_then(|n| n.checked_add(1));
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.invalidate_companion_pause();
-            adapter.invalidate_companion_control();
-            adapter.invalidate_companion_start();
-        }
+        self.backend.invalidate_companion_pause();
+        self.backend.invalidate_companion_control();
+        self.backend.invalidate_companion_start();
     }
 
     pub(crate) fn supports_companion_pause(&self) -> bool {
         if self.companion_retirement.is_some() {
             return false;
         }
-        match &self.backend {
-            BackendSession::Subwave(_) => false,
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => self.companion_revision().is_some(),
-        }
+        self.companion_revision().is_some()
     }
 
     pub(crate) fn submit_companion_pause(
@@ -536,22 +381,10 @@ impl PlaybackSession {
             .companion_revision
             .and_then(|n| n.checked_add(1))
             .ok_or(ReceiverRejection::Unavailable)?;
-        match &mut self.backend {
-            BackendSession::Subwave(_) => {
-                let _ = (correlation, paused, deadline, next);
-                Err(ReceiverRejection::Unsupported)
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.submit_companion_pause(
-                    correlation,
-                    paused,
-                    deadline,
-                )?;
-                self.companion_revision = Some(next);
-                Ok(())
-            }
-        }
+        self.backend
+            .submit_companion_pause(correlation, paused, deadline)?;
+        self.companion_revision = Some(next);
+        Ok(())
     }
 
     pub(crate) fn take_companion_pause(
@@ -559,24 +392,11 @@ impl PlaybackSession {
         correlation: uuid::Uuid,
     ) -> Option<Result<crate::companion_receiver::EngineControlWitness, ()>>
     {
-        match &mut self.backend {
-            BackendSession::Subwave(_) => {
-                let _ = correlation;
-                Some(Err(()))
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.take_companion_pause(correlation)
-            }
-        }
+        self.backend.take_companion_pause(correlation)
     }
 
     pub(crate) fn discard_companion_pause(&mut self, correlation: uuid::Uuid) {
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.discard_companion_pause(correlation);
-        }
-        let _ = correlation;
+        self.backend.discard_companion_pause(correlation);
     }
 
     pub(crate) fn submit_companion_control(
@@ -594,48 +414,23 @@ impl PlaybackSession {
             .companion_revision
             .and_then(|n| n.checked_add(1))
             .ok_or(crate::companion_receiver::ReceiverRejection::Unavailable)?;
-        match &mut self.backend {
-            BackendSession::Subwave(_) => {
-                let _ = (correlation, action, deadline, next);
-                Err(crate::companion_receiver::ReceiverRejection::Unsupported)
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.submit_companion_control(
-                    correlation,
-                    action,
-                    deadline,
-                )?;
-                self.companion_revision = Some(next);
-                Ok(())
-            }
-        }
+        self.backend
+            .submit_companion_control(correlation, action, deadline)?;
+        self.companion_revision = Some(next);
+        Ok(())
     }
     pub(crate) fn take_companion_control(
         &mut self,
         correlation: uuid::Uuid,
     ) -> Option<Result<crate::companion_receiver::EngineControlWitness, ()>>
     {
-        match &mut self.backend {
-            BackendSession::Subwave(_) => {
-                let _ = correlation;
-                Some(Err(()))
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.take_companion_control(correlation)
-            }
-        }
+        self.backend.take_companion_control(correlation)
     }
     pub(crate) fn discard_companion_control(
         &mut self,
         correlation: uuid::Uuid,
     ) {
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.discard_companion_control(correlation);
-        }
-        let _ = correlation;
+        self.backend.discard_companion_control(correlation);
     }
     pub fn native_owner_identity(
         &self,
@@ -649,12 +444,7 @@ impl PlaybackSession {
         &mut self,
         observer: crate::companion_receiver::worker_join::WorkerJoinObserver,
     ) {
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.observe_companion_worker_join(observer);
-            return;
-        }
-        let _ = observer;
+        self.backend.observe_companion_worker_join(observer);
     }
     pub(crate) fn retire_companion_executor(
         &mut self,
@@ -672,10 +462,7 @@ impl PlaybackSession {
         self.companion_retirement_counter = retirement;
         self.companion_retirement = Some(retirement);
         self.invalidate_companion_execution();
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.retire_companion_requests();
-        }
+        self.backend.retire_companion_requests();
         Ok(crate::companion_receiver::PendingExecutorRetirement {
             owner: self.native_owner_identity(),
             retirement,
@@ -697,20 +484,10 @@ impl PlaybackSession {
         if pending.owner != self.native_owner_identity() {
             return ExecutorRetirementReadback::OwnerChanged;
         }
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &self.backend
-            && let Some(reason) = adapter.companion_drain_failure()
-        {
+        if let Some(reason) = self.backend.companion_drain_failure() {
             return ExecutorRetirementReadback::Unprovable(reason);
         }
-        let quiescent = match &self.backend {
-            BackendSession::Subwave(_) => true,
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.companion_requests_quiescent()
-            }
-        };
-        if !quiescent {
+        if !self.backend.companion_requests_quiescent() {
             return ExecutorRetirementReadback::Pending(pending);
         }
         ExecutorRetirementReadback::Quiescent(NativeExecutorQuiescence {
@@ -740,10 +517,8 @@ impl PlaybackSession {
         {
             return false;
         }
-        #[cfg(feature = "mpv")]
-        if let BackendSession::Mpv(adapter) = &self.backend
-            && (!adapter.companion_requests_quiescent()
-                || adapter.companion_drain_failure().is_some())
+        if !self.backend.companion_requests_quiescent()
+            || self.backend.companion_drain_failure().is_some()
         {
             return false;
         }
@@ -752,19 +527,11 @@ impl PlaybackSession {
     pub fn track_intent(
         &self,
     ) -> Option<crate::contract::TrackPreferenceIntent> {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.track_intent(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.track_intent(),
-        }
+        self.backend.track_intent()
     }
 
     pub fn refresh_tracks(&mut self) -> TrackCatalog {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => adapter.refresh_tracks(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.refresh_tracks(),
-        }
+        self.backend.refresh_tracks()
     }
 
     pub fn select_audio_track(
@@ -811,23 +578,11 @@ impl PlaybackSession {
 
     pub fn set_subtitles_enabled(&mut self, enabled: bool) {
         self.invalidate_companion_execution();
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.set_subtitles_enabled(enabled);
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                adapter.set_subtitles_enabled(enabled);
-            }
-        }
+        self.backend.set_subtitles_enabled(enabled);
     }
 
     pub fn subtitles_enabled(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.subtitles_enabled(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.subtitles_enabled(),
-        }
+        self.backend.subtitles_enabled()
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -839,11 +594,7 @@ impl PlaybackSession {
     }
 
     pub fn paused(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.snapshot().is_paused(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.paused(),
-        }
+        self.backend.paused()
     }
 
     pub fn position(&mut self) -> Duration {
@@ -920,100 +671,24 @@ impl PlaybackSession {
     }
 
     pub fn has_video(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.has_video(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.has_video(),
-        }
+        self.backend.has_video()
     }
 
-    /// Legacy Subwave diagnostic retained during migration. This does not
-    /// represent a generic playback capability.
-    pub fn is_appsink(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.is_appsink(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => false,
-        }
-    }
-
-    pub fn uses_wayland_surface(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.uses_wayland_surface(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => false,
-        }
-    }
-
-    pub fn toggle_diagnostic_backend(&mut self) -> Result<(), PlaybackError> {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.toggle_diagnostic_backend()
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => Err(PlaybackError::new(
-                PlaybackErrorKind::Command,
-                "Subwave diagnostic backend toggle is unavailable for mpv",
-            )),
-        }
-    }
-
-    pub fn force_appsink(&mut self) -> Result<(), PlaybackError> {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => adapter.force_appsink(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => Err(PlaybackError::new(
-                PlaybackErrorKind::Command,
-                "Subwave appsink mode is unavailable for mpv",
-            )),
-        }
-    }
-
-    /// Backend-neutral readiness signal for copied asynchronous events.
-    pub fn event_signal(&self) -> Option<PlaybackEventSignal> {
-        match &self.backend {
-            BackendSession::Subwave(_) => None,
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => Some(adapter.event_signal()),
-        }
-    }
-
-    /// Only poll the legacy in-process decoder during preparation or playback.
-    pub fn needs_snapshot_tick(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.needs_snapshot_tick(),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => false,
-        }
-    }
-
-    /// Whether snapshot changes arrive through a push signal instead of the
-    /// migration-only bounded legacy synchronization timer.
-    pub fn uses_event_driven_snapshots(&self) -> bool {
-        match &self.backend {
-            BackendSession::Subwave(_) => false,
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(_) => true,
-        }
+    /// Every session receives a coalesced wakeup when events are ready.
+    pub fn event_signal(&self) -> PlaybackEventSignal {
+        self.backend.event_signal()
     }
 
     /// Convert a failed Iced raw-host capture into the normal presenter
-    /// failure/fallback transition for this session generation.
+    /// failure transition for this session generation.
     pub fn native_host_capture_failed(
         &mut self,
         window_id: iced::window::Id,
         detail: String,
     ) {
-        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            adapter.fail_host_capture(window_id, detail);
-        }
-
-        #[cfg(not(all(
-            feature = "mpv",
-            feature = "ui",
-            target_os = "windows"
-        )))]
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        self.backend.fail_host_capture(window_id, detail);
+        #[cfg(not(all(feature = "ui", target_os = "windows")))]
         let _ = (window_id, detail);
     }
 
@@ -1021,10 +696,8 @@ impl PlaybackSession {
     /// intentionally separate from decoded-frame/event polling because window
     /// movement and occlusion can change without producing an mpv event.
     pub fn refresh_native_presenter(&mut self) {
-        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
-        if let BackendSession::Mpv(adapter) = &mut self.backend
-            && let Err(error) = adapter.refresh_presenter()
-        {
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if let Err(error) = self.backend.refresh_presenter() {
             log::warn!("Could not refresh native presenter: {error}");
         }
     }
@@ -1033,9 +706,9 @@ impl PlaybackSession {
     /// native presenter. The presenter attaches while hidden; the shell calls
     /// this only after its retained main window has been hidden.
     pub fn set_native_presenter_host_visible(&mut self, visible: bool) -> bool {
-        #[cfg(all(feature = "mpv", feature = "ui", target_os = "windows"))]
-        if let BackendSession::Mpv(adapter) = &mut self.backend {
-            return match adapter.set_presenter_host_visible(visible) {
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        {
+            match self.backend.set_presenter_host_visible(visible) {
                 Ok(available) => available,
                 Err(error) => {
                     log::warn!(
@@ -1043,70 +716,62 @@ impl PlaybackSession {
                     );
                     false
                 }
-            };
+            }
         }
-
-        let _ = visible;
-        false
+        #[cfg(not(all(feature = "ui", target_os = "windows")))]
+        {
+            let _ = visible;
+            false
+        }
     }
 
     #[cfg(feature = "ui")]
     pub fn widget<'a, Theme>(
         &'a self,
-        content_fit: iced::ContentFit,
         _native_host_window: Option<iced::window::Id>,
     ) -> iced::Element<'a, crate::PlayerMessage, Theme, iced_wgpu::Renderer>
     where
         Theme: 'a,
     {
-        match &self.backend {
-            BackendSession::Subwave(adapter) => adapter.widget(content_fit),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                #[cfg(target_os = "windows")]
-                if let (Some(presentation), Some(window_id)) =
-                    (adapter.presentation.as_ref(), _native_host_window)
-                {
-                    use crate::{
-                        contract::PresenterState,
-                        native_video_slot::{
-                            NativeVideoSlot, NativeVideoSlotAppearance,
-                        },
-                    };
+        #[cfg(target_os = "windows")]
+        if let (Some(presentation), Some(window_id)) =
+            (self.backend.presentation.as_ref(), _native_host_window)
+        {
+            use crate::{
+                contract::PresenterState,
+                native_video_slot::{
+                    NativeVideoSlot, NativeVideoSlotAppearance,
+                },
+            };
 
-                    let appearance = match adapter.snapshot().presenter {
-                        PresenterState::Attached
-                        | PresenterState::Hidden
-                        | PresenterState::Suspended => {
-                            NativeVideoSlotAppearance::Transparent
-                        }
-                        PresenterState::Failed => {
-                            NativeVideoSlotAppearance::Failed
-                        }
-                        PresenterState::Detached
-                        | PresenterState::AwaitingHost
-                        | PresenterState::AwaitingVideoOutput => {
-                            NativeVideoSlotAppearance::Loading
-                        }
-                    };
-                    return NativeVideoSlot::new(
-                        presentation.slot_handle(window_id),
-                        crate::PlayerMessage::CaptureNativeVideoHost,
-                    )
-                    .appearance(appearance)
-                    .on_presenter_update(|| {
-                        crate::PlayerMessage::NativePresenterUpdated
-                    })
-                    .into();
+            let appearance = match self.backend.snapshot().presenter {
+                PresenterState::Attached
+                | PresenterState::Hidden
+                | PresenterState::Suspended => {
+                    NativeVideoSlotAppearance::Transparent
                 }
-
-                let _ = adapter;
-                iced::widget::Space::new()
-                    .width(iced::Length::Fill)
-                    .height(iced::Length::Fill)
-                    .into()
-            }
+                PresenterState::Failed => NativeVideoSlotAppearance::Failed,
+                PresenterState::Detached
+                | PresenterState::AwaitingHost
+                | PresenterState::AwaitingVideoOutput => {
+                    NativeVideoSlotAppearance::Loading
+                }
+            };
+            return NativeVideoSlot::new(
+                presentation.slot_handle(window_id),
+                crate::PlayerMessage::CaptureNativeVideoHost,
+            )
+            .appearance(appearance)
+            .on_presenter_update(|| {
+                crate::PlayerMessage::NativePresenterUpdated
+            })
+            .into();
         }
+
+        iced::widget::Space::new()
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .into()
     }
 }
 
@@ -1114,70 +779,23 @@ impl PlaybackSession {
     /// Start app-owned shutdown while leaving the native window event loop
     /// serviceable. The caller must keep polling before releasing its GPU.
     pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {
-        match &mut self.backend {
-            BackendSession::Subwave(adapter) => {
-                adapter.apply_command(PlaybackCommand::Shutdown)
-            }
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => {
-                #[cfg(all(feature = "ui", target_os = "windows"))]
-                if let Some(presentation) = adapter.presentation.as_ref() {
-                    // Preserve the native-view detach performed by the
-                    // ordinary Shutdown command before starting owner teardown.
-                    presentation.detach();
-                }
-                adapter.begin_app_shutdown()
-            }
+        #[cfg(all(feature = "ui", target_os = "windows"))]
+        if let Some(presentation) = self.backend.presentation.as_ref() {
+            // Preserve the native-view detach performed by the
+            // ordinary Shutdown command before starting owner teardown.
+            presentation.detach();
         }
+        self.backend.begin_app_shutdown()
     }
 
     /// True only after the native owner and its render context have stopped.
     pub fn poll_app_shutdown(&mut self) -> Result<bool, PlaybackError> {
-        match &mut self.backend {
-            BackendSession::Subwave(_) => Ok(true),
-            #[cfg(feature = "mpv")]
-            BackendSession::Mpv(adapter) => adapter.poll_app_shutdown(),
-        }
+        self.backend.poll_app_shutdown()
     }
 }
 
 impl Drop for PlaybackSession {
     fn drop(&mut self) {
         let _ = self.apply_command(PlaybackCommand::Shutdown);
-    }
-}
-
-#[cfg(all(test, feature = "mpv", not(target_os = "windows")))]
-mod tests {
-    use super::*;
-    use crate::contract::SessionGeneration;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn preflight_never_promotes_an_unsupported_request_to_native() {
-        let plan = PlaybackSession::preflight_mpv_presentation(
-            PlaybackTarget::MPV_INTEGRATED,
-            SessionGeneration::new(5),
-        );
-        assert_eq!(plan.target(), PlaybackTarget::MPV_INTEGRATED);
-        assert!(plan.fallback.is_none());
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn integrated_preflight_selects_native_controls_before_worker_spawn() {
-        let plan = PlaybackSession::preflight_mpv_presentation(
-            PlaybackTarget::MPV_INTEGRATED,
-            SessionGeneration::new(5),
-        );
-
-        assert_eq!(plan.target(), PlaybackTarget::MPV_NATIVE_WINDOW);
-        let fallback = plan.fallback.expect("unsupported presenter fallback");
-        assert_eq!(fallback.from, Some(PlaybackTarget::MPV_INTEGRATED));
-        assert_eq!(fallback.to, PlaybackTarget::MPV_NATIVE_WINDOW);
-        assert_eq!(
-            fallback.code,
-            crate::contract::FallbackReasonCode::UnsupportedPlatform
-        );
     }
 }

@@ -206,14 +206,17 @@ enum PackageAction {
     Windows {
         #[arg(
             long,
-            default_value = "x86_64-pc-windows-gnu",
+            default_value = "x86_64-pc-windows-gnullvm",
             help = "Target triple"
         )]
         target: String,
         #[arg(long, default_value = "release", help = "Cargo profile")]
         profile: String,
-        #[arg(long, help = "Override GStreamer root path")]
-        gst_root: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Ferrex libmpv directory containing bin/libmpv-2.dll (defaults to FERREX_WINDOWS_LIBMPV)"
+        )]
+        mpv_root: Option<PathBuf>,
         #[arg(long, help = "Output directory for zip")]
         out: Option<PathBuf>,
         #[arg(long, help = "Show what would be done without executing")]
@@ -889,14 +892,14 @@ async fn main() -> Result<()> {
             PackageAction::Windows {
                 target,
                 profile,
-                gst_root,
+                mpv_root,
                 out,
                 dry_run,
             } => {
                 package_windows(
                     &target,
                     &profile,
-                    gst_root.as_deref(),
+                    mpv_root.as_deref(),
                     out.as_deref(),
                     dry_run,
                 )

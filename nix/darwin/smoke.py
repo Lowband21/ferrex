@@ -59,7 +59,6 @@ def playback(app, args, home, stream):
         "XDG_CACHE_HOME": home / "cache",
         "XDG_STATE_HOME": home / "state",
         "TMPDIR": home / "tmp",
-        "GST_REGISTRY": home / "registry.bin",
         "FERREX_SERVER_URL": "http://127.0.0.1:9",
         "RUST_LOG": "info,ferrex_player_app=debug",
         "VK_LAYER_PATH": args.layers,

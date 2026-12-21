@@ -887,7 +887,6 @@ pub(crate) fn cancel(
         player.begin_playback_attempt();
         player.pending_source_attempt = None;
         player.channel_suspended = true;
-        player.clear_external_playback();
     }
     if let Some(op) =
         operation_mut(&mut state.domains.ui.state.channels, command_id)
@@ -1384,7 +1383,6 @@ pub(super) fn reconcile_owner(
         .unwrap_or_else(|| "another device".into());
     state.domains.player.state.stop_native_playback();
     state.domains.player.state.channel_suspended = true;
-    state.domains.player.state.clear_external_playback();
     state.domains.ui.state.view = ViewState::VideoError {
         message: format!("This channel is now playing on {device}."),
     };

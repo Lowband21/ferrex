@@ -320,14 +320,13 @@ fn movie_metadata_pills(
     metadata
 }
 
-/// D10, D11: the shared action set, with Play in MPV and the watch actions
-/// under More.
+/// Keep watch actions under More.
 fn movie_actions(
     state: &State,
     media_id: ferrex_model::media_id::MediaID,
 ) -> Vec<DetailAction> {
     use crate::domains::ui::views::detail::page::{
-        self, ActionIds, Placement, Targets,
+        self, ActionIds, MoreStyle, Targets,
     };
     use ferrex_presentation::detail_page::{
         DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
@@ -345,7 +344,7 @@ fn movie_actions(
         }),
         readiness: page::readiness(state),
         policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
-        mpv: true,
+        mpv: false,
         recovery: Vec::new(),
         sections: Vec::new(),
     };
@@ -362,7 +361,7 @@ fn movie_actions(
         &targets,
         watch.as_ref(),
         &ActionIds { primary: "play" },
-        Placement::MenuWithMpv,
+        MoreStyle::Ellipsis,
         "more",
         Some(gate),
     )
@@ -747,7 +746,7 @@ mod tests {
 
     /// D10 on the desktop movie detail: a resumable movie offers Resume at
     /// its position and Start over (before, only a silently resuming Play),
-    /// Save stays a top-level action and Play in MPV sits under More.
+    /// Resume, Start over and Save each appear once at the top level.
     #[tokio::test]
     async fn desktop_movie_offers_resume_and_start_over() {
         let movie = MovieID(Uuid::from_u128(0x77));
@@ -767,10 +766,7 @@ mod tests {
         state.domains.media.state.user_watch_state = Some(watch);
         let actions = movie_actions(&state, media);
         let ids: Vec<_> = actions.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["play", "play-from-start", "save-to-collection", "more"]
-        );
+        assert_eq!(ids, ["play", "play-from-start", "save-to-collection"]);
         assert_eq!(actions[0].label, "Resume · 12:34");
         assert!(matches!(
             playback(&actions[0]),
@@ -782,9 +778,6 @@ mod tests {
             playback(&actions[1]),
             Some(PlaybackMessage::PlayMediaWithIdFromStart(id)) if *id == media
         ));
-        let more = &actions[3];
-        assert_eq!(more.menu_items.len(), 1);
-        assert_eq!(more.menu_items[0].label, "Play in MPV");
 
         // D8: with the server unreachable every start explains itself.
         drop(crate::connection::testing::reverify(

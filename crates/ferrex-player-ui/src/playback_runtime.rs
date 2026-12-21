@@ -359,9 +359,7 @@ fn ordinary_input(input: &PlayerMessage) -> bool {
                 | PlayerMessage::StopForNavigation
                 | PlayerMessage::NavigateBack
                 | PlayerMessage::NavigateHome
-                | PlayerMessage::PlayExternal
                 | PlayerMessage::QualityProfileSelected(_)
-                | PlayerMessage::ToggleAppsinkBackend
         )
 }
 fn generation_input(input: &PlayerMessage) -> bool {
@@ -480,8 +478,6 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
             PlaybackMessage::PlayMediaWithId(_)
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
             | PlaybackMessage::PlayMediaWithIdAt(..)
-            | PlaybackMessage::PlayMediaWithIdInMpv(_)
-            | PlaybackMessage::PlayMediaWithIdExternally(_)
             | PlaybackMessage::PlaySeriesNextEpisode(_),
         )) => (true, false),
         DomainMessage::Ui(UiMessage::Channels(input))
@@ -671,7 +667,6 @@ fn changes_output(player: &PlayerMessage) -> bool {
             | PlayerMessage::PlayMedia(_)
             | PlayerMessage::PlayMediaWithId(_, _)
             | PlayerMessage::ContinueMediaIfCurrent { .. }
-            | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
             | PlayerMessage::NavigateBack
             | PlayerMessage::NavigateHome
             | PlayerMessage::Stop
@@ -681,12 +676,9 @@ fn changes_output(player: &PlayerMessage) -> bool {
             | PlayerMessage::SkipChannelTurn(_)
             | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
-            | PlayerMessage::PlayExternal
-            | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::SetStreamSource(_)
             | PlayerMessage::QualityProfileSelected(_)
             | PlayerMessage::EditionSelected(_)
-            | PlayerMessage::ToggleAppsinkBackend
     )
 }
 

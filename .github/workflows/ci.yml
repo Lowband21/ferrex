@@ -57,18 +57,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config \
-            libglib2.0-dev \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
             libavcodec-dev \
             libavformat-dev \
             libavutil-dev \
             libavdevice-dev \
             libavfilter-dev \
             libswscale-dev \
-            libswresample-dev \
-            libvulkan1 \
-            mesa-vulkan-drivers
+            libswresample-dev
 
       - uses: moonrepo/setup-rust@v1
         env:
@@ -115,16 +110,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      # Install system dependencies per OS for glib/gstreamer and pkg-config
+      # Renderer-independent Rust validation uses the system gamepad and server libraries.
       - name: Install dependencies (Ubuntu)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config \
-            libglib2.0-dev \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
+            libudev-dev \
             libavcodec-dev \
             libavformat-dev \
             libavutil-dev \
@@ -132,6 +125,7 @@ jobs:
             libavfilter-dev \
             libswscale-dev \
             libswresample-dev \
+            ripgrep \
             libvulkan1 \
             mesa-vulkan-drivers
 
@@ -139,18 +133,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew update
-          brew install pkg-config glib gstreamer gst-plugins-base ffmpeg
-
-      # On Windows leverage GitHub action to install official MSVC GStreamer runtime + devel packages
-      - name: Setup GStreamer (Windows)
-        if: runner.os == 'Windows'
-        # v.1.5.3 not v1.5.3. The action installs MSI packages;
-        # upstream Windows 1.28.x artifacts are EXE-only, so pin the
-        # newest available MSI release until the action supports EXE installers.
-        uses: marcpabst/setup-gstreamer@v.1.5.3
-        with:
-          version: '1.26.11'
-          arch: x86_64
+          brew install pkg-config ffmpeg
 
       - uses: moonrepo/setup-rust@v1
         if: runner.os != 'Windows'
@@ -191,16 +174,28 @@ jobs:
         run: cargo audit
       - if: runner.os != 'Windows'
         run: cargo deny check
+      - name: Check embedded playback boundaries for all targets
+        if: runner.os == 'Linux'
+        run: ./scripts/check-native-mpv-boundaries.sh
+
       - name: Clippy (non-Windows)
         if: runner.os != 'Windows'
         run: cargo clippy --workspace --target ${{ matrix.target }} -- -W warnings
       - name: Build (non-Windows)
         if: runner.os != 'Windows'
-        run: cargo build --workspace --all-features --target ${{ matrix.target }}
+        run: |
+          cargo build --locked --workspace --exclude 'ferrex-player*' --all-features --target ${{ matrix.target }}
+          cargo build --locked -p 'ferrex-player*' --target ${{ matrix.target }}
 
       - name: Doctests (non-Windows)
         if: runner.os != 'Windows'
-        run: cargo test --doc --workspace --all-features --target ${{ matrix.target }}
+        run: |
+          cargo test --locked --doc --workspace --exclude 'ferrex-player*' --all-features --target ${{ matrix.target }}
+          cargo test --locked --doc -p 'ferrex-player*' --target ${{ matrix.target }}
+
+      - name: Check embedded playback and session transitions
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p ferrex-player-playback --target ${{ matrix.target }}
 
       - name: Input editing regressions
         if: runner.os != 'Windows'
@@ -233,20 +228,6 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test -p ferrexctl
 
-      # Verify pkg-config finds GStreamer (Windows)
-      - name: Verify pkg-config and libs (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          pkg-config --version
-          pkg-config --print-errors --exists glib-2.0 'glib-2.0 >= 2.56' gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
-          "glib:        $(pkg-config --modversion glib-2.0)" | Write-Host
-          "gstreamer:   $(pkg-config --modversion gstreamer-1.0)" | Write-Host
-          "gst-app:     $(pkg-config --modversion gstreamer-app-1.0)" | Write-Host
-          "gst-video:   $(pkg-config --modversion gstreamer-video-1.0)" | Write-Host
-
-      # Run cargo in Windows shell with MinGW toolchain and official GStreamer
       - name: Fmt (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

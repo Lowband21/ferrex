@@ -283,25 +283,14 @@ impl PlayerDomainState {
         {
             return Err(ReceiverRejection::Unavailable);
         }
-        #[cfg(not(feature = "mpv"))]
-        {
-            Err(ReceiverRejection::Unavailable)
-        }
-        #[cfg(feature = "mpv")]
         {
             use crate::{
-                contract::{BackendRequest, default_in_process_mpv_target},
-                mpv_adapter::MpvPlaybackAdapter,
-                session::PlaybackSession,
+                mpv_adapter::MpvPlaybackAdapter, session::PlaybackSession,
             };
-            let target = match self.backend_request {
-                BackendRequest::Auto => default_in_process_mpv_target(),
-                BackendRequest::Exact(target) if target.is_in_process_mpv() => {
-                    Some(target)
-                }
-                _ => None,
-            }
-            .ok_or(ReceiverRejection::Unavailable)?;
+            let target = self
+                .backend_request
+                .resolve()
+                .map_err(|_| ReceiverRejection::Unavailable)?;
             let generation = self
                 .playback_generation
                 .next()
@@ -312,7 +301,8 @@ impl PlayerDomainState {
             // Failed native construction cannot cause generation reuse.
             self.playback_generation = generation;
             let plan =
-                PlaybackSession::preflight_mpv_presentation(target, generation);
+                PlaybackSession::preflight_mpv_presentation(target, generation)
+                    .map_err(|_| ReceiverRejection::Unavailable)?;
             let adapter = MpvPlaybackAdapter::open_empty_for_target(
                 generation,
                 plan.target(),
@@ -480,7 +470,8 @@ mod tests {
             PlaybackSession::preflight_mpv_presentation(
                 PlaybackTarget::MPV_NATIVE_WINDOW,
                 snapshot.generation,
-            ),
+            )
+            .unwrap(),
         );
         let owner = session.native_owner_identity();
         let revision = session.companion_revision().unwrap();

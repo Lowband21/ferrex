@@ -613,7 +613,8 @@ pub(crate) mod tests {
             let plan = PlaybackSession::preflight_mpv_presentation(
                 PlaybackTarget::MPV_NATIVE_WINDOW,
                 SessionGeneration::INITIAL,
-            );
+            )
+            .unwrap();
             state.video_opt = Some(PlaybackSession::from_mpv(
                 adapter,
                 BackendRequest::Auto,
@@ -1013,7 +1014,8 @@ pub(crate) mod tests {
         let plan = PlaybackSession::preflight_mpv_presentation(
             PlaybackTarget::MPV_NATIVE_WINDOW,
             SessionGeneration::INITIAL,
-        );
+        )
+        .unwrap();
         PlaybackSession::from_mpv(fixture(), BackendRequest::Auto, plan)
     }
     #[test]

@@ -35,9 +35,7 @@ impl Request {
     /// The activation a Play message makes, if it is one.
     pub(crate) fn of(message: &PlaybackMessage) -> Option<Self> {
         Some(match message {
-            PlaybackMessage::PlayMediaWithId(id)
-            | PlaybackMessage::PlayMediaWithIdInMpv(id)
-            | PlaybackMessage::PlayMediaWithIdExternally(id) => {
+            PlaybackMessage::PlayMediaWithId(id) => {
                 Self::Media(*id, StartRequest::Saved)
             }
             PlaybackMessage::PlayMediaWithIdAt(id, position) => Self::Media(

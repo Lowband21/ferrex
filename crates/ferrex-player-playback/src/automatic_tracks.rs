@@ -460,7 +460,7 @@ mod tests {
             Some(TrackId::new("stereo"))
         );
         let mut fallback = policy()
-            .with_target(PlaybackTarget::GSTREAMER_INTEGRATED)
+            .with_target(PlaybackTarget::MPV_VULKAN_COMPOSITED)
             .with_intent(intent);
         assert_eq!(
             fallback

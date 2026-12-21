@@ -8,10 +8,7 @@
 use std::{fmt, num::NonZeroIsize};
 
 use crate::{
-    contract::{
-        BackendCandidate, FallbackReason, FallbackReasonCode, PlaybackError,
-        PlaybackErrorKind, PlaybackTarget,
-    },
+    contract::{FallbackReasonCode, PlaybackError, PlaybackErrorKind},
     presenter::{
         FullscreenOwner, NativePresenter, PresenterCapabilities,
         PresenterIdentity, SurfaceGeometry,
@@ -125,48 +122,6 @@ impl WindowsPresenterAvailability {
             native_hdr: probe.native_hdr_validated,
         }
     }
-
-    /// Candidate consumed by the neutral backend selector.
-    ///
-    /// Spike readiness deliberately remains unavailable to Auto. It can be
-    /// exercised only by the dedicated spike harness until the production
-    /// decision is recorded.
-    pub const fn backend_candidate(&self) -> BackendCandidate {
-        match self {
-            Self::ProductionReady { native_hdr } => {
-                BackendCandidate::available(
-                    PlaybackTarget::MPV_INTEGRATED,
-                    *native_hdr,
-                )
-            }
-            Self::Unavailable { code, .. } => BackendCandidate::unavailable(
-                PlaybackTarget::MPV_INTEGRATED,
-                *code,
-            ),
-            Self::SpikeReady => BackendCandidate::unavailable(
-                PlaybackTarget::MPV_INTEGRATED,
-                FallbackReasonCode::Policy,
-            ),
-        }
-    }
-
-    /// Deterministic transition to mpv's ordinary native window.
-    pub fn fallback_reason(&self) -> Option<FallbackReason> {
-        let (code, detail) = match self {
-            Self::Unavailable { code, detail } => (*code, *detail),
-            Self::SpikeReady => (
-                FallbackReasonCode::Policy,
-                "the Windows presenter is spike-only until its production gate passes",
-            ),
-            Self::ProductionReady { .. } => return None,
-        };
-        Some(FallbackReason {
-            code,
-            from: Some(PlaybackTarget::MPV_INTEGRATED),
-            to: PlaybackTarget::MPV_NATIVE_WINDOW,
-            detail: detail.to_owned(),
-        })
-    }
 }
 
 /// Non-null Win32 window handle kept opaque outside the target adapter.
@@ -226,12 +181,9 @@ pub fn windows_presenter_capabilities(
             WindowsPresenterBuildMode::Spike
         ),
         embedded_surface: false,
-        // This remains false until the overlay-visible/hidden HDR hardware
-        // gate is recorded. Native-window mpv keeps its independent output
-        // capability in the fallback path.
+        // Only advertise HDR after the overlay hardware check passes.
         native_hdr: false,
         fractional_scaling: true,
-        native_window_fallback: true,
         fullscreen_owner: Some(FullscreenOwner::VideoOutput),
         compositor_requirement: Some(
             "Windows 10+ with DWM composition".to_owned(),
@@ -1107,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_requires_each_probe_and_keeps_spike_out_of_auto() {
+    fn capability_reports_spike_and_production_readiness_separately() {
         let probe = WindowsPresenterProbe {
             build_mode: WindowsPresenterBuildMode::Spike,
             mpv_window_id_observed: true,
@@ -1118,11 +1070,6 @@ mod tests {
         };
         let availability = WindowsPresenterAvailability::evaluate(probe);
         assert_eq!(availability, WindowsPresenterAvailability::SpikeReady);
-        assert!(!availability.backend_candidate().available);
-        let fallback = availability.fallback_reason().unwrap();
-        assert_eq!(fallback.code, FallbackReasonCode::Policy);
-        assert_eq!(fallback.to, PlaybackTarget::MPV_NATIVE_WINDOW);
-
         let production =
             WindowsPresenterAvailability::evaluate(WindowsPresenterProbe {
                 production_gate_approved: true,
@@ -1130,10 +1077,9 @@ mod tests {
                 ..probe
             });
         assert_eq!(
-            production.backend_candidate(),
-            BackendCandidate::available(PlaybackTarget::MPV_INTEGRATED, true)
+            production,
+            WindowsPresenterAvailability::ProductionReady { native_hdr: true }
         );
-        assert!(production.fallback_reason().is_none());
     }
 
     #[test]

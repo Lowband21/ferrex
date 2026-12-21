@@ -74,9 +74,14 @@ fn player_overlay_window_settings(state: &State) -> window::Settings {
 /// Showing it is a separate operation that must only happen after a presenter
 /// confirms native attachment.
 pub fn open_player_overlay(state: &mut State) -> DomainUpdateResult {
-    // The composited Mac player never allocates a controls host, even for
-    // a deferred overlay message from a superseded playback attempt.
-    if cfg!(target_os = "macos") {
+    // Composited sessions never use an additional controls window.
+    if !state
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .is_some_and(|snapshot| snapshot.target.uses_native_presenter())
+    {
         return DomainUpdateResult::task(Task::none());
     }
     if let Some(id) = state.windows.get(WindowKind::PlayerOverlay) {
@@ -252,13 +257,13 @@ fn close_player_overlay_with_policy(
 }
 
 /// Close a user-visible player overlay, stop playback, and restore the main
-/// window geometry/focus. Presenter fallback can use
-/// [`dismiss_player_overlay`] without stopping the replacement backend.
+/// window geometry/focus. Presenter failures can use
+/// [`dismiss_player_overlay`] to release the controls host.
 pub fn close_player_overlay(state: &mut State) -> DomainUpdateResult {
     close_player_overlay_with_policy(state, true)
 }
 
-/// Remove the overlay while allowing playback fallback to continue.
+/// Release the overlay without sending a second Stop command.
 pub fn dismiss_player_overlay(state: &mut State) -> DomainUpdateResult {
     close_player_overlay_with_policy(state, false)
 }
@@ -428,19 +433,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn opening_overlay_records_hidden_lifecycle_before_task_completion() {
+    async fn stale_overlay_request_cannot_open_a_separate_window() {
         let mut state = State::default();
-        let result = open_player_overlay(&mut state);
-        if cfg!(target_os = "macos") {
-            assert!(state.windows.get(WindowKind::PlayerOverlay).is_none());
-            return;
-        }
-        assert!(state.windows.get(WindowKind::PlayerOverlay).is_some());
-        assert_eq!(
-            state.windows.player_overlay_state(),
-            PlayerOverlayWindowState::Hidden
-        );
-        drop(result);
+        drop(open_player_overlay(&mut state));
+        assert!(state.windows.get(WindowKind::PlayerOverlay).is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

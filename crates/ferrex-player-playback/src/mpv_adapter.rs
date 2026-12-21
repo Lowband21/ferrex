@@ -1,15 +1,11 @@
-//! In-process libmpv adapter using mpv's ordinary native video-output window.
-//!
-//! This is the P3 compatibility path: libmpv owns decoding, rendering, and the
-//! top-level video window. No render context or decoded frame crosses into
-//! Iced/wgpu. The adapter translates only Ferrex-owned commands and copied mpv
-//! events.
+//! In-process libmpv control, track selection and event delivery. Production
+//! loads use the Ferrex GPU host or an explicitly enabled integrated presenter.
 
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     sync::mpsc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use std::sync::Arc;
@@ -33,6 +29,7 @@ mod companion_controls;
 #[cfg(test)]
 pub(crate) mod companion_controls;
 mod companion_start;
+#[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
 
 #[cfg(feature = "mpv-vulkan-composited")]
@@ -141,29 +138,6 @@ enum PendingAction {
     CompanionPause,
     CompanionControl,
     CompanionStart,
-    #[cfg(target_os = "windows")]
-    NativeControl(NativeControl),
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeControl {
-    Osc,
-    DefaultBindings,
-    VoKeyboard,
-}
-
-#[cfg(target_os = "windows")]
-impl NativeControl {
-    const fn operation(self) -> &'static str {
-        match self {
-            Self::Osc => "enable native-window OSC",
-            Self::DefaultBindings => {
-                "enable native-window default input bindings"
-            }
-            Self::VoKeyboard => "enable native-window keyboard input",
-        }
-    }
 }
 
 /// Physical seeks are serialized through restart and a correlated position
@@ -393,6 +367,19 @@ impl std::fmt::Debug for MpvPlaybackAdapter {
     }
 }
 
+fn linked_mpv_functions() -> Result<MpvFunctionTable, PlaybackError> {
+    #[cfg(feature = "mpv")]
+    {
+        Ok(MpvFunctionTable::linked())
+    }
+    #[cfg(not(feature = "mpv"))]
+    {
+        Err(crate::contract::embedded_playback_unavailable(
+            "This build does not include libmpv.",
+        ))
+    }
+}
+
 impl MpvPlaybackAdapter {
     pub(crate) fn track_intent(
         &self,
@@ -427,7 +414,7 @@ impl MpvPlaybackAdapter {
 
     /// Open mpv for an explicit presentation target. Integrated presenters
     /// keep OSC and VO input disabled so Iced remains the sole controls/input
-    /// owner; ordinary native-window compatibility retains mpv's controls.
+    /// owner. Only the standalone test probe uses mpv's controls.
     #[cfg_attr(feature = "mpv-vulkan-composited", allow(dead_code))]
     pub(crate) fn open_for_target(
         source: &PlaybackSource,
@@ -495,19 +482,22 @@ impl MpvPlaybackAdapter {
             Arc<MpvVulkanCompositorBroker>,
         >,
     ) -> Result<Self, PlaybackError> {
-        // Also guard callers that bypass the normal playback selection path,
-        // including prepared sessions. Never construct a native VO on macOS.
-        if cfg!(target_os = "macos")
-            && (!cfg!(feature = "mpv-vulkan-composited")
-                || !target.is_mpv_vulkan_composited())
-        {
-            return Err(mpv_error(
-                PlaybackErrorKind::BackendUnavailable,
-                "macOS requires the Ferrex embedded Vulkan renderer",
-                true,
+        #[cfg(not(any(test, feature = "test-support")))]
+        if Some(target) != crate::contract::default_in_process_mpv_target() {
+            return Err(crate::contract::embedded_playback_unavailable(
+                "The requested presentation mode is unavailable.",
             ));
         }
-        let functions = MpvFunctionTable::linked();
+        // Empty companion runtimes bypass the UI opener. Enforce the same
+        // host requirement here, before starting a worker or choosing a VO.
+        if target.is_mpv_vulkan_composited()
+            && !cfg!(feature = "mpv-vulkan-composited")
+        {
+            return Err(crate::contract::embedded_playback_unavailable(
+                "This build lacks the embedded Vulkan renderer.",
+            ));
+        }
+        let functions = linked_mpv_functions()?;
         let compatibility = functions.compatibility_report();
         if !compatibility.compatible {
             return Err(mpv_error(
@@ -521,7 +511,7 @@ impl MpvPlaybackAdapter {
         }
 
         // OSC and native input are enabled only for this explicit
-        // native-window compatibility mode. User config and arbitrary
+        // test probe. User config and arbitrary
         // scripts remain disabled unless trusted-code mode was explicitly
         // selected through the developer-only policy switch.
         let configured_config_policy = configured_mpv_config_policy();
@@ -679,9 +669,6 @@ impl MpvPlaybackAdapter {
         let capabilities = {
             let mut capabilities = capabilities;
             if target.is_mpv_vulkan_composited() {
-                // The composited path never creates or falls through to an
-                // mpv-owned compatibility window.
-                capabilities.native_window_fallback = false;
                 capabilities.native_hdr = vulkan_surface_color_profile
                     .is_some_and(|profile| {
                         profile.output_mode() == MpvVulkanOutputMode::ScRgb
@@ -690,8 +677,9 @@ impl MpvPlaybackAdapter {
             capabilities
         };
 
-        let mut snapshot =
-            PlaybackSnapshot::new(generation, target, capabilities);
+        let snapshot = PlaybackSnapshot::new(generation, target, capabilities);
+        #[cfg(feature = "mpv-vulkan-composited")]
+        let mut snapshot = snapshot;
         #[cfg(feature = "mpv-vulkan-composited")]
         if let Some(reason) = vulkan_surface_color_profile
             .and_then(MpvVulkanSurfaceColorProfile::fallback_reason)
@@ -780,9 +768,10 @@ impl MpvPlaybackAdapter {
     /// Run only on the background empty-runtime constructor. Initial native
     /// pause observations and mixer replies must settle before its local fence
     /// is captured; otherwise startup can obsolete the newly returned ticket.
+    #[cfg(all(feature = "mpv", target_os = "linux"))]
     pub(crate) fn finish_empty_configuration(
         &mut self,
-        deadline: Instant,
+        deadline: std::time::Instant,
     ) -> Result<(), ReceiverRejection> {
         loop {
             self.poll_events();
@@ -792,7 +781,7 @@ impl MpvPlaybackAdapter {
             if self.mapper.pause_observed && self.pending.is_empty() {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if std::time::Instant::now() >= deadline {
                 return Err(ReceiverRejection::Expired);
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -807,8 +796,6 @@ impl MpvPlaybackAdapter {
         self.snapshot.target = PlaybackTarget::MPV_INTEGRATED;
         self.snapshot.capabilities.integrated_presentation =
             capabilities.integrated_overlay;
-        self.snapshot.capabilities.native_window_fallback =
-            capabilities.native_window_fallback;
         self.snapshot.capabilities.native_hdr = capabilities.native_hdr;
         self.snapshot.capabilities.fractional_scaling =
             capabilities.fractional_scaling;
@@ -863,58 +850,6 @@ impl MpvPlaybackAdapter {
         ));
         self.mapper.populate_diagnostics(&mut diagnostics);
         diagnostics
-    }
-
-    pub(crate) fn record_fallback(
-        &mut self,
-        reason: crate::contract::FallbackReason,
-    ) {
-        self.record(PlaybackEvent::Fallback(reason));
-    }
-
-    /// Transfer input ownership back to mpv before exposing a runtime
-    /// presenter failure as ordinary native-window playback.
-    #[cfg(all(feature = "ui", target_os = "windows"))]
-    pub(crate) fn enable_native_window_controls(
-        &mut self,
-    ) -> Result<(), PlaybackError> {
-        if !self.osc_enabled {
-            self.submit_native_control("osc", NativeControl::Osc)?;
-        }
-        if !self.input_default_bindings_enabled {
-            self.submit_native_control(
-                "input-default-bindings",
-                NativeControl::DefaultBindings,
-            )?;
-        }
-        if !self.input_vo_keyboard_enabled {
-            self.submit_native_control(
-                "input-vo-keyboard",
-                NativeControl::VoKeyboard,
-            )?;
-        }
-        Ok(())
-    }
-
-    #[cfg(all(feature = "ui", target_os = "windows"))]
-    pub(crate) fn commit_native_window_fallback(
-        &mut self,
-        reason: crate::contract::FallbackReason,
-    ) {
-        if let Err(error) = self.enable_native_window_controls() {
-            // Native-window playback remains controllable through Ferrex even
-            // if mpv cannot restore one of its optional in-window controls.
-            // Keep the fallback alive and expose the control state through
-            // diagnostics instead of turning a presenter failure into a
-            // terminal playback failure.
-            log::warn!(
-                "could not restore optional mpv native-window controls: {error}"
-            );
-        }
-        self.record(PlaybackEvent::CapabilitiesChanged(mpv_capabilities(
-            self.config_policy,
-        )));
-        self.record(PlaybackEvent::Fallback(reason));
     }
 
     pub(crate) fn event_signal(&self) -> PlaybackEventSignal {
@@ -1710,17 +1645,6 @@ impl MpvPlaybackAdapter {
         self.track_request(request, PendingAction::Control(operation))
     }
 
-    #[cfg(all(feature = "ui", target_os = "windows"))]
-    fn submit_native_control(
-        &mut self,
-        name: &str,
-        control: NativeControl,
-    ) -> Result<MpvRequestId, PlaybackError> {
-        let request =
-            self.worker()?.set_property_async(name, MpvNode::Bool(true));
-        self.track_request(request, PendingAction::NativeControl(control))
-    }
-
     fn track_request(
         &mut self,
         result: Result<MpvRequestId, ferrex_player_mpv::MpvWorkerError>,
@@ -1833,24 +1757,6 @@ impl MpvPlaybackAdapter {
                     }
                 }
 
-                #[cfg(target_os = "windows")]
-                {
-                    if reply.result.is_ok()
-                        && let Some(PendingAction::NativeControl(control)) =
-                            action
-                    {
-                        match control {
-                            NativeControl::Osc => self.osc_enabled = true,
-                            NativeControl::DefaultBindings => {
-                                self.input_default_bindings_enabled = true;
-                            }
-                            NativeControl::VoKeyboard => {
-                                self.input_vo_keyboard_enabled = true;
-                            }
-                        }
-                    }
-                }
-
                 if let Err(error) = reply.result {
                     if matches!(action, Some(PendingAction::Load)) {
                         self.mapper.terminal = true;
@@ -1883,22 +1789,9 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::CompanionStart) => {
                                 "companion start source query"
                             }
-                            #[cfg(target_os = "windows")]
-                            Some(PendingAction::NativeControl(control)) => {
-                                control.operation()
-                            }
                             Some(PendingAction::Load) => "load",
                             None => "unknown request",
                         };
-                        #[cfg(target_os = "windows")]
-                        if matches!(
-                            action,
-                            Some(PendingAction::NativeControl(_))
-                        ) {
-                            log::warn!(
-                                "mpv could not restore optional native-window control `{operation}`; Ferrex controls remain available"
-                            );
-                        }
                         log::warn!(
                             "mpv {operation} request failed with native error {} ({})",
                             error.code,
@@ -2357,6 +2250,9 @@ impl MpvPlaybackAdapter {
             event,
             PlaybackEvent::Ended(_)
                 | PlaybackEvent::Error(_)
+                | PlaybackEvent::Presenter(
+                    crate::contract::PresenterEvent::Failure(_)
+                )
                 | PlaybackEvent::Fallback(_)
         ) {
             self.advance_backend_control_fence();
@@ -3152,6 +3048,7 @@ fn validate_extension_text(
     Ok(value.to_string())
 }
 
+#[cfg(test)]
 fn build_load_command(
     source: &PlaybackSource,
     start: Duration,
@@ -4096,7 +3993,7 @@ fn mpv_capabilities(config_policy: MpvConfigPolicy) -> PlaybackCapabilities {
         // exist only under the explicit trusted-code policy.
         video_profile_passthrough: config_policy.user_config_enabled(),
         integrated_presentation: false,
-        native_window_fallback: true,
+        native_window_fallback: false,
         // These are observations, not promises based only on backend choice.
         native_hdr: false,
         fractional_scaling: false,
@@ -5155,7 +5052,7 @@ mod tests {
     fn native_window_capabilities_report_policy_gated_extensions() {
         let deterministic = mpv_capabilities(MpvConfigPolicy::Deterministic);
         assert!(!deterministic.integrated_presentation);
-        assert!(deterministic.native_window_fallback);
+        assert!(!deterministic.native_window_fallback);
         assert!(!deterministic.native_hdr);
         assert!(deterministic.content_fit);
         assert!(deterministic.external_subtitle_loading);
@@ -5434,7 +5331,13 @@ mod tests {
             let id = uuid::Uuid::new_v4();
             let deadline = Instant::now() + Duration::from_secs(8);
             adapter
-                .submit_companion_start(id, &source, resume, deadline)
+                .submit_companion_start_with_preferences(
+                    id,
+                    &source,
+                    resume,
+                    deadline,
+                    Default::default(),
+                )
                 .expect("submit the first authorized load");
             let witness = loop {
                 if let Some(result) = adapter.take_companion_start(id) {

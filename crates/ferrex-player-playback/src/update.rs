@@ -13,17 +13,13 @@ use crate::channel_mode::{
 };
 use crate::{
     contract::{
-        BackendKind, BackendRequest, DurationDelta, EndReason, FallbackReason,
-        FallbackReasonCode, PlaybackCommand, PlaybackContentFit,
-        PlaybackSnapshot, PlaybackSource, PlaybackState, PlaybackTarget,
+        DurationDelta, EndReason, PlaybackCommand, PlaybackContentFit,
+        PlaybackSnapshot, PlaybackSource, PlaybackState,
     },
     diagnostics::redact_playback_url,
     messages::PlayerMessage,
     state::PlayerDomainState,
-    video::{
-        close_video, load_video, load_video_with_fallback,
-        media_file_metadata_indicates_hdr,
-    },
+    video::{close_video, load_video, media_file_metadata_indicates_hdr},
 };
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MovieID};
 use ferrex_player_api::services::api::ApiService;
@@ -37,24 +33,14 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// App-shell playback route used when playback asks the shell to start another item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaybackStartMode {
-    Internal,
-    MpvNativeWindow,
-    External,
-}
-
 /// Window side effects emitted by the playback state machine.
 #[derive(Debug, Clone)]
 pub enum PlaybackWindowEvent {
     SetWindowMode(Mode),
-    RestoreWindow(bool),
     /// A platform presenter has attached the hidden controls host and it is
     /// now safe for the shell to perform the single-visible-window handoff.
     NativePresenterAttached,
-    /// Integrated presentation is unavailable or failed. Dismiss the hidden
-    /// controls host while the selected native-window fallback keeps playing.
+    /// Dismiss the controls host when the integrated presenter fails.
     NativePresenterUnavailable,
     /// Playback has fully exited. App shells use this idempotent signal to
     /// dismiss any dedicated controls host and restore the retained main
@@ -147,17 +133,10 @@ pub trait PlaybackUpdatePort {
     fn navigate_home_after_stop(_attempt: u64) -> Self::AppMessage {
         Self::navigate_home()
     }
-    fn continue_media(
-        media_id: MediaID,
-        mode: PlaybackStartMode,
-        _attempt: u64,
-    ) -> Self::AppMessage {
-        Self::play_media_with_id(media_id, mode)
+    fn continue_media(media_id: MediaID, _attempt: u64) -> Self::AppMessage {
+        Self::play_media_with_id(media_id)
     }
-    fn play_media_with_id(
-        media_id: MediaID,
-        mode: PlaybackStartMode,
-    ) -> Self::AppMessage;
+    fn play_media_with_id(media_id: MediaID) -> Self::AppMessage;
 }
 
 /// Runtime context passed from the app shell into the playback state machine.
@@ -169,8 +148,6 @@ pub struct PlaybackUpdateContext<'a> {
     pub episodes: &'a dyn PlaybackEpisodeNavigator,
     pub api_service: Arc<dyn ApiService>,
     pub server_url: &'a str,
-    pub window_size: iced::Size,
-    pub window_position: Option<iced::Point>,
 }
 
 fn take_native_presenter_window_event(
@@ -178,31 +155,21 @@ fn take_native_presenter_window_event(
 ) -> Option<PlaybackWindowEvent> {
     let (generation, event) = {
         let snapshot = state.playback_snapshot()?;
-        let event = if snapshot.target
-            == crate::contract::PlaybackTarget::MPV_INTEGRATED
-        {
-            match snapshot.presenter {
-                crate::contract::PresenterState::Attached
-                | crate::contract::PresenterState::Hidden
-                | crate::contract::PresenterState::Suspended => {
-                    Some(PlaybackWindowEvent::NativePresenterAttached)
-                }
-                crate::contract::PresenterState::Failed => {
-                    Some(PlaybackWindowEvent::NativePresenterUnavailable)
-                }
-                crate::contract::PresenterState::Detached
-                | crate::contract::PresenterState::AwaitingHost
-                | crate::contract::PresenterState::AwaitingVideoOutput => None,
+        if !snapshot.target.uses_native_presenter() {
+            return None;
+        }
+        let event = match snapshot.presenter {
+            crate::contract::PresenterState::Attached
+            | crate::contract::PresenterState::Hidden
+            | crate::contract::PresenterState::Suspended => {
+                Some(PlaybackWindowEvent::NativePresenterAttached)
             }
-        } else {
-            snapshot
-                .fallback_chain
-                .iter()
-                .any(|reason| {
-                    reason.from
-                        == Some(crate::contract::PlaybackTarget::MPV_INTEGRATED)
-                })
-                .then_some(PlaybackWindowEvent::NativePresenterUnavailable)
+            crate::contract::PresenterState::Failed => {
+                Some(PlaybackWindowEvent::NativePresenterUnavailable)
+            }
+            crate::contract::PresenterState::Detached
+            | crate::contract::PresenterState::AwaitingHost
+            | crate::contract::PresenterState::AwaitingVideoOutput => None,
         }?;
         (snapshot.generation, event)
     };
@@ -215,7 +182,6 @@ fn take_native_presenter_window_event(
             &mut state.native_presenter_unavailable_generation
         }
         PlaybackWindowEvent::SetWindowMode(_)
-        | PlaybackWindowEvent::RestoreWindow(_)
         | PlaybackWindowEvent::PlaybackExited => {
             unreachable!(
                 "native presenter reducer produced a non-presenter event"
@@ -229,6 +195,25 @@ fn take_native_presenter_window_event(
         *emitted_generation = Some(generation);
         Some(event)
     }
+}
+
+/// Capture the window disposition before terminal cleanup drops the session.
+/// An attachment failure can arrive directly from Iced, without another mpv event.
+fn finish_native_presenter_update<P: PlaybackUpdatePort + 'static>(
+    state: &mut PlayerDomainState,
+    ui: &mut dyn PlaybackUiShell,
+) -> DomainUpdateResult<Task<P::AppMessage>, PlaybackWindowEvent> {
+    let event = take_native_presenter_window_event(state);
+    let task = if let Some(snapshot) = state.playback_snapshot()
+        && snapshot.presenter == crate::contract::PresenterState::Failed
+    {
+        let snapshot = snapshot.clone();
+        handle_synchronized_terminal::<P>(state, ui, &snapshot)
+            .unwrap_or_else(Task::none)
+    } else {
+        Task::none()
+    };
+    DomainUpdateResult::with_events(task, event.into_iter().collect())
 }
 
 /// Resolve a playback-scoped source using the existing authenticated ticket
@@ -284,10 +269,7 @@ pub async fn resolve_playback_stream_source(
         );
     }
 
-    // The Ferrex stream endpoint accepts playback-scoped bearer tokens. Keep
-    // the credential out of URLs and process arguments for every in-process
-    // backend; the explicit legacy external-player boundary converts it only
-    // when that compatibility path is selected.
+    // Keep the playback-scoped bearer token in the HTTP header, out of URLs and logs.
     Ok(PlaybackSource::new(uri)
         .with_transcode_lease(lease)
         .with_playback_defaults(ticket.playback_defaults)
@@ -353,12 +335,6 @@ fn drag_seek_is_due(last_dispatch: Option<Instant>, now: Instant) -> bool {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SnapshotDelivery {
-    LegacyPolled,
-    EventDriven,
-}
-
 fn snapshot_track_notifications(
     state: &PlayerDomainState,
     snapshot: &PlaybackSnapshot,
@@ -418,14 +394,10 @@ fn snapshot_track_notifications(
     notifications
 }
 
-/// Project one backend-owned snapshot into the temporary UI compatibility
-/// fields. Event-driven backends also own seek completion; the legacy adapter
-/// retains its bounded timeout because Subwave does not expose a seeking
-/// property.
+/// Project copied mpv events, including seek completion, onto the UI state.
 fn apply_snapshot_to_domain(
     state: &mut PlayerDomainState,
     snapshot: &PlaybackSnapshot,
-    delivery: SnapshotDelivery,
 ) {
     let track_notifications = snapshot_track_notifications(state, snapshot);
     let backend_seeking = snapshot.state == PlaybackState::Seeking;
@@ -435,11 +407,7 @@ fn apply_snapshot_to_domain(
             | PlaybackState::Failed
             | PlaybackState::Terminated
     );
-    let position_is_previewed = state.dragging
-        || match delivery {
-            SnapshotDelivery::LegacyPolled => state.seeking,
-            SnapshotDelivery::EventDriven => backend_seeking,
-        };
+    let position_is_previewed = state.dragging || backend_seeking;
 
     if !position_is_previewed
         && (snapshot.position > Duration::ZERO
@@ -484,21 +452,15 @@ fn apply_snapshot_to_domain(
         PlaybackContentFit::None => iced::ContentFit::None,
         PlaybackContentFit::ScaleDown => iced::ContentFit::ScaleDown,
     };
-    // Only mpv sessions that own their window report the real fullscreen
-    // state. For Subwave and composited sessions the Iced window mode, kept
-    // by ToggleFullscreen and DisableFullscreen, stays authoritative.
-    if snapshot.target.backend == BackendKind::Mpv
-        && !snapshot.target.is_mpv_vulkan_composited()
-    {
+    // Iced owns the composited window's fullscreen state.
+    if !snapshot.target.is_mpv_vulkan_composited() {
         state.is_fullscreen = snapshot.fullscreen;
     }
     state.is_loading_video = snapshot.state == PlaybackState::Loading;
 
-    if delivery == SnapshotDelivery::EventDriven {
-        state.seeking = backend_seeking;
-        if !backend_seeking {
-            state.seek_started_time = None;
-        }
+    state.seeking = backend_seeking;
+    if !backend_seeking {
+        state.seek_started_time = None;
     }
     if terminal {
         state.seeking = false;
@@ -594,18 +556,6 @@ where
         return Some(channel_snapshot_task::<P>(state, snapshot, kind));
     }
 
-    if !cfg!(target_os = "macos")
-        && snapshot.state == PlaybackState::Failed
-        && snapshot.target.backend == BackendKind::Mpv
-        && matches!(
-            state.identified_playback,
-            Some(IdentifiedPlaybackBinding::Ordinary(_))
-        )
-    {
-        state.backend_request = mpv_runtime_failure_fallback_request();
-        return Some(request_ordinary_recovery::<P>(state));
-    }
-
     match snapshot.state {
         PlaybackState::Ended => match snapshot.end_reason {
             Some(EndReason::Eof) => Some(Task::done(P::playback_message(
@@ -625,51 +575,12 @@ where
         PlaybackState::Terminated => {
             Some(finish_terminated_playback::<P>(state, snapshot))
         }
-        PlaybackState::Failed
-            if !cfg!(target_os = "macos")
-                && snapshot.target.backend == BackendKind::Mpv =>
-        {
-            let fallback_reason = mpv_runtime_failure_reason(snapshot);
-            let failed_target = if snapshot.target.is_mpv_vulkan_composited() {
-                "mpv-vulkan-composited"
-            } else {
-                "mpv-native-window"
-            };
-            warn!(
-                "playback_fallback code=backend_failed from={failed_target} to=gstreamer-auto detail={}",
-                fallback_reason.detail
-            );
-            let final_progress = final_snapshot_progress(state, snapshot);
-            let progress = final_progress.map_or_else(
-                Task::none,
-                |(media_id, position, duration)| {
-                    reported_progress_task::<P>(
-                        media_id, position, duration, state,
-                    )
-                },
-            );
-            if let Some((_, position, _)) = final_progress
-                && position > 0.0
-            {
-                state.pending_resume_position = Some(position as f32);
-            }
-            state.preserve_track_intent();
-            state.pending_track_intent = None;
-            close_video(state);
-            // Auto now retries the platform mpv target. Pin this recovery load
-            // to the integrated backend so a runtime mpv failure cannot loop
-            // straight back into the failed provider.
-            state.backend_request = mpv_runtime_failure_fallback_request();
-            let fallback =
-                load_video_with_fallback::<P>(state, ui, fallback_reason);
-            Some(sequence_tasks([progress, fallback]))
-        }
         PlaybackState::Failed => {
             let message = snapshot
                 .last_error
                 .as_ref()
                 .map(ToString::to_string)
-                .unwrap_or_else(|| "Playback backend failed".to_string());
+                .unwrap_or_else(|| "Embedded mpv playback failed".to_string());
             let progress = final_snapshot_progress(state, snapshot)
                 .map_or_else(Task::none, |(media_id, position, duration)| {
                     reported_progress_task::<P>(
@@ -681,25 +592,6 @@ where
             Some(progress)
         }
         _ => Some(Task::none()),
-    }
-}
-
-const fn mpv_runtime_failure_fallback_request() -> BackendRequest {
-    BackendRequest::Exact(PlaybackTarget::GSTREAMER_INTEGRATED)
-}
-
-fn mpv_runtime_failure_reason(snapshot: &PlaybackSnapshot) -> FallbackReason {
-    FallbackReason {
-        code: FallbackReasonCode::BackendFailed,
-        from: Some(snapshot.target),
-        // The opener replaces this with the actual Subwave target before the
-        // reason enters the replacement snapshot.
-        to: PlaybackTarget::GSTREAMER_INTEGRATED,
-        detail: snapshot
-            .last_error
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "unknown mpv failure".to_string()),
     }
 }
 
@@ -811,7 +703,6 @@ where
                 progress,
                 Task::done(P::continue_media(
                     MediaID::Episode(EpisodeID(target.0)),
-                    current_playback_start_mode(state),
                     state.playback_attempt,
                 )),
             ]));
@@ -831,7 +722,6 @@ where
             | PlayerMessage::PlayMedia(_)
             | PlayerMessage::PlayMediaWithId(_, _)
             | PlayerMessage::ContinueMediaIfCurrent { .. }
-            | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
             | PlayerMessage::NavigateBack
             | PlayerMessage::NavigateHome
             | PlayerMessage::Stop
@@ -841,12 +731,9 @@ where
             | PlayerMessage::SkipChannelTurn(_)
             | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
-            | PlayerMessage::PlayExternal
-            | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::SetStreamSource(_)
             | PlayerMessage::QualityProfileSelected(_)
             | PlayerMessage::EditionSelected(_)
-            | PlayerMessage::ToggleAppsinkBackend
     ) {
         state.invalidate_companion_execution();
     }
@@ -871,14 +758,6 @@ where
             return DomainUpdateResult::task(request_ordinary_recovery::<P>(
                 state,
             ));
-        }
-        if matches!(
-            message,
-            PlayerMessage::PlayExternal
-                | PlayerMessage::PlayExternalIfCurrent(_)
-        ) {
-            context.ui.set_video_error("Identified external playback is not supported by this reporter".into());
-            return DomainUpdateResult::task(Task::none());
         }
         if matches!(
             message,
@@ -961,12 +840,10 @@ where
                 ticket: ticket.clone(),
                 observation: None,
             }),
-            // Series navigation/external handoff must never escape the exact lineup.
+            // Series navigation cannot escape the exact lineup.
             PlayerMessage::PreviousEpisode
             | PlayerMessage::SkipChannelTurn(_)
             | PlayerMessage::FinishLineup(_)
-            | PlayerMessage::PlayExternal
-            | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::ChapterSelected(_)
             | PlayerMessage::EditionSelected(_)
             | PlayerMessage::EndOfStream => {
@@ -1634,25 +1511,10 @@ where
             }
             // The loader already displayed the specific embedded-renderer
             // error. Keep it instead of overwriting it with a generic message.
-            if cfg!(target_os = "macos") && !success {
+            if !success {
                 return DomainUpdateResult::task(Task::none());
             }
             update_player::<P>(context, PlayerMessage::VideoLoaded(success))
-        }
-        PlayerMessage::ExternalPlaybackFinished {
-            attempt,
-            generation,
-        } => {
-            if attempt != state.playback_attempt
-                || generation != state.playback_generation
-                || !state.external_mpv_snapshot.as_ref().is_some_and(|s| {
-                    s.generation == generation
-                        && s.state == PlaybackState::Ended
-                })
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            update_player::<P>(context, PlayerMessage::ExternalPlaybackEnded)
         }
         PlayerMessage::VideoLoaded(success) => {
             // Legacy callers carry no attempt identity. At minimum they must
@@ -1691,15 +1553,10 @@ where
             if !has_current_playback_source(state)
                 || state.video_opt.is_some()
                 || state.is_loading_video
-                || state.is_external_playback()
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            info!(
-                "[Player] Video ready to play - loading with internal backend"
-            );
-            // Load the selected in-process provider. The separate external
-            // process handoff remains explicit through Player::PlayExternal.
+            info!("[Player] Video ready for embedded mpv");
             DomainUpdateResult::task(load_video::<P>(state, context.ui))
         }
 
@@ -1728,9 +1585,7 @@ where
                     let next_opt = context.episodes.next_episode(current_ep);
 
                     if let Some(next_ep) = next_opt {
-                        let mode = current_playback_start_mode(state);
-                        // Persist final progress, then retain the selected
-                        // backend for the next episode.
+                        // Persist final progress before starting the next episode.
                         let tasks = sequence_tasks([
                             reported_progress_task::<P>(
                                 MediaID::Episode(current_ep),
@@ -1740,7 +1595,6 @@ where
                             ),
                             Task::done(P::continue_media(
                                 MediaID::Episode(next_ep),
-                                mode,
                                 state.playback_attempt,
                             )),
                         ]);
@@ -1775,61 +1629,6 @@ where
             }
         }
 
-        PlayerMessage::PlaybackSnapshotTick => {
-            if state
-                .video_opt
-                .as_ref()
-                .is_some_and(|video| video.uses_event_driven_snapshots())
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-
-            state.update_track_notification();
-            if state.seeking
-                && let Some(start_time) = state.seek_started_time
-                && start_time.elapsed() > Duration::from_secs(1)
-            {
-                warn!("Seek timeout: clearing seeking flag after 1s");
-                state.seeking = false;
-                state.seek_started_time = None;
-            }
-
-            let refresh_tracks = state.available_audio_tracks.is_empty()
-                || state.available_subtitle_tracks.is_empty();
-            let snapshot = state.video_opt.as_mut().map(|video| {
-                video.synchronize_snapshot();
-                if refresh_tracks {
-                    video.refresh_tracks();
-                }
-                video.snapshot().clone()
-            });
-            let Some(snapshot) = snapshot else {
-                return DomainUpdateResult::task(Task::none());
-            };
-
-            apply_snapshot_to_domain(
-                state,
-                &snapshot,
-                SnapshotDelivery::LegacyPolled,
-            );
-            if let Some(task) =
-                handle_synchronized_terminal::<P>(state, context.ui, &snapshot)
-            {
-                DomainUpdateResult::task(task)
-            } else if matches!(
-                state.playback_context,
-                PlaybackContext::Channel(_)
-            ) {
-                DomainUpdateResult::task(channel_snapshot_task::<P>(
-                    state,
-                    &snapshot,
-                    ChannelObservationKind::ConfirmedPosition,
-                ))
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
-        }
-
         PlayerMessage::PlaybackEventsReady => {
             let snapshot = state.video_opt.as_mut().map(|video| {
                 video.synchronize_snapshot();
@@ -1839,11 +1638,10 @@ where
                 return DomainUpdateResult::task(Task::none());
             };
 
-            apply_snapshot_to_domain(
-                state,
-                &snapshot,
-                SnapshotDelivery::EventDriven,
-            );
+            apply_snapshot_to_domain(state, &snapshot);
+            if snapshot.presenter == crate::contract::PresenterState::Failed {
+                return finish_native_presenter_update::<P>(state, context.ui);
+            }
             let mut result = if let Some(task) =
                 handle_synchronized_terminal::<P>(state, context.ui, &snapshot)
             {
@@ -1909,49 +1707,21 @@ where
                 video.native_host_capture_failed(window_id, detail);
                 video.synchronize_snapshot();
             }
-            let mut update = DomainUpdateResult::task(Task::none());
-            if let Some(event) = take_native_presenter_window_event(state) {
-                update = update.add_event(event);
-            }
-            update
+            finish_native_presenter_update::<P>(state, context.ui)
         }
 
         PlayerMessage::NativePresenterUpdated => {
             if let Some(video) = state.video_opt.as_mut() {
                 video.synchronize_snapshot();
             }
-            let mut result = DomainUpdateResult::task(Task::none());
-            if let Some(event) = take_native_presenter_window_event(state) {
-                result = result.add_event(event);
-            }
-            result
+            finish_native_presenter_update::<P>(state, context.ui)
         }
 
         PlayerMessage::NativePresenterRefresh => {
-            let before = state.playback_snapshot().map(|snapshot| {
-                (
-                    snapshot.target,
-                    snapshot.presenter,
-                    snapshot.fallback_chain.len(),
-                )
-            });
             if let Some(video) = state.video_opt.as_mut() {
                 video.refresh_native_presenter();
             }
-            let mut result = DomainUpdateResult::task(Task::none());
-            let after = state.playback_snapshot().map(|snapshot| {
-                (
-                    snapshot.target,
-                    snapshot.presenter,
-                    snapshot.fallback_chain.len(),
-                )
-            });
-            if before != after
-                && let Some(event) = take_native_presenter_window_event(state)
-            {
-                result = result.add_event(event);
-            }
-            result
+            finish_native_presenter_update::<P>(state, context.ui)
         }
 
         PlayerMessage::Reload => {
@@ -1961,27 +1731,14 @@ where
 
         PlayerMessage::ShowControls => {
             state.update_controls(true);
-            if state
-                .video_opt
-                .as_ref()
-                .is_some_and(|video| !video.uses_event_driven_snapshots())
-            {
-                update_player::<P>(context, PlayerMessage::PlaybackSnapshotTick)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
+            DomainUpdateResult::task(Task::none())
         }
 
         PlayerMessage::ToggleFullscreen => {
             let (native_mpv_fullscreen, composited_mpv) =
                 state.playback_snapshot().map_or((None, false), |snapshot| {
                     let composited = snapshot.target.is_mpv_vulkan_composited();
-                    (
-                        (snapshot.target.backend == BackendKind::Mpv
-                            && !composited)
-                            .then_some(snapshot.fullscreen),
-                        composited,
-                    )
+                    ((!composited).then_some(snapshot.fullscreen), composited)
                 });
 
             if let Some(confirmed_fullscreen) = native_mpv_fullscreen {
@@ -2029,12 +1786,7 @@ where
             let (native_mpv_fullscreen, composited_mpv) =
                 state.playback_snapshot().map_or((None, false), |snapshot| {
                     let composited = snapshot.target.is_mpv_vulkan_composited();
-                    (
-                        (snapshot.target.backend == BackendKind::Mpv
-                            && !composited)
-                            .then_some(snapshot.fullscreen),
-                        composited,
-                    )
+                    ((!composited).then_some(snapshot.fullscreen), composited)
                 });
             if native_mpv_fullscreen == Some(true) {
                 if let Some(video) = state.video_opt.as_mut()
@@ -2210,27 +1962,6 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::ToggleAppsinkBackend => {
-            if let Some(video) = state.video_opt.as_mut() {
-                let result = if std::env::var("WAYLAND_DISPLAY").is_ok() {
-                    video.toggle_diagnostic_backend()
-                } else {
-                    video.force_appsink()
-                };
-                if let Err(error) = result {
-                    error!(
-                        "Failed to switch Subwave diagnostic backend: {error}"
-                    );
-                } else {
-                    info!(
-                        "Switched Subwave diagnostic backend (appsink: {})",
-                        video.is_appsink()
-                    );
-                }
-            }
-            DomainUpdateResult::task(Task::none())
-        }
-
         PlayerMessage::CycleAudioTrack => {
             if let Err(e) = state.cycle_audio_track() {
                 error!("{}", e);
@@ -2260,24 +1991,14 @@ where
 
         PlayerMessage::CheckControlsVisibility => {
             // Periodically clear notifications and hide controls if idle.
-            // Legacy adapters reuse this bounded UI timer to synchronize their
-            // snapshot; event-driven native backends never poll here.
             state.update_track_notification();
-            let synchronize_legacy_snapshot = state
-                .video_opt
-                .as_ref()
-                .is_some_and(|video| !video.uses_event_driven_snapshots());
             if state.controls
                 && !state.menu_is_open()
                 && state.controls_time.elapsed() > Duration::from_secs(3)
             {
                 state.controls = false;
             }
-            if synchronize_legacy_snapshot {
-                update_player::<P>(context, PlayerMessage::PlaybackSnapshotTick)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
+            DomainUpdateResult::task(Task::none())
         }
 
         // New Phase 2 direct command handlers
@@ -2327,7 +2048,6 @@ where
             return DomainUpdateResult::task(Task::none());
         }
         PlayerMessage::NextEpisode => {
-            let mode = current_playback_start_mode(state);
             let (current_episode_id, mid_opt) =
                 if let Some(MediaID::Episode(episode)) = state.current_media_id
                 {
@@ -2351,7 +2071,6 @@ where
                     progress_task,
                     Task::done(P::continue_media(
                         MediaID::Episode(next_ep_id),
-                        mode,
                         state.playback_attempt,
                     )),
                 ]);
@@ -2380,42 +2099,11 @@ where
                 progress,
                 Task::done(P::continue_media(
                     MediaID::Episode(previous),
-                    current_playback_start_mode(state),
                     state.playback_attempt,
                 )),
             ]))
         }
 
-        PlayerMessage::ContinueMediaExternallyIfCurrent {
-            media,
-            media_id,
-            attempt,
-        } => {
-            if state.playback_attempt != attempt {
-                return DomainUpdateResult::task(Task::none());
-            }
-            if let Some(reason) = crate::external_mpv::unavailable_reason() {
-                context.ui.set_video_error(reason.into());
-                return DomainUpdateResult::task(Task::none());
-            }
-            let mut result = update_player::<P>(
-                context,
-                PlayerMessage::PlayMediaWithId(media, media_id),
-            );
-            let accepted = context.playback.playback_attempt;
-            if accepted != attempt
-                && context.playback.pending_source_attempt == Some(accepted)
-                && context.playback.current_media_id == Some(media_id)
-            {
-                result.task = Task::batch([
-                    result.task,
-                    Task::done(P::playback_message(
-                        PlayerMessage::PlayExternalIfCurrent(accepted),
-                    )),
-                ]);
-            }
-            result
-        }
         PlayerMessage::ContinueMediaIfCurrent {
             media,
             media_id,
@@ -2464,7 +2152,6 @@ where
                 return DomainUpdateResult::task(Task::none());
             };
             close_video(state);
-            state.clear_external_playback();
             state.is_loading_video = false;
             state.pending_source_attempt = Some(attempt);
             state.channel_suspended = false;
@@ -2512,8 +2199,6 @@ where
                 .is_some_and(media_file_metadata_indicates_hdr);
 
             // Clear any previous stream before resolving a new authenticated URL.
-            // External MPV may be requested before this async task completes, so a
-            // stale URL must not be available for handoff.
             state.current_url = None;
             state.current_source = None;
             state.is_resolving_stream_url = true;
@@ -2538,155 +2223,22 @@ where
             ]))
         }
 
-        // External MPV player messages
-        PlayerMessage::ExternalPlaybackStarted => {
-            info!("External MPV playback started");
-            state.mark_external_playback_started();
-            DomainUpdateResult::task(Task::none())
-        }
-
-        PlayerMessage::ExternalPlaybackUpdate { position, duration } => {
-            // Reduce copied IPC values into the same snapshot consumed by
-            // progress, episode, subscription, and view policy.
-            state.update_external_playback_snapshot(position, duration);
-            state.last_valid_position = position;
-            state.last_valid_duration = duration;
-
-            if position > 0.0 && duration > 0.0 {
-                state.last_progress_sent = position;
-            }
-
-            DomainUpdateResult::task(Task::none())
-        }
-
-        PlayerMessage::ExternalPlaybackEnded => {
-            info!("External MPV playback ended");
-
-            // Polling captures the final IPC values into the snapshot before
-            // dropping the process handle, so terminal behavior never depends
-            // on a native object surviving into this message turn.
-            let final_snapshot = state.external_mpv_snapshot.clone();
-            let final_fullscreen = final_snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.fullscreen)
-                .unwrap_or(state.is_fullscreen);
-            let final_position = final_snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.position.as_secs_f64())
-                .unwrap_or(state.last_valid_position);
-            let final_duration = final_snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.duration)
-                .map(|duration| duration.as_secs_f64())
-                .unwrap_or(state.last_valid_duration);
-            state.last_valid_position = final_position;
-            state.last_valid_duration = final_duration;
-            state.is_fullscreen = final_fullscreen;
-
-            let Some(media_id) = state.current_media_id else {
-                state.clear_external_playback();
-                let tasks = sequence_tasks([
-                    Task::done(P::playback_message(
-                        PlayerMessage::ResetAttempt(state.playback_attempt),
-                    )),
-                    Task::done(P::navigate_back_after_stop(
-                        state.playback_attempt,
-                    )),
-                ]);
-                return DomainUpdateResult::with_events(
-                    tasks,
-                    vec![PlaybackWindowEvent::RestoreWindow(final_fullscreen)],
-                );
-            };
-
-            // Only a natural end advances, and only when the viewer has
-            // automatic next-episode playback on; closing mpv mid-episode
-            // stops.
-            let reached_eof = final_snapshot.as_ref().is_none_or(|snapshot| {
-                snapshot.end_reason == Some(EndReason::Eof)
-            });
-            let next_episode = match media_id {
-                MediaID::Episode(current)
-                    if reached_eof
-                        && context.episodes.auto_advance_enabled() =>
-                {
-                    context.episodes.next_episode(current)
-                }
-                _ => None,
-            };
-            state.clear_external_playback();
-
-            if let (MediaID::Episode(current), Some(next)) =
-                (media_id, next_episode)
-            {
-                let tasks = sequence_tasks([
-                    reported_progress_task::<P>(
-                        MediaID::Episode(current),
-                        final_position,
-                        final_duration,
-                        state,
-                    ),
-                    Task::done(P::continue_media(
-                        MediaID::Episode(next),
-                        PlaybackStartMode::External,
-                        state.playback_attempt,
-                    )),
-                ]);
-                return DomainUpdateResult::with_events(
-                    tasks,
-                    vec![PlaybackWindowEvent::RestoreWindow(final_fullscreen)],
-                );
-            }
-
-            let tasks = sequence_tasks([
-                reported_progress_task::<P>(
-                    media_id,
-                    final_position,
-                    final_duration,
-                    state,
-                ),
-                Task::done(P::playback_message(PlayerMessage::ResetAttempt(
-                    state.playback_attempt,
-                ))),
-                Task::done(P::navigate_back_after_stop(state.playback_attempt)),
-            ]);
-            DomainUpdateResult::with_events(
-                tasks,
-                vec![PlaybackWindowEvent::RestoreWindow(final_fullscreen)],
-            )
-        }
-
         PlayerMessage::ProgressHeartbeat => {
-            // Periodic progress checkpoint from the backend-neutral snapshot.
-            // This low-rate synchronization is also the terminal fallback for
-            // legacy Subwave playback while the controls timer is inactive.
-            let in_process = state.video_opt.is_some();
-            let delivery = if state
-                .video_opt
-                .as_ref()
-                .is_some_and(|video| video.uses_event_driven_snapshots())
-            {
-                SnapshotDelivery::EventDriven
-            } else {
-                SnapshotDelivery::LegacyPolled
-            };
-            let snapshot = if let Some(video) = state.video_opt.as_mut() {
+            if let Some(video) = state.video_opt.as_mut() {
                 video.synchronize_snapshot();
-                Some(video.snapshot().clone())
-            } else {
-                state.external_mpv_snapshot.clone()
-            };
-            let Some(snapshot) = snapshot else {
+            }
+            let Some(snapshot) = state.playback_snapshot().cloned() else {
                 return DomainUpdateResult::task(Task::none());
             };
 
-            if in_process {
-                apply_snapshot_to_domain(state, &snapshot, delivery);
-                if let Some(task) = handle_synchronized_terminal::<P>(
-                    state, context.ui, &snapshot,
-                ) {
-                    return DomainUpdateResult::task(task);
-                }
+            apply_snapshot_to_domain(state, &snapshot);
+            if snapshot.presenter == crate::contract::PresenterState::Failed {
+                return finish_native_presenter_update::<P>(state, context.ui);
+            }
+            if let Some(task) =
+                handle_synchronized_terminal::<P>(state, context.ui, &snapshot)
+            {
+                return DomainUpdateResult::task(task);
             }
 
             if matches!(state.playback_context, PlaybackContext::Channel(_)) {
@@ -2716,71 +2268,6 @@ where
                 ));
             }
             DomainUpdateResult::task(Task::none())
-        }
-
-        PlayerMessage::PollExternalMpv => {
-            let Some(mut handle) = state.external_mpv_handle.take() else {
-                return DomainUpdateResult::task(Task::none());
-            };
-
-            // Drain pending IPC observations before checking the process result
-            // so the final snapshot survives process-handle teardown.
-            let (position, duration) = handle.poll_position();
-            let fullscreen = handle.get_final_fullscreen();
-            if !handle.is_alive() {
-                info!(
-                    "External MPV process ended at {:.3}s / {:.3}s",
-                    position, duration
-                );
-                let duration = external_exit_duration(
-                    duration,
-                    state
-                        .external_mpv_snapshot
-                        .as_ref()
-                        .and_then(|snapshot| snapshot.duration),
-                    state.last_valid_duration,
-                );
-                state.finish_external_playback(
-                    position,
-                    duration,
-                    fullscreen,
-                    external_end_reason(position, duration),
-                );
-                state.last_valid_position = position;
-                state.last_valid_duration = duration;
-                state.is_fullscreen = fullscreen;
-                drop(handle);
-
-                DomainUpdateResult::task(Task::done(P::playback_message(
-                    PlayerMessage::ExternalPlaybackFinished {
-                        attempt: state.playback_attempt,
-                        generation: state.playback_generation,
-                    },
-                )))
-            } else {
-                state.external_mpv_handle = Some(handle);
-                state.update_external_playback_snapshot(position, duration);
-                if position >= 0.0 {
-                    state.last_valid_position = position;
-                }
-                if duration > 0.0 {
-                    state.last_valid_duration = duration;
-                }
-                if position > 0.0 && duration > 0.0 {
-                    state.last_progress_sent = position;
-                }
-                DomainUpdateResult::task(Task::none())
-            }
-        }
-
-        PlayerMessage::PlayExternal => {
-            start_external_mpv_with_current_url::<P>(context)
-        }
-        PlayerMessage::PlayExternalIfCurrent(attempt) => {
-            if attempt != state.playback_attempt {
-                return DomainUpdateResult::task(Task::none());
-            }
-            start_external_mpv_with_current_url::<P>(context)
         }
 
         PlayerMessage::StreamUrlResolutionFailed(message) => {
@@ -3149,7 +2636,6 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
     state.ordinary_recovery_pending = true;
     state.begin_playback_attempt();
     close_video(state);
-    state.clear_external_playback();
     state.current_source = None;
     state.current_url = None;
     state.is_loading_video = false;
@@ -3196,23 +2682,6 @@ fn observed_ordinary_exit_progress(
     state: &mut PlayerDomainState,
 ) -> Option<(MediaID, f64, f64)> {
     let media_id = state.current_media_id?;
-    if let Some(handle) = state.external_mpv_handle.as_mut() {
-        let (position, duration) = handle.poll_position();
-        // The external IPC compatibility cache starts at zero and has no
-        // observation flag. Positive positions come from IPC; an untouched or
-        // acknowledged zero cannot be distinguished, so preserve stored resume.
-        return (position.is_finite() && position > 0.0).then(|| {
-            (
-                media_id,
-                position,
-                if duration.is_finite() && duration > 0.0 {
-                    duration
-                } else {
-                    state.last_valid_duration
-                },
-            )
-        });
-    }
     if let Some(video) = state.video_opt.as_mut() {
         video.synchronize_snapshot();
     }
@@ -3253,7 +2722,6 @@ fn begin_ordinary_exit<P: PlaybackUpdatePort + 'static>(
     state.is_loading_video = false;
     close_video(state);
     clear_stopped_selection(state);
-    state.clear_external_playback();
     Task::batch([
         identified,
         progress.map_or_else(Task::none, |(media_id, position, duration)| {
@@ -3295,8 +2763,7 @@ where
     ])
 }
 
-/// Read one backend-neutral progress pair. In-process adapters get one bounded
-/// synchronization turn; external playback is already reduced by its IPC poll.
+/// Drain pending events before reading progress.
 fn current_playback_progress(state: &mut PlayerDomainState) -> (f64, f64) {
     if let Some(video) = state.video_opt.as_mut() {
         video.synchronize_snapshot();
@@ -3538,239 +3005,10 @@ fn final_snapshot_progress(
     ))
 }
 
-fn current_playback_start_mode(state: &PlayerDomainState) -> PlaybackStartMode {
-    if state.is_external_playback() {
-        PlaybackStartMode::External
-    } else if state
-        .playback_snapshot()
-        .is_some_and(|snapshot| snapshot.target.backend == BackendKind::Mpv)
-        || matches!(
-            state.backend_request,
-            BackendRequest::Exact(target) if target.backend == BackendKind::Mpv
-        )
-    {
-        PlaybackStartMode::MpvNativeWindow
-    } else {
-        PlaybackStartMode::Internal
-    }
-}
-
-/// Start external MPV playback using the current URL and UI/window state.
-/// Falls back to internal playback if MPV cannot be launched.
-fn start_external_mpv_with_current_url<P>(
-    context: &mut PlaybackUpdateContext<'_>,
-) -> DomainUpdateResult<Task<P::AppMessage>, PlaybackWindowEvent>
-where
-    P: PlaybackUpdatePort + 'static,
-{
-    let state = &mut *context.playback;
-    if state.current_media_id.is_none() {
-        return DomainUpdateResult::task(Task::none());
-    }
-
-    if let Some(reason) = crate::external_mpv::unavailable_reason() {
-        context.ui.set_video_error(reason.into());
-        return DomainUpdateResult::task(Task::none());
-    }
-
-    // Resolve window attributes
-    let is_fullscreen = state.is_fullscreen;
-    let window_size = Some((
-        context.window_size.width as u32,
-        context.window_size.height as u32,
-    ));
-    let window_position =
-        context.window_position.map(|p| (p.x as i32, p.y as i32));
-
-    // Ensure handoff starts at the current native player position
-    let (observed_position, _) = current_playback_progress(state);
-    let resume_position = if observed_position > 0.0 {
-        Some(observed_position as f32)
-    } else {
-        state.pending_resume_position
-    };
-
-    let url = state
-        .current_source
-        .as_ref()
-        .map(external_mpv_url)
-        .or_else(|| {
-            state
-                .current_url
-                .as_ref()
-                .map(|url| Zeroizing::new(url.to_string()))
-        })
-        .unwrap_or_else(|| Zeroizing::new(String::new()));
-
-    if url.is_empty() {
-        if state.is_resolving_stream_url {
-            // URL not ready yet (e.g., tokenization async); retry shortly
-            info!(
-                "External MPV requested before stream URL resolved; retrying..."
-            );
-            let attempt = state.playback_attempt;
-            return DomainUpdateResult::task(Task::perform(
-                async {
-                    tokio::time::sleep(tokio::time::Duration::from_millis(100))
-                        .await;
-                },
-                move |_| {
-                    P::playback_message(PlayerMessage::PlayExternalIfCurrent(
-                        attempt,
-                    ))
-                },
-            ));
-        }
-
-        if !state.stream_url_resolution_failed {
-            context.ui.set_video_error(
-                "Playback stream is not ready. Retry playback.".to_string(),
-            );
-        }
-        return DomainUpdateResult::task(Task::none());
-    }
-
-    // Preserve semantic user intent while the new backend resolves its own tracks.
-    state.preserve_track_intent();
-    state.pending_track_intent = None;
-    // Stop internal playback if running before handoff
-    state.stop_native_playback();
-
-    match crate::external_mpv::start_external_playback(
-        url.as_str(),
-        is_fullscreen,
-        window_size,
-        window_position,
-        resume_position,
-        state
-            .current_source
-            .as_ref()
-            .and_then(|source| source.playback_defaults().cloned()),
-        state
-            .current_source
-            .as_ref()
-            .and_then(|source| source.track_intent().cloned()),
-    ) {
-        Ok(handle) => {
-            let Some(generation) = state.playback_generation.next() else {
-                context.ui.set_video_error(
-                    "Playback session generation exhausted".to_string(),
-                );
-                return DomainUpdateResult::task(Task::none());
-            };
-            state.playback_generation = generation;
-            state.external_mpv_handle = Some(Box::new(handle));
-            state.begin_external_playback(
-                generation,
-                resume_position.unwrap_or_default() as f64,
-                state.last_valid_duration,
-                is_fullscreen,
-            );
-            context.ui.set_player_view();
-
-            DomainUpdateResult::task(Task::done(P::playback_message(
-                PlayerMessage::ExternalPlaybackStarted,
-            )))
-        }
-        Err(e) => {
-            // Fallback to internal provider
-            error!(
-                "Failed to start external MPV (falling back to internal): {}",
-                e
-            );
-            state.clear_external_playback();
-            // The internal session was stopped for the handoff; reopen it
-            // where it was rather than at its original start hint.
-            state.pending_resume_position = resume_position;
-            DomainUpdateResult::task(load_video::<P>(state, context.ui))
-        }
-    }
-}
-
-/// How far before the known duration an external mpv exit still counts as
-/// end of file. The last observed `time-pos` trails the true end slightly.
-const EXTERNAL_EOF_TOLERANCE_SECS: f64 = 5.0;
-
-/// Classify an external mpv process exit. mpv runs with `--keep-open=no`, so
-/// a user quit and a natural end both end the process; only an exit near the
-/// known duration is end of file. An unknown duration keeps the EOF fallback.
-fn external_end_reason(position: f64, duration: f64) -> EndReason {
-    if duration.is_finite()
-        && duration > 0.0
-        && position + EXTERNAL_EOF_TOLERANCE_SECS < duration
-    {
-        EndReason::Closed
-    } else {
-        EndReason::Eof
-    }
-}
-
-/// The duration to classify an external mpv exit against. mpv can quit
-/// before it reports `duration` over IPC (closed while opening, or a failed
-/// load with `--idle=once`), so fall back to the snapshot's duration, which
-/// starts from the server metadata, and then to the last known duration.
-fn external_exit_duration(
-    ipc_duration: f64,
-    snapshot_duration: Option<Duration>,
-    last_valid_duration: f64,
-) -> f64 {
-    if ipc_duration > 0.0 {
-        ipc_duration
-    } else {
-        snapshot_duration
-            .map_or(last_valid_duration, |duration| duration.as_secs_f64())
-    }
-}
-
-/// Convert a header-authenticated Ferrex source only at the explicit legacy
-/// external-process boundary. In-process Subwave/libmpv loads never place the
-/// playback ticket in their URL. The returned buffer is zeroized after spawn.
-fn external_mpv_url(source: &PlaybackSource) -> Zeroizing<String> {
-    let already_ticketed = source
-        .uri()
-        .query_pairs()
-        .any(|(name, _)| name == "access_token");
-    let bearer_ticket = (!already_ticketed)
-        .then(|| {
-            source.headers().iter().find_map(|header| {
-                if !header.name.eq_ignore_ascii_case("authorization") {
-                    return None;
-                }
-                header
-                    .value
-                    .expose_secret()
-                    .strip_prefix("Bearer ")
-                    .filter(|ticket| !ticket.is_empty())
-            })
-        })
-        .flatten();
-
-    let Some(ticket) = bearer_ticket else {
-        return Zeroizing::new(source.uri().to_string());
-    };
-
-    // Serialize directly into the buffer that will be zeroized. Avoid putting
-    // the header credential into a temporary `Url` allocation.
-    let mut url = source.uri().clone();
-    let fragment = url.fragment().map(str::to_owned);
-    url.set_fragment(None);
-    let mut output = url.to_string();
-    output.push(if url.query().is_some() { '&' } else { '?' });
-    let query_start = output.len();
-    let mut serializer =
-        url::form_urlencoded::Serializer::for_suffix(output, query_start);
-    serializer.append_pair("access_token", ticket);
-    let mut output = serializer.finish();
-    if let Some(fragment) = fragment {
-        output.push('#');
-        output.push_str(&fragment);
-    }
-    Zeroizing::new(output)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::{BackendRequest, PlaybackTarget};
     use ferrex_player_api::testing::TestApiService;
     use std::sync::{Arc, Mutex};
 
@@ -3780,7 +3018,7 @@ mod tests {
         Progress(MediaID, f64, f64),
         Back,
         Home,
-        Play(MediaID, PlaybackStartMode),
+        Play(MediaID),
         Channel(ChannelCommand),
         Personal(PersonalChannelCommand),
         Ordinary(OrdinaryViewingObservationRequest),
@@ -3854,11 +3092,8 @@ mod tests {
             RecordedMessage::Home
         }
 
-        fn play_media_with_id(
-            media_id: MediaID,
-            mode: PlaybackStartMode,
-        ) -> Self::AppMessage {
-            let message = RecordedMessage::Play(media_id, mode);
+        fn play_media_with_id(media_id: MediaID) -> Self::AppMessage {
+            let message = RecordedMessage::Play(media_id);
             RECORDS.lock().unwrap().push(message.clone());
             message
         }
@@ -3944,7 +3179,7 @@ mod tests {
             playback_generation: snapshot.generation,
             last_valid_position: 42.5,
             last_valid_duration: 100.0,
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             ..PlayerDomainState::default()
         };
         let mut ui = TestUi {
@@ -3971,8 +3206,6 @@ mod tests {
             episodes: &episodes,
             api_service,
             server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
         };
 
         drop(update_player::<RecordingPort>(&mut context, message));
@@ -4093,7 +3326,7 @@ mod tests {
                     pending_source_attempt: Some(0),
                     last_valid_position: 522.0,
                     last_valid_duration: 1_440.0,
-                    external_mpv_snapshot: Some(snapshot),
+                    test_snapshot: Some(snapshot),
                     ..PlayerDomainState::default()
                 };
                 let mut ui = TestUi::default();
@@ -4141,7 +3374,7 @@ mod tests {
                 playback_generation: snapshot.generation,
                 last_valid_position: 522.0,
                 dragging: true,
-                external_mpv_snapshot: Some(snapshot),
+                test_snapshot: Some(snapshot),
                 ..PlayerDomainState::default()
             };
             let records = record_update(
@@ -4177,7 +3410,7 @@ mod tests {
                 playback_generation: snapshot.generation,
                 last_valid_position: 522.0,
                 pending_resume_position: Some(522.0),
-                external_mpv_snapshot: Some(snapshot),
+                test_snapshot: Some(snapshot),
                 current_source: Some(PlaybackSource::new(
                     url::Url::parse("https://ferrex.example/video").unwrap(),
                 )),
@@ -4256,7 +3489,6 @@ mod tests {
                 PlayerMessage::VideoLoaded(true),
                 PlayerMessage::VideoLoaded(false),
                 PlayerMessage::VideoReadyToPlay,
-                PlayerMessage::PlayExternalIfCurrent(0),
             ] {
                 assert!(
                     record_update(&mut playback, &mut ui, message).is_empty()
@@ -4267,140 +3499,6 @@ mod tests {
                 assert!(playback.video_opt.is_none());
             }
         }
-    }
-
-    #[test]
-    fn external_kickoff_cannot_borrow_a_superseding_intents_attempt() {
-        let _serial = RECORDING_TEST.lock().unwrap();
-        let requested_id = MediaID::Episode(EpisodeID::new_uuid());
-        let requested = ferrex_core::player_prelude::MediaFile {
-            id: uuid::Uuid::new_v4(),
-            media_id: requested_id,
-            path: "episode.mkv".into(),
-            filename: "episode.mkv".into(),
-            size: 1,
-            discovered_at: Default::default(),
-            created_at: Default::default(),
-            media_file_metadata: None,
-            library_id: ferrex_core::player_prelude::LibraryId(
-                uuid::Uuid::new_v4(),
-            ),
-        };
-        let newer_id = MediaID::Movie(MovieID::new_uuid());
-        let mut playback = PlayerDomainState {
-            // Request A reserved 7. Request B has reserved 8 before A's
-            // kickoff is delivered. A must emit no handoff for that 8.
-            playback_attempt: 8,
-            current_media_id: Some(newer_id),
-            ..PlayerDomainState::default()
-        };
-        let mut ui = TestUi::default();
-        assert!(
-            record_update(
-                &mut playback,
-                &mut ui,
-                PlayerMessage::ContinueMediaExternallyIfCurrent {
-                    media: requested.clone(),
-                    media_id: requested_id,
-                    attempt: 7,
-                },
-            )
-            .is_empty()
-        );
-        assert_eq!(playback.playback_attempt, 8);
-        assert_eq!(playback.current_media_id, Some(newer_id));
-        assert!(playback.pending_source_attempt.is_none());
-        assert!(!ui.player);
-        assert!(ui.error.is_none());
-
-        if cfg!(target_os = "macos") {
-            let records = record_update(
-                &mut playback,
-                &mut ui,
-                PlayerMessage::ContinueMediaExternallyIfCurrent {
-                    media: requested,
-                    media_id: requested_id,
-                    attempt: 8,
-                },
-            );
-            assert!(records.is_empty());
-            assert_eq!(playback.playback_attempt, 8);
-            assert_eq!(playback.current_media_id, Some(newer_id));
-            assert!(ui.error.is_some());
-            return;
-        }
-
-        // A current request binds its handoff to the attempt actually
-        // accepted by the media reducer. Dropping its task avoids networking.
-        assert_eq!(
-            record_update(
-                &mut playback,
-                &mut ui,
-                PlayerMessage::ContinueMediaExternallyIfCurrent {
-                    media: requested,
-                    media_id: requested_id,
-                    attempt: 8,
-                },
-            ),
-            vec![RecordedMessage::Playback("PlayExternalIfCurrent(9)".into())]
-        );
-        assert_eq!(playback.playback_attempt, 9);
-        assert_eq!(playback.pending_source_attempt, Some(9));
-        assert_eq!(playback.current_media_id, Some(requested_id));
-    }
-
-    #[tokio::test]
-    async fn external_retry_keeps_its_attempt_across_a_replacement() {
-        use futures::StreamExt;
-        let _serial = RECORDING_TEST.lock().unwrap();
-        RECORDS.lock().unwrap().clear();
-        let mut playback = PlayerDomainState {
-            playback_attempt: 7,
-            current_media_id: Some(MediaID::Episode(EpisodeID::new_uuid())),
-            is_resolving_stream_url: true,
-            ..PlayerDomainState::default()
-        };
-        let mut ui = TestUi::default();
-        let mut watch_progress = NoopWatchProgress;
-        let result = update_player::<RecordingPort>(
-            &mut PlaybackUpdateContext {
-                playback: &mut playback,
-                watch_progress: &mut watch_progress,
-                ui: &mut ui,
-                episodes: &NoopEpisodes,
-                api_service: Arc::new(TestApiService::new(
-                    "https://ferrex.example",
-                )),
-                server_url: "https://ferrex.example",
-                window_size: iced::Size::new(1280.0, 720.0),
-                window_position: None,
-            },
-            PlayerMessage::PlayExternalIfCurrent(7),
-        );
-        if cfg!(target_os = "macos") {
-            assert!(iced_runtime::task::into_stream(result.task).is_none());
-            assert!(ui.error.is_some());
-            return;
-        }
-        playback.begin_playback_attempt();
-        playback.current_media_id = Some(MediaID::Movie(MovieID::new_uuid()));
-        playback.is_resolving_stream_url = false;
-        let mut stream = iced_runtime::task::into_stream(result.task).unwrap();
-        let Some(iced_runtime::Action::Output(RecordedMessage::Playback(
-            message,
-        ))) = stream.next().await
-        else {
-            panic!("expected one deferred external retry");
-        };
-        assert_eq!(message, "PlayExternalIfCurrent(7)");
-        let records = record_update(
-            &mut playback,
-            &mut ui,
-            PlayerMessage::PlayExternalIfCurrent(7),
-        );
-        assert!(records.is_empty());
-        assert!(ui.error.is_none());
-        assert!(!ui.player);
     }
 
     #[test]
@@ -4459,8 +3557,6 @@ mod tests {
             episodes: &episodes,
             api_service,
             server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
         };
 
         let result = update_player::<RecordingPort>(
@@ -4487,7 +3583,7 @@ mod tests {
         );
         snapshot.presenter = presenter;
         PlayerDomainState {
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             ..PlayerDomainState::default()
         }
     }
@@ -4505,7 +3601,7 @@ mod tests {
         );
         snapshot.fullscreen = snapshot_fullscreen;
         let mut playback = PlayerDomainState {
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             is_fullscreen: window_fullscreen,
             ..PlayerDomainState::default()
         };
@@ -4522,8 +3618,6 @@ mod tests {
                 episodes: &episodes,
                 api_service,
                 server_url: "https://ferrex.example",
-                window_size: iced::Size::new(1280.0, 720.0),
-                window_position: None,
             };
             update_player::<RecordingPort>(&mut context, message)
         };
@@ -4590,7 +3684,7 @@ mod tests {
             crate::contract::PresenterState::Attached,
         ] {
             state
-                .external_mpv_snapshot
+                .test_snapshot
                 .as_mut()
                 .expect("presenter snapshot")
                 .presenter = presenter;
@@ -4598,7 +3692,7 @@ mod tests {
         }
 
         state
-            .external_mpv_snapshot
+            .test_snapshot
             .as_mut()
             .expect("presenter snapshot")
             .presenter = crate::contract::PresenterState::Failed;
@@ -4609,10 +3703,8 @@ mod tests {
         assert!(take_native_presenter_window_event(&mut state).is_none());
 
         let next_generation = first_generation.next().expect("next generation");
-        let snapshot = state
-            .external_mpv_snapshot
-            .as_mut()
-            .expect("presenter snapshot");
+        let snapshot =
+            state.test_snapshot.as_mut().expect("presenter snapshot");
         snapshot.generation = next_generation;
         snapshot.presenter = crate::contract::PresenterState::Attached;
         assert!(matches!(
@@ -4620,7 +3712,7 @@ mod tests {
             Some(PlaybackWindowEvent::NativePresenterAttached)
         ));
         state
-            .external_mpv_snapshot
+            .test_snapshot
             .as_mut()
             .expect("presenter snapshot")
             .presenter = crate::contract::PresenterState::Failed;
@@ -4631,40 +3723,39 @@ mod tests {
     }
 
     #[test]
-    fn native_presenter_fallback_unavailable_event_is_not_repeated() {
-        let generation = crate::contract::SessionGeneration::new(11);
+    fn presenter_failure_dismisses_the_overlay_before_releasing_the_session() {
+        let _serial = RECORDING_TEST.lock().unwrap();
         let mut state = state_with_presenter_snapshot(
-            generation,
-            crate::contract::PlaybackTarget::MPV_NATIVE_WINDOW,
-            crate::contract::PresenterState::Detached,
+            crate::contract::SessionGeneration::new(12),
+            crate::contract::PlaybackTarget::MPV_INTEGRATED,
+            crate::contract::PresenterState::Failed,
         );
-        state
-            .external_mpv_snapshot
-            .as_mut()
-            .expect("fallback snapshot")
-            .fallback_chain
-            .push(crate::contract::FallbackReason {
-                code: crate::contract::FallbackReasonCode::PresenterFailed,
-                from: Some(crate::contract::PlaybackTarget::MPV_INTEGRATED),
-                to: crate::contract::PlaybackTarget::MPV_NATIVE_WINDOW,
-                detail: "presenter unavailable".to_string(),
-            });
-
-        assert!(matches!(
-            take_native_presenter_window_event(&mut state),
-            Some(PlaybackWindowEvent::NativePresenterUnavailable)
+        let snapshot = state.test_snapshot.as_mut().unwrap();
+        snapshot.state = PlaybackState::Failed;
+        snapshot.last_error = Some(crate::contract::PlaybackError::new(
+            crate::contract::PlaybackErrorKind::Presenter,
+            "attachment failed",
         ));
+        let mut ui = TestUi::default();
+        let result = finish_native_presenter_update::<RecordingPort>(
+            &mut state, &mut ui,
+        );
+        assert!(matches!(
+            result.events.as_slice(),
+            [PlaybackWindowEvent::NativePresenterUnavailable]
+        ));
+        assert!(state.playback_snapshot().is_none());
+        assert!(ui.error.unwrap().contains("attachment failed"));
+    }
+
+    #[test]
+    fn composited_session_never_requests_a_controls_window() {
+        let mut state = state_with_presenter_snapshot(
+            crate::contract::SessionGeneration::new(11),
+            crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            crate::contract::PresenterState::Attached,
+        );
         assert!(take_native_presenter_window_event(&mut state).is_none());
-
-        state
-            .external_mpv_snapshot
-            .as_mut()
-            .expect("fallback snapshot")
-            .generation = generation.next().expect("next generation");
-        assert!(matches!(
-            take_native_presenter_window_event(&mut state),
-            Some(PlaybackWindowEvent::NativePresenterUnavailable)
-        ));
     }
 
     #[test]
@@ -4729,10 +3820,9 @@ mod tests {
             42.5,
             100.0
         )));
-        assert!(actual.contains(&RecordedMessage::Play(
-            MediaID::Episode(next),
-            PlaybackStartMode::Internal
-        )));
+        assert!(
+            actual.contains(&RecordedMessage::Play(MediaID::Episode(next),))
+        );
     }
 
     #[test]
@@ -4763,72 +3853,6 @@ mod tests {
         assert_eq!(
             final_snapshot_progress(&state, &snapshot),
             Some((media_id, 8.0, 90.0))
-        );
-    }
-
-    #[test]
-    fn runtime_mpv_failure_recovery_cannot_retry_auto_mpv() {
-        assert_eq!(
-            mpv_runtime_failure_fallback_request(),
-            BackendRequest::Exact(
-                crate::contract::PlaybackTarget::GSTREAMER_INTEGRATED
-            )
-        );
-    }
-
-    #[test]
-    fn runtime_mpv_failure_reason_preserves_source_and_error() {
-        let mut snapshot = PlaybackSnapshot::new(
-            crate::contract::SessionGeneration::new(23),
-            PlaybackTarget::MPV_VULKAN_COMPOSITED,
-            crate::contract::PlaybackCapabilities::default(),
-        );
-        snapshot.last_error = Some(crate::contract::PlaybackError::new(
-            crate::contract::PlaybackErrorKind::Unknown,
-            "render worker stopped",
-        ));
-
-        let reason = mpv_runtime_failure_reason(&snapshot);
-
-        assert_eq!(reason.code, FallbackReasonCode::BackendFailed);
-        assert_eq!(reason.from, Some(PlaybackTarget::MPV_VULKAN_COMPOSITED));
-        assert_eq!(reason.to, PlaybackTarget::GSTREAMER_INTEGRATED);
-        assert!(reason.detail.contains("render worker stopped"));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn runtime_mpv_failure_reload_keeps_the_final_resume_position() {
-        let _serial = RECORDING_TEST.lock().unwrap();
-        let media_id = MediaID::Movie(MovieID::new_uuid());
-        let mut state = PlayerDomainState {
-            current_media_id: Some(media_id),
-            last_valid_duration: 100.0,
-            ..PlayerDomainState::default()
-        };
-        let mut snapshot = PlaybackSnapshot::new(
-            crate::contract::SessionGeneration::new(24),
-            PlaybackTarget::MPV_VULKAN_COMPOSITED,
-            crate::contract::PlaybackCapabilities::default(),
-        );
-        snapshot.state = PlaybackState::Failed;
-        snapshot.position = Duration::from_millis(42_500);
-        snapshot.duration = Some(Duration::from_secs(100));
-        snapshot.last_error = Some(crate::contract::PlaybackError::new(
-            crate::contract::PlaybackErrorKind::Unknown,
-            "render worker stopped",
-        ));
-        let mut ui = TestUi::default();
-
-        drop(handle_synchronized_terminal::<RecordingPort>(
-            &mut state, &mut ui, &snapshot,
-        ));
-
-        assert_eq!(state.pending_resume_position, Some(42.5));
-        assert_eq!(state.last_valid_position, 42.5);
-        assert_eq!(
-            state.backend_request,
-            BackendRequest::Exact(PlaybackTarget::GSTREAMER_INTEGRATED)
         );
     }
 
@@ -4879,82 +3903,53 @@ mod tests {
     }
 
     #[test]
-    fn episode_transitions_persist_progress_and_preserve_backend_mode() {
+    fn episode_transitions_persist_progress_before_starting_the_selected_episode()
+     {
         let _serial = RECORDING_TEST.lock().unwrap();
-        let cases = [
-            (BackendRequest::Auto, false, PlaybackStartMode::Internal),
-            (
-                BackendRequest::Exact(
-                    crate::contract::PlaybackTarget::MPV_NATIVE_WINDOW,
-                ),
-                false,
-                PlaybackStartMode::MpvNativeWindow,
-            ),
-            (BackendRequest::Auto, true, PlaybackStartMode::External),
-        ];
+        let current = EpisodeID::new();
+        let next = EpisodeID::new();
+        let previous = EpisodeID::new();
+        let episodes = TestEpisodes { next, previous };
 
-        for (request, external, expected_mode) in cases {
-            let current = EpisodeID::new();
-            let next = EpisodeID::new();
-            let previous = EpisodeID::new();
-            let episodes = TestEpisodes { next, previous };
+        for (message, expected_episode) in [
+            (PlayerMessage::NextEpisode, next),
+            (PlayerMessage::PreviousEpisode, previous),
+            (PlayerMessage::EndOfStream, next),
+        ] {
+            RECORDS.lock().unwrap().clear();
+            let mut playback = PlayerDomainState {
+                current_media_id: Some(MediaID::Episode(current)),
+                last_valid_position: 80.0,
+                last_valid_duration: 100.0,
+                ..PlayerDomainState::default()
+            };
+            let mut watch_progress = NoopWatchProgress;
+            let mut ui = TestUi {
+                player: true,
+                ..TestUi::default()
+            };
+            let api_service: Arc<dyn ApiService> =
+                Arc::new(TestApiService::new("https://ferrex.example"));
+            let mut context = PlaybackUpdateContext {
+                playback: &mut playback,
+                watch_progress: &mut watch_progress,
+                ui: &mut ui,
+                episodes: &episodes,
+                api_service,
+                server_url: "https://ferrex.example",
+            };
 
-            for (message, expected_episode) in [
-                (PlayerMessage::NextEpisode, next),
-                (PlayerMessage::PreviousEpisode, previous),
-                (PlayerMessage::EndOfStream, next),
-            ] {
-                RECORDS.lock().unwrap().clear();
-                let external_mpv_snapshot = external.then(|| {
-                    let mut snapshot = PlaybackSnapshot::new(
-                        crate::contract::SessionGeneration::new(7),
-                        crate::contract::PlaybackTarget::EXTERNAL_MPV,
-                        crate::contract::PlaybackCapabilities::default(),
-                    );
-                    snapshot.state = PlaybackState::Playing;
-                    snapshot.position = Duration::from_secs(80);
-                    snapshot.duration = Some(Duration::from_secs(100));
-                    snapshot
-                });
-                let mut playback = PlayerDomainState {
-                    current_media_id: Some(MediaID::Episode(current)),
-                    backend_request: request,
-                    external_mpv_snapshot,
-                    last_valid_position: 80.0,
-                    last_valid_duration: 100.0,
-                    ..PlayerDomainState::default()
-                };
-                let mut watch_progress = NoopWatchProgress;
-                let mut ui = TestUi {
-                    player: true,
-                    ..TestUi::default()
-                };
-                let api_service: Arc<dyn ApiService> =
-                    Arc::new(TestApiService::new("https://ferrex.example"));
-                let mut context = PlaybackUpdateContext {
-                    playback: &mut playback,
-                    watch_progress: &mut watch_progress,
-                    ui: &mut ui,
-                    episodes: &episodes,
-                    api_service,
-                    server_url: "https://ferrex.example",
-                    window_size: iced::Size::new(1280.0, 720.0),
-                    window_position: None,
-                };
+            drop(update_player::<RecordingPort>(&mut context, message));
+            let records = std::mem::take(&mut *RECORDS.lock().unwrap());
 
-                drop(update_player::<RecordingPort>(&mut context, message));
-                let records = std::mem::take(&mut *RECORDS.lock().unwrap());
-
-                assert!(records.contains(&RecordedMessage::Progress(
-                    MediaID::Episode(current),
-                    80.0,
-                    100.0,
-                )));
-                assert!(records.contains(&RecordedMessage::Play(
-                    MediaID::Episode(expected_episode),
-                    expected_mode,
-                )));
-            }
+            assert!(records.contains(&RecordedMessage::Progress(
+                MediaID::Episode(current),
+                80.0,
+                100.0,
+            )));
+            assert!(records.contains(&RecordedMessage::Play(
+                MediaID::Episode(expected_episode),
+            )));
         }
     }
 
@@ -5005,8 +4000,6 @@ mod tests {
             episodes: &episodes,
             api_service,
             server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
         };
 
         drop(update_player::<RecordingPort>(
@@ -5076,10 +4069,10 @@ mod tests {
             RecordedMessage::Progress(MediaID::Episode(id), position, duration)
                 if *id == current && *position > 0.0 && *duration > 0.0
         )));
-        assert!(transition.contains(&RecordedMessage::Play(
-            MediaID::Episode(next),
-            PlaybackStartMode::MpvNativeWindow,
-        )));
+        assert!(
+            transition
+                .contains(&RecordedMessage::Play(MediaID::Episode(next),))
+        );
 
         // Simulate the app shell resolving the emitted next-episode request.
         // SetStreamSource owns the real close/reopen path and must preserve the
@@ -5137,128 +4130,6 @@ mod tests {
         close_video(context.playback);
     }
 
-    #[test]
-    fn external_terminal_snapshot_survives_handle_drop_and_advances_episode() {
-        let _serial = RECORDING_TEST.lock().unwrap();
-        RECORDS.lock().unwrap().clear();
-        let current = EpisodeID::new();
-        let next = EpisodeID::new();
-        let previous = EpisodeID::new();
-        let episodes = TestEpisodes { next, previous };
-        let mut snapshot = PlaybackSnapshot::new(
-            crate::contract::SessionGeneration::new(13),
-            crate::contract::PlaybackTarget::EXTERNAL_MPV,
-            crate::contract::PlaybackCapabilities::default(),
-        );
-        snapshot.state = PlaybackState::Ended;
-        snapshot.end_reason = Some(EndReason::Eof);
-        snapshot.position = Duration::from_millis(42_500);
-        snapshot.duration = Some(Duration::from_secs(100));
-
-        let mut playback = PlayerDomainState {
-            current_media_id: Some(MediaID::Episode(current)),
-            external_mpv_snapshot: Some(snapshot),
-            ..PlayerDomainState::default()
-        };
-        let mut watch_progress = NoopWatchProgress;
-        let mut ui = TestUi {
-            player: true,
-            ..TestUi::default()
-        };
-        let api_service: Arc<dyn ApiService> =
-            Arc::new(TestApiService::new("https://ferrex.example"));
-        let mut context = PlaybackUpdateContext {
-            playback: &mut playback,
-            watch_progress: &mut watch_progress,
-            ui: &mut ui,
-            episodes: &episodes,
-            api_service,
-            server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
-        };
-
-        drop(update_player::<RecordingPort>(
-            &mut context,
-            PlayerMessage::ExternalPlaybackEnded,
-        ));
-        let records = std::mem::take(&mut *RECORDS.lock().unwrap());
-
-        assert!(records.contains(&RecordedMessage::Progress(
-            MediaID::Episode(current),
-            42.5,
-            100.0,
-        )));
-        assert!(records.contains(&RecordedMessage::Play(
-            MediaID::Episode(next),
-            PlaybackStartMode::External,
-        )));
-        assert!(!records.contains(&RecordedMessage::Back));
-        assert!(playback.external_mpv_snapshot.is_none());
-    }
-
-    #[test]
-    fn external_closed_mid_episode_stops_instead_of_advancing() {
-        let _serial = RECORDING_TEST.lock().unwrap();
-        RECORDS.lock().unwrap().clear();
-        let current = EpisodeID::new();
-        let episodes = TestEpisodes {
-            next: EpisodeID::new(),
-            previous: EpisodeID::new(),
-        };
-        let mut snapshot = PlaybackSnapshot::new(
-            crate::contract::SessionGeneration::new(13),
-            crate::contract::PlaybackTarget::EXTERNAL_MPV,
-            crate::contract::PlaybackCapabilities::default(),
-        );
-        snapshot.state = PlaybackState::Ended;
-        snapshot.end_reason = Some(EndReason::Closed);
-        snapshot.position = Duration::from_millis(42_500);
-        snapshot.duration = Some(Duration::from_secs(100));
-
-        let mut playback = PlayerDomainState {
-            current_media_id: Some(MediaID::Episode(current)),
-            external_mpv_snapshot: Some(snapshot),
-            ..PlayerDomainState::default()
-        };
-        let mut watch_progress = NoopWatchProgress;
-        let mut ui = TestUi {
-            player: true,
-            ..TestUi::default()
-        };
-        let api_service: Arc<dyn ApiService> =
-            Arc::new(TestApiService::new("https://ferrex.example"));
-        let mut context = PlaybackUpdateContext {
-            playback: &mut playback,
-            watch_progress: &mut watch_progress,
-            ui: &mut ui,
-            episodes: &episodes,
-            api_service,
-            server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
-        };
-
-        drop(update_player::<RecordingPort>(
-            &mut context,
-            PlayerMessage::ExternalPlaybackEnded,
-        ));
-        let records = std::mem::take(&mut *RECORDS.lock().unwrap());
-
-        assert!(records.contains(&RecordedMessage::Progress(
-            MediaID::Episode(current),
-            42.5,
-            100.0,
-        )));
-        assert!(records.contains(&RecordedMessage::Back));
-        assert!(
-            !records
-                .iter()
-                .any(|record| matches!(record, RecordedMessage::Play(..)))
-        );
-        assert!(playback.external_mpv_snapshot.is_none());
-    }
-
     struct ManualOnlyEpisodes {
         next: EpisodeID,
     }
@@ -5286,13 +4157,12 @@ mod tests {
 
         for (label, message, advances) in [
             ("end of stream", PlayerMessage::EndOfStream, false),
-            ("external end", PlayerMessage::ExternalPlaybackEnded, false),
             ("manual next", PlayerMessage::NextEpisode, true),
         ] {
             RECORDS.lock().unwrap().clear();
             let mut snapshot = PlaybackSnapshot::new(
                 crate::contract::SessionGeneration::new(13),
-                crate::contract::PlaybackTarget::EXTERNAL_MPV,
+                crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED,
                 crate::contract::PlaybackCapabilities::default(),
             );
             snapshot.state = PlaybackState::Ended;
@@ -5301,7 +4171,7 @@ mod tests {
             snapshot.duration = Some(Duration::from_secs(100));
             let mut playback = PlayerDomainState {
                 current_media_id: Some(MediaID::Episode(current)),
-                external_mpv_snapshot: Some(snapshot),
+                test_snapshot: Some(snapshot),
                 ..PlayerDomainState::default()
             };
             let mut watch_progress = NoopWatchProgress;
@@ -5318,8 +4188,6 @@ mod tests {
                 episodes: &episodes,
                 api_service,
                 server_url: "https://ferrex.example",
-                window_size: iced::Size::new(1280.0, 720.0),
-                window_position: None,
             };
 
             drop(update_player::<RecordingPort>(&mut context, message));
@@ -5327,10 +4195,9 @@ mod tests {
 
             if advances {
                 assert!(
-                    records.contains(&RecordedMessage::Play(
-                        MediaID::Episode(next),
-                        PlaybackStartMode::External,
-                    )),
+                    records.contains(&RecordedMessage::Play(MediaID::Episode(
+                        next
+                    ),)),
                     "{label}: {records:?}"
                 );
             } else {
@@ -5347,45 +4214,13 @@ mod tests {
     }
 
     #[test]
-    fn external_exit_is_eof_only_near_known_duration() {
-        assert_eq!(external_end_reason(600.0, 2700.0), EndReason::Closed);
-        assert_eq!(external_end_reason(2699.5, 2700.0), EndReason::Eof);
-        assert_eq!(external_end_reason(2700.0, 2700.0), EndReason::Eof);
-        assert_eq!(external_end_reason(10.0, 0.0), EndReason::Eof);
-
-        // mpv quit before reporting a duration over IPC: the metadata
-        // duration still classifies an early exit as a close.
-        let metadata = Some(Duration::from_secs(2700));
-        assert_eq!(
-            external_end_reason(
-                0.0,
-                external_exit_duration(0.0, metadata, 0.0)
-            ),
-            EndReason::Closed
-        );
-        assert_eq!(
-            external_end_reason(
-                2698.0,
-                external_exit_duration(0.0, metadata, 0.0)
-            ),
-            EndReason::Eof
-        );
-        assert_eq!(external_exit_duration(1500.0, metadata, 2700.0), 1500.0);
-        assert_eq!(external_exit_duration(0.0, None, 2700.0), 2700.0);
-        assert_eq!(
-            external_end_reason(0.0, external_exit_duration(0.0, None, 0.0)),
-            EndReason::Eof
-        );
-    }
-
-    #[test]
-    fn external_snapshot_participates_in_progress_heartbeat() {
+    fn embedded_snapshot_participates_in_progress_heartbeat() {
         let _serial = RECORDING_TEST.lock().unwrap();
         RECORDS.lock().unwrap().clear();
         let media_id = MediaID::Movie(MovieID::new_uuid());
         let mut snapshot = PlaybackSnapshot::new(
             crate::contract::SessionGeneration::new(14),
-            crate::contract::PlaybackTarget::EXTERNAL_MPV,
+            crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED,
             crate::contract::PlaybackCapabilities::default(),
         );
         snapshot.state = PlaybackState::Playing;
@@ -5394,7 +4229,7 @@ mod tests {
 
         let mut playback = PlayerDomainState {
             current_media_id: Some(media_id),
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             ..PlayerDomainState::default()
         };
         let mut watch_progress = NoopWatchProgress;
@@ -5412,8 +4247,6 @@ mod tests {
             episodes: &episodes,
             api_service,
             server_url: "https://ferrex.example",
-            window_size: iced::Size::new(1280.0, 720.0),
-            window_position: None,
         };
 
         drop(update_player::<RecordingPort>(
@@ -5450,11 +4283,7 @@ mod tests {
         snapshot.speed = 1.25;
         snapshot.content_fit = PlaybackContentFit::Cover;
 
-        apply_snapshot_to_domain(
-            &mut state,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut state, &snapshot);
 
         assert!(state.seeking);
         assert_eq!(state.last_valid_position, 30.0);
@@ -5462,11 +4291,7 @@ mod tests {
 
         snapshot.state = PlaybackState::Playing;
         snapshot.position = Duration::from_millis(42_500);
-        apply_snapshot_to_domain(
-            &mut state,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut state, &snapshot);
 
         assert!(!state.seeking);
         assert!(state.seek_started_time.is_none());
@@ -5538,11 +4363,7 @@ mod tests {
         snapshot.tracks.subtitles = vec![english_subtitle];
         snapshot.tracks.selected_subtitle = None;
 
-        apply_snapshot_to_domain(
-            &mut state,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut state, &snapshot);
 
         let notice = state
             .track_notification
@@ -5554,29 +4375,17 @@ mod tests {
         assert!(notice.contains("Subtitles: Disabled"));
 
         state.track_notification = None;
-        apply_snapshot_to_domain(
-            &mut state,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut state, &snapshot);
         assert!(state.track_notification.is_none());
 
         let mut initial = PlayerDomainState::default();
-        apply_snapshot_to_domain(
-            &mut initial,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut initial, &snapshot);
         assert!(initial.track_notification.is_none());
 
         let mut replacement = snapshot.clone();
         replacement.generation = crate::contract::SessionGeneration::new(2);
         replacement.tracks.selected_audio = Some(english_audio.id);
-        apply_snapshot_to_domain(
-            &mut initial,
-            &replacement,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut initial, &replacement);
         assert!(initial.track_notification.is_none());
         assert_eq!(
             initial.track_catalog_generation,
@@ -5598,11 +4407,7 @@ mod tests {
         );
         snapshot.state = PlaybackState::Loading;
 
-        apply_snapshot_to_domain(
-            &mut state,
-            &snapshot,
-            SnapshotDelivery::EventDriven,
-        );
+        apply_snapshot_to_domain(&mut state, &snapshot);
 
         assert_eq!(state.last_valid_position, 45.0);
         assert!(state.is_loading_video);
@@ -5623,18 +4428,12 @@ mod tests {
                 crate::contract::PlaybackCapabilities::default(),
             );
             snapshot.fullscreen = snapshot_fullscreen;
-            apply_snapshot_to_domain(
-                &mut state,
-                &snapshot,
-                SnapshotDelivery::LegacyPolled,
-            );
+            apply_snapshot_to_domain(&mut state, &snapshot);
             state.is_fullscreen
         };
 
-        // Subwave and composited snapshots never learn about an Iced
-        // window toggle, so they must not revert it.
-        assert!(project(PlaybackTarget::GSTREAMER_INTEGRATED, true, false));
-        assert!(!project(PlaybackTarget::GSTREAMER_INTEGRATED, false, true));
+        // The compositor cannot revert an Iced window toggle.
+        assert!(!project(PlaybackTarget::MPV_VULKAN_COMPOSITED, false, true));
         assert!(project(PlaybackTarget::MPV_VULKAN_COMPOSITED, true, false));
         // mpv that owns its window reports the real fullscreen state.
         assert!(project(PlaybackTarget::MPV_NATIVE_WINDOW, false, true));
@@ -5656,7 +4455,7 @@ mod tests {
         };
         let mut eof = PlaybackSnapshot::new(
             crate::contract::SessionGeneration::new(11),
-            crate::contract::PlaybackTarget::GSTREAMER_EMBEDDED,
+            crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED,
             crate::contract::PlaybackCapabilities::default(),
         );
         eof.state = PlaybackState::Ended;
@@ -5698,7 +4497,7 @@ mod tests {
         };
         let mut failed = PlaybackSnapshot::new(
             crate::contract::SessionGeneration::new(12),
-            crate::contract::PlaybackTarget::GSTREAMER_EMBEDDED,
+            crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED,
             crate::contract::PlaybackCapabilities::default(),
         );
         failed.state = PlaybackState::Failed;
@@ -5767,18 +4566,6 @@ mod tests {
             "Bearer ticket secret/with symbols"
         );
         assert!(!format!("{source:?}").contains("ticket secret"));
-
-        let external_url = external_mpv_url(&source);
-        let external_url = url::Url::parse(external_url.as_str()).unwrap();
-        assert_eq!(
-            external_url
-                .query_pairs()
-                .find(|(name, _)| name == "access_token")
-                .map(|(_, value)| value.into_owned())
-                .as_deref(),
-            Some("ticket secret/with symbols")
-        );
-        assert!(source.uri().query().is_none());
     }
 
     #[tokio::test]
@@ -5912,7 +4699,7 @@ mod tests {
         ));
         let mut snapshot = PlaybackSnapshot::new(
             state.playback_generation,
-            PlaybackTarget::GSTREAMER_EMBEDDED,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities::default(),
         );
         snapshot.state = PlaybackState::Paused;
@@ -6114,7 +4901,7 @@ mod tests {
         state.last_channel_observation = Some((state.playback_generation, 3));
         let snapshot = PlaybackSnapshot::new(
             state.playback_generation,
-            PlaybackTarget::GSTREAMER_INTEGRATED,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             Default::default(),
         );
         assert!(confirmed_channel_snapshot(&state, &snapshot).is_none());
@@ -6151,7 +4938,7 @@ mod tests {
         };
         let mut snapshot = PlaybackSnapshot::new(
             generation,
-            PlaybackTarget::GSTREAMER_INTEGRATED,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             Default::default(),
         );
         snapshot.state = PlaybackState::Ended;
@@ -6178,8 +4965,6 @@ mod tests {
                 "https://ferrex.example",
             )),
             server_url: "https://ferrex.example",
-            window_size: iced::Size::new(800.0, 600.0),
-            window_position: None,
         };
         let event = PlayerMessage::PlaybackEnded {
             attempt: 8,
@@ -6254,7 +5039,7 @@ mod tests {
         let mut state = PlayerDomainState {
             current_media_id: Some(binding.media_id),
             playback_generation: snapshot.generation,
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             identified_playback: Some(IdentifiedPlaybackBinding::Ordinary(
                 binding.clone(),
             )),
@@ -6293,11 +5078,7 @@ mod tests {
                 let session = state.video_opt.as_mut().unwrap();
                 session.synchronize_snapshot();
                 let snapshot = session.snapshot().clone();
-                apply_snapshot_to_domain(
-                    state,
-                    &snapshot,
-                    SnapshotDelivery::EventDriven,
-                );
+                apply_snapshot_to_domain(state, &snapshot);
                 if predicate(&snapshot) {
                     return;
                 }
@@ -6325,14 +5106,15 @@ mod tests {
                     channel_ticket(state.current_media_id.unwrap()),
                 );
             }
-            state.external_mpv_snapshot = None;
+            state.test_snapshot = None;
             state.video_opt = Some(PlaybackSession::from_mpv(
                 adapter,
                 BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
                 PlaybackSession::preflight_mpv_presentation(
                     PlaybackTarget::MPV_NATIVE_WINDOW,
                     generation,
-                ),
+                )
+                .unwrap(),
             ));
             observed(&mut state, |s| {
                 s.state == PlaybackState::Playing
@@ -6470,7 +5252,7 @@ mod tests {
             identified_playback: Some(
                 IdentifiedPlaybackBinding::PersonalChannel(ticket),
             ),
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             ..Default::default()
         }
     }
@@ -6635,7 +5417,7 @@ mod tests {
         let mut state = PlayerDomainState {
             current_media_id: Some(MediaID::Movie(MovieID::new_uuid())),
             playback_generation: snapshot.generation,
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             dragging: true,
             last_valid_position: 99.0,
             last_seek_position: Some(99.0),
@@ -6699,7 +5481,7 @@ mod tests {
             state.last_valid_position = 99.0;
             state.last_seek_position = Some(99.0);
             state.pending_seek_position = Some(99.0);
-            state.external_mpv_snapshot.as_mut().unwrap().state =
+            state.test_snapshot.as_mut().unwrap().state =
                 PlaybackState::Seeking;
             let mut ui = TestUi::default();
             for message in [
@@ -6716,7 +5498,7 @@ mod tests {
             assert_eq!(state.identified_playback, binding);
             assert_eq!(state.playback_generation, generation);
             assert_eq!(state.last_valid_position, 42.0);
-            let mut observed = state.external_mpv_snapshot.clone().unwrap();
+            let mut observed = state.test_snapshot.clone().unwrap();
             for (sequence, event) in [
                 (
                     4,
@@ -6735,12 +5517,8 @@ mod tests {
                     },
                 );
             }
-            state.external_mpv_snapshot = Some(observed.clone());
-            apply_snapshot_to_domain(
-                &mut state,
-                &observed,
-                SnapshotDelivery::EventDriven,
-            );
+            state.test_snapshot = Some(observed.clone());
+            apply_snapshot_to_domain(&mut state, &observed);
             let records = record_update(
                 &mut state,
                 &mut ui,
@@ -6788,7 +5566,7 @@ mod tests {
             playback_generation: crate::contract::SessionGeneration::new(
                 snapshot.generation.get() + 1,
             ),
-            external_mpv_snapshot: Some(snapshot),
+            test_snapshot: Some(snapshot),
             dragging: true,
             last_valid_position: 12.0,
             pending_seek_position: Some(99.0),
@@ -6822,8 +5600,7 @@ mod tests {
         state.seeking = true;
         state.seek_started_time = Some(started);
         state.channel_seek_after = Some(fence);
-        state.external_mpv_snapshot.as_mut().unwrap().state =
-            PlaybackState::Seeking;
+        state.test_snapshot.as_mut().unwrap().state = PlaybackState::Seeking;
         let mut ui = TestUi::default();
         for message in [
             PlayerMessage::SeekDragCancelled,
@@ -6956,7 +5733,7 @@ mod tests {
         let mut state = m1_personal_state(m1_snapshot(95_000, None));
         let before = state.identified_playback.clone();
         let mut ui = TestUi::default();
-        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        let snapshot = state.test_snapshot.as_mut().unwrap();
         snapshot.state = PlaybackState::Ended;
         snapshot.end_reason = Some(EndReason::Eof);
         snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
@@ -7051,7 +5828,7 @@ mod tests {
             panic!("missing heartbeat");
         };
         let first = first.clone();
-        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        let snapshot = state.test_snapshot.as_mut().unwrap();
         snapshot.state = PlaybackState::Ended;
         snapshot.end_reason = Some(EndReason::Eof);
         snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
@@ -7107,7 +5884,7 @@ mod tests {
         let _serial = RECORDING_TEST.lock().unwrap();
         let mut state = m1_ordinary_state(m1_snapshot(10_000, Some(100_000)));
         state.channel_seek_after = Some(EventSequence::new(3));
-        let mut snapshot = state.external_mpv_snapshot.clone().unwrap();
+        let mut snapshot = state.test_snapshot.clone().unwrap();
         RECORDS.lock().unwrap().clear();
         drop(ordinary_snapshot_task::<RecordingPort>(
             &mut state,
@@ -7233,7 +6010,7 @@ mod tests {
         let first = first.clone();
         state.channel_seek_after = Some(crate::contract::EventSequence::new(3));
         state.last_valid_position = 96.0;
-        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        let snapshot = state.test_snapshot.as_mut().unwrap();
         snapshot.state = PlaybackState::Seeking;
         snapshot.position = Duration::from_secs(96);
         snapshot.last_position_sequence =
@@ -7277,7 +6054,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn missing_compositor_keeps_the_startup_error_on_the_current_attempt() {
         let _serial = RECORDING_TEST.lock().unwrap();
@@ -7296,7 +6072,7 @@ mod tests {
         );
         let generation = state.playback_generation;
         let error = ui.error.clone().expect("an error was displayed");
-        assert!(error.contains("embedded playback"));
+        assert!(error.contains("embedded mpv playback"));
         record_update(
             &mut state,
             &mut ui,
@@ -7309,10 +6085,8 @@ mod tests {
         assert_eq!(ui.error, Some(error));
         assert!(state.video_opt.is_none());
         assert!(!state.is_loading_video);
-        assert!(!state.is_external_playback());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn embedded_runtime_failure_stops_and_preserves_the_error() {
         let _serial = RECORDING_TEST.lock().unwrap();
@@ -7325,9 +6099,6 @@ mod tests {
                 "render context lost",
             ));
             let mut state = m1_ordinary_state(snapshot.clone());
-            // m1_ordinary_state uses an external snapshot as test storage.
-            // Deliver the copied event directly, with no external owner.
-            state.external_mpv_snapshot = None;
             state.last_valid_position = 10.0;
             state.seeking = true;
             if !identified {
@@ -7359,43 +6130,14 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn m1_ordinary_runtime_fallback_awaits_fresh_server_delivery() {
-        let _serial = RECORDING_TEST.lock().unwrap();
-        let mut snapshot = m1_snapshot(10_000, Some(100_000));
-        snapshot.state = PlaybackState::Failed;
-        let mut state = m1_ordinary_state(snapshot.clone());
-        let before = state.identified_playback.clone();
-        let mut ui = TestUi::default();
-        RECORDS.lock().unwrap().clear();
-        drop(handle_synchronized_terminal::<RecordingPort>(
-            &mut state, &mut ui, &snapshot,
-        ));
-        assert!(
-            matches!(RECORDS.lock().unwrap().as_slice(), [RecordedMessage::Recovery(binding)] if before == Some(IdentifiedPlaybackBinding::Ordinary(binding.clone())))
-        );
-        assert_eq!(
-            state.backend_request,
-            mpv_runtime_failure_fallback_request()
-        );
-        assert!(state.playback_snapshot().is_none());
-        assert!(state.ordinary_recovery_pending);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn m1_ordinary_runtime_fallback_resumes_from_the_observed_position() {
+    fn explicit_ordinary_reload_resumes_from_the_observed_position() {
         let _serial = RECORDING_TEST.lock().unwrap();
         let mut snapshot = m1_snapshot(40_000, Some(100_000));
         snapshot.state = PlaybackState::Failed;
         let mut state = m1_ordinary_state(snapshot.clone());
         state.pending_resume_position = Some(5.0);
-        let mut ui = TestUi::default();
-        RECORDS.lock().unwrap().clear();
-        drop(handle_synchronized_terminal::<RecordingPort>(
-            &mut state, &mut ui, &snapshot,
-        ));
+        drop(request_ordinary_recovery::<RecordingPort>(&mut state));
         assert!(matches!(
             RECORDS.lock().unwrap().as_slice(),
             [.., RecordedMessage::Recovery(_)]
@@ -7404,20 +6146,61 @@ mod tests {
         assert_eq!(state.pending_resume_position, Some(40.0));
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn m1_ordinary_runtime_fallback_keeps_the_hint_without_a_position() {
+    fn explicit_ordinary_reload_keeps_the_hint_without_a_position() {
         let _serial = RECORDING_TEST.lock().unwrap();
         let mut snapshot = m1_snapshot(0, Some(100_000));
         snapshot.state = PlaybackState::Failed;
         let mut state = m1_ordinary_state(snapshot.clone());
         state.pending_resume_position = Some(5.0);
-        let mut ui = TestUi::default();
-        RECORDS.lock().unwrap().clear();
-        drop(handle_synchronized_terminal::<RecordingPort>(
-            &mut state, &mut ui, &snapshot,
-        ));
+        drop(request_ordinary_recovery::<RecordingPort>(&mut state));
         assert!(state.ordinary_recovery_pending);
         assert_eq!(state.pending_resume_position, Some(5.0));
+    }
+
+    #[test]
+    fn channel_seek_is_rejected_before_dispatch_without_completion_capability()
+    {
+        let _guard = RECORDING_TEST.lock().unwrap();
+        let mut ui = TestUi::default();
+        let media = MediaID::Episode(EpisodeID::new_uuid());
+        let mut state = PlayerDomainState {
+            current_media_id: Some(media),
+            playback_context: PlaybackContext::Channel(channel_ticket(media)),
+            ..Default::default()
+        };
+        let mut snapshot = PlaybackSnapshot::new(
+            state.playback_generation,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            crate::contract::PlaybackCapabilities {
+                seek: true,
+                ..Default::default()
+            },
+        );
+        snapshot.state = PlaybackState::Playing;
+        snapshot.position = Duration::from_secs(12);
+        state.test_snapshot = Some(snapshot);
+        assert!(!state.channel_seek_supported());
+        assert!(!state.seek_controls_enabled());
+        for message in [
+            PlayerMessage::SeekBarPressed,
+            PlayerMessage::Seek(90.0),
+            PlayerMessage::SeekRelease,
+            PlayerMessage::SeekTo(Duration::from_secs(90)),
+            PlayerMessage::SeekRelative(15.0),
+        ] {
+            assert!(record_update(&mut state, &mut ui, message).is_empty());
+            assert!(state.channel_seek_after.is_none());
+            assert!(!state.dragging);
+            assert_eq!(
+                state.playback_snapshot().unwrap().position,
+                Duration::from_secs(12)
+            );
+        }
+        state.playback_context = PlaybackContext::Ordinary;
+        assert!(
+            state.seek_controls_enabled(),
+            "ordinary seek stays available"
+        );
     }
 }

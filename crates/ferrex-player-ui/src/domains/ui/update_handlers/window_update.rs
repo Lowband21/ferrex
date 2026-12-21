@@ -230,7 +230,7 @@ pub fn handle_window_moved(
     state: &mut State,
     position: Option<iced::Point>,
 ) -> Task<UiMessage> {
-    // Store the window position for later use (e.g., when spawning MPV)
+    // Remember the main window position.
     if let Some(position) = position {
         log::info!("Window moved to: ({}, {})", position.x, position.y);
         state.window_position = Some(position);

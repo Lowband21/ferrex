@@ -700,10 +700,14 @@ impl PlayerDomainState {
             column![
                 // Header
                 row![
-                    text("Player Settings").size(20.0 * scale).style(theme::text_bright),
+                    text("Player Settings")
+                        .size(20.0 * scale)
+                        .style(theme::text_bright),
                     Space::new().width(Length::Fill),
                     button(
-                        text(Icon::X.unicode()).font(lucide_font()).size(20.0 * scale)
+                        text(Icon::X.unicode())
+                            .font(lucide_font())
+                            .size(20.0 * scale)
                     )
                     .on_press(PlayerMessage::ToggleSettings)
                     .style(theme::button_ghost)
@@ -718,15 +722,17 @@ impl PlayerDomainState {
                 row![
                     text("Speed:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    playback_menu_picker(pick_list(
-                        &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0][..],
-                        Some(self.playback_speed),
-                        PlayerMessage::SetPlaybackSpeed
-                    )
-                    .width(Length::Fixed(100.0 * scale))
-                    .text_size(14.0 * scale)
-                    .padding(5.0 * scale)
-                    .style(theme::pick_list_dark::<f64>)),
+                    playback_menu_picker(
+                        pick_list(
+                            &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0][..],
+                            Some(self.playback_speed),
+                            PlayerMessage::SetPlaybackSpeed
+                        )
+                        .width(Length::Fixed(100.0 * scale))
+                        .text_size(14.0 * scale)
+                        .padding(5.0 * scale)
+                        .style(theme::pick_list_dark::<f64>)
+                    ),
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(10.0 * scale)),
@@ -734,26 +740,30 @@ impl PlayerDomainState {
                 row![
                     text("Aspect Ratio:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    playback_menu_picker(pick_list(
-                        &[
-                            ContentFit::Contain,
-                            ContentFit::Cover,
-                            ContentFit::Fill,
-                            ContentFit::None,
-                            ContentFit::ScaleDown,
-                        ][..],
-                        Some(self.content_fit),
-                        PlayerMessage::SetContentFit
-                    )
-                    .width(Length::Fixed(120.0 * scale))
-                    .text_size(14.0 * scale)
-                    .padding(5.0 * scale)
-                    .style(theme::pick_list_dark::<ContentFit>)),
+                    playback_menu_picker(
+                        pick_list(
+                            &[
+                                ContentFit::Contain,
+                                ContentFit::Cover,
+                                ContentFit::Fill,
+                                ContentFit::None,
+                                ContentFit::ScaleDown,
+                            ][..],
+                            Some(self.content_fit),
+                            PlayerMessage::SetContentFit
+                        )
+                        .width(Length::Fixed(120.0 * scale))
+                        .text_size(14.0 * scale)
+                        .padding(5.0 * scale)
+                        .style(theme::pick_list_dark::<ContentFit>)
+                    ),
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(15.0 * scale)),
                 // Audio & Subtitles section
-                text("Audio & Subtitles").size(15.0 * scale).style(theme::text_muted),
+                text("Audio & Subtitles")
+                    .size(15.0 * scale)
+                    .style(theme::text_muted),
                 Space::new().height(Length::Fixed(8.0 * scale)),
                 // Audio track selection
                 self.build_audio_track_selector(scale),
@@ -863,28 +873,12 @@ impl PlayerDomainState {
                     container(Space::new().height(0.0))
                 },
                 Space::new().height(Length::Fixed(10.0 * scale)),
-                if crate::external_mpv::unavailable_reason().is_some() {
-                    row![]
-                } else {
-                    row![
-                        text("External:").size(14.0 * scale),
-                        Space::new().width(Length::Fill),
-                        button(text("Play Externally").size(14.0 * scale))
-                            .on_press_maybe(
-                                (self.identified_playback.is_none()
-                                    && !matches!(self.playback_context, crate::channel_mode::PlaybackContext::Channel(_)))
-                                    .then_some(PlayerMessage::PlayExternal),
-                            )
-                            .style(theme::button_transparent)
-                            .padding(6.0 * scale),
-                    ]
-                    .align_y(Alignment::Center)
-                },
-                Space::new().height(Length::Fixed(10.0 * scale)),
                 // Keyboard shortcuts info (more compact)
                 container(
                     column![
-                        text("Shortcuts").size(13.0 * scale).style(theme::text_muted),
+                        text("Shortcuts")
+                            .size(13.0 * scale)
+                            .style(theme::text_muted),
                         Space::new().height(Length::Fixed(4.0 * scale)),
                         text("Space: Play/Pause")
                             .size(11.0 * scale)
@@ -937,36 +931,27 @@ impl PlayerDomainState {
         };
         let summary = diagnostics.summary();
         let mut details = column![
-            text(format!("Requested: {}", summary.requested_backend))
-                .size(11.0 * scale)
-                .style(theme::text_dim),
-            text(format!("Backend: {}", summary.selected_backend))
+            text(summary.selected_backend)
                 .size(11.0 * scale)
                 .style(theme::text_bright),
-            text(format!("Presentation: {}", summary.presentation_mode))
-                .size(11.0 * scale)
-                .style(theme::text_dim),
-            text(format!("Integrated: {}", summary.integrated_presentation))
+            text(summary.presentation_mode)
                 .size(11.0 * scale)
                 .width(Length::Fill)
                 .style(theme::text_dim),
             text(format!("HDR content: {}", summary.hdr_content_evidence))
                 .size(11.0 * scale)
                 .style(theme::text_dim),
+            text(format!("HDR output: {}", summary.native_hdr_evidence))
+                .size(11.0 * scale)
+                .style(theme::text_dim),
             text(format!(
-                "Native HDR evidence: {}",
-                summary.native_hdr_evidence
-            ))
-            .size(11.0 * scale)
-            .style(theme::text_dim),
-            text(format!(
-                "Hardware decode policy: {}",
+                "Hardware decoding: {}",
                 summary.hardware_decode_expectation
             ))
             .size(11.0 * scale)
             .style(theme::text_dim),
             text(format!(
-                "Hardware decoder observed: {}",
+                "Active decoder: {}",
                 summary.observed_hardware_decoder
             ))
             .size(11.0 * scale)
@@ -985,7 +970,7 @@ impl PlayerDomainState {
 
         if let Some(reason) = summary.fallback_reason {
             details = details.push(
-                text(format!("Fallback: {reason}"))
+                text(format!("Video output: {reason}"))
                     .size(11.0 * scale)
                     .width(Length::Fill)
                     .style(theme::text_bright),

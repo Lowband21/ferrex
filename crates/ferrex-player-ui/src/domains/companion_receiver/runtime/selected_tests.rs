@@ -422,8 +422,7 @@ async fn selected_start_releases_original_once_and_authorizes_after_async_alloca
         let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
         projector.native_observation_protocol(true);
         let mut player = PlayerDomainState::default();
-        player.backend_request =
-            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+        player.backend_request = BackendRequest::NativeWindowProbe;
         let initial = player.reserve_empty_companion_runtime().unwrap();
         let initial = tokio::task::spawn_blocking(move || initial.build())
             .await

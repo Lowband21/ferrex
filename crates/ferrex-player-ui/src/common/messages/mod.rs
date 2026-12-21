@@ -396,8 +396,6 @@ pub enum CrossDomainEvent {
     MediaStarted(MediaID), // Player notifies media domain of started playback
 
     // Window management events
-    HideWindow, // Hide the application window (e.g., for external MPV)
-    RestoreWindow(bool), // Restore window with fullscreen state
     SetWindowMode(iced::window::Mode), // Set specific window mode
 
     NativePresenterAttached,

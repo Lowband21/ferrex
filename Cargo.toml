@@ -33,7 +33,7 @@ members = [
   "crates/ferrex-flatbuffers",
   "crates/ferrexctl",
 ]
-exclude = ["vendor/subwave-appsink", "vendor/iroh"]
+exclude = ["vendor/iroh"]
 default-members = ["crates/ferrex-server", "crates/ferrex-core"]
 resolver = "3"
 
@@ -451,12 +451,3 @@ iced_fonts_macros = { git = "https://github.com/project-gauntlet/iced_fonts.git"
 
 # [patch."https://github.com/Lowband21/lucide-icons-iced-0.14.git"]
 # lucide-icons = { path = "../../fxeco/lucide-icons-iced-0.14" }
-
-# [patch."https://github.com/Lowband21/subwave.git"]
-# subwave_unified = { path = "../../subwave/main/subwave_unified" }
-# subwave_core = { path = "../../subwave/main/subwave_core" }
-# subwave_wayland = { path = "../../subwave/main/subwave_wayland" }
-
-# Pinned package-local repair for appsink seek/autoplay completion.
-[patch."https://github.com/Lowband21/subwave.git"]
-subwave_appsink = { path = "vendor/subwave-appsink" }

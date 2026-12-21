@@ -48,7 +48,7 @@ fn native(app: &mut State, generation: u64) {
         position: Duration::from_secs(12),
         uncertainty: Duration::ZERO,
     });
-    app.domains.player.state.external_mpv_snapshot = Some(snapshot);
+    app.domains.player.state.test_snapshot = Some(snapshot);
 }
 fn incoming(s: &Session) -> Command {
     tests::command(CommandBody::Load {
@@ -548,7 +548,7 @@ async fn conditional_source_restore_rejects_cancel_and_local_input_even_when_idl
         app.remote.template = None;
         app.remote.state.session = None;
         app.domains.player.state.current_media_id = None;
-        app.domains.player.state.external_mpv_snapshot = None;
+        app.domains.player.state.test_snapshot = None;
         app.remote.source_exit = Some(SourceExitContinuation {
             command: exit,
             attempt: app.domains.player.state.playback_attempt,

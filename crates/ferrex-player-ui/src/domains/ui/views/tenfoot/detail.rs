@@ -5331,7 +5331,7 @@ fn action_specs(
 
 /// D10-D12 on the ten-foot detail: the Rust action set in the shelf's slots.
 /// A disabled action keeps its slot, inert, with its reason as the subtitle
-/// (I4). Save and Play in MPV are not part of this shelf.
+/// (I4). This shelf does not include Save.
 fn tenfoot_actions(
     state: &State,
     kind: ferrex_presentation::detail_page::DetailKind,

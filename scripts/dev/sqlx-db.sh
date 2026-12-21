@@ -514,6 +514,12 @@ cmd_migrate() {
 	info "migrations complete"
 }
 
+# Desktop crates have no SQLx queries. Keep full feature coverage for
+# database packages without requiring a patched renderer in an SQLx job.
+# The SQLx workspace flag controls cache placement. Cargo needs its own
+# workspace selection after the argument separator to apply exclusions.
+sqlx_targets=(--workspace --exclude 'ferrex-player*' --all-features --all-targets)
+
 cmd_prepare() {
 	cmd_migrate
 	require_sqlx_cli
@@ -526,7 +532,7 @@ cmd_prepare() {
 	info "running cargo sqlx prepare with disposable local database"
 	(
 		cd "$ROOT"
-		SQLX_OFFLINE=false cargo sqlx prepare --no-dotenv --workspace -- --all-features --all-targets "$@"
+		SQLX_OFFLINE=false cargo sqlx prepare --no-dotenv --workspace -- "${sqlx_targets[@]}" "$@"
 	)
 }
 
@@ -549,7 +555,7 @@ cmd_prepare_check() {
 			-u PGPASSFILE \
 			-u PGPASSWORD \
 			SQLX_OFFLINE=true \
-			cargo sqlx prepare --no-dotenv --workspace --check -- --all-features --all-targets "$@"
+			cargo sqlx prepare --no-dotenv --workspace --check -- "${sqlx_targets[@]}" "$@"
 	)
 }
 

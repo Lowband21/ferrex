@@ -1,6 +1,6 @@
 [package]
 name = "ferrex-player-playback"
-description = "Playback state, controls, video, and MPV integration domain for Ferrex player clients"
+description = "Embedded mpv sessions and playback controls for the Ferrex desktop player"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -28,7 +28,9 @@ missing_debug_implementations = "warn"
 [features]
 default = ["ui"]
 ui = ["dep:iced_wgpu", "dep:lucide-icons"]
-mpv = ["dep:ferrex-player-mpv", "ferrex-player-mpv/linked"]
+# Tests can provide observations without a renderer or native library.
+test-support = []
+mpv = ["ferrex-player-mpv/linked"]
 mpv-vulkan-composited = ["mpv", "dep:ash", "ferrex-player-mpv/vulkan-render"]
 profile-with-puffin = ["dep:profiling", "profiling/profile-with-puffin"]
 profile-with-tracy = ["dep:profiling"]
@@ -40,27 +42,21 @@ ferrex-core = { path = "../ferrex-core", default-features = false, features = ["
 ferrex-player-api = { workspace = true }
 ferrex-player-foundation = { workspace = true }
 ferrex-presentation = { path = "../ferrex-presentation" }
-ferrex-player-mpv = { workspace = true, optional = true }
+ferrex-player-mpv = { workspace = true }
 
 iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = ["tokio", "image", "canvas", "advanced", "wgpu", "wayland", "batch", "lazy", "crisp"] }
 iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", features = ["image", "batch"], optional = true }
 lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = ["iced"], optional = true }
-subwave_unified = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
-gstreamer = { git = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git", branch = "main" }
-subwave_appsink = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
-subwave_core = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }
 
 futures.workspace = true
 log.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url = "2"
 zeroize.workspace = true
 uuid.workspace = true
 urlencoding = "2"
-dirs = "6"
 profiling = { version = "1.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -77,4 +73,5 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+serde_json.workspace = true
 iced_runtime = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_runtime" }

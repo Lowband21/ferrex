@@ -35,7 +35,7 @@ in
       "applications/io.github.lowband21.FerrexPlayer.desktop".text = ''
         [Desktop Entry]
         Name=Ferrex Player
-        Comment=Native media player for Ferrex server with zero-copy HDR on Wayland
+        Comment=Watch media from your Ferrex server with embedded mpv on Wayland
         GenericName=Media Player
         Exec=ferrex-player
         Icon=io.github.lowband21.FerrexPlayer

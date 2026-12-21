@@ -369,50 +369,6 @@ async fn a_restarting_listener_can_refuse_one_replacement_handshake() {
     }
 }
 
-/// Exercises the real libsoup HTTP engine with an explicit process-local proxy.
-#[tokio::test]
-#[ignore = "requires gst-launch-1.0 in the queue check environment"]
-async fn native_gstreamer_http_reaches_only_the_pinned_bridge() {
-    let server = Server::start().await;
-    let bridge = Bridge::start(server.descriptor.clone()).await.unwrap();
-    let proxy = url::Url::parse(bridge.base_url())
-        .unwrap()
-        .origin()
-        .ascii_serialization();
-    let directory = tempfile::tempdir().unwrap();
-    let received = directory.path().join("received.wav");
-    let output = tokio::process::Command::new("gst-launch-1.0")
-        .args([
-            "-q",
-            "souphttpsrc",
-            &format!(
-                "location={}/api/v1/stream/{}?native",
-                bridge.base_url(),
-                Uuid::new_v4()
-            ),
-            &format!("proxy={proxy}"),
-            "automatic-redirect=false",
-            "!",
-            "filesink",
-            &format!("location={}", received.display()),
-        ])
-        .env("http_proxy", "http://127.0.0.1:1")
-        .env("HTTP_PROXY", "http://127.0.0.1:1")
-        .env("no_proxy", "")
-        .env("NO_PROXY", "")
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(20), output)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(output.status.success(), "{}", output.status);
-    assert_eq!(server.state.audio_resumes.load(Ordering::SeqCst), 1);
-    assert_eq!(std::fs::read(received).unwrap(), wav());
-    bridge.close().await;
-    server.close().await;
-}
-
 #[tokio::test]
 #[ignore = "requires mpv in the queue check environment"]
 async fn native_mpv_plays_direct_bytes_with_system_proxy_disabled() {

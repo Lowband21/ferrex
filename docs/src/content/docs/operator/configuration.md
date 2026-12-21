@@ -27,7 +27,6 @@ These are the most commonly used variables. See `.env.example` for the authorita
 - `DATABASE_URL` – Postgres connection URL (host/local use) plus `DATABASE_URL_CONTAINER` for in-container commands.
 - `REDIS_URL` – Redis connection URL (plus `REDIS_URL_CONTAINER` for in-container access).
 - `RUST_LOG` – Server logging filter, e.g. `sqlx=trace,ferrex=debug`.
-- `FERREX_MPV_PATH` – Optional override for mpv path on Windows if auto‑detection fails.
 - TLS options – Paths can be provided via env (if you terminate TLS at the app). If you use a reverse proxy, terminate TLS there instead.
 - Player URL – Run the player against a custom server with `FERREX_SERVER_URL=https://host:port`.
 
@@ -85,10 +84,10 @@ Unraid: see [Unraid](/operator/unraid/).
 
 ## Nix (NixOS)
 
-This repo includes a flake for local development and for running the player with
-a pinned Linux GStreamer build. `nix develop` is the canonical development shell
-and includes the player-capable GStreamer/GPU environment. The historical
-`ferrex-player` shell remains as an alias for existing scripts.
+Use `nix run .#ferrex-player` for the desktop package with embedded mpv.
+Linux playback requires Wayland and an AMD GPU running Mesa’s RADV driver.
+The Linux development shell provides the Vulkan library and driver paths.
+The server shell omits these player dependencies.
 
 ```bash
 # canonical player-capable dev shell
@@ -97,7 +96,7 @@ nix develop
 # backward-compatible alias
 nix develop .#ferrex-player
 
-# lean server/core shell without player-only GStreamer/GPU inputs
+# lean server/core shell
 nix develop .#server
 
 # run player (NixOS-friendly)

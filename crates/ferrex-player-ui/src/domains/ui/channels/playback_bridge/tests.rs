@@ -93,7 +93,7 @@ pub(super) fn playing() -> (State, ChannelPlaybackTicket) {
     snapshot.duration = Some(Duration::from_secs(300));
     snapshot.last_position_sequence = Some(EventSequence::new(9));
     snapshot.last_sequence = Some(EventSequence::new(10));
-    player.external_mpv_snapshot = Some(snapshot);
+    player.test_snapshot = Some(snapshot);
     (state, ticket)
 }
 
@@ -841,7 +841,7 @@ async fn captured_controls_cannot_escape_ticket_or_observation_fences() {
     }
 
     let (mut state, _) = playing();
-    state.domains.player.state.external_mpv_snapshot = None;
+    state.domains.player.state.test_snapshot = None;
     let delivery = captured_control(&mut state, DurableControl::Pause).await;
     for message in delivery {
         drop(super::super::update(&mut state, message));

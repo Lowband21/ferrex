@@ -9,8 +9,7 @@ use ferrex_core::{
 use ferrex_player_playback::{
     channel_mode::{IdentifiedPlaybackBinding, OrdinaryViewingBinding},
     contract::{
-        BackendRequest, PlaybackSource, PlaybackState, PlaybackTarget,
-        SessionGeneration,
+        BackendRequest, PlaybackSource, PlaybackState, SessionGeneration,
     },
     video::open_playback_session,
 };
@@ -47,8 +46,7 @@ async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playi
     assert_eq!(ready.preparation_id(), preparation_id);
     assert!(ready.is_current());
     let mut player = PlayerDomainState::default();
-    player.backend_request =
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    player.backend_request = BackendRequest::NativeWindowProbe;
     player.volume = 0.35;
     #[cfg(target_os = "linux")]
     let allocation = {
@@ -215,8 +213,7 @@ async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playi
 async fn obsolete_background_native_allocation_never_installs_over_newer_intent()
  {
     let mut player = PlayerDomainState::default();
-    player.backend_request =
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    player.backend_request = BackendRequest::NativeWindowProbe;
     let request = player.reserve_empty_companion_runtime().unwrap();
     let generation = player.playback_generation;
     let prepared = tokio::task::spawn_blocking(move || request.build())
@@ -282,7 +279,7 @@ async fn transfer_pause_revision_projects_correlated_native_readback_and_fences_
                 &source,
                 Duration::ZERO,
                 SessionGeneration::INITIAL,
-                BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+                BackendRequest::NativeWindowProbe,
             )
             .unwrap(),
         );

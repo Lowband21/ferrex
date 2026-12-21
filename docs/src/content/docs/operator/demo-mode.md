@@ -33,7 +33,7 @@ FERREX_DEMO_MODE=1 cargo run -p ferrex-server --features demo
 Player conveniences are also behind the `demo` feature (optional):
 
 ```bash
-cargo run -p ferrex-player --features demo -- --demo
+just run-player-demo
 ```
 
 ## Defaults / Overrides

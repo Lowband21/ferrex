@@ -1,5 +1,5 @@
 {
-  "description": "I4: an item without a playable file shows Play disabled, with the reason, and no MPV start.",
+  "description": "I4: an item without a playable file shows Play disabled, with the reason.",
   "events": [
     {
       "event": {
@@ -129,30 +129,6 @@
               "key": "detail.action.play"
             },
             "role": "primary"
-          },
-          {
-            "availability": {
-              "disabled": {
-                "reason": {
-                  "en": "Playback is unavailable because this movie does not have a playable file in the cache.",
-                  "key": "detail.reason.unplayable_movie"
-                }
-              }
-            },
-            "effect": {
-              "play": {
-                "mpv": true,
-                "start": "saved",
-                "subject": "item"
-              }
-            },
-            "group": "playback",
-            "kind": "play_in_mpv",
-            "label": {
-              "en": "Play in MPV",
-              "key": "detail.action.play_in_mpv"
-            },
-            "role": "secondary"
           },
           {
             "availability": "enabled",

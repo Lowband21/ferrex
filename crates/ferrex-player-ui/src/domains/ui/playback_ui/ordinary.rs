@@ -29,7 +29,6 @@ pub mod legacy;
 pub struct Start {
     pub media: MediaFile,
     pub attempt: u64,
-    pub external: bool,
     pub replay: bool,
     pub position: Option<f32>,
     pub duration: f64,
@@ -312,12 +311,6 @@ fn install(
                 binding,
                 media: start.media,
             }
-        } else if start.external {
-            PlayerMessage::ContinueMediaExternallyIfCurrent {
-                media: start.media,
-                media_id,
-                attempt: start.attempt,
-            }
         } else {
             PlayerMessage::ContinueMediaIfCurrent {
                 media: start.media,
@@ -511,14 +504,14 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
         );
     }
     let media_id = begin.request.media_id;
-    let external = begin.start.external || state.interface_mode.is_tenfoot();
+    let tenfoot = state.interface_mode.is_tenfoot();
     let recovery = begin.request.resume_viewing_id.is_some();
     let auth = state.domains.auth.state.auth_service.clone();
     Task::perform(
         async move {
             // Both implementation support and this account's ready global-watch
             // projection are required. Capability alone never enables fresh writes.
-            if external && !recovery {
+            if tenfoot && !recovery {
                 return Ok(None);
             }
             let capabilities = match api.capabilities().await {
@@ -664,7 +657,6 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             let recovered = Start {
                 media,
                 attempt: player.playback_attempt,
-                external: false,
                 replay: false,
                 position: player
                     .pending_resume_position

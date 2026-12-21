@@ -10,9 +10,6 @@
    "compiler-rt22",
    "libunwind22",
    "libc++22",
-   "gstreamer",
-   "gst-plugins-base",
-   "glib2",
    "vulkan-headers",
    "vulkan-loader",
    "shaderc",
@@ -53,40 +50,28 @@
    "giflib",
    "glib2",
    "glslang",
-   "graphene",
    "graphite2",
-   "gst-plugins-base",
-   "gstreamer",
    "harfbuzz",
    "headers",
-   "iso-codes",
    "jbigkit",
    "lcms2",
    "lerc",
    "libass",
    "libc++-runtime",
    "libc++22",
-   "libdatrie",
    "libdeflate",
    "libdovi",
    "libffi",
    "libiconv",
    "libjpeg-turbo",
-   "libogg",
    "libpng",
-   "libthai",
-   "libtheora",
    "libtiff",
    "libunibreak",
    "libunwind",
    "libunwind22",
-   "libvorbis",
    "libwebp",
    "libwinpthread",
    "lzo2",
-   "opus",
-   "orc",
-   "pango",
    "pcre2",
    "pixman",
    "shaderc",
@@ -222,28 +207,10 @@
    "sha256": "b4af5d5708ba219f52a310e58f438861ed2cac0d989a83abc1e81c509e0a32c1"
   },
   {
-   "name": "graphene",
-   "version": "1.10.8-3",
-   "file": "mingw-w64-clang-x86_64-graphene-1.10.8-3-any.pkg.tar.zst",
-   "sha256": "58ba9394690425c2bf4978680b6824848705afa554b248734f50eef37640f249"
-  },
-  {
    "name": "graphite2",
    "version": "1.3.15-1",
    "file": "mingw-w64-clang-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst",
    "sha256": "1933e839670e5c94084c2f7ec7a9c1a6c47c3cac5992a610d2dd2af0a006ad3e"
-  },
-  {
-   "name": "gst-plugins-base",
-   "version": "1.28.10-1",
-   "file": "mingw-w64-clang-x86_64-gst-plugins-base-1.28.10-1-any.pkg.tar.zst",
-   "sha256": "e29fd01e233a9fda17d4afcb7ec3cfd0147197551115cf15c75d2ca056e20a6c"
-  },
-  {
-   "name": "gstreamer",
-   "version": "1.28.10-1",
-   "file": "mingw-w64-clang-x86_64-gstreamer-1.28.10-1-any.pkg.tar.zst",
-   "sha256": "ed2a49b38025ce12b315e45a70072d471404e93f033e5acc185e1660e841a1e4"
   },
   {
    "name": "harfbuzz",
@@ -256,12 +223,6 @@
    "version": "14.0.0.r777.g38da246f8-2",
    "file": "mingw-w64-clang-x86_64-headers-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst",
    "sha256": "7eafdb083e78f8d6be90016e0012b6e69cd93705d8e8d99b8e397a2bf3c8cda4"
-  },
-  {
-   "name": "iso-codes",
-   "version": "4.20.1-1",
-   "file": "mingw-w64-clang-x86_64-iso-codes-4.20.1-1-any.pkg.tar.zst",
-   "sha256": "0df677cff7ec2437f051ac74944f7a55f62ef2e60d729f7265e4f17859731636"
   },
   {
    "name": "jbigkit",
@@ -300,12 +261,6 @@
    "sha256": "fedf63b19c804e631d8ffea4b64dd09b0c91b0fedf69078730ba567a95b24e85"
   },
   {
-   "name": "libdatrie",
-   "version": "0.2.14-1",
-   "file": "mingw-w64-clang-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst",
-   "sha256": "6795b7c9cb5febebc35108dda37feee15d29767a6b86f24ca6286da5e808dcec"
-  },
-  {
    "name": "libdeflate",
    "version": "1.27-1",
    "file": "mingw-w64-clang-x86_64-libdeflate-1.27-1-any.pkg.tar.zst",
@@ -336,12 +291,6 @@
    "sha256": "b154f4c7a86768888ef3f8e14326a5b3577dd6ca57af3420f27815f6a2028bed"
   },
   {
-   "name": "libogg",
-   "version": "1.3.6-1",
-   "file": "mingw-w64-clang-x86_64-libogg-1.3.6-1-any.pkg.tar.zst",
-   "sha256": "cfb8802eeae4211e6e51bbd1297fd43b8019f958a6c738f777a599dc68d50d64"
-  },
-  {
    "name": "libpng",
    "version": "1.6.59-2",
    "file": "mingw-w64-clang-x86_64-libpng-1.6.59-2-any.pkg.tar.zst",
@@ -352,18 +301,6 @@
    "version": "1.0.2-3",
    "file": "mingw-w64-clang-x86_64-libsystre-1.0.2-3-any.pkg.tar.zst",
    "sha256": "0158a1f32f17d8b68ad7f813df41dfbd453d7120c078326f5a4a328fb7eb1d4a"
-  },
-  {
-   "name": "libthai",
-   "version": "0.1.30-1",
-   "file": "mingw-w64-clang-x86_64-libthai-0.1.30-1-any.pkg.tar.zst",
-   "sha256": "4dd10fae08a1020e802eab59022fb09d676d2bc4fbac6b71bed31fcbdf38e77d"
-  },
-  {
-   "name": "libtheora",
-   "version": "1.2.0-2",
-   "file": "mingw-w64-clang-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst",
-   "sha256": "18932f188e7d80509dd88bab36761239bb1b67855dca66ab2ebfa873db847639"
   },
   {
    "name": "libtiff",
@@ -402,12 +339,6 @@
    "sha256": "1df8d8c3dbe231b882f116720dd60f397407c3e016b8b56b4d7a325c623bac70"
   },
   {
-   "name": "libvorbis",
-   "version": "1.3.7-3",
-   "file": "mingw-w64-clang-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst",
-   "sha256": "3d8731e195d6bfca0404a1f1145646862c1d3c1e2ffd0d9d49df99467f4649b8"
-  },
-  {
    "name": "libwebp",
    "version": "1.6.0-1",
    "file": "mingw-w64-clang-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst",
@@ -442,24 +373,6 @@
    "version": "26.3.2-1",
    "file": "mingw-w64-clang-x86_64-mesa-26.3.2-1-any.pkg.tar.zst",
    "sha256": "d1642ac1910ac56d042dddbeccbb9884b50619cf24e9f80c6ed02a687f5975cd"
-  },
-  {
-   "name": "opus",
-   "version": "1.6.1-2",
-   "file": "mingw-w64-clang-x86_64-opus-1.6.1-2-any.pkg.tar.zst",
-   "sha256": "2f334ee8a4752842231fb1e42335bbb353192f03b41c8a78e5a37c59cded4867"
-  },
-  {
-   "name": "orc",
-   "version": "0.4.44-1",
-   "file": "mingw-w64-clang-x86_64-orc-0.4.44-1-any.pkg.tar.zst",
-   "sha256": "0af5632f5e10ad2da48d884c9a8903fd81c3089e5b84d6836fee765086f9a23f"
-  },
-  {
-   "name": "pango",
-   "version": "1.59.0-1",
-   "file": "mingw-w64-clang-x86_64-pango-1.59.0-1-any.pkg.tar.zst",
-   "sha256": "c4e290ef71ac01bae5eb3106bf4b59c15ae6093cb357129b694092df3236c80c"
   },
   {
    "name": "pcre2",

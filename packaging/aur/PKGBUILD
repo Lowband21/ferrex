@@ -2,42 +2,32 @@
 pkgname=ferrex-player-git
 pkgver=0.1.0.alpha.r0.g0000000
 pkgrel=1
-pkgdesc="Native media player for Ferrex server with zero-copy HDR on Wayland"
+pkgdesc="Ferrex desktop player with embedded mpv on Wayland (AMD RADV)"
 arch=('x86_64')
 url="https://github.com/Lowband21/ferrex"
 license=('MIT' 'Apache-2.0')
 groups=()
 depends=(
-  'glibc'
-  'gcc-libs'
-  'gstreamer'
-  'gst-plugins-base'
-  'gst-plugins-good'
-  'gst-plugins-bad'
-  'gst-plugins-ugly'
-  'gst-libav'
-  'libpulse'
-  'wayland'
+  'gcc-libs' 'glibc' 'libass' 'libdrm' 'libglvnd' 'libpipewire' 'libpulse'
+  'libva' 'libxkbcommon' 'lcms2' 'luajit' 'shaderc' 'vulkan-icd-loader'
+  'wayland' 'systemd-libs' 'gnutls'
 )
+optdepends=('vulkan-radeon: required for playback on supported AMD GPUs')
 makedepends=(
-  'rust'
-  'cargo'
-  'git'
-  'gstreamer'
-  'gst-plugins-base'
-  'gst-plugins-good'
-  'gst-plugins-bad'
-  'gst-plugins-base-libs'
-  'meson'
-  'pkg-config'
-)
-optdepends=(
-  'mpv: Alternative playback backend'
+  'rust' 'cargo' 'git' 'meson' 'nasm' 'ninja' 'patch' 'patchelf' 'pkgconf'
+  'python' 'python-jinja' 'python-mako' 'python-yaml' 'vulkan-headers' 'wayland-protocols'
 )
 provides=('ferrex-player')
 conflicts=('ferrex-player')
-source=("${pkgname}::git+https://github.com/Lowband21/ferrex.git")
-sha256sums=('SKIP')
+# Match the Flatpak source pins. The distribution's ordinary mpv lacks the
+# Ferrex Vulkan render API, and the linked FFmpeg must use the LGPL profile.
+source=(
+  "${pkgname}::git+https://github.com/Lowband21/ferrex.git"
+  'ffmpeg::git+https://github.com/FFmpeg/FFmpeg.git#commit=38b88335f99e76ed89ff3c93f877fdefce736c13'
+  'libplacebo::git+https://code.videolan.org/videolan/libplacebo.git#commit=4c654e50a4eb63b16b6af3ffc480f910dd46b36a'
+  'mpv::git+https://github.com/mpv-player/mpv.git#commit=48e6c35c0e056d9e4ff04b98e012416697736d8a'
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 pkgver() {
   cd "${pkgname}"
@@ -47,29 +37,87 @@ pkgver() {
 }
 
 prepare() {
-  cd "${pkgname}"
+  cd "$srcdir/$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+  local patch
+  for patch in spikes/mpv-vulkan-render/000[123]-*.patch; do
+    patch -d "$srcdir/mpv" -p1 < "$patch"
+  done
+}
+
+# Keep renderer and licensing options identical to the Linux Flatpak.
+_player_options() {
+  python - "$srcdir/$pkgname/flatpak/io.github.lowband21.FerrexPlayer.yml" "$1" <<'PYOPTS'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    modules = yaml.safe_load(manifest)["modules"]
+module = next(m for m in modules if m["name"] == sys.argv[2])
+print(*module["config-opts"], sep="\n")
+PYOPTS
 }
 
 build() {
-  cd "${pkgname}"
-  export RUSTUP_TOOLCHAIN=stable
-  export CARGO_TARGET_DIR=target
-  cargo build --release -p ferrex-player
+  local runtime="$srcdir/renderer" module options
+  local -a flags
+  export PKG_CONFIG_PATH="$runtime/lib/pkgconfig"
+  export LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  cd "$srcdir/ffmpeg"
+  options=$(_player_options ffmpeg-lgpl)
+  mapfile -t flags <<< "$options"
+  ./configure --prefix="$runtime" "${flags[@]}"
+  if grep -Eq '^CONFIG_(GPL|NONFREE|VERSION3)=yes$' ffbuild/config.mak; then
+    echo 'Unexpected FFmpeg licensing options' >&2
+    return 1
+  fi
+  make
+  make install
+
+  cd "$srcdir"
+  for module in libplacebo mpv; do
+    if [[ $module == mpv ]]; then
+      options=$(_player_options mpv-vulkan-composited-lgpl)
+    else
+      options=$(_player_options libplacebo)
+    fi
+    mapfile -t flags <<< "$options"
+    meson setup "$module-build" "$module" --prefix="$runtime" --libdir=lib \
+      --buildtype=release "${flags[@]}"
+    meson compile -C "$module-build"
+    meson install -C "$module-build"
+  done
+
+  cd "$srcdir/$pkgname"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/$pkgname/target"
+  export FERREX_MPV_X11=disabled
+  pkg-config --exact-version=2.6.0 mpv
+  python3 scripts/dev/player-cargo.py build --release --offline -p ferrex-player
 }
 
 check() {
-  cd "${pkgname}"
-  export RUSTUP_TOOLCHAIN=stable
-  cargo test -p ferrex-player --no-fail-fast || true
+  cd "$srcdir/$pkgname"
+  readelf -d target/release/ferrex-player | grep -Fq '[libmpv.so.2]'
+  readelf -d "$srcdir/renderer/lib/libmpv.so.2" | grep -Fq '[libplacebo.so.362]'
 }
 
 package() {
-  cd "${pkgname}"
-
-  # Install binary
-  install -Dm755 target/release/ferrex-player "${pkgdir}/usr/bin/ferrex-player"
+  cd "$srcdir/$pkgname"
+  # Keep private SONAMEs out of the system search path.
+  local dir="$pkgdir/usr/lib/ferrex-player" library
+  install -dm755 "$dir"
+  cp -a "$srcdir"/renderer/lib/*.so.* "$dir/"
+  for library in "$dir"/*.so.*; do
+    if [[ ! -L $library ]]; then
+      patchelf --set-rpath '$ORIGIN' "$library"
+    fi
+  done
+  install -Dm755 target/release/ferrex-player "$pkgdir/usr/bin/ferrex-player"
+  patchelf --set-rpath '$ORIGIN/../lib/ferrex-player' "$pkgdir/usr/bin/ferrex-player"
+  install -Dm644 "$srcdir/mpv/LICENSE.LGPL" "$pkgdir/usr/share/licenses/$pkgname/mpv/LICENSE.LGPL"
+  install -Dm644 "$srcdir/ffmpeg/COPYING.LGPLv2.1" "$pkgdir/usr/share/licenses/$pkgname/ffmpeg/COPYING.LGPLv2.1"
+  install -Dm644 "$srcdir/libplacebo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/libplacebo/LICENSE"
 
   # Install desktop file
   install -Dm644 flatpak/io.github.lowband21.FerrexPlayer.desktop \

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Ferrex Player
-Comment=Watch media from your Ferrex server
+Comment=Watch media from your Ferrex server with embedded mpv on Wayland
 GenericName=Media Player
 Exec=ferrex-player
 Icon=io.github.lowband21.FerrexPlayer

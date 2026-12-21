@@ -32,7 +32,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         event_signal: player
             .video_opt
             .as_ref()
-            .and_then(|session| session.event_signal()),
+            .map(|session| session.event_signal()),
         is_playing: playback.is_some_and(|snapshot| snapshot.is_playing()),
         tenfoot_mode: state.interface_mode.is_tenfoot(),
         keyboard_owned_by_overlay: state
@@ -47,34 +47,8 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         seek_amounts: state.runtime_config.seek_amounts(),
     };
 
-    // The controls timer already drives legacy snapshots while visible.
-    // A channel replacement or retry can open with hidden controls and a
-    // paused preroll, before the ten-second playing heartbeat even exists.
-    let poll_channel = snapshot.is_player_view
-        && !snapshot.controls_visible
-        && !player.channel_suspended
-        && matches!(
-            player.playback_context,
-            ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
-        )
-        && player
-            .video_opt
-            .as_ref()
-            .is_some_and(|video| video.needs_snapshot_tick());
     let mut subscriptions =
         vec![playback_subscription(snapshot).map(DomainMessage::Player)];
-    if poll_channel {
-        subscriptions.push(
-            iced::time::every(std::time::Duration::from_millis(500)).map(
-                |_| {
-                    DomainMessage::Player(
-                        super::PlayerMessage::PlaybackSnapshotTick,
-                    )
-                },
-            ),
-        );
-    }
-
     if state.interface_mode.is_tenfoot()
         && !crate::domains::ui::channels::player_recovery_visible(state)
         && !(state.domains.ui.state.collection_save.visible

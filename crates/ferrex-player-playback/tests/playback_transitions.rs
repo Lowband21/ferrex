@@ -10,9 +10,8 @@ use ferrex_player_playback::{
     messages::PlayerMessage,
     state::PlayerDomainState,
     update::{
-        PlaybackEpisodeNavigator, PlaybackStartMode, PlaybackUiShell,
-        PlaybackUpdateContext, PlaybackUpdatePort, PlaybackWatchProgressPort,
-        update_player,
+        PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
+        PlaybackUpdatePort, PlaybackWatchProgressPort, update_player,
     },
 };
 use futures::StreamExt;
@@ -50,7 +49,7 @@ impl PlaybackUpdatePort for Port {
     fn navigate_home() -> Message {
         Message::Home
     }
-    fn play_media_with_id(id: MediaID, _: PlaybackStartMode) -> Message {
+    fn play_media_with_id(id: MediaID) -> Message {
         Message::Play(id)
     }
 }
@@ -123,8 +122,6 @@ impl Fixture {
                 episodes: &self.episodes,
                 api_service: self.api.clone(),
                 server_url: "http://fixture.invalid",
-                window_size: iced::Size::new(1280.0, 720.0),
-                window_position: None,
             },
             message,
         )
@@ -414,7 +411,7 @@ async fn old_load_completions_cannot_change_ui_after_replacement_stop_or_logout(
 }
 
 #[tokio::test]
-async fn old_external_completion_cannot_advance_replacement_or_reset_session() {
+async fn queued_completion_cannot_advance_replacement_or_reset_session() {
     for transition in ["replacement", "stop", "logout"] {
         let mut f = Fixture::new();
         drop(f.start(media()));
@@ -434,7 +431,8 @@ async fn old_external_completion_cannot_advance_replacement_or_reset_session() {
         }
         let selected = f.state.current_media_id;
         assert!(
-            outputs(f.update(PlayerMessage::ExternalPlaybackFinished {
+            outputs(f.update(PlayerMessage::PlaybackEnded {
+                sequence: 1,
                 attempt,
                 generation,
             }))
@@ -444,7 +442,7 @@ async fn old_external_completion_cannot_advance_replacement_or_reset_session() {
         assert_eq!(
             f.episodes.next_calls.get(),
             0,
-            "old external EOF advanced after {transition}"
+            "queued EOF advanced after {transition}"
         );
         assert_eq!(f.state.current_media_id, selected);
         assert!(!f.ui.player);
@@ -504,51 +502,4 @@ async fn queued_series_continuation_cannot_override_replacement_stop_or_logout()
         assert_eq!(f.state.playback_attempt, current_attempt);
         assert_eq!(f.state.pending_source_attempt, pending);
     }
-}
-
-#[tokio::test]
-async fn channel_seek_is_rejected_before_dispatch_without_completion_capability()
- {
-    use ferrex_player_playback::contract::{
-        PlaybackCapabilities, PlaybackSnapshot, PlaybackState, PlaybackTarget,
-    };
-    let mut f = Fixture::new();
-    let selection = media();
-    drop(f.update(PlayerMessage::PlayChannelDirective {
-        ticket: ticket(selection.media_id),
-        media: selection,
-    }));
-    let mut snapshot = PlaybackSnapshot::new(
-        f.state.playback_generation,
-        PlaybackTarget::GSTREAMER_INTEGRATED,
-        PlaybackCapabilities {
-            seek: true,
-            ..Default::default()
-        },
-    );
-    snapshot.state = PlaybackState::Playing;
-    snapshot.position = Duration::from_secs(12);
-    f.state.external_mpv_snapshot = Some(snapshot);
-    assert!(!f.state.channel_seek_supported());
-    assert!(!f.state.seek_controls_enabled());
-    for message in [
-        PlayerMessage::SeekBarPressed,
-        PlayerMessage::Seek(90.0),
-        PlayerMessage::SeekRelease,
-        PlayerMessage::SeekTo(Duration::from_secs(90)),
-        PlayerMessage::SeekRelative(15.0),
-    ] {
-        assert!(outputs(f.update(message)).await.is_empty());
-        assert!(f.state.channel_seek_after.is_none());
-        assert!(!f.state.dragging);
-        assert_eq!(
-            f.state.playback_snapshot().unwrap().position,
-            Duration::from_secs(12)
-        );
-    }
-    f.state.playback_context = PlaybackContext::Ordinary;
-    assert!(
-        f.state.seek_controls_enabled(),
-        "ordinary seek stays available"
-    );
 }

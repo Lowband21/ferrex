@@ -316,24 +316,16 @@ fn d10_items(f: &mut Fixtures) {
     t.finish(f);
 
     let mut t = Trace::new(
-        "d10_mpv_appears_only_on_hosts_with_mpv",
-        "D10: Play in MPV follows the primary action and its start, and appears only when the host has mpv.",
+        "d10_one_start_per_intent",
+        "Each start appears once even when an older host advertises an alternate player.",
     );
     let mut facts = movie(row(754_000, HOUR));
     facts.mpv = true;
     t.show(facts);
-    assert_eq!(t.kinds()[..3], [K::Resume, K::StartOver, K::PlayInMpv]);
-    t.tap(K::PlayInMpv);
-    assert_eq!(
-        t.effects,
-        [DetailEffect::Play {
-            subject: PlaySubject::Item,
-            start: at(754.0),
-            mpv: true
-        }]
-    );
-    t.show(movie(row(754_000, HOUR)));
+    assert_eq!(t.kinds()[..2], [K::Resume, K::StartOver]);
     assert!(t.view.action(K::PlayInMpv).is_none());
+    t.tap(K::Resume);
+    assert_eq!(t.effects, [play(PlaySubject::Item, at(754.0))]);
     t.finish(f);
 
     let mut t = Trace::new(
@@ -349,7 +341,7 @@ fn d10_items(f: &mut Fixtures) {
 
     let mut t = Trace::new(
         "unplayable_item_is_disabled_with_a_reason",
-        "I4: an item without a playable file shows Play disabled, with the reason, and no MPV start.",
+        "I4: an item without a playable file shows Play disabled, with the reason.",
     );
     let mut facts = movie(row(754_000, HOUR));
     facts.playback = PlaybackFacts::Item {
@@ -363,11 +355,7 @@ fn d10_items(f: &mut Fixtures) {
             .unwrap()
             .contains("does not have a playable file")
     );
-    assert!(
-        t.reason(K::PlayInMpv)
-            .unwrap()
-            .contains("does not have a playable file")
-    );
+    assert!(t.view.action(K::PlayInMpv).is_none());
     t.tap(K::Play);
     assert!(t.effects.is_empty());
     t.finish(f);

@@ -28,11 +28,11 @@ const REQUIRED_TOOLS: &[&str] = [
 
 const STATE_MODULES: &[&str] = [
     "rust-toolchain",
-    "gstreamer",
-    "gst-plugins-base",
-    "gst-plugins-good",
-    "gst-plugins-bad",
-    "gst-plugins-ugly",
+    "libass",
+    "ffmpeg-lgpl",
+    "luajit",
+    "libplacebo",
+    "mpv-vulkan-composited-lgpl",
     "ferrex-player",
 ]
 .as_slice();
@@ -396,6 +396,32 @@ fn generate_manifest(
     })
 }
 
+// Cargo applies --all-features to every selected package. Keep full
+// server coverage without enabling the patched compositor in plain Cargo.
+fn preflight_clippy_commands(
+    config: &PreflightConfig,
+) -> Vec<Vec<&'static str>> {
+    let mut services = vec!["-p", "ferrexctl", "--all-features"];
+    let mut groups = Vec::new();
+    if config.scope != PreflightScope::Init {
+        services.extend(["-p", "ferrex-server"]);
+        groups.push(vec!["-p", "ferrex-player"]);
+    }
+    groups.push(services);
+    groups
+        .into_iter()
+        .map(|packages| {
+            let mut args = vec!["clippy"];
+            if config.offline {
+                args.push("--offline");
+            }
+            args.extend(packages);
+            args.extend(["--all-targets", "--", "-D", "warnings"]);
+            args
+        })
+        .collect()
+}
+
 fn run_preflight_checks(preflight: &PreflightConfig) -> Result<()> {
     if preflight.run_fmt {
         println!("== preflight: fmt ==");
@@ -410,35 +436,14 @@ fn run_preflight_checks(preflight: &PreflightConfig) -> Result<()> {
 
     if preflight.run_clippy {
         println!("== preflight: clippy ==");
-        let mut args = vec!["clippy"];
-        if preflight.scope == PreflightScope::Init {
-            args.extend(["-p", "ferrexctl"]);
-        } else {
-            args.extend([
-                "-p",
-                "ferrex-server",
-                "-p",
-                "ferrex-player",
-                "-p",
-                "ferrexctl",
-            ]);
-        }
-        args.extend([
-            "--all-targets",
-            "--all-features",
-            "--",
-            "-D",
-            "warnings",
-        ]);
-        if preflight.offline {
-            args.insert(1, "--offline");
-        }
-        let status = Command::new("cargo")
-            .args(&args)
-            .status()
-            .context("failed to run cargo clippy")?;
-        if !status.success() {
-            bail!("cargo clippy failed");
+        for args in preflight_clippy_commands(preflight) {
+            let status = Command::new("cargo")
+                .args(args)
+                .status()
+                .context("failed to run cargo clippy")?;
+            if !status.success() {
+                bail!("cargo clippy failed");
+            }
         }
     }
 
@@ -559,14 +564,8 @@ pub async fn package_preflight(
             println!("  - cargo fmt --all --check");
         }
         if config.run_clippy {
-            if config.scope == PreflightScope::Init {
-                println!(
-                    "  - cargo clippy -p ferrexctl --all-targets --all-features -- -D warnings"
-                );
-            } else {
-                println!(
-                    "  - cargo clippy -p ferrex-server -p ferrex-player -p ferrexctl --all-targets --all-features -- -D warnings"
-                );
+            for args in preflight_clippy_commands(&config) {
+                println!("  - cargo {}", args.join(" "));
             }
         }
         if config.run_tests {
@@ -1297,69 +1296,58 @@ fn detect_windows_flavor(target: &str) -> Result<&'static str> {
     }
 }
 
-fn locate_gstreamer_root(
-    target: &str,
-    override_path: Option<&Path>,
-) -> Result<PathBuf> {
-    if let Some(path) = override_path {
-        return Ok(path.to_path_buf());
+fn windows_mpv_root(override_path: Option<&Path>) -> Result<PathBuf> {
+    let root = override_path.map(Path::to_owned)
+        .or_else(|| std::env::var_os("FERREX_WINDOWS_LIBMPV").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .context("Enter the windows-cross shell or supply --mpv-root pointing to the Ferrex libmpv build")?;
+    if !root.join("bin/libmpv-2.dll").is_file() {
+        bail!("Missing bin/libmpv-2.dll in {}", root.display());
     }
+    Ok(root)
+}
 
-    let flavor = detect_windows_flavor(target)?;
-    let env_var = if flavor == "gnu" {
-        "GST_MINGW_ROOT"
-    } else {
-        "GST_MSVC_ROOT"
-    };
-
-    if let Ok(path) = std::env::var(env_var)
-        && !path.is_empty()
+// Reuse the VM's import walker so the ZIP contains only the DLLs linked
+// by this player. No tools or unrelated SDK binaries are distributed.
+fn stage_windows_player(
+    workspace: &Path,
+    exe: &Path,
+    stage_dir: &Path,
+    mpv_root: &Path,
+) -> Result<()> {
+    let mut bundle = Command::new("python3");
+    bundle
+        .arg(workspace.join("nix/windows/image/vm.py"))
+        .arg("bundle")
+        .arg("--strict")
+        .arg(exe)
+        .arg("--out")
+        .arg(stage_dir)
+        .arg("--search")
+        .arg(mpv_root.join("bin"));
+    if let Some(root) = std::env::var_os("FERREX_WINDOWS_SYSROOT") {
+        bundle.arg("--search").arg(PathBuf::from(root).join("bin"));
+    }
+    if let Some(objdump) = std::env::var_os("FERREX_WINDOWS_OBJDUMP") {
+        bundle.arg("--objdump").arg(objdump);
+    }
+    if !bundle
+        .status()
+        .context("could not run the Windows DLL bundler")?
+        .success()
     {
-        return Ok(PathBuf::from(path));
+        bail!("Failed to collect the player's Windows DLLs");
     }
-
-    bail!(
-        "GStreamer root not set. Provide --gst-root or set {} environment variable",
-        env_var
-    )
-}
-
-fn validate_gstreamer_root(gst_root: &Path) -> Result<()> {
-    let bin_dir = gst_root.join("bin");
-    let plugins_dir = gst_root.join("lib").join("gstreamer-1.0");
-
-    if !bin_dir.exists() {
-        bail!(
-            "Invalid GStreamer root (bin/ missing): {}",
-            gst_root.display()
-        );
-    }
-
-    if !plugins_dir.exists() {
-        bail!(
-            "Invalid GStreamer root (lib/gstreamer-1.0 missing): {}",
-            gst_root.display()
-        );
-    }
-
-    Ok(())
-}
-
-fn copy_dir_contents(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_file() {
-            let filename = path
-                .file_name()
-                .ok_or_else(|| anyhow::anyhow!("Invalid file name"))?;
-            let dst_path = dst.join(filename);
-            fs::copy(&path, &dst_path)?;
+    for entry in fs::read_dir(stage_dir)? {
+        let name = entry?.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("libgst") || name.starts_with("gst") {
+            bail!("Unexpected video runtime in Windows player imports: {name}");
         }
     }
-
+    if !stage_dir.join("libmpv-2.dll").is_file() {
+        bail!(
+            "The Windows executable does not link the embedded player. Build with scripts/dev/player-cargo.py in the windows-cross shell"
+        );
+    }
     Ok(())
 }
 
@@ -1405,42 +1393,33 @@ fn read_workspace_version() -> Result<String> {
 pub async fn package_windows(
     target: &str,
     profile: &str,
-    gst_root_override: Option<&Path>,
+    mpv_root_override: Option<&Path>,
     out_dir: Option<&Path>,
     dry_run: bool,
 ) -> Result<()> {
     let flavor = detect_windows_flavor(target)?;
-    let gst_root = locate_gstreamer_root(target, gst_root_override)?;
+    let mpv_root = windows_mpv_root(mpv_root_override)?;
 
     println!("Windows packaging configuration:");
     println!("  Target:  {}", target);
     println!("  Profile: {}", profile);
     println!("  Flavor:  {}", flavor);
-    println!("  GStreamer root: {}", gst_root.display());
+    println!("  libmpv root: {}", mpv_root.display());
     if dry_run {
         println!("  Mode:    dry-run");
     }
     println!();
 
-    validate_gstreamer_root(&gst_root)?;
-
     let workspace = workspace_root();
-    let exe_path = workspace
-        .join("target")
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace.join("target"));
+    let profile_dir = if profile == "dev" { "debug" } else { profile };
+    let exe_path = target_dir
         .join(target)
-        .join(profile)
+        .join(profile_dir)
         .join("ferrex-player.exe");
-
-    if !exe_path.exists() {
-        bail!(
-            "Built exe not found: {}. Run cargo build first.",
-            exe_path.display()
-        );
-    }
-
     let stage_dir = workspace.join("dist-windows");
-    let bin_dir = stage_dir.join("bin");
-    let plugins_dir = stage_dir.join("lib").join("gstreamer-1.0");
     let build_windows_dir = workspace.join("utils").join("build-windows");
 
     if dry_run {
@@ -1466,23 +1445,20 @@ pub async fn package_windows(
             stage_dir.display()
         );
         println!(
-            "  - {}/bin/*.dll → {}/",
-            gst_root.display(),
-            bin_dir.display()
-        );
-        println!(
-            "  - {}/lib/gstreamer-1.0/*.dll → {}/",
-            gst_root.display(),
-            plugins_dir.display()
+            "  - libmpv-2.dll and linked DLLs → {}/",
+            stage_dir.display()
         );
     } else {
+        if !exe_path.is_file() {
+            bail!(
+                "Built exe not found: {}. Run cargo build first.",
+                exe_path.display()
+            );
+        }
         if stage_dir.exists() {
             fs::remove_dir_all(&stage_dir)?;
         }
-        fs::create_dir_all(&bin_dir)?;
-        fs::create_dir_all(&plugins_dir)?;
-
-        fs::copy(&exe_path, stage_dir.join("ferrex-player.exe"))?;
+        stage_windows_player(&workspace, &exe_path, &stage_dir, &mpv_root)?;
         fs::copy(
             build_windows_dir.join("run-ferrex.bat"),
             stage_dir.join("run-ferrex.bat"),
@@ -1494,12 +1470,6 @@ pub async fn package_windows(
         fs::copy(
             build_windows_dir.join("README.txt"),
             stage_dir.join("README.txt"),
-        )?;
-
-        copy_dir_contents(&gst_root.join("bin"), &bin_dir)?;
-        copy_dir_contents(
-            &gst_root.join("lib").join("gstreamer-1.0"),
-            &plugins_dir,
         )?;
 
         println!("Staged distribution at: {}", stage_dir.display());

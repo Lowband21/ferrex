@@ -318,7 +318,7 @@ fn local_intent_fences_before_async_work_while_passive_ticks_do_not() {
         fn send_progress_update(_: MediaID, _: f64, _: f64) {}
         fn navigate_back() {}
         fn navigate_home() {}
-        fn play_media_with_id(_: MediaID, _: PlaybackStartMode) {}
+        fn play_media_with_id(_: MediaID) {}
     }
     let (mut state, snapshot) = fixture();
     let captured = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
@@ -331,13 +331,9 @@ fn local_intent_fences_before_async_work_while_passive_ticks_do_not() {
         episodes: &Shell,
         api_service: api,
         server_url: "http://fixture.invalid",
-        window_size: iced::Size::new(800.0, 600.0),
-        window_position: None,
     };
-    let result = update_player::<Port>(
-        &mut context,
-        PlayerMessage::PlaybackSnapshotTick,
-    );
+    let result =
+        update_player::<Port>(&mut context, PlayerMessage::PlaybackEventsReady);
     drop(result);
     assert!(
         captured.admits(

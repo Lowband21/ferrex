@@ -1085,11 +1085,11 @@ mod tests {
         app.live_target.last.state = RuntimeState::Playing;
         let mut raw = PlaybackSnapshot::new(
             SessionGeneration::INITIAL,
-            PlaybackTarget::EXTERNAL_MPV,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities::default(),
         );
         raw.state = NativeState::Paused;
-        app.domains.player.state.external_mpv_snapshot = Some(raw);
+        app.domains.player.state.test_snapshot = Some(raw);
         let request = Uuid::new_v4();
         app.playback_runtime
             .pending
@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(blocked).unwrap(), "fixture");
         let mut snapshot = PlaybackSnapshot::new(
             SessionGeneration::new(2),
-            PlaybackTarget::EXTERNAL_MPV,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities {
                 seek: true,
                 ..Default::default()
@@ -1303,7 +1303,7 @@ mod tests {
         snapshot.state = NativeState::Paused;
         app.domains.player.state.playback_generation =
             SessionGeneration::new(2);
-        app.domains.player.state.external_mpv_snapshot = Some(snapshot);
+        app.domains.player.state.test_snapshot = Some(snapshot);
         let request = Uuid::new_v4();
         let input = wire(
             &app,
@@ -1344,13 +1344,7 @@ mod tests {
         // A completed local seek while paused is a native position event. It
         // must reach the live projection before the one-second playing cadence.
         app.live_target.sent_at = Instant::now();
-        let snapshot = app
-            .domains
-            .player
-            .state
-            .external_mpv_snapshot
-            .as_mut()
-            .unwrap();
+        let snapshot = app.domains.player.state.test_snapshot.as_mut().unwrap();
         snapshot.position = Duration::from_secs(18);
         snapshot.last_position_sequence =
             Some(ferrex_player_playback::contract::EventSequence::new(2));
@@ -1442,7 +1436,7 @@ mod tests {
         });
         app.live_target.clock = Some((chrono::Utc::now(), Instant::now()));
         app.domains.player.state.backend_request =
-            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+            BackendRequest::NativeWindowProbe;
         let request = app
             .domains
             .player

@@ -122,7 +122,7 @@ fn handle_start_segment_prefetch(
     _segment_index: usize,
 ) -> DomainUpdateResult {
     // TODO: Implement segment prefetching when needed
-    // For now, GStreamer handles buffering internally
+    // Embedded mpv manages buffering.
     DomainUpdateResult::task(Task::none())
 }
 

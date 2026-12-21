@@ -230,7 +230,7 @@ pub struct DetailFacts {
     pub readiness: Readiness,
     /// Resume thresholds (D9).
     pub policy: ResumePolicy,
-    /// The host can play in MPV.
+    /// Reserved for compatibility with earlier hosts. Playback uses the host’s single player.
     pub mpv: bool,
     /// The recovery the host can carry out, in any order.
     pub recovery: Vec<RecoveryKind>,
@@ -281,7 +281,7 @@ pub enum DetailEffect {
         subject: PlaySubject,
         /// How it starts.
         start: StartRequest,
-        /// In MPV rather than the built-in player.
+        /// Reserved for existing bindings. Always false.
         mpv: bool,
     },
     /// Open collection save for the page's title.
@@ -315,7 +315,7 @@ pub enum DetailActionKind {
     PlayNext,
     /// Play from the beginning while progress is unavailable (D12).
     PlayFromBeginning,
-    /// The primary start, in MPV.
+    /// Retained for existing bindings. No longer offered.
     PlayInMpv,
     /// Save to collection.
     SaveToCollection,
@@ -474,9 +474,6 @@ pub mod copy {
     /// Play from beginning (D12).
     pub const PLAY_FROM_BEGINNING: (&str, &str) =
         ("detail.action.play_from_beginning", "Play from beginning");
-    /// Play in MPV.
-    pub const PLAY_IN_MPV: (&str, &str) =
-        ("detail.action.play_in_mpv", "Play in MPV");
     /// While season progress is read (D12).
     pub const CHECKING_PROGRESS: (&str, &str) = (
         "detail.action.checking_progress",
@@ -988,24 +985,6 @@ fn playback_actions(
                 };
             }
         }
-    }
-    // D10: Play in MPV only on hosts with mpv, starting as the primary does.
-    if facts.mpv
-        && let Some(main) = actions.first().cloned()
-        && let DetailEffect::Play { subject, start, .. } = main.effect
-    {
-        actions.push(DetailAction {
-            kind: DetailActionKind::PlayInMpv,
-            label: text(copy::PLAY_IN_MPV),
-            role: secondary,
-            group: ActionGroup::Playback,
-            availability: main.availability,
-            effect: DetailEffect::Play {
-                subject,
-                start,
-                mpv: true,
-            },
-        });
     }
     (actions, status)
 }

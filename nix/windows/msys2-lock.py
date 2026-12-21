@@ -3,7 +3,7 @@
 
 The sysroot holds the Windows builds of everything the player and libmpv link that Ferrex does not
 build itself: the MinGW-w64 C runtime, LLVM 22's compiler-rt, libunwind and libc++ (matching the
-cross clang), GStreamer and GLib, and libmpv's dependencies. FFmpeg, libplacebo and mpv are built
+cross clang), and libmpv's dependencies. FFmpeg, libplacebo and mpv are built
 from source on top of it (nix/windows/libmpv.nix). Mesa supplies lavapipe for the test image.
 
     python3 nix/windows/msys2-lock.py                  # download the index, rewrite the lock
@@ -31,8 +31,6 @@ SETS = {
     "sysroot": [
         # The C runtime, and LLVM 22's runtime libraries for the cross clang (nixpkgs' llvmPackages_22).
         "crt", "headers", "libwinpthread", "winpthreads", "compiler-rt22", "libunwind22", "libc++22",
-        # The player's own native dependencies.
-        "gstreamer", "gst-plugins-base", "glib2",
         # libmpv's dependencies; FFmpeg, libplacebo and mpv themselves are built from source.
         "vulkan-headers", "vulkan-loader", "shaderc", "spirv-cross", "lcms2", "libass", "freetype",
         "harfbuzz", "fribidi", "dav1d", "zlib", "libiconv", "uchardet", "libjpeg-turbo", "zimg",

@@ -1,5 +1,5 @@
 use crate::{
-    contract::{BackendKind, PlaybackEventSignal, PlaybackTarget},
+    contract::{PlaybackEventSignal, PlaybackTarget},
     messages::PlayerMessage,
     state::SeekAmounts,
 };
@@ -62,19 +62,6 @@ pub fn subscription(
         );
     }
 
-    // The retained process adapter has no push wakeup, so poll its private IPC
-    // while its backend-neutral snapshot remains active.
-    if state.has_active_playback
-        && state
-            .playback_target
-            .is_some_and(|target| target.backend == BackendKind::ExternalMpv)
-    {
-        subs.push(
-            iced::time::every(std::time::Duration::from_secs(1))
-                .map(|_| PlayerMessage::PollExternalMpv),
-        );
-    }
-
     // Native control planes wake Iced only after copied events are queued. The
     // composited Vulkan target also uses this coalesced signal for libmpv frame
     // updates, so each wake drains state and schedules the corresponding Iced
@@ -99,8 +86,6 @@ pub fn subscription(
         );
     }
 
-    // Progress persistence consumes the same snapshot for in-process and
-    // external backends.
     if state.is_player_view && state.has_active_playback && state.is_playing {
         subs.push(
             iced::time::every(std::time::Duration::from_secs(10))
@@ -168,12 +153,7 @@ fn keyboard_shortcuts(
         return Subscription::none();
     }
 
-    let accepts_iced_input = state.has_internal_video
-        && state
-            .playback_target
-            .is_none_or(|target| target.backend != BackendKind::ExternalMpv);
-
-    if !(state.is_player_view && accepts_iced_input) {
+    if !(state.is_player_view && state.has_internal_video) {
         return Subscription::none();
     }
 

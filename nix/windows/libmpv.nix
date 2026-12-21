@@ -2,7 +2,7 @@
 # (nix/prototypes/mpv-vulkan-render): mpv master 48e6c35c with the three render-API patches
 # (client API 2.6, render_vk.h) on libplacebo 4c654e50 (API 362), and an LGPL-only FFmpeg 8.1,
 # cross-built with the Windows toolchain against the pinned MSYS2 sysroot. The same tree gives
-# mpv.exe, for playback in mpv's own window.
+# mpv.exe for independent VM codec and GPU probes. The player bundle uses only linked DLLs.
 #
 # Windows adds libplacebo's Direct3D 11 backend (SPIRV-Cross), mpv's d3d11, gl-win32 and WASAPI
 # outputs, and D3D11VA, D3D12VA, DXVA2 and Vulkan hardware decoding in FFmpeg. Everything else

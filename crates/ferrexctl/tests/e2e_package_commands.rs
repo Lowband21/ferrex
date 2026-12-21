@@ -21,8 +21,12 @@ fn test_preflight_dry_run_workspace_scope() {
     cmd.assert()
         .success()
         .stdout(predicates::str::contains("Scope: workspace"))
-        .stdout(predicates::str::contains("ferrex-server"))
-        .stdout(predicates::str::contains("ferrex-player"));
+        .stdout(predicates::str::contains(
+            "cargo clippy -p ferrexctl --all-features -p ferrex-server",
+        ))
+        .stdout(predicates::str::contains(
+            "cargo clippy -p ferrex-player --all-targets -- -D warnings",
+        ));
 }
 
 #[test]
@@ -79,21 +83,20 @@ fn test_release_init_dry_run_with_no_image() {
 }
 
 #[test]
-#[ignore = "requires built Windows binary"]
 fn test_windows_dry_run_shows_cross_compile_config() {
     let temp_dir = TempDir::new().unwrap();
-    let gst_root = temp_dir.path();
+    let mpv_root = temp_dir.path();
 
-    fs::create_dir_all(gst_root.join("bin")).unwrap();
-    fs::create_dir_all(gst_root.join("lib").join("gstreamer-1.0")).unwrap();
+    fs::create_dir_all(mpv_root.join("bin")).unwrap();
+    fs::write(mpv_root.join("bin/libmpv-2.dll"), b"fixture").unwrap();
 
     let mut cmd = cargo_bin_cmd!("ferrexctl");
     cmd.args([
         "package",
         "windows",
         "--dry-run",
-        "--gst-root",
-        &gst_root.to_string_lossy(),
+        "--mpv-root",
+        &mpv_root.to_string_lossy(),
     ]);
     cmd.assert()
         .success()
@@ -101,7 +104,7 @@ fn test_windows_dry_run_shows_cross_compile_config() {
         .stdout(predicates::str::contains("Target:"))
         .stdout(predicates::str::contains("Profile:"))
         .stdout(predicates::str::contains("Flavor:"))
-        .stdout(predicates::str::contains("GStreamer root:"))
+        .stdout(predicates::str::contains("libmpv root:"))
         .stdout(predicates::str::contains("Mode:    dry-run"))
         .stdout(predicates::str::contains(
             "[dry-run] would stage distribution",
@@ -111,13 +114,25 @@ fn test_windows_dry_run_shows_cross_compile_config() {
 }
 
 #[test]
-#[ignore = "requires built Windows binary"]
+fn test_windows_rejects_an_unlinked_runtime() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("bin")).unwrap();
+    fs::write(dir.path().join("bin/mpv.exe"), b"fixture").unwrap();
+    cargo_bin_cmd!("ferrexctl")
+        .args(["package", "windows", "--dry-run", "--mpv-root"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("Missing bin/libmpv-2.dll"));
+}
+
+#[test]
 fn test_windows_dry_run_with_target() {
     let temp_dir = TempDir::new().unwrap();
-    let gst_root = temp_dir.path();
+    let mpv_root = temp_dir.path();
 
-    fs::create_dir_all(gst_root.join("bin")).unwrap();
-    fs::create_dir_all(gst_root.join("lib").join("gstreamer-1.0")).unwrap();
+    fs::create_dir_all(mpv_root.join("bin")).unwrap();
+    fs::write(mpv_root.join("bin/libmpv-2.dll"), b"fixture").unwrap();
 
     let mut cmd = cargo_bin_cmd!("ferrexctl");
     cmd.args([
@@ -126,8 +141,8 @@ fn test_windows_dry_run_with_target() {
         "--dry-run",
         "--target",
         "x86_64-pc-windows-gnu",
-        "--gst-root",
-        &gst_root.to_string_lossy(),
+        "--mpv-root",
+        &mpv_root.to_string_lossy(),
     ]);
     cmd.assert()
         .success()
@@ -356,7 +371,7 @@ fn test_windows_help() {
         .success()
         .stdout(predicates::str::contains("--target"))
         .stdout(predicates::str::contains("--profile"))
-        .stdout(predicates::str::contains("--gst-root"))
+        .stdout(predicates::str::contains("--mpv-root"))
         .stdout(predicates::str::contains("--out"))
         .stdout(predicates::str::contains("--dry-run"));
 }

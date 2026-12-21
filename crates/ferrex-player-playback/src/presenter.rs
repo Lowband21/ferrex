@@ -7,13 +7,12 @@
 //! host resource or implementation to
 //! be `Send`.
 
-use crate::contract::{
-    BackendKind, FallbackReason, FallbackReasonCode, PlaybackError,
-    PlaybackErrorKind, PlaybackTarget, PresenterEvent, PresenterState,
-    SessionGeneration,
-};
 pub use crate::contract::{
     GeometryRevision, LogicalRect, SurfaceGeometry, SurfaceGeometryError,
+};
+use crate::contract::{
+    PlaybackError, PlaybackErrorKind, PlaybackTarget, PresenterEvent,
+    PresenterState, SessionGeneration,
 };
 
 /// Monotonically increasing identity for one presenter attachment attempt.
@@ -75,7 +74,6 @@ pub struct PresenterCapabilities {
     pub embedded_surface: bool,
     pub native_hdr: bool,
     pub fractional_scaling: bool,
-    pub native_window_fallback: bool,
     pub fullscreen_owner: Option<FullscreenOwner>,
     pub compositor_requirement: Option<String>,
 }
@@ -237,7 +235,6 @@ enum GeometryAcceptance {
 pub struct PresenterLifecycle {
     identity: PresenterIdentity,
     source_target: PlaybackTarget,
-    fallback_target: PlaybackTarget,
     capabilities: PresenterCapabilities,
     state: PresenterState,
     host_ready: bool,
@@ -258,18 +255,16 @@ pub struct PresenterLifecycle {
 }
 
 impl PresenterLifecycle {
-    /// Create one presenter attempt with an explicit deterministic fallback.
+    /// Create one presenter attempt tied to its source target.
     pub fn new(
         identity: PresenterIdentity,
         source_target: PlaybackTarget,
-        fallback_target: PlaybackTarget,
         capabilities: PresenterCapabilities,
         initial_host_visible: bool,
     ) -> Self {
         Self {
             identity,
             source_target,
-            fallback_target,
             capabilities,
             state: PresenterState::Detached,
             host_ready: false,
@@ -310,11 +305,7 @@ impl PresenterLifecycle {
         self.requested_fullscreen
     }
 
-    #[cfg(all(
-        feature = "mpv",
-        feature = "ui",
-        any(target_os = "windows", test)
-    ))]
+    #[cfg(all(feature = "ui", any(target_os = "windows", test)))]
     pub(crate) const fn readiness(&self) -> (bool, bool, bool) {
         (self.host_ready, self.video_output_ready, self.attached)
     }
@@ -663,7 +654,7 @@ impl PresenterLifecycle {
         PresenterTransition::new(PresenterDisposition::Applied, effects)
     }
 
-    fn fail(&mut self, mut error: PlaybackError) -> PresenterTransition {
+    fn fail(&mut self, error: PlaybackError) -> PresenterTransition {
         if self.failed {
             return PresenterTransition::new(
                 PresenterDisposition::IgnoredNoChange,
@@ -671,25 +662,8 @@ impl PresenterLifecycle {
             );
         }
 
-        error.kind = PlaybackErrorKind::Presenter;
-        error.backend.get_or_insert(self.source_target.backend);
-        error.recoverable = true;
-
         let mut effects = Vec::new();
-        self.detach_platform(&mut effects);
-        self.clear_geometry(&mut effects);
-        self.failed = true;
-        self.state = PresenterState::Failed;
-        let reason = FallbackReason {
-            code: FallbackReasonCode::PresenterFailed,
-            from: Some(self.source_target),
-            to: self.fallback_target,
-            detail: error.message.clone(),
-        };
-        effects.push(PresenterEffect::Event(PresenterEvent::Failure(error)));
-        effects.push(PresenterEffect::Event(
-            PresenterEvent::FallbackRequested(reason),
-        ));
+        self.append_failure(error, &mut effects);
         PresenterTransition::new(PresenterDisposition::Applied, effects)
     }
 
@@ -848,26 +822,13 @@ impl PresenterLifecycle {
         self.clear_geometry(effects);
         self.failed = true;
         self.state = PresenterState::Failed;
-        let reason = FallbackReason {
-            code: FallbackReasonCode::PresenterFailed,
-            from: Some(self.source_target),
-            to: self.fallback_target,
-            detail: error.message.clone(),
-        };
         effects.push(PresenterEffect::Event(PresenterEvent::Failure(error)));
-        effects.push(PresenterEffect::Event(
-            PresenterEvent::FallbackRequested(reason),
-        ));
     }
 
     fn presenter_error(&self, message: impl Into<String>) -> PlaybackError {
         let mut error =
             PlaybackError::new(PlaybackErrorKind::Presenter, message);
-        error.backend = Some(match self.source_target.backend {
-            BackendKind::GStreamer => BackendKind::GStreamer,
-            BackendKind::Mpv => BackendKind::Mpv,
-            BackendKind::ExternalMpv => BackendKind::ExternalMpv,
-        });
+        error.backend = Some(self.source_target.backend);
         error.recoverable = true;
         error
     }
@@ -889,7 +850,6 @@ mod tests {
     fn capabilities() -> PresenterCapabilities {
         PresenterCapabilities {
             integrated_overlay: true,
-            native_window_fallback: true,
             fullscreen_owner: Some(FullscreenOwner::VideoOutput),
             ..PresenterCapabilities::default()
         }
@@ -908,7 +868,6 @@ mod tests {
         PresenterLifecycle::new(
             identity(1),
             PlaybackTarget::MPV_INTEGRATED,
-            PlaybackTarget::MPV_NATIVE_WINDOW,
             capabilities(),
             true,
         )
@@ -1008,7 +967,6 @@ mod tests {
         let mut lifecycle = PresenterLifecycle::new(
             identity(1),
             PlaybackTarget::MPV_INTEGRATED,
-            PlaybackTarget::MPV_NATIVE_WINDOW,
             capabilities(),
             false,
         );
@@ -1053,7 +1011,6 @@ mod tests {
         let mut lifecycle = PresenterLifecycle::new(
             identity(1),
             PlaybackTarget::MPV_INTEGRATED,
-            PlaybackTarget::MPV_NATIVE_WINDOW,
             capabilities(),
             false,
         );
@@ -1337,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn presenter_failure_detaches_and_requests_deterministic_fallback() {
+    fn presenter_failure_detaches_and_reports_one_error() {
         let mut lifecycle = lifecycle();
         input(
             &mut lifecycle,
@@ -1367,16 +1324,17 @@ mod tests {
             effect,
             PresenterEffect::Event(PresenterEvent::Failure(error))
                 if error.kind == PlaybackErrorKind::Presenter
-                    && error.backend == Some(BackendKind::Mpv)
+                    && error.backend == Some(crate::contract::BackendKind::Mpv)
                     && error.recoverable
         )));
-        assert!(transition.effects.iter().any(|effect| matches!(
-            effect,
-            PresenterEffect::Event(PresenterEvent::FallbackRequested(reason))
-                if reason.code == FallbackReasonCode::PresenterFailed
-                    && reason.from == Some(PlaybackTarget::MPV_INTEGRATED)
-                    && reason.to == PlaybackTarget::MPV_NATIVE_WINDOW
-        )));
+        let repeated = input(
+            &mut lifecycle,
+            PresenterInput::Failed(PlaybackError::new(
+                PlaybackErrorKind::Protocol,
+                "late presenter failure",
+            )),
+        );
+        assert!(repeated.effects.is_empty());
     }
 
     struct LocalHost(Rc<()>);

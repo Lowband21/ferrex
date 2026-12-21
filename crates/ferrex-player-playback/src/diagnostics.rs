@@ -210,24 +210,18 @@ impl PlaybackDiagnosticSnapshot {
             .last_fallback
             .as_ref()
             .or_else(|| self.fallback_chain.last());
-        let integrated_fallback =
-            self.fallback_chain.iter().rev().find(|reason| {
-                reason.from.is_some_and(|target| {
-                    target.presentation
-                        == crate::contract::PresentationMode::IntegratedNative
-                })
-            });
-        let integrated_presentation = if self.selected_target.presentation
-            == crate::contract::PresentationMode::IntegratedNative
-        {
-            "Active for this session".to_string()
-        } else if self.capabilities.integrated_presentation {
-            "Available, but not selected".to_string()
-        } else if let Some(reason) = integrated_fallback {
-            format!("Unavailable: {}", reason.detail)
-        } else {
-            "Not active for this session".to_string()
-        };
+        let integrated_presentation = match self.selected_target.presentation {
+            crate::contract::PresentationMode::GpuComposited => {
+                "Composited in the Ferrex window"
+            }
+            crate::contract::PresentationMode::IntegratedNative => {
+                "Integrated native surface"
+            }
+            crate::contract::PresentationMode::NativeWindow => {
+                "Native window probe"
+            }
+        }
+        .to_string();
 
         let input_hdr_observed = self
             .output
@@ -240,9 +234,9 @@ impl PlaybackDiagnosticSnapshot {
             .as_ref()
             .is_some_and(|video| video.hdr_metadata_observed);
         let native_hdr_evidence = if output_hdr_observed {
-            "Output metadata observed; display signaling not verified"
+            "Output metadata observed. Display signaling unverified"
         } else if self.capabilities.native_hdr {
-            "Backend reports support; output is not verified"
+            "mpv reports support. Output unverified"
         } else {
             "Not verified for this session"
         };
@@ -281,7 +275,9 @@ impl PlaybackDiagnosticSnapshot {
 
 fn backend_request_label(request: BackendRequest) -> String {
     match request {
-        BackendRequest::Auto => "Auto".to_string(),
+        BackendRequest::Auto => "Embedded mpv".to_string(),
+        #[cfg(feature = "test-support")]
+        BackendRequest::NativeWindowProbe => "Test probe".to_string(),
         BackendRequest::Exact(target) => format!(
             "Exact: {} / {}",
             backend_label(target.backend),
@@ -292,9 +288,7 @@ fn backend_request_label(request: BackendRequest) -> String {
 
 fn backend_label(backend: crate::contract::BackendKind) -> &'static str {
     match backend {
-        crate::contract::BackendKind::GStreamer => "GStreamer",
-        crate::contract::BackendKind::Mpv => "mpv (in process)",
-        crate::contract::BackendKind::ExternalMpv => "mpv (external process)",
+        crate::contract::BackendKind::Mpv => "Embedded mpv",
     }
 }
 
@@ -305,14 +299,10 @@ fn presentation_label(
         crate::contract::PresentationMode::IntegratedNative => {
             "Integrated native surface"
         }
-        crate::contract::PresentationMode::EmbeddedFrames => {
-            "Embedded frame upload"
-        }
         crate::contract::PresentationMode::GpuComposited => {
-            "GPU-composited surface"
+            "Vulkan in the Ferrex window"
         }
         crate::contract::PresentationMode::NativeWindow => "Native window",
-        crate::contract::PresentationMode::ExternalWindow => "External window",
     }
 }
 
@@ -321,10 +311,6 @@ fn hardware_decode_expectation(
 ) -> &'static str {
     match backend {
         crate::contract::BackendKind::Mpv => "auto-safe requested",
-        crate::contract::BackendKind::GStreamer => "Backend-managed policy",
-        crate::contract::BackendKind::ExternalMpv => {
-            "External player-owned policy"
-        }
     }
 }
 
@@ -336,11 +322,6 @@ fn duration_millis(duration: std::time::Duration) -> u64 {
 pub fn redact_playback_url(input: &str) -> String {
     let input = redact_query_value(input, "/__ferrex_connect/", REDACTED_TOKEN);
     redact_query_value(&input, ACCESS_TOKEN_PARAM, REDACTED_TOKEN)
-}
-
-/// Returns true when the string contains an access-token query parameter.
-pub(crate) fn contains_access_token(input: &str) -> bool {
-    input.contains(ACCESS_TOKEN_PARAM) || input.contains("/__ferrex_connect/")
 }
 
 fn redact_query_value(input: &str, key: &str, replacement: &str) -> String {
@@ -414,14 +395,13 @@ mod tests {
         let url = "https://ferrex.example/api/v1/stream/file?ticket=public";
 
         assert_eq!(redact_playback_url(url), url);
-        assert!(!contains_access_token(url));
     }
 
     #[test]
     fn diagnostic_summary_separates_selection_from_observed_evidence() {
         let mut snapshot = PlaybackSnapshot::new(
             crate::contract::SessionGeneration::new(6),
-            PlaybackTarget::MPV_NATIVE_WINDOW,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities::default(),
         );
         snapshot.video = Some(VideoParameters {
@@ -431,15 +411,15 @@ mod tests {
         });
         snapshot.fallback_chain.push(FallbackReason {
             code: crate::contract::FallbackReasonCode::MissingCapability,
-            from: Some(PlaybackTarget::MPV_INTEGRATED),
-            to: PlaybackTarget::MPV_NATIVE_WINDOW,
-            detail: "integrated presenter unavailable".to_string(),
+            from: Some(PlaybackTarget::MPV_VULKAN_COMPOSITED),
+            to: PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            detail: "HDR output unavailable".to_string(),
         });
         snapshot.last_fallback = snapshot.fallback_chain.last().cloned();
 
         let mut diagnostics = PlaybackDiagnosticSnapshot::from_snapshot(
             &snapshot,
-            BackendRequest::Exact(PlaybackTarget::MPV_INTEGRATED),
+            BackendRequest::Exact(PlaybackTarget::MPV_VULKAN_COMPOSITED),
         );
         diagnostics.output.output_video = Some(VideoParameters {
             hdr_metadata_observed: true,
@@ -448,26 +428,26 @@ mod tests {
 
         let summary = diagnostics.summary();
 
-        assert_eq!(summary.selected_backend, "mpv (in process)");
-        assert_eq!(summary.presentation_mode, "Native window");
+        assert_eq!(summary.selected_backend, "Embedded mpv");
+        assert_eq!(summary.presentation_mode, "Vulkan in the Ferrex window");
         assert_eq!(
             summary.requested_backend,
-            "Exact: mpv (in process) / Integrated native surface"
+            "Exact: Embedded mpv / Vulkan in the Ferrex window"
         );
         assert_eq!(
             summary.integrated_presentation,
-            "Unavailable: integrated presenter unavailable"
+            "Composited in the Ferrex window"
         );
         assert_eq!(summary.hdr_content_evidence, "Observed in input metadata");
         assert_eq!(
             summary.native_hdr_evidence,
-            "Output metadata observed; display signaling not verified"
+            "Output metadata observed. Display signaling unverified"
         );
         assert_eq!(summary.hardware_decode_expectation, "auto-safe requested");
         assert_eq!(summary.observed_hardware_decoder, "vaapi");
         assert_eq!(
             summary.fallback_reason.as_deref(),
-            Some("integrated presenter unavailable")
+            Some("HDR output unavailable")
         );
 
         let rendered = format!("{summary:?}").to_ascii_lowercase();
@@ -488,14 +468,14 @@ mod tests {
         );
 
         let summary = diagnostics.summary();
-        assert_eq!(summary.presentation_mode, "GPU-composited surface");
+        assert_eq!(summary.presentation_mode, "Vulkan in the Ferrex window");
         assert_eq!(
             summary.requested_backend,
-            "Exact: mpv (in process) / GPU-composited surface"
+            "Exact: Embedded mpv / Vulkan in the Ferrex window"
         );
         assert_eq!(
             summary.integrated_presentation,
-            "Not active for this session"
+            "Composited in the Ferrex window"
         );
     }
 
@@ -503,7 +483,7 @@ mod tests {
     fn diagnostic_snapshot_has_a_stable_serializable_shape() {
         let mut snapshot = PlaybackSnapshot::new(
             crate::contract::SessionGeneration::new(7),
-            PlaybackTarget::MPV_NATIVE_WINDOW,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities {
                 seek: true,
                 external_subtitle_loading: true,
@@ -511,7 +491,6 @@ mod tests {
                 edition_selection: true,
                 screenshot: true,
                 video_shader_passthrough: true,
-                native_window_fallback: true,
                 ..PlaybackCapabilities::default()
             },
         );
@@ -527,15 +506,15 @@ mod tests {
         ));
         snapshot.fallback_chain.push(FallbackReason {
             code: crate::contract::FallbackReasonCode::MissingCapability,
-            from: Some(PlaybackTarget::MPV_INTEGRATED),
-            to: PlaybackTarget::MPV_NATIVE_WINDOW,
-            detail: "integrated presenter unavailable".to_string(),
+            from: Some(PlaybackTarget::MPV_VULKAN_COMPOSITED),
+            to: PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            detail: "HDR output unavailable".to_string(),
         });
         snapshot.last_fallback = snapshot.fallback_chain.last().cloned();
 
         let diagnostics = PlaybackDiagnosticSnapshot::from_snapshot(
             &snapshot,
-            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+            BackendRequest::Exact(PlaybackTarget::MPV_VULKAN_COMPOSITED),
         );
         let json = serde_json::to_value(diagnostics).unwrap();
 
@@ -546,7 +525,8 @@ mod tests {
         assert_eq!(json["position_millis"], 1_250);
         assert_eq!(json["duration_millis"], 90_000);
         assert_eq!(json["selected_target"]["backend"], "mpv");
-        assert_eq!(json["selected_target"]["presentation"], "native_window");
+        assert_eq!(json["selected_target"]["presentation"], "gpu_composited");
+        assert_eq!(json["capabilities"]["native_window_fallback"], false);
         assert_eq!(json["capabilities"]["external_subtitle_loading"], true);
         assert_eq!(json["capabilities"]["chapter_selection"], true);
         assert_eq!(json["capabilities"]["edition_selection"], true);

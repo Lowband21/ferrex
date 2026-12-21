@@ -1314,7 +1314,6 @@ pub fn intercept(
         | PlayerMessage::SkipChannelTurn(_)
         | PlayerMessage::FinishLineup(_)
         | PlayerMessage::QueueJump(..)
-        | PlayerMessage::PlayExternal
         | PlayerMessage::ToggleShuffle
         | PlayerMessage::ToggleRepeat => {
             let task = open(state);

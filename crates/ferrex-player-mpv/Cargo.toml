@@ -1,6 +1,6 @@
 [package]
 name = "ferrex-player-mpv"
-description = "Optional libmpv control-plane foundation for Ferrex desktop playback"
+description = "Embedded libmpv bindings for Ferrex desktop playback"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

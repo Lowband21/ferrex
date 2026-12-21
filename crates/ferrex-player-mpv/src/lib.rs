@@ -1,4 +1,4 @@
-//! Optional libmpv control-plane foundation for Ferrex desktop playback.
+//! Embedded libmpv bindings for Ferrex desktop playback.
 //!
 //! The default build has no native libmpv dependency. Enable the `linked`
 //! feature only in environments that provide the selected shared library. The

@@ -38,8 +38,6 @@ pub(crate) fn offer_playback(
         PlaybackMessage::PlayMediaWithId(id)
         | PlaybackMessage::PlayMediaWithIdAt(id, _)
         | PlaybackMessage::PlayMediaWithIdFromStart(id)
-        | PlaybackMessage::PlayMediaWithIdInMpv(id)
-        | PlaybackMessage::PlayMediaWithIdExternally(id)
         | PlaybackMessage::PlayMediaWithOptions { id, .. } => id,
         PlaybackMessage::PlaySeriesNextEpisode(series) => {
             let task = open(state);

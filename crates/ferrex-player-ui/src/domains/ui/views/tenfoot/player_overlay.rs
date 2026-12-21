@@ -33,7 +33,7 @@ use crate::{
     state::State,
 };
 use ferrex_player_playback::{
-    contract::{BackendKind, PlaybackSnapshot, PlaybackState, TrackId},
+    contract::{PlaybackState, TrackId},
     view::{playback_status_overlay, playback_surface_status},
 };
 use iced::{
@@ -516,7 +516,6 @@ impl PlayerOverlayLayout {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TenFootPlayerInputSnapshot {
     has_internal_video: bool,
-    external_active: bool,
     overlay_visible: bool,
     viewport_width_bits: u32,
     viewport_height_bits: u32,
@@ -531,7 +530,6 @@ struct TenFootPlayerInputSnapshot {
 impl TenFootPlayerInputSnapshot {
     fn from_state(state: &State) -> Self {
         let player = &state.domains.player.state;
-        let external_active = player.external_playback_active();
         let has_internal_video = player.has_internal_session();
         let overlay_visible = overlay_controls_visible(player);
         let viewport = player_viewport_size(state);
@@ -544,7 +542,6 @@ impl TenFootPlayerInputSnapshot {
                 .as_ref()
                 .is_some_and(|queue| queue.can_previous),
             can_next: player.queue.as_ref().is_some_and(|queue| queue.can_next),
-            external_active,
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
@@ -668,7 +665,7 @@ impl TenFootPlayerInputSnapshot {
         }
         if !self.has_internal_video {
             return match action {
-                SpatialAction::Back if !self.external_active => {
+                SpatialAction::Back => {
                     player_message(PlayerMessage::NavigateBack)
                 }
                 SpatialAction::Search => {
@@ -811,13 +808,6 @@ pub fn view_player(
     native_host_window: Option<iced::window::Id>,
 ) -> Element<'_, PlayerMessage, Theme> {
     let player = &state.domains.player.state;
-
-    if let Some(snapshot) = player
-        .playback_snapshot()
-        .filter(|snapshot| snapshot.target.backend == BackendKind::ExternalMpv)
-    {
-        return external_player_view(snapshot);
-    }
 
     if let Some(video) = player.playback_widget(native_host_window) {
         let video_surface: Element<
@@ -1502,24 +1492,6 @@ fn notification_overlay<'a>(
     .into()
 }
 
-fn external_player_view(
-    snapshot: &PlaybackSnapshot,
-) -> Element<'static, PlayerMessage, Theme> {
-    let position = crate::domains::player::view::format_time(
-        snapshot.position.as_secs_f64(),
-    );
-    let duration = crate::domains::player::view::format_time(
-        snapshot
-            .duration
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or_default(),
-    );
-    centered_status_view(
-        "Playing externally",
-        format!("{position} / {duration}"),
-    )
-}
-
 fn loading_player_view() -> Element<'static, PlayerMessage, Theme> {
     centered_status_view("Loading video…", "")
 }
@@ -1839,10 +1811,8 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
 fn player_container_style(_theme: &Theme) -> container::Style {
     container::Style {
         text_color: Some(Color::WHITE),
-        // Keep the full-window player container transparent. The Wayland
-        // subsurface backend renders video below iced; an opaque parent layer
-        // (even black) hides the native video surface and produces audio-only
-        // playback. HUD layers add their own semi-transparent scrims.
+        // The HUD adds its own scrims over composited video. An opaque
+        // background here would hide the frame underneath the controls.
         background: Some(Background::Color(Color::TRANSPARENT)),
         ..Default::default()
     }
@@ -1960,7 +1930,7 @@ mod tests {
     static PLAYER_RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn player_container_stays_transparent_for_subsurface_video() {
+    fn player_container_stays_transparent_for_composited_video() {
         let style = player_container_style(&MediaServerTheme::theme());
 
         match style.background {
@@ -2255,7 +2225,6 @@ mod tests {
     ) -> TenFootPlayerInputSnapshot {
         TenFootPlayerInputSnapshot {
             has_internal_video: true,
-            external_active: false,
             overlay_visible: true,
             viewport_width_bits: 1920.0_f32.to_bits(),
             viewport_height_bits: 1080.0_f32.to_bits(),

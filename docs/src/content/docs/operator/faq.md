@@ -9,19 +9,17 @@ sidebar:
 
 Common questions about platforms, playback, and workflows.
 
-## Why is HDR Wayland‑only today?
+## Do I need to install a video player?
 
-Ferrex’s native zero‑copy HDR path depends on Wayland subsurfaces and recent HDR metadata handling in GStreamer. This combination enables passing HDR surfaces to the compositor without expensive copies. Other platforms currently lack an equivalent path in this project.
+No. **Play**, **Resume** and **Start over** use the copy of mpv embedded in Ferrex. The app sends your watch progress to the server. You can resume from the saved position on another device.
 
-## How does playback work on macOS and Windows?
+## Where does desktop playback work?
 
-The Apple silicon app includes libmpv and MoltenVK. Video stays under the controls in the Ferrex window. PQ and HLG titles use the active screen's extended dynamic range when available. On SDR displays Ferrex tone maps them to SDR. If the embedded renderer cannot start, Ferrex displays a playback error. Installing a separate copy of mpv will not fix this error.
+- On Linux, playback currently requires Wayland and an AMD GPU using Mesa’s RADV Vulkan driver. HDR output also depends on the display and compositor.
+- On Apple silicon, Ferrex includes MoltenVK. PQ and HLG titles use the active screen’s extended range when available. On SDR displays Ferrex tone maps them to SDR.
+- The Windows Vulkan renderer is in development.
 
-Windows supports the cross‑platform backend and the “Open with MPV” hand‑off.
-
-## How does MPV hand‑off preserve position and status?
-
-The player communicates with mpv via IPC (Unix) or a named pipe (Windows) and keeps watch state synchronized with the server. You can override the mpv path on Windows using `FERREX_MPV_PATH` if auto‑detection fails.
+If playback cannot start, Ferrex shows the error in the player. Check that you are running a packaged build and that Vulkan is available. Installing a separate mpv executable does not change the renderer.
 
 ## How do we watch together on different screens?
 

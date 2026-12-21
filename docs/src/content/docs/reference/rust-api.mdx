@@ -12,7 +12,7 @@ Ferrex's Rust workspace is split into reusable model/core crates, the HTTP serve
 Run local API documentation from the repository root:
 
 ```bash
-cargo doc --workspace --no-deps --all-features
+cargo doc --locked --workspace --no-deps
 ```
 
 The generated entry point is `target/doc/ferrex_core/index.html` and the crate list in the rustdoc sidebar should match the workspace members listed below. Canonical docs.rs links are included for packages that are published or will be published under the current package names.
@@ -42,7 +42,8 @@ The desktop player has been split so reusable domains do not depend on the final
 | `ferrex-player-library` | `crates/ferrex-player-library/Cargo.toml` | Library domain state, scan/media subscriptions, library forms, and repository compatibility exports. | `LibraryDomainState`, `LibraryDomain`, `LibrariesLoadState`, scan tracking helpers. | [docs.rs](https://docs.rs/ferrex-player-library/latest/ferrex_player_library/) |
 | `ferrex-player-media` | `crates/ferrex-player-media/Cargo.toml` | Current media selection, season details, cached watch state, and progress helpers. | `MediaDomainState`, `MediaDomain`, watch-progress selectors and messages. | [docs.rs](https://docs.rs/ferrex-player-media/latest/ferrex_player_media/) |
 | `ferrex-player-metadata` | `crates/ferrex-player-metadata/Cargo.toml` | Non-UI metadata constants and future shared metadata contracts. | Image retry and cache-budget constants. | [docs.rs](https://docs.rs/ferrex-player-metadata/latest/ferrex_player_metadata/) |
-| `ferrex-player-playback` | `crates/ferrex-player-playback/Cargo.toml` | Playback state machine, video backend wiring, controls, track selection, and diagnostics. | `PlayerDomainState`, `PlayerDomain`, `PlayerMessage`, `redact_playback_url`. | [docs.rs](https://docs.rs/ferrex-player-playback/latest/ferrex_player_playback/) |
+| `ferrex-player-mpv` | `crates/ferrex-player-mpv/Cargo.toml` | Owns libmpv handles, asynchronous events, and the Vulkan render context. | `MpvSession`, `MpvWorker`, `MpvVulkanRenderOwner`. | [docs.rs](https://docs.rs/ferrex-player-mpv/latest/ferrex_player_mpv/) |
+| `ferrex-player-playback` | `crates/ferrex-player-playback/Cargo.toml` | Embedded mpv playback sessions, controls, track selection, and diagnostics. | `PlayerDomainState`, `PlayerDomain`, `PlayerMessage`, `redact_playback_url`. | [docs.rs](https://docs.rs/ferrex-player-playback/latest/ferrex_player_playback/) |
 | `ferrex-player-search` | `crates/ferrex-player-search/Cargo.toml` | Search state, service strategy selection, calibration, metrics, and 10-foot keyboard model. | `SearchDomain`, `SearchState`, `SearchService`, keyboard types, search events. | [docs.rs](https://docs.rs/ferrex-player-search/latest/ferrex_player_search/) |
 | `ferrex-player-settings` | `crates/ferrex-player-settings/Cargo.toml` | Settings state, section messages, view-model DTOs, and UI-agnostic reducers. | `SettingsDomainState`, `SettingsSection`, color/scale re-exports. | [docs.rs](https://docs.rs/ferrex-player-settings/latest/ferrex_player_settings/) |
 | `ferrex-player-user-admin` | `crates/ferrex-player-user-admin/Cargo.toml` | Admin user-management state, messages, and reducers. | `UserManagementDomainState`, `UserManagementMessage`, update effects. | [docs.rs](https://docs.rs/ferrex-player-user-admin/latest/ferrex_player_user_admin/) |

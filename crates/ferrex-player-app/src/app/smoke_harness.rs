@@ -82,7 +82,6 @@ struct SmokeConfig {
     hold: Duration,
     resize_policy: ResizePolicy,
     hdr_control_dir: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
     expect_unavailable: bool,
     #[cfg(target_os = "macos")]
     resize_burst: bool,
@@ -147,9 +146,9 @@ impl SmokeConfig {
         {
             config.resize_burst =
                 env_bool("FERREX_MPV_VULKAN_SMOKE_RESIZE_BURST", false)?;
-            config.expect_unavailable =
-                env_bool("FERREX_MPV_VULKAN_SMOKE_EXPECT_UNAVAILABLE", false)?;
         }
+        config.expect_unavailable =
+            env_bool("FERREX_MPV_VULKAN_SMOKE_EXPECT_UNAVAILABLE", false)?;
         if let Some(path) = std::env::var_os(SMOKE_HDR_CONTROL_ENV) {
             let path = PathBuf::from(path);
             if !path.is_absolute() || !path.is_dir() {
@@ -193,7 +192,6 @@ impl SmokeConfig {
             hold,
             resize_policy: ResizePolicy::AllowFullscreenReconfiguration,
             hdr_control_dir: None,
-            #[cfg(target_os = "macos")]
             expect_unavailable: false,
             #[cfg(target_os = "macos")]
             resize_burst: false,
@@ -860,7 +858,6 @@ impl SmokeHarness {
             return self.execute(state, action);
         }
 
-        #[cfg(target_os = "macos")]
         if self.config.expect_unavailable {
             return self.check_unavailable(state);
         }
@@ -1163,17 +1160,13 @@ impl SmokeHarness {
         );
     }
 
-    /// Drive the normal Auto open with the loader disabled for this process.
+    /// Exercise Auto on a host that cannot provide embedded video.
     /// Allow a redraw before checking the terminal view and window ownership.
-    #[cfg(target_os = "macos")]
     fn check_unavailable(&mut self, state: &mut State) -> Task<DomainMessage> {
         use crate::domains::ui::types::ViewState;
 
         let observation = observe(state);
-        if observation.compositor_ready
-            || observation.playback.is_some()
-            || state.domains.player.state.is_external_playback()
-        {
+        if observation.compositor_ready || observation.playback.is_some() {
             return self.execute(
                 state,
                 Action::ExitFailure(SmokeFailure::WrongPresentationTarget),
@@ -1190,9 +1183,10 @@ impl SmokeHarness {
                     >= Duration::from_secs(1) =>
             {
                 if matches!(&state.domains.ui.state.view,
-                    ViewState::VideoError { message } if message.contains("embedded playback"))
+                    ViewState::VideoError { message } if message.contains("embedded mpv playback"))
                 {
                     self.machine.phase = Phase::Complete;
+                    #[cfg(target_os = "macos")]
                     report_macos_windows();
                     log::info!("FERREX_SMOKE event=embedded_error_visible");
                     self.execute(state, Action::ExitSuccess)
@@ -1389,11 +1383,7 @@ impl SmokeHarness {
             }
             Action::ExitSuccess => {
                 self.outcome = Some(SmokeOutcome::Passed);
-                #[cfg(target_os = "macos")]
-                let unavailable = self.config.expect_unavailable;
-                #[cfg(not(target_os = "macos"))]
-                let unavailable = false;
-                if unavailable {
+                if self.config.expect_unavailable {
                     log::info!(
                         "FERREX_SMOKE event=complete status=passed unavailable=true"
                     );

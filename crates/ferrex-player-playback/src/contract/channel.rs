@@ -31,7 +31,6 @@ struct PendingEventWait {
 }
 
 impl PlaybackEventSignal {
-    #[cfg(any(feature = "mpv", test))]
     pub(crate) fn new(
         generation: SessionGeneration,
         receiver: Receiver<()>,
@@ -323,7 +322,7 @@ mod tests {
     fn snapshot(generation: SessionGeneration) -> PlaybackSnapshot {
         PlaybackSnapshot::new(
             generation,
-            PlaybackTarget::GSTREAMER_EMBEDDED,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities::default(),
         )
     }

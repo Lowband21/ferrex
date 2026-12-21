@@ -34,8 +34,8 @@ HYPERV = ("hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-syni
           "hv-time,hv-frequencies,hv-tlbflush,hv-ipi")
 # Windows' own libraries, never part of a bundle.
 SYSTEM_DLL = re.compile(
-    r"^(api-ms-win-.*|ext-ms-.*|kernel32|kernelbase|user32|gdi32|gdiplus|advapi32|shell32|shlwapi|ole32|"
-    r"oleaut32|ws2_32|wsock32|winmm|ntdll|msvcrt|ucrtbase|comdlg32|comctl32|crypt32|bcrypt|ncrypt|secur32|"
+    r"^(api-ms-win-.*|ext-ms-.*|kernel32|kernelbase|user32|gdi32|gdiplus|advapi32|shell32|shcore|shlwapi|ole32|"
+    r"oleaut32|ws2_32|wsock32|winmm|ntdll|msvcrt|ucrtbase|comdlg32|comctl32|crypt32|bcrypt|bcryptprimitives|ncrypt|secur32|"
     r"setupapi|cfgmgr32|imm32|version|uxtheme|dwmapi|dxgi|d3d11|d3d12|d3d9|dxva2|dcomp|d3dcompiler_47|"
     r"opengl32|glu32|mf|mfplat|mfreadwrite|mfuuid|propsys|powrprof|psapi|iphlpapi|dnsapi|userenv|"
     r"winhttp|wininet|netapi32|mpr|avrt|mmdevapi|hid|xinput.*|dbghelp|dwrite|d2d1|windowscodecs|"
@@ -83,13 +83,15 @@ def pe_closure(roots, search, imports=imports_of):
     return found, sorted(missing)
 
 
-def stage(directory, root_files, search, objdump):
+def stage(directory, root_files, search, objdump, *, strict=False):
     """Copies `root_files` and the DLLs they need into `directory`."""
     directory.mkdir(parents=True, exist_ok=True)
     for path in root_files:
         shutil.copy2(path, directory / Path(path).name)
     found, missing = pe_closure([directory / Path(path).name for path in root_files], search,
                                 lambda path: imports_of(path, objdump))
+    if strict and missing:
+        raise Failure("unresolved Windows imports: " + ", ".join(missing))
     for key, path in sorted(found.items()):
         shutil.copy2(path, directory / path.name)
     if missing:
@@ -99,7 +101,7 @@ def stage(directory, root_files, search, objdump):
 
 def bundle(args):
     """Copies FILES, and the DLLs they need from the --search directories, into --out."""
-    names = stage(Path(args.out), args.files, args.search, args.objdump)
+    names = stage(Path(args.out), args.files, args.search, args.objdump, strict=args.strict)
     say(f"{args.out}: {', '.join(Path(name).name for name in args.files)} with {len(names)} DLLs")
 
 
@@ -407,6 +409,7 @@ def main(argv=None):
     pack.add_argument("--out", required=True)
     pack.add_argument("--search", action="append", required=True, help="a folder of DLLs (repeatable)")
     pack.add_argument("--objdump", default="llvm-objdump")
+    pack.add_argument("--strict", action="store_true", help="fail on any unresolved non-system DLL")
     for name, about in (("install", "image stage 1: install and provision Windows"),
                         ("snapshot", "image stage 2: boot, wait for the agent, save the running VM")):
         stage_parser = sub.add_parser(name, help=about)

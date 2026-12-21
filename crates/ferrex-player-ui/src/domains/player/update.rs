@@ -10,9 +10,8 @@ use crate::{
 use ferrex_core::player_prelude::{EpisodeID, MediaID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_playback::update::{
-    PlaybackEpisodeNavigator, PlaybackStartMode, PlaybackUiShell,
-    PlaybackUpdateContext, PlaybackUpdatePort, PlaybackWatchProgressPort,
-    PlaybackWindowEvent,
+    PlaybackEpisodeNavigator, PlaybackUiShell, PlaybackUpdateContext,
+    PlaybackUpdatePort, PlaybackWatchProgressPort, PlaybackWindowEvent,
 };
 use std::sync::Arc;
 
@@ -166,18 +165,9 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
         )
     }
 
-    fn continue_media(
-        media_id: MediaID,
-        mode: PlaybackStartMode,
-        attempt: u64,
-    ) -> Self::AppMessage {
+    fn continue_media(media_id: MediaID, attempt: u64) -> Self::AppMessage {
         DomainMessage::Ui(
-            PlaybackMessage::ContinueMedia {
-                media_id,
-                mode,
-                attempt,
-            }
-            .into(),
+            PlaybackMessage::ContinueMedia { media_id, attempt }.into(),
         )
     }
     fn navigate_back_after_stop(attempt: u64) -> Self::AppMessage {
@@ -198,21 +188,8 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
             .into(),
         )
     }
-    fn play_media_with_id(
-        media_id: MediaID,
-        mode: PlaybackStartMode,
-    ) -> Self::AppMessage {
-        let message = match mode {
-            PlaybackStartMode::Internal => {
-                PlaybackMessage::PlayMediaWithId(media_id)
-            }
-            PlaybackStartMode::MpvNativeWindow => {
-                PlaybackMessage::PlayMediaWithIdInMpv(media_id)
-            }
-            PlaybackStartMode::External => {
-                PlaybackMessage::PlayMediaWithIdExternally(media_id)
-            }
-        };
+    fn play_media_with_id(media_id: MediaID) -> Self::AppMessage {
+        let message = PlaybackMessage::PlayMediaWithId(media_id);
         DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
             message,
         ))
@@ -295,11 +272,8 @@ pub fn update_player(
             *attempt,
         );
     }
-    if matches!(
-        &message,
-        PlayerMessage::ContinueMediaIfCurrent { .. }
-            | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
-    ) && !state.is_authenticated
+    if matches!(&message, PlayerMessage::ContinueMediaIfCurrent { .. })
+        && !state.is_authenticated
     {
         return DomainUpdateResult::task(iced::Task::none());
     }
@@ -317,8 +291,7 @@ pub fn update_player(
         PlayerMessage::PlayMediaWithId(_, _)
         | PlayerMessage::PlayMedia(_)
         | PlayerMessage::PlayIdentifiedOrdinary { .. } => true,
-        PlayerMessage::ContinueMediaIfCurrent { attempt, .. }
-        | PlayerMessage::ContinueMediaExternallyIfCurrent { attempt, .. } => {
+        PlayerMessage::ContinueMediaIfCurrent { attempt, .. } => {
             *attempt == state.domains.player.state.playback_attempt
         }
         _ => false,
@@ -339,9 +312,14 @@ pub fn update_player(
 
     let api_service: Arc<dyn ApiService> = Arc::clone(&state.api_service);
     let server_url = state.api_service.base_url().to_owned();
-    let window_size = state.window_size;
-    let window_position = state.window_position;
 
+    let previous_generation = state
+        .domains
+        .player
+        .state
+        .video_opt
+        .as_ref()
+        .map(|session| session.snapshot().generation);
     let result = {
         let mut watch_progress = PlayerWatchProgress {
             media: &mut state.domains.media.state,
@@ -353,8 +331,6 @@ pub fn update_player(
             episodes: &navigator,
             api_service,
             server_url: &server_url,
-            window_size,
-            window_position,
         };
 
         ferrex_player_playback::update::update_player::<PlayerPlaybackPort>(
@@ -363,6 +339,22 @@ pub fn update_player(
         )
     };
 
+    // The opt-in integrated presenter needs a transparent controls host
+    // only after a real load has selected it. Other sessions use one window.
+    let needs_overlay = state
+        .domains
+        .player
+        .state
+        .video_opt
+        .as_ref()
+        .is_some_and(|session| {
+            session.snapshot().target.uses_native_presenter()
+                && Some(session.snapshot().generation) != previous_generation
+        })
+        && state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::PlayerOverlay)
+            .is_none();
     super::queue::refresh(state);
 
     // All admitted starts, including channels and receiver-owned loads, reach
@@ -406,9 +398,6 @@ pub fn update_player(
             PlaybackWindowEvent::SetWindowMode(mode) => {
                 CrossDomainEvent::SetWindowMode(mode)
             }
-            PlaybackWindowEvent::RestoreWindow(fullscreen) => {
-                CrossDomainEvent::RestoreWindow(fullscreen)
-            }
             PlaybackWindowEvent::NativePresenterAttached => {
                 CrossDomainEvent::NativePresenterAttached
             }
@@ -421,5 +410,12 @@ pub fn update_player(
         })
         .collect();
 
+    let task = if needs_overlay {
+        let overlay =
+            crate::domains::ui::windows::controller::open_player_overlay(state);
+        iced::Task::batch([task, overlay.task])
+    } else {
+        task
+    };
     DomainUpdateResult::with_events(task, events)
 }

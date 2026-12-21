@@ -1016,6 +1016,14 @@ mod tests {
         notifier: Option<SyncSender<()>>,
         config: MpvVulkanRenderWorkerConfig,
     ) -> (MpvVulkanRenderOwner, MpvVulkanRenderClient) {
+        let (pending, context) = prepare_fake_owner(notifier, config);
+        pending.start(context).unwrap()
+    }
+
+    fn prepare_fake_owner(
+        notifier: Option<SyncSender<()>>,
+        config: MpvVulkanRenderWorkerConfig,
+    ) -> (PendingMpvVulkanRenderOwner, MpvVulkanRenderContext) {
         let pending =
             PendingMpvVulkanRenderOwner::prepare(config, notifier).unwrap();
         let signal = pending.update_signal();
@@ -1032,7 +1040,7 @@ mod tests {
             )
         }
         .unwrap();
-        pending.start(context).unwrap()
+        (pending, context)
     }
 
     #[test]
@@ -1112,16 +1120,23 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap();
         reset();
         let (notifier_tx, notifier_rx) = mpsc::sync_channel(1);
-        let (mut owner, client) = start_fake_owner(Some(notifier_tx));
+        // Deliver a single burst before the owner can consume the pending bit.
+        // Draining it during the burst legitimately schedules a second redraw.
+        let (pending, context) = prepare_fake_owner(
+            Some(notifier_tx),
+            MpvVulkanRenderWorkerConfig::default(),
+        );
         let (callback, userdata) = CALLBACK
             .lock()
             .unwrap()
             .expect("render context installs callback");
 
         for _ in 0..50 {
-            // SAFETY: the live render owner retains callback userdata.
+            // SAFETY: the live render context retains callback userdata.
             unsafe { callback(userdata as *mut c_void) };
         }
+        assert_eq!(pending.update_signal().notification_count(), 50);
+        let (mut owner, client) = pending.start(context).unwrap();
         notifier_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("callback wakes bounded redraw channel");

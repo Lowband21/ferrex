@@ -23,7 +23,8 @@ ferrex-player (binary/facade)
       -> ferrex-player-library
       -> ferrex-player-media
       -> ferrex-player-metadata
-      -> ferrex-player-playback (Iced/subwave playback runtime)
+      -> ferrex-player-playback (embedded playback runtime)
+        -> ferrex-player-mpv (libmpv bindings and Vulkan rendering)
       -> ferrex-player-search
       -> ferrex-player-settings
       -> ferrex-player-user-admin
@@ -33,12 +34,12 @@ ferrex-player (binary/facade)
 
 Supporting crates may depend on `ferrex-player-foundation` and, when they own a
 wire/data contract, on `ferrex-core`, `ferrex-model`, or `ferrex-contracts`.
-Only `ferrex-player-app`, `ferrex-player-ui`, and the extracted
-`ferrex-player-playback` video domain may depend on Iced widgets, Iced runtime
-tasks/subscriptions, subwave, or concrete desktop runtime/video presentation
-code. `ferrex-player-settings` may use `iced_core` color/point DTOs for shared
+Iced widgets and tasks stay in `ferrex-player-app`, `ferrex-player-ui` and
+`ferrex-player-playback`. Only `ferrex-player-mpv` uses raw libmpv bindings.
+The playback adapter and the app’s GPU host use its typed API. The UI reads
+playback state and sends commands through the playback domain. `ferrex-player-settings` may use `iced_core` color/point DTOs for shared
 accent-color state, but it must not import Iced widgets, tasks, subscriptions,
-or subwave runtime crates.
+or video runtime crates.
 
 `ferrex-player-foundation` is the bottom layer. It contains primitives that are
 independent of UI frameworks, video backends, and Ferrex domain models:
@@ -50,18 +51,19 @@ shell translates into concrete runtime tasks.
 
 | Crate/layer | May depend on | Must not depend on |
 | --- | --- | --- |
-| `ferrex-player-foundation` | `std`, small ecosystem support crates (`serde`, `thiserror`, `rustix` for the suspend-inclusive host clock) | `ferrex-player*`, `iced*`, `iced_aw`, `lucide-icons`, `subwave_*`, `ferrex-core`, `ferrex-model`, `ferrex-contracts`, server/domain crates |
-| `ferrex-player-api` | `ferrex-player-foundation`, schema/model crates, `ferrex-presentation` (the access-lease validator), HTTP/runtime support | `ferrex-player`, `ferrex-player-app`, `ferrex-player-ui`, Iced, subwave |
-| `ferrex-player-auth` | API/foundation crates plus auth storage/crypto support | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-repository` | Foundation/core/model crates, `ferrex-presentation` (access grants), repository snapshots and disk cache support | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-library` | API/foundation/repository crates, library state machine, SSE stream builders | Iced subscriptions/tasks/widgets, subwave, app/UI modules |
-| `ferrex-player-media` | API/foundation/library crates and watch-state selectors | Iced tasks/subscriptions/widgets, subwave, app/UI modules |
-| `ferrex-player-metadata` | Metadata-domain contracts that are independent of UI image handles | Iced image handles/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-playback` | API/foundation crates plus Iced/subwave playback runtime and overlay helpers | App bootstrap, root state composition, or UI shell modules |
-| `ferrex-player-search` | API/foundation/library crates and search data-domain logic | Iced event/key types, tasks/subscriptions/widgets, subwave, app/UI modules |
-| `ferrex-player-settings` | Foundation/domain state, settings validation, section reducers, color utilities, `iced_core` color/point DTOs | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-user-admin` | User-admin state, sanitized messages, reducer helpers | Iced widgets/tasks/subscriptions, subwave, app/UI modules |
-| `ferrex-player-ui` | Supporting player data/API crates, Iced/subwave, presentation adapters | App bootstrap/daemon construction; lower crates must not import UI/shell code |
+| `ferrex-player-foundation` | `std`, small ecosystem support crates (`serde`, `thiserror`, `rustix` for the suspend-inclusive host clock) | `ferrex-player*`, `iced*`, `iced_aw`, `lucide-icons`, `ferrex-player-mpv`, `ferrex-core`, `ferrex-model`, `ferrex-contracts`, server/domain crates |
+| `ferrex-player-api` | `ferrex-player-foundation`, schema/model crates, `ferrex-presentation` (the access-lease validator), HTTP/runtime support | `ferrex-player`, `ferrex-player-app`, `ferrex-player-ui`, Iced, libmpv |
+| `ferrex-player-auth` | API/foundation crates plus auth storage/crypto support | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
+| `ferrex-player-repository` | Foundation/core/model crates, `ferrex-presentation` (access grants), repository snapshots and disk cache support | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
+| `ferrex-player-library` | API/foundation/repository crates, library state machine, SSE stream builders | Iced subscriptions/tasks/widgets, libmpv, app/UI modules |
+| `ferrex-player-media` | API/foundation/library crates and watch-state selectors | Iced tasks/subscriptions/widgets, libmpv, app/UI modules |
+| `ferrex-player-metadata` | Metadata-domain contracts that are independent of UI image handles | Iced image handles/tasks/subscriptions, libmpv, app/UI modules |
+| `ferrex-player-mpv` | libmpv bindings and the Vulkan render API | App state, UI widgets and server services |
+| `ferrex-player-playback` | API/foundation crates plus embedded playback runtime and overlay helpers | App bootstrap, root state composition, or UI shell modules |
+| `ferrex-player-search` | API/foundation/library crates and search data-domain logic | Iced event/key types, tasks/subscriptions/widgets, libmpv, app/UI modules |
+| `ferrex-player-settings` | Foundation/domain state, settings validation, section reducers, color utilities, `iced_core` color/point DTOs | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
+| `ferrex-player-user-admin` | User-admin state, sanitized messages, reducer helpers | Iced widgets/tasks/subscriptions, libmpv, app/UI modules |
+| `ferrex-player-ui` | Supporting player data/API crates, Iced and playback, presentation adapters | App bootstrap/daemon construction; lower crates must not import UI/shell code |
 | `ferrex-player-app` | `ferrex-player-ui`, extracted player crates, runtime-only shell dependencies (`iced`, logging/profiling hooks) | New reusable domain primitives that belong in lower crates |
 | `ferrex-player` binary/facade | `ferrex-player-app` only for runtime code, plus dev-only test helpers as needed | New shell composition, shared primitives, or UI implementation modules |
 
@@ -102,16 +104,20 @@ instead of adding new users of temporary facade shims.
 
 ## Guard
 
-Run the lightweight boundary guard after dependency changes:
+Run both guards after changing desktop dependencies or playback selection.
 
 ```bash
 ./scripts/check-player-crate-boundaries.sh
+./scripts/check-native-mpv-boundaries.sh
 ```
 
-The guard fails if non-UI player crates gain direct source imports, direct
-manifest dependencies, or normal transitive dependency edges to Iced/subwave UI
+The mpv guard checks the lockfile across all targets, keeps raw bindings in
+their wrapper and rejects direct launches of a standalone player.
+
+The crate guard fails if non-UI player crates gain direct source imports, direct
+manifest dependencies, or normal transitive dependency edges to Iced and playback UI
 runtime crates. For `ferrex-player-settings`, it permits only the documented
-`iced_core` color/point DTO dependency and rejects all other Iced, subwave, or
+`iced_core` color/point DTO dependency and rejects all other Iced, libmpv, or
 app/UI-layer edges. It also keeps lower crates from depending upward on the
 `ferrex-player` facade, `ferrex-player-app`, or `ferrex-player-ui`, and keeps
 `ferrex-player-foundation` independent of Ferrex core/model/contracts.

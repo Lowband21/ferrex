@@ -160,14 +160,12 @@ pub fn reduce_event(
             }
             PresenterEvent::Failure(error) => {
                 snapshot.presenter = PresenterState::Failed;
+                snapshot.state = PlaybackState::Failed;
                 snapshot.last_error = Some(error);
-            }
-            PresenterEvent::FallbackRequested(reason) => {
-                record_fallback(snapshot, reason, false);
             }
         },
         PlaybackEvent::Fallback(reason) => {
-            record_fallback(snapshot, reason, true);
+            record_fallback(snapshot, reason);
         }
     }
 
@@ -177,11 +175,9 @@ pub fn reduce_event(
 fn record_fallback(
     snapshot: &mut PlaybackSnapshot,
     reason: super::FallbackReason,
-    update_target: bool,
 ) {
-    if update_target {
-        snapshot.target = reason.to;
-    }
+    // These are diagnostics (including HDR to SDR). A renderer event cannot
+    // change the presentation target owned by a running session.
     snapshot.last_fallback = Some(reason.clone());
     if snapshot.fallback_chain.last() != Some(&reason) {
         snapshot.fallback_chain.push(reason);
@@ -204,7 +200,7 @@ mod tests {
     fn snapshot() -> PlaybackSnapshot {
         PlaybackSnapshot::new(
             SessionGeneration::new(7),
-            PlaybackTarget::GSTREAMER_EMBEDDED,
+            PlaybackTarget::MPV_VULKAN_COMPOSITED,
             PlaybackCapabilities::default(),
         )
     }
@@ -601,28 +597,48 @@ mod tests {
     }
 
     #[test]
-    fn presenter_geometry_and_fallback_chain_remain_backend_neutral() {
+    fn presenter_failure_ends_this_session_without_a_new_target() {
         let mut snapshot = snapshot();
         snapshot.target = PlaybackTarget::MPV_INTEGRATED;
+        let error = crate::contract::PlaybackError::new(
+            crate::contract::PlaybackErrorKind::Presenter,
+            "attachment failed",
+        );
+        reduce_event(
+            &mut snapshot,
+            event(
+                1,
+                PlaybackEvent::Presenter(PresenterEvent::Failure(
+                    error.clone(),
+                )),
+            ),
+        );
+        assert_eq!(snapshot.state, PlaybackState::Failed);
+        assert_eq!(snapshot.presenter, PresenterState::Failed);
+        assert_eq!(snapshot.last_error, Some(error));
+        assert_eq!(snapshot.target, PlaybackTarget::MPV_INTEGRATED);
+        assert!(snapshot.fallback_chain.is_empty());
+    }
+
+    #[test]
+    fn presentation_diagnostics_do_not_retarget_a_live_session() {
+        let mut snapshot = snapshot();
         let geometry = SurfaceGeometry::new(
             GeometryRevision::new(4),
             LogicalRect::new(10.0, 20.0, 1280.0, 720.0),
             Some(LogicalRect::new(10.0, 20.0, 1280.0, 700.0)),
             1.5,
         );
-        let presenter_fallback = FallbackReason {
-            code: FallbackReasonCode::PresenterFailed,
-            from: Some(PlaybackTarget::MPV_INTEGRATED),
+        let sdr = FallbackReason {
+            code: FallbackReasonCode::MissingCapability,
+            from: Some(PlaybackTarget::MPV_VULKAN_COMPOSITED),
+            to: PlaybackTarget::MPV_VULKAN_COMPOSITED,
+            detail: "Display supports SDR output".to_string(),
+        };
+        let stale = FallbackReason {
             to: PlaybackTarget::MPV_NATIVE_WINDOW,
-            detail: "overlay attachment failed".to_string(),
+            ..sdr.clone()
         };
-        let backend_fallback = FallbackReason {
-            code: FallbackReasonCode::InitializationFailed,
-            from: Some(PlaybackTarget::MPV_NATIVE_WINDOW),
-            to: PlaybackTarget::GSTREAMER_EMBEDDED,
-            detail: "native window failed to initialize".to_string(),
-        };
-
         reduce_event(
             &mut snapshot,
             event(
@@ -632,35 +648,25 @@ mod tests {
                 )),
             ),
         );
+        // Duplicate diagnostics coalesce. Even a stale diagnostic pointing
+        // at a different output cannot move ownership of the playing source.
         reduce_event(
             &mut snapshot,
-            event(
-                2,
-                PlaybackEvent::Presenter(PresenterEvent::FallbackRequested(
-                    presenter_fallback.clone(),
-                )),
-            ),
-        );
-        assert_eq!(snapshot.target, PlaybackTarget::MPV_INTEGRATED);
-
-        // Selection confirmation updates the target without duplicating the
-        // already recorded presenter transition.
-        reduce_event(
-            &mut snapshot,
-            event(3, PlaybackEvent::Fallback(presenter_fallback.clone())),
+            event(2, PlaybackEvent::Fallback(sdr.clone())),
         );
         reduce_event(
             &mut snapshot,
-            event(4, PlaybackEvent::Fallback(backend_fallback.clone())),
+            event(3, PlaybackEvent::Fallback(sdr.clone())),
+        );
+        reduce_event(
+            &mut snapshot,
+            event(4, PlaybackEvent::Fallback(stale.clone())),
         );
 
         assert_eq!(snapshot.presenter_geometry, Some(geometry));
-        assert_eq!(snapshot.target, PlaybackTarget::GSTREAMER_EMBEDDED);
-        assert_eq!(
-            snapshot.fallback_chain,
-            vec![presenter_fallback, backend_fallback.clone()]
-        );
-        assert_eq!(snapshot.last_fallback, Some(backend_fallback));
+        assert_eq!(snapshot.target, PlaybackTarget::MPV_VULKAN_COMPOSITED);
+        assert_eq!(snapshot.fallback_chain, vec![sdr, stale.clone()]);
+        assert_eq!(snapshot.last_fallback, Some(stale));
 
         reduce_event(
             &mut snapshot,

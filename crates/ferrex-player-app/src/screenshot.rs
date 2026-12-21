@@ -17,8 +17,6 @@ mod background_tests;
 #[cfg(test)]
 mod channel_acceptance_tests;
 #[cfg(test)]
-mod channel_decoder_tests;
-#[cfg(test)]
 mod channel_presentation_tests;
 #[cfg(test)]
 mod channel_upcoming_tests;

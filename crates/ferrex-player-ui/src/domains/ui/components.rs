@@ -18,7 +18,6 @@ use iced::{
     Element, Length,
     widget::{Space, button, column, container, row, scrollable, text},
 };
-use iced_aw::menu::{Item, Menu, MenuBar};
 
 use lucide_icons::Icon;
 
@@ -165,58 +164,6 @@ pub fn create_backdrop_aspect_button<'a>(
         .on_press(BackgroundMessage::ToggleBackdropAspectMode.into())
         .style(theme::Button::BackdropControl.style())
         .padding([4, 8])
-        .into()
-}
-
-/// Create an action button row with play button and optional additional buttons
-pub fn create_action_button_row<'a>(
-    play_message: UiMessage,
-    play_in_mpv_message: Option<UiMessage>,
-    additional_buttons: Vec<Element<'a, UiMessage>>,
-) -> Element<'a, UiMessage> {
-    // Play button with DetailAction style
-    let play_button = button(
-        row![icon_text(Icon::Play), text("Play").size(16)]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-    )
-    .on_press(play_message)
-    .padding([10, 20])
-    .style(theme::Button::DetailAction.style());
-
-    // More options menu (3-dot) using iced_aw::Menu
-    let more_button = button(icon_text(Icon::Ellipsis))
-        .padding([10, 20])
-        .style(theme::Button::HeaderIcon.style());
-
-    // Build menu items
-    let mut items: Vec<Item<'_, UiMessage, iced::Theme, iced::Renderer>> =
-        Vec::new();
-
-    if let Some(mpv_msg) = play_in_mpv_message.clone() {
-        let play_in_mpv_button = button(text("Play in MPV").size(14))
-            .on_press(mpv_msg)
-            .style(theme::Button::HeaderMenuSecondary.style());
-        items.push(Item::new(play_in_mpv_button));
-    }
-
-    let menu = Menu::new(items).max_width(220.0).spacing(0.0).offset(0.0);
-    let menu_bar = MenuBar::new(vec![Item::with_menu(more_button, menu)])
-        .spacing(0.0)
-        .height(Length::Shrink)
-        .close_on_item_click(true);
-
-    // Build button row starting with play and menu
-    let mut button_row = row![play_button, menu_bar];
-
-    // Add any additional buttons
-    for button in additional_buttons {
-        button_row = button_row.push(button);
-    }
-
-    button_row
-        .spacing(0) // No spacing so buttons connect
-        .align_y(iced::Alignment::Center)
         .into()
 }
 

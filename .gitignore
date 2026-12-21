@@ -109,10 +109,10 @@ pgsock/*
 
 # Local Deps
 vendor/
-# Keep only the pinned, repository-owned appsink repair in source control.
+# Keep the workspace-owned Iroh patch in source control.
 !/vendor/
 /vendor/*
-!/vendor/subwave-appsink/
+!/vendor/iroh/
 
 # release-please
 version.txt

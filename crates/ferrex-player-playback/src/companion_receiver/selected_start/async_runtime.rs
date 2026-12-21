@@ -4,7 +4,6 @@ use super::*;
 use crate::{
     contract::{
         BackendRequest, PlaybackCommand, PlaybackTarget, SessionGeneration,
-        default_in_process_mpv_target,
     },
     mpv_adapter::MpvPlaybackAdapter,
     session::PlaybackSession,
@@ -67,14 +66,10 @@ impl PlayerDomainState {
         {
             return Err(ReceiverRejection::Unavailable);
         }
-        let target = match self.backend_request {
-            BackendRequest::Auto => default_in_process_mpv_target(),
-            BackendRequest::Exact(target) if target.is_in_process_mpv() => {
-                Some(target)
-            }
-            _ => None,
-        }
-        .ok_or(ReceiverRejection::Unsupported)?;
+        let target = self
+            .backend_request
+            .resolve()
+            .map_err(|_| ReceiverRejection::Unsupported)?;
         let generation = self
             .playback_generation
             .next()
@@ -110,7 +105,8 @@ impl PlayerDomainState {
             return Err(ReceiverRejection::BindingChanged);
         }
         let plan =
-            PlaybackSession::preflight_mpv_presentation(r.target, r.generation);
+            PlaybackSession::preflight_mpv_presentation(r.target, r.generation)
+                .map_err(|_| ReceiverRejection::Unavailable)?;
         let session =
             PlaybackSession::from_mpv(prepared.adapter, r.backend, plan);
         if !session.is_empty_companion_runtime() {

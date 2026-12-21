@@ -45,21 +45,6 @@ impl MpvPlaybackAdapter {
             !probe.invalid && !probe.returned && probe.paused == paused
         })
     }
-    pub(crate) fn submit_companion_start(
-        &mut self,
-        correlation: Uuid,
-        source: &PlaybackSource,
-        start: Duration,
-        deadline: Instant,
-    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
-        self.submit_companion_start_with_preferences(
-            correlation,
-            source,
-            start,
-            deadline,
-            Default::default(),
-        )
-    }
     pub(crate) fn submit_companion_start_with_preferences(
         &mut self,
         correlation: Uuid,

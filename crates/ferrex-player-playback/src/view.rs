@@ -7,8 +7,7 @@ use super::messages::PlayerMessage;
 use super::state::{PlayerDomainState, TrackNotification};
 use super::theme;
 use crate::contract::{
-    BackendKind, PlaybackSnapshot, PlaybackState, PresentationMode,
-    PresenterState,
+    PlaybackSnapshot, PlaybackState, PresentationMode, PresenterState,
 };
 use iced::Theme;
 use iced::{
@@ -138,9 +137,7 @@ fn snapshot_error_message(
         .to_string()
 }
 
-/// Status for the active surface. In-process and retained external playback
-/// both expose the same reduced snapshot; pre-session URL loading is the only
-/// compatibility state read here.
+/// Status for the active surface, including source resolution before a session starts.
 pub fn playback_surface_status(
     state: &PlayerDomainState,
 ) -> Option<PlaybackSurfaceStatus> {
@@ -247,41 +244,6 @@ impl PlayerDomainState {
             playback.map(|snapshot| snapshot.target),
             self.controls
         );
-
-        // The retained process path also projects into PlaybackSnapshot. The
-        // view chooses presentation from the neutral target and never reads
-        // process liveness or IPC fields directly.
-        if let Some(snapshot) = playback.filter(|snapshot| {
-            snapshot.target.backend == BackendKind::ExternalMpv
-        }) {
-            let duration = snapshot
-                .duration
-                .map(|duration| duration.as_secs_f64())
-                .unwrap_or_default();
-            return container(
-                column![
-                    text("Playing Externally").size(24.0 * scale),
-                    text(format!(
-                        "Position: {:.0}s / {:.0}s",
-                        snapshot.position.as_secs_f64(),
-                        duration
-                    ))
-                    .size(18.0 * scale),
-                    Space::new().height(Length::Fixed(20.0 * scale)),
-                    text("External player (MPV) is handling playback")
-                        .size(14.0 * scale),
-                    text("The app will restore when playback ends")
-                        .size(14.0 * scale),
-                ]
-                .align_x(iced::Alignment::Center)
-                .spacing(10.0 * scale),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(iced::Alignment::Center)
-            .align_y(iced::Alignment::Center)
-            .into();
-        }
 
         if let Some(video) = self.playback_widget(native_host_window) {
             let clickable_video = self.video_view(video);
@@ -923,9 +885,7 @@ mod tests {
         snapshot.presenter = PresenterState::Attached;
         assert_eq!(PlaybackSurfaceStatus::from_snapshot(&snapshot), None);
 
-        // Detached is neutral until a presenter lifecycle explicitly begins;
-        // this preserves the legacy integrated GStreamer path during rollout.
-        snapshot.target = PlaybackTarget::GSTREAMER_INTEGRATED;
+        // The host can detach while the integrated session winds down.
         snapshot.presenter = PresenterState::Detached;
         assert_eq!(PlaybackSurfaceStatus::from_snapshot(&snapshot), None);
 

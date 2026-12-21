@@ -224,8 +224,6 @@ impl Probe {
     fn owner_or_pending(state: &State) -> bool {
         let player = &state.domains.player.state;
         player.video_opt.is_some()
-            || player.external_mpv_handle.is_some()
-            || player.external_mpv_snapshot.is_some()
             || player.current_media.is_some()
             || player.current_media_id.is_some()
             || player.current_source.is_some()
@@ -244,8 +242,6 @@ impl Probe {
             attempt: player.playback_attempt,
             finished: player.last_finished_attempt,
             live_or_pending: player.video_opt.is_some()
-                || player.external_mpv_handle.is_some()
-                || player.external_mpv_snapshot.is_some()
                 || player.current_source.is_some()
                 || player.current_url.is_some()
                 || player.pending_source_attempt.is_some()

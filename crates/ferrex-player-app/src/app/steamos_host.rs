@@ -248,11 +248,7 @@ impl Host {
                 _ => break,
             }
         }
-        let restore = matches!(
-            inner,
-            DomainMessage::Event(CrossDomainEvent::RestoreWindow(_))
-        );
-        if !restore && !matches!(inner,
+        if !matches!(inner,
             DomainMessage::Player(PlayerMessage::ToggleFullscreen)
             | DomainMessage::Ui(UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::ToggleFullscreen))
             | DomainMessage::Event(CrossDomainEvent::MediaToggleFullscreen
@@ -260,17 +256,7 @@ impl Host {
         {
             return None;
         }
-        let fit = display.request_fit(state).map(Message::Display);
-        let restore = if restore {
-            state
-                .windows
-                .get(crate::domains::ui::windows::WindowKind::Main)
-                .map(|window| window::minimize(window, false))
-                .unwrap_or_else(Task::none)
-        } else {
-            Task::none()
-        };
-        Some(Task::batch([restore, fit]))
+        Some(display.request_fit(state).map(Message::Display))
     }
 
     /// X edits the selected native field. Elsewhere it retains Ferrex's Search

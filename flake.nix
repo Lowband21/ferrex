@@ -56,118 +56,6 @@
           };
         };
 
-      # GStreamer pin for Linux player builds.
-      #
-      # We keep this as an overlay so both devShells and packages can share it.
-      # 1.28.4 is the current stable release (bug-fix on top of 1.28.x).
-      gstOverlay_1_28_4 =
-        final: prev:
-        let
-          version = "1.28.4";
-
-          gstSet = prev.gst_all_1.overrideScope (
-            gstFinal: gstPrev: {
-              gstreamer = gstPrev.gstreamer.overrideAttrs (_old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-${version}.tar.xz";
-                  hash = "sha256-9a3H6PRIwQJgs7JaoQHJ1UBnTI2aVMK3eobQTys7UN0=";
-                };
-              });
-
-              gst-plugins-base = gstPrev.gst-plugins-base.overrideAttrs (_old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-${version}.tar.xz";
-                  hash = "sha256-qJiv1XZhcrAEnmeBVY4GiQmL+HudgrhGxlLlccAdYNg=";
-                };
-              });
-
-              gst-plugins-good = gstPrev.gst-plugins-good.overrideAttrs (_old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-${version}.tar.xz";
-                  hash = "sha256-yCXqc3xZzqDkoMQdojiARf9d0y0WIiCsk6eoLuSgTmE=";
-                };
-              });
-
-              gst-plugins-bad = gstPrev.gst-plugins-bad.overrideAttrs (old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-${version}.tar.xz";
-                  hash = "sha256-MytzIPMMYPLVlBRG0DudBeN4HywlYb776IcYvXd/Dkc=";
-                };
-                buildInputs = (old.buildInputs or [ ]) ++ [
-                  prev.libdrm
-                  prev.systemdMinimal  # for libudev
-                ];
-                # Start from the nixpkgs base flags and layer our overrides.
-                # Meson last-wins, so our values take precedence.
-                #
-                # The previous overlay used -Dauto_features=disabled which
-                # turned off ALL optional plugins (including AV1, Vulkan,
-                # DRM, closedcaption, …).  This caused decodebin3 to report
-                # "Missing element: AV1 decoder" and tear down the audio
-                # chain.  The flags below match the old manual meson build.
-                mesonFlags =
-                  (old.mesonFlags or [ ])
-                  ++ [
-                    # --- features from the old working meson build ---
-                    "-Dgpl=enabled"
-                    "-Dwayland=enabled"
-                    "-Dva=enabled"
-                    # Vulkan plugin has GIR introspection issues in the
-                    # Nix sandbox (exit code 126 running test binaries).
-                    # Disable for now — not needed for A/V decode.
-                    "-Dvulkan=disabled"
-                    "-Dvulkan-video=disabled"
-                    "-Ddrm=enabled"
-                    "-Dudev=enabled"
-                    "-Dkms=enabled"
-                    "-Dclosedcaption=enabled"
-                    # --- deps not (yet) packaged in nixpkgs ---
-                    "-Dmpeghdec=disabled"
-                    "-Dtflite=disabled"
-                    "-Dwpe2=disabled"
-                    "-Dwebrtc=disabled"
-                    "-Dwebrtcdsp=disabled"
-                    "-Dlcevcdecoder=disabled"
-                    # Skip docs to reduce build time.
-                    "-Ddoc=disabled"
-                  ];
-              });
-
-              gst-plugins-ugly = gstPrev.gst-plugins-ugly.overrideAttrs (old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gst-plugins-ugly/gst-plugins-ugly-${version}.tar.xz";
-                  hash = "sha256-VIbNFFxa9DJZ/TfKylnQSOKmfdsHCC6o9Q7w8CqF+KU=";
-                };
-                mesonFlags =
-                  (old.mesonFlags or [ ])
-                  ++ [
-                    "-Dgpl=enabled"
-                  ];
-              });
-
-              # GStreamer 1.28 uses codec APIs removed in FFmpeg 9. Keep its
-              # reviewed major while allowing the host libc/graphics stack.
-              gst-libav = (gstPrev.gst-libav.override {
-                ffmpeg-headless = prev.ffmpeg_8-headless;
-              }).overrideAttrs (_old: {
-                inherit version;
-                src = prev.fetchurl {
-                  url = "https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-${version}.tar.xz";
-                  hash = "sha256-vRel3yh0p6WLy697lAIjN5rZYTYk246teD2wPnS7kEs=";
-                };
-              });
-            }
-          );
-        in
-        {
-          gst_1_28_4 = gstSet;
-        };
-
       # libmpv linked into Ferrex must use mpv's LGPL source profile. The
       # nixpkgs default enables GPL code and GPL FFmpeg options, which is valid
       # for the standalone player but not for this permissively licensed app.
@@ -268,48 +156,20 @@
       winitCratesIoSource =
         "registry+https://github.com/rust-lang/crates.io-index";
 
-      playerMediaInputs =
-        {
-          pkgs,
-          gst,
-          mpv ? pkgs.ferrexMpv_0_41_0,
-          includeMpv ? true,
-        }:
-        [
-          pkgs.pipewire
-        ]
-        ++ nixpkgs.lib.optionals includeMpv [
-          # libmpv runtime plus client headers/pkg-config metadata. The raw Rust
-          # bindings are feature-gated, but linked P2/P3 builds need both outputs.
+      # Validation needs native gamepad discovery, but no media runtime.
+      playerCheckInputs = pkgs: [
+        pkgs.systemdMinimal
+        pkgs.systemdMinimal.dev
+      ];
+
+      playerMediaInputs = { pkgs, mpv }:
+        playerCheckInputs pkgs ++ [
           mpv
           mpv.dev
-        ]
-        ++ [
-          # Include full outputs so setup hooks set `GST_PLUGIN_SYSTEM_PATH_1_0`.
-          gst.gstreamer
-          gst.gst-plugins-base
-          gst.gst-plugins-good
-          gst.gst-plugins-bad
-          gst.gst-plugins-ugly
-          gst.gst-libav
-
-          # Headers/pkg-config for builds.
-          gst.gstreamer.dev
-          gst.gst-plugins-base.dev
-          gst.gst-plugins-good.dev
-
-          # VA-API / dmabuf runtime dependencies (helps keep crash reports actionable).
           pkgs.libva
           pkgs.libdrm
           pkgs.mesa
-
-          # wgpu backends (Vulkan/OpenGL).
           pkgs.vulkan-loader
-        ]
-        ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-          # Native gamepad discovery: libudev runtime and development/pkg-config.
-          pkgs.systemdMinimal
-          pkgs.systemdMinimal.dev
           # winit loads Wayland/X11 libs via dlopen; ensure they're in the shell
           # environment so `cargo run` binaries can find them on NixOS.
           pkgs.wayland
@@ -320,23 +180,8 @@
           pkgs.libxrandr
         ];
 
-      makePlayerRuntimeEnv =
-        {
-          pkgs,
-          gst,
-          mpv ? pkgs.ferrexMpv_0_41_0,
-        }:
+      makePlayerRuntimeEnv = { pkgs, mpv }:
         let
-          gstPluginPath = nixpkgs.lib.concatStringsSep ":" [
-            "${gst.gstreamer.out}/lib/gstreamer-1.0"
-            "${gst.gst-plugins-base.out}/lib/gstreamer-1.0"
-            "${gst.gst-plugins-good.out}/lib/gstreamer-1.0"
-            "${gst.gst-plugins-bad.out}/lib/gstreamer-1.0"
-            "${gst.gst-plugins-ugly.out}/lib/gstreamer-1.0"
-            "${gst.gst-libav.out}/lib/gstreamer-1.0"
-            "${pkgs.pipewire}/lib/gstreamer-1.0"
-          ];
-
           gpuLibraryPath = nixpkgs.lib.concatStringsSep ":" [
             "${pkgs.wayland}/lib"
             "${pkgs.libxkbcommon}/lib"
@@ -349,7 +194,7 @@
           ];
         in
         {
-          inherit gstPluginPath gpuLibraryPath;
+          inherit gpuLibraryPath;
 
           gpuEnvironment = ''
             # Prefer system GPU drivers on NixOS for Vulkan/GL discovery.
@@ -358,9 +203,6 @@
               export LIBGL_DRIVERS_PATH="/run/opengl-driver/lib/dri"
               export LIBVA_DRIVERS_PATH="/run/opengl-driver/lib/dri"
               export __EGL_VENDOR_LIBRARY_DIRS="/run/opengl-driver/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:}$__EGL_VENDOR_LIBRARY_DIRS"
-
-              # Best-effort default for VA-API on Wayland; override if needed.
-              export GST_VA_DISPLAY="''${GST_VA_DISPLAY:-wayland}"
 
               if [ -z "''${LIBVA_DRIVER_NAME:-}" ]; then
                 if [ -f /run/opengl-driver/lib/dri/radeonsi_drv_video.so ]; then
@@ -382,15 +224,12 @@
               export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri"
               export LIBVA_DRIVERS_PATH="${pkgs.mesa}/lib/dri"
               export __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d''${__EGL_VENDOR_LIBRARY_DIRS:+:}$__EGL_VENDOR_LIBRARY_DIRS"
-
-              export GST_VA_DISPLAY="''${GST_VA_DISPLAY:-wayland}"
             fi
           '';
         };
 
     in
     {
-      overlays.gst_1_28_4 = gstOverlay_1_28_4;
       overlays.mpv_0_41_0_lgpl = mpvOverlay_0_41_0_lgpl;
 
       packages = nixpkgs.lib.genAttrs (systems ++ darwinSystems) (
@@ -405,16 +244,12 @@
           pkgsPlayer = import nixpkgs {
             inherit system;
             overlays = [
-              self.overlays.gst_1_28_4
               self.overlays.mpv_0_41_0_lgpl
               rust-overlay.overlays.default
             ];
             config.allowUnfree = true;
           };
-          gst = pkgsPlayer.gst_1_28_4;
           ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
-          ffmpegPkgPlayer =
-            pkgsPlayer.ffmpeg_8-full;
           libclang = pkgs.llvmPackages.libclang;
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
 
@@ -425,8 +260,6 @@
           mpvVulkanRenderPrototype = import ./nix/prototypes/mpv-vulkan-render {
             inherit pkgs pkgsPlayer;
           };
-          playerRuntime = makePlayerRuntimeEnv { pkgs = pkgsPlayer; inherit gst; };
-          playerMediaBuildInputs = playerMediaInputs { pkgs = pkgsPlayer; inherit gst; };
 
           src =
             let
@@ -507,36 +340,9 @@
                 );
             };
 
-          # Both GStreamer and its GLib bindings include large Git submodules.
-          # Match the exact lock entry in both vendor trees so a new evaluator
-          # can reuse the same store paths as the original fetchGit checkouts.
-          gstreamerSources = [
-            {
-              url = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git";
-              rev = "7922e962b267bdb645443615a5ae84239c71f19c";
-              hash = "sha256-XTaazOjf1dajCr/Zg8S3ih6mcbHFpRxBzjJPFyttEpg=";
-            }
-            {
-              url = "https://github.com/gtk-rs/gtk-rs-core";
-              rev = "c5f1c6e5185e8f1a0dc3e7d999ea786fabdea674";
-              hash = "sha256-dZIuLpx3kwhC7lMa3h3q/WzAvuZIaf2H/GwTx6adKL8=";
-            }
-          ];
+          # The mirror retains the fonts commit outside its advertised branches.
           pinnedGitCheckout = packages: checkout:
-            let
-              matches = pin: nixpkgs.lib.all
-                (package: (package.source or "") == "git+${pin.url}?branch=main#${pin.rev}")
-                packages;
-              pinned = nixpkgs.lib.findFirst matches null gstreamerSources;
-            in
-            if pinned != null then checkout.overrideAttrs (_: {
-              src = pkgsPlayer.fetchgit (pinned // {
-                name = "source";
-                fetchSubmodules = true;
-              });
-            })
-            # The mirror retains the fonts commit outside its advertised branches.
-            else if nixpkgs.lib.any
+            if nixpkgs.lib.any
               (package: (package.source or "") == "git+https://github.com/project-gauntlet/iced_fonts.git?rev=31970b2526f8b956d11473b1d3d27e46f0d3a6ae#31970b2526f8b956d11473b1d3d27e46f0d3a6ae")
               packages
             then checkout.overrideAttrs (_: {
@@ -556,12 +362,10 @@
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
           vulkanPlayerRuntime = makePlayerRuntimeEnv {
             pkgs = pkgsPlayer;
-            inherit gst;
             mpv = vulkanMpv;
           };
           vulkanPlayerMediaBuildInputs = playerMediaInputs {
             pkgs = pkgsPlayer;
-            inherit gst;
             mpv = vulkanMpv;
           };
 
@@ -655,45 +459,28 @@
                   pinnedGitCheckout packages checkout;
             };
 
-          mkCommonArgs =
-            { pkgs, libclang, ffmpegPkg }:
-            {
-              inherit src;
-              strictDeps = true;
-              pname = "ferrex-workspace";
-              version = workspaceVersion;
-
-              nativeBuildInputs = with pkgs; [
-                pkg-config
-                llvmPackages.clang
-              ];
-
-              buildInputs = [
-                libclang
-                pkgs.openssl
-                ffmpegPkg.dev
-              ];
-
-              SQLX_OFFLINE = "true";
-              LIBCLANG_PATH = "${libclang.lib}/lib";
-            };
-
-          commonArgs = (mkCommonArgs { inherit pkgs libclang ffmpegPkg; }) // {
+          cargoCommonArgs = {
+            inherit src;
+            strictDeps = true;
+            pname = "ferrex-workspace";
+            version = workspaceVersion;
             cargoVendorDir = stableCargoVendorDir;
+            SQLX_OFFLINE = "true";
           };
-          playerCommonArgs = (mkCommonArgs {
-            pkgs = pkgsPlayer;
-            libclang = libclangPlayer;
-            ffmpegPkg = ffmpegPkgPlayer;
-          }) // {
-            cargoVendorDir = stableCargoVendorDir;
-            # mpv 0.41 excludes its GPL-only X11 VO from this LGPL profile.
-            # Compile an early runtime preflight instead of letting explicit
-            # in-process mpv selection fail after session startup on X11.
+          commonArgs = cargoCommonArgs // {
+            nativeBuildInputs = [ pkgs.pkg-config pkgs.llvmPackages.clang ];
+            buildInputs = [ libclang pkgs.openssl ffmpegPkg.dev ];
+            LIBCLANG_PATH = "${libclang.lib}/lib";
+          };
+          # The player needs no server-side FFmpeg headers or bindgen toolchain.
+          playerCommonArgs = cargoCommonArgs // {
+            nativeBuildInputs = [ pkgsPlayer.pkg-config ];
+            buildInputs = playerCheckInputs pkgsPlayer;
             FERREX_MPV_X11 = "disabled";
           };
           vulkanPlayerCommonArgs = playerCommonArgs // {
             cargoVendorDir = vulkanPlayerCargoVendorDir;
+            buildInputs = vulkanPlayerMediaBuildInputs;
           };
 
           serverCargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
@@ -712,60 +499,26 @@
             cargoExtraArgs = "--locked -p ferrex-connect-directory";
           });
 
-          # The external subwave_unified crate calls this local patch's API.
-          # Crane must compile the real patch even while workspace crates are
-          # stubbed for dependency caching. Isolate its source hash so ordinary
-          # player edits do not invalidate the dependency cache.
-          subwaveAppsinkSource = nixpkgs.lib.cleanSource ./vendor/subwave-appsink;
-          restoreSubwaveDependencySource = ''
-            rm -r "$out/vendor/subwave-appsink"
-            cp -r ${subwaveAppsinkSource} "$out/vendor/subwave-appsink"
-          '';
-
-          playerCargoArtifacts = craneLibPlayer.buildDepsOnly (playerCommonArgs // {
-            pname = "ferrex-player-deps";
-            cargoExtraArgs = "--locked -p ferrex-player";
-            extraDummyScript = restoreSubwaveDependencySource;
-            buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
-          });
-
-          ferrexPlayerBin = craneLibPlayer.buildPackage (playerCommonArgs // {
-            cargoArtifacts = playerCargoArtifacts;
-            pname = "ferrex-player";
-            cargoExtraArgs = "--locked -p ferrex-player";
-            doCheck = false;
-
-            nativeBuildInputs = playerCommonArgs.nativeBuildInputs ++ (with pkgsPlayer; [
-              makeWrapper
-            ]);
-
-            buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
-          });
-
-          # Compile the default GStreamer facade/app/UI/playback graph without
-          # a release binary, test linking, or an unused libmpv build. The pinned
-          # Crane version has no cargoCheck helper; use its primitive directly.
-          ferrexPlayerDefaultCheck = craneLibPlayer.mkCargoDerivation (playerCommonArgs // {
-            pname = "ferrex-player-default-check";
-            cargoArtifacts = null;
+          # Check the renderer-independent desktop graph without linking libmpv
+          # or producing a second player binary.
+          playerCheckArgs = playerCommonArgs // {
             CARGO_PROFILE = "dev";
+            CARGO_PROFILE_DEV_DEBUG = "0";
             buildPhaseCargoCommand = "cargoWithProfile check --locked -p ferrex-player --lib --bins";
             doCheck = false;
-            doInstallCargoArtifacts = false;
-            buildInputs = playerCommonArgs.buildInputs ++ (playerMediaInputs {
-              pkgs = pkgsPlayer;
-              inherit gst;
-              includeMpv = false;
+          };
+          ferrexPlayerDefaultCheck = craneLibPlayer.mkCargoDerivation (playerCheckArgs // {
+            pname = "ferrex-player-default-check";
+            cargoArtifacts = craneLibPlayer.buildDepsOnly (playerCheckArgs // {
+              pname = "ferrex-player-check";
             });
+            doInstallCargoArtifacts = false;
           });
 
           vulkanPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (vulkanPlayerCommonArgs // {
             pname = "ferrex-player-vulkan-composited-deps";
+            doCheck = false;
             cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
-            extraDummyScript = restoreSubwaveDependencySource;
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           ferrexPlayerVulkanBin = craneLibPlayer.buildPackage (vulkanPlayerCommonArgs // {
@@ -777,10 +530,6 @@
             nativeBuildInputs = vulkanPlayerCommonArgs.nativeBuildInputs ++ (with pkgsPlayer; [
               makeWrapper
             ]);
-
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           # Explicit diagnostic outputs: ordinary packages do not compile the
@@ -791,34 +540,49 @@
             cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited,discovery-diagnostics";
             doCheck = false;
             nativeBuildInputs = vulkanPlayerCommonArgs.nativeBuildInputs ++ [ pkgsPlayer.makeWrapper ];
-            buildInputs = vulkanPlayerCommonArgs.buildInputs ++ vulkanPlayerMediaBuildInputs;
           });
 
-          ferrexPlayerVulkanTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
-            cargoArtifacts = vulkanPlayerCargoArtifacts;
+          # Iced's test renderer requires debug assertions. Cache one dev
+          # dependency build for the desktop suites, as on macOS.
+          vulkanTestArgs = vulkanPlayerCommonArgs // {
+            CARGO_PROFILE = "dev";
+            CARGO_PROFILE_DEV_DEBUG = "0";
+          };
+          vulkanTestArtifacts = craneLibPlayer.buildDepsOnly (vulkanTestArgs // {
+            pname = "ferrex-player-vulkan-test";
+            doCheck = false;
+            buildPhaseCargoCommand = ''
+              cargoWithProfile test --locked --no-run --features mpv-vulkan-composited \
+                -p ferrex-player-app -p ferrex-player-ui -p ferrex-player-playback -p ferrex-player-mpv
+            '';
+          });
+          vulkanTestCommonArgs = vulkanTestArgs // {
+            cargoArtifacts = vulkanTestArtifacts;
+            # Test-only include_str! and include_bytes! inputs stay out of
+            # the binary and the renderer-independent check.
+            postPatch = ''
+              ${nixpkgs.lib.concatMapStringsSep "\n" (file:
+                "install -Dm644 ${./. + "/${file}"} ${file}") [
+                "design/assets/curated-cinema-001/stalker/poster.jpg"
+                "crates/ferrex-client-core/fixtures/catalog_directory/permitted.json"
+                "crates/ferrex-client-core/fixtures/catalog_page/music.json"
+                "crates/ferrex-server/tests/fixtures/channels/command-errors.json"
+                "crates/ferrex-server/tests/fixtures/channels/finite-current.json"
+                "crates/ferrex-server/tests/fixtures/channels/personal-needs-attention.json"
+                "fixtures/remote/server-v1.json"
+              ]}
+            '';
+          };
+          ferrexPlayerVulkanTests = craneLibPlayer.cargoTest (vulkanTestCommonArgs // {
             pname = "ferrex-player-vulkan-composited-tests";
             cargoExtraArgs = "--locked";
             cargoTestExtraArgs = "-p ferrex-player-mpv -p ferrex-player-playback -p ferrex-player-app --features ferrex-player-mpv/linked,ferrex-player-mpv/vulkan-render,ferrex-player-playback/mpv-vulkan-composited,ferrex-player-app/mpv-vulkan-composited";
-
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           # Keep HDR contract coverage independent of unrelated app previews
           # that require an external, untracked artwork cache at runtime.
-          ferrexPlayerHdrTests = craneLibPlayer.mkCargoDerivation (vulkanPlayerCommonArgs // {
-            cargoArtifacts = vulkanPlayerCargoArtifacts;
+          ferrexPlayerHdrTests = craneLibPlayer.mkCargoDerivation (vulkanTestCommonArgs // {
             pname = "ferrex-player-hdr-tests";
-            # Iced's null renderer used by app geometry tests only exists with
-            # debug assertions; release-mode test builds cannot compile them.
-            CARGO_PROFILE = "dev";
-            # The app test binary embeds this reviewed image even when only
-            # the HDR modules are selected for execution.
-            postPatch = (vulkanPlayerCommonArgs.postPatch or "") + ''
-              mkdir -p design/assets/curated-cinema-001/stalker
-              cp ${./design/assets/curated-cinema-001/stalker/poster.jpg} design/assets/curated-cinema-001/stalker/poster.jpg
-            '';
             buildPhaseCargoCommand = "";
             doCheck = true;
             doInstallCargoArtifacts = false;
@@ -826,42 +590,27 @@
               cargoWithProfile test --locked \
                 -p ferrex-player-mpv \
                 --features ferrex-player-mpv/linked,ferrex-player-mpv/vulkan-render
-              for hdr_module in vulkan_compositor mpv_adapter contract::channel messages::subscriptions; do
-                cargoWithProfile test --locked -p ferrex-player-playback \
-                  --features ferrex-player-playback/mpv-vulkan-composited \
-                  --lib "$hdr_module::"
-              done
-              for hdr_module in gpu_host wayland_color hdr_smoke_readback smoke_harness quit; do
-                cargoWithProfile test --locked -p ferrex-player-app \
-                  --features ferrex-player-app/mpv-vulkan-composited \
-                  --lib "app::$hdr_module::tests::"
-              done
+              cargoWithProfile test --locked -p ferrex-player-playback \
+                --features ferrex-player-playback/mpv-vulkan-composited --lib -- \
+                vulkan_compositor:: mpv_adapter:: contract::channel:: messages::subscriptions::
               cargoWithProfile test --locked -p ferrex-player-app \
-                --features ferrex-player-app/mpv-vulkan-composited \
-                --lib "update::quit_tests::"
+                --features ferrex-player-app/mpv-vulkan-composited --lib -- \
+                app::gpu_host::tests:: app::wayland_color::tests:: app::hdr_smoke_readback::tests:: \
+                app::smoke_harness::tests:: app::quit::tests:: update::quit_tests::
             '';
-
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           # UI/API regressions must see the same patched Iced vendor and native
           # media closure as the artifact. An ordinary dev shell is insufficient.
-          ferrexPlayerVulkanUiTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
-            cargoArtifacts = vulkanPlayerCargoArtifacts;
+          ferrexPlayerVulkanUiTests = craneLibPlayer.cargoTest (vulkanTestCommonArgs // {
             pname = "ferrex-player-vulkan-composited-ui-tests";
             cargoExtraArgs = "--locked";
             cargoTestExtraArgs = "-p ferrex-player-api -p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --lib";
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           # This integration test is deliberately separate from the --lib gate.
           # It drives setup HTTP failures and actual Iced recovery controls.
-          ferrexPlayerSetupRecoveryTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
-            cargoArtifacts = vulkanPlayerCargoArtifacts;
+          ferrexPlayerSetupRecoveryTests = craneLibPlayer.cargoTest (vulkanTestCommonArgs // {
             pname = "ferrex-setup-recovery-tests";
             cargoExtraArgs = "--locked";
             cargoTestExtraArgs = "-p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --test setup_submission_tests -- --test-threads=1";
@@ -881,9 +630,6 @@
               test -f "$VK_DRIVER_FILES"
               export LD_LIBRARY_PATH="${pkgsPlayer.lib.makeLibraryPath [ pkgsPlayer.vulkan-loader ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             '';
-            buildInputs =
-              vulkanPlayerCommonArgs.buildInputs
-              ++ vulkanPlayerMediaBuildInputs;
           });
 
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
@@ -929,7 +675,7 @@
           });
           # The desktop and portable builds share the same render API, Iced
           # compositor seam and LGPL dependency profile. WSI is MoltenVK.
-          darwinVulkanMpv = mpvVulkanRenderPrototype.mpv;
+          darwinVulkanMpv = vulkanMpv;
           darwinIcd = "${pkgsPlayer.moltenvk}/share/vulkan/icd.d/MoltenVK_icd.json";
           darwinVulkanProbe = craneLibPlayer.mkCargoDerivation {
             inherit src;
@@ -965,16 +711,6 @@
             ${pkgsPlayer.coreutils}/bin/timeout 90 ${darwinVulkanProbe}/bin/ferrex-moltenvk-probe \
               | tee "$out/capabilities"
           '';
-          # gst-libav decodes through the same LGPL-only FFmpeg as libmpv, so neither the
-          # Nix package nor the portable bundle carries GPL FFmpeg code.
-          darwinGstPlugins = [
-            gst.gstreamer
-            gst.gst-plugins-base
-            gst.gst-plugins-good
-            (gst.gst-libav.override { ffmpeg-headless = darwinVulkanMpv.ferrexFfmpeg; })
-          ];
-          darwinGstPluginPath = nixpkgs.lib.concatMapStringsSep ":"
-            (plugin: "${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins;
           darwinPlayerArgs = {
             inherit src;
             strictDeps = true;
@@ -992,15 +728,13 @@
               darwinVulkanMpv
               darwinVulkanMpv.dev
               pkgsPlayer.vulkan-loader
-              gst.gstreamer.dev
-              gst.gst-plugins-base.dev
-            ] ++ darwinGstPlugins;
+            ];
             SQLX_OFFLINE = "true";
             LIBCLANG_PATH = "${libclangPlayer.lib}/lib";
           };
           darwinPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (darwinPlayerArgs // {
             pname = "ferrex-player-vulkan-composited-deps";
-            extraDummyScript = restoreSubwaveDependencySource;
+            doCheck = false;
           });
           darwinPlayerBin = craneLibPlayer.buildPackage (darwinPlayerArgs // {
             cargoArtifacts = darwinPlayerCargoArtifacts;
@@ -1017,7 +751,6 @@
           };
           darwinTestArtifacts = craneLibPlayer.buildDepsOnly (darwinTestArgs // {
             pname = "ferrex-player-vulkan-test-deps";
-            extraDummyScript = restoreSubwaveDependencySource;
           });
           darwinPlayerTests = suffix: checks: craneLibPlayer.mkCargoDerivation (darwinTestArgs // {
             # The FP16 overlay test reads back Iced and video pixels on the
@@ -1093,8 +826,6 @@
             makeWrapper "$contents/MacOS/ferrex-player-bin" "$contents/MacOS/ferrex-player" \
               --set VK_DRIVER_FILES "${darwinIcd}" \
               --set DYLD_FALLBACK_LIBRARY_PATH "${pkgsPlayer.vulkan-loader}/lib" \
-              --set GST_PLUGIN_SYSTEM_PATH_1_0 "${darwinGstPluginPath}" \
-              --set GST_PLUGIN_PATH_1_0 "${darwinGstPluginPath}" \
               --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
               --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             cp ${darwinInfoPlist} "$contents/Info.plist"
@@ -1111,9 +842,6 @@
           darwinPortableLauncher = pkgsPlayer.writeText "ferrex-player-launcher" ''
             #!/bin/sh
             contents="$(cd "$(dirname "$0")/.." && pwd)"
-            export GST_PLUGIN_SYSTEM_PATH_1_0="$contents/Resources/gstreamer-1.0"
-            export GST_PLUGIN_PATH_1_0="$contents/Resources/gstreamer-1.0"
-            export GST_PLUGIN_SCANNER_1_0="$contents/MacOS/gst-plugin-scanner"
             export VK_DRIVER_FILES="$contents/Resources/vulkan/icd.d/MoltenVK_icd.json"
             export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
             export DYLD_FALLBACK_LIBRARY_PATH="$contents/Frameworks"
@@ -1138,12 +866,10 @@
               ic09=${./flatpak/icons/512x512/apps/io.github.lowband21.FerrexPlayer.png}
             python3 ${./nix/darwin/bundle-app.py} "$app" \
               --binary ${darwinPlayerBin}/bin/ferrex-player \
-              --scanner ${gst.gstreamer.out}/libexec/gstreamer-1.0/gst-plugin-scanner \
               --icd ${darwinIcd} \
               --loader ${pkgsPlayer.vulkan-loader}/lib/libvulkan.1.dylib \
               --mpv ${darwinVulkanMpv}/lib/libmpv.2.dylib \
-              --system ${nixpkgs.lib.getLib pkgsPlayer.darwin.libiconv}/lib \
-              ${nixpkgs.lib.concatMapStringsSep " " (plugin: "--plugins ${plugin.out}/lib/gstreamer-1.0") darwinGstPlugins}
+              --system ${nixpkgs.lib.getLib pkgsPlayer.darwin.libiconv}/lib
             mkdir -p "$out"
             (cd "$TMPDIR" && zip -qry -X "$out/ferrex-player-macos-aarch64.zip" "Ferrex Player.app")
           '';
@@ -1201,7 +927,6 @@
             libmpv-vulkan-render = darwinVulkanMpv;
             ferrex-moltenvk-probe = darwinVulkanProbe;
             ferrex-moltenvk-import = darwinVulkanProbeCheck;
-            gstreamer_1_28_4 = gst.gstreamer;
             ferrex-player-bin = darwinPlayerBin;
             ferrex-player = darwinPlayer;
             default = darwinPlayer;
@@ -1209,21 +934,15 @@
         in
         if pkgsPlayer.stdenv.hostPlatform.isDarwin then darwinPlayerPackages else
         {
-          gstreamer_1_28_4 = gst.gstreamer;
-          libmpv = pkgsPlayer.ferrexMpv_0_41_0;
+          libmpv = vulkanMpv;
           mpv-vulkan-hdr-fixtures =
             pkgs.callPackage ./spikes/mpv-vulkan-render/hdr-fixtures.nix { };
           regular-wayland-acceptance =
             mpvVulkanRenderPrototype.regularWaylandAcceptanceRunner;
           regular-wayland-acceptance-contract =
             mpvVulkanRenderPrototype.regularWaylandAcceptanceCheck;
-          gst_plugins_base_1_28_4 = gst.gst-plugins-base;
-          gst_plugins_good_1_28_4 = gst.gst-plugins-good;
-          gst_plugins_bad_1_28_4 = gst.gst-plugins-bad;
-          gst_plugins_ugly_1_28_4 = gst.gst-plugins-ugly;
-          gst_libav_1_28_4 = gst.gst-libav;
 
-          ferrex-player-bin = ferrexPlayerBin;
+          ferrex-player-bin = ferrexPlayerVulkanBin;
           ferrex-player-default-check = ferrexPlayerDefaultCheck;
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
           ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
@@ -1231,25 +950,8 @@
           ferrex-player-vulkan-composited-ui-tests = ferrexPlayerVulkanUiTests;
           ferrex-player-setup-recovery-tests = ferrexPlayerSetupRecoveryTests;
 
-          # Nix-friendly wrapper:
-          # - forces plugin discovery to the pinned GStreamer 1.28.4 set
-          # - sets LD_LIBRARY_PATH for dlopen-loaded Wayland/X11/Vulkan libs
-          ferrex-player = pkgsPlayer.runCommand "ferrex-player-${workspaceVersion}" {
-            nativeBuildInputs = [ pkgsPlayer.makeWrapper ];
-          } ''
-            mkdir -p "$out/bin"
-            makeWrapper "${ferrexPlayerBin}/bin/ferrex-player" "$out/bin/ferrex-player" \
-              --run ${nixpkgs.lib.escapeShellArg playerRuntime.gpuEnvironment} \
-              --set GST_PLUGIN_SYSTEM_PATH_1_0 "${playerRuntime.gstPluginPath}" \
-              --set GST_PLUGIN_PATH_1_0 "${playerRuntime.gstPluginPath}" \
-              --prefix LD_LIBRARY_PATH : "${playerRuntime.gpuLibraryPath}" \
-              --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
-              --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
-          '';
-
-          # Opt-in caller-owned Vulkan/libmpv composition package. Its wrapper
-          # deliberately resolves the API 2.6 prototype libmpv, while the
-          # stable package above remains on the reviewed 0.41 closure.
+          # The compatibility name and the default player share one build and wrapper.
+          ferrex-player = self.packages.${system}.ferrex-player-vulkan-composited;
           ferrex-player-vulkan-composited =
             pkgsPlayer.runCommand "ferrex-player-vulkan-composited-${workspaceVersion}" {
               nativeBuildInputs = [ pkgsPlayer.makeWrapper ];
@@ -1259,8 +961,6 @@
                 "${ferrexPlayerVulkanBin}/bin/ferrex-player" \
                 "$out/bin/ferrex-player" \
                 --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
-                --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
-                --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
                 --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}" \
                 --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
                 --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
@@ -1275,8 +975,6 @@
                 "${ferrexPlayerDiagnosticsBin}/bin/ferrex-player" \
                 "$out/bin/ferrex-player" \
                 --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
-                --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
-                --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
                 --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}" \
                 --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
                 --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
@@ -1364,13 +1062,11 @@
           pkgsPlayer = import nixpkgs {
             inherit system;
             overlays = [
-              self.overlays.gst_1_28_4
               self.overlays.mpv_0_41_0_lgpl
               rust-overlay.overlays.default
             ];
             config.allowUnfree = true;
           };
-          gst = pkgsPlayer.gst_1_28_4;
 
           # Stable 1.92 plus a pinned Cranelift nightly behind one `cargo`, with
           # optimised dependencies and mold; see nix/dev-toolchain.nix.
@@ -1395,11 +1091,14 @@
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
           postgresqlWithPgUuidv7 = pkgs.postgresql.withPackages (ps: [ ps.pg_uuidv7 ]);
           postgresqlWithPgUuidv7Player = pkgsPlayer.postgresql.withPackages (ps: [ ps.pg_uuidv7 ]);
-          playerRuntime = makePlayerRuntimeEnv { pkgs = pkgsPlayer; inherit gst; };
+          playerMpv = (import ./nix/prototypes/mpv-vulkan-render {
+            inherit pkgs pkgsPlayer;
+          }).mpv;
+          playerRuntime = makePlayerRuntimeEnv { pkgs = pkgsPlayer; mpv = playerMpv; };
           playerShellBuildInputs = [
             libclangPlayer
             ffmpegPkgPlayer.dev
-          ] ++ playerMediaInputs { pkgs = pkgsPlayer; inherit gst; };
+          ] ++ playerMediaInputs { pkgs = pkgsPlayer; mpv = playerMpv; };
 
           serverShell = pkgs.mkShell {
             nativeBuildInputs = with pkgs; [
@@ -1448,6 +1147,7 @@
             nativeBuildInputs = with pkgsPlayer; [
               rustToolchainPlayer
               cargo-ndk
+              patch
               pkg-config
               llvmPackages.clang
               mold
@@ -1465,7 +1165,6 @@
               flatpak
               flatpak-builder
               appstream
-              gst.gstreamer.bin
               libva-utils
               vulkan-tools
               mesa-demos
@@ -1484,24 +1183,13 @@
               export FERREX_MPV_X11="disabled"
 
               # Helps native media bindings when building outside Nix's build sandbox.
-              export PKG_CONFIG_PATH="${pkgsPlayer.ferrexMpv_0_41_0.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
-
-              # Keep GStreamer plugin discovery consistent (avoid mixing system plugins
-              # from other GStreamer versions via $NIX_PROFILES).
-              #
-              # NOTE: `multiqueue` (required by playbin3/decodebin3) lives in
-              # `libgstcoreelements.so` from the `gstreamer` package, so include
-              # the `gstreamer` output explicitly; the package can otherwise
-              # resolve to a non-plugin output in some contexts.
-              export GST_PLUGIN_SYSTEM_PATH_1_0="${playerRuntime.gstPluginPath}"
-              export GST_PLUGIN_PATH_1_0="$GST_PLUGIN_SYSTEM_PATH_1_0"
+              export PKG_CONFIG_PATH="${playerMpv.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
 
               export LD_LIBRARY_PATH="${playerRuntime.gpuLibraryPath}:''${LD_LIBRARY_PATH:-}"
 
               ${playerRuntime.gpuEnvironment}
 
-              echo "GStreamer: $(pkg-config --modversion gstreamer-1.0 2>/dev/null || true)"
-              echo "Tip: confirm VA with: vainfo && gst-inspect-1.0 vapostproc"
+              echo "libmpv: $(pkg-config --modversion mpv)"
             '';
           };
         in

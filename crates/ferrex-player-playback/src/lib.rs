@@ -1,4 +1,4 @@
-//! Playback state, controls, video provider integration, and update wiring for Ferrex player clients.
+//! Embedded mpv playback, controls, session state and updates for Ferrex player clients.
 //!
 //! The crate is intentionally independent of the desktop app's final state facade.
 //! Callers provide app-shell adapters for watch-progress persistence, navigation,
@@ -12,32 +12,28 @@ pub mod channel_mode;
 pub mod companion_receiver;
 /// Playback constants shared by controls, shortcuts, and update logic.
 pub mod constants;
-/// Backend-neutral playback commands, events, snapshots, and selection policy.
+/// Playback commands, events, snapshots and desktop presentation policy.
 pub mod contract;
 /// UI controls for playback overlays.
 #[cfg(feature = "ui")]
 pub mod controls;
 mod diagnostics;
-/// External MPV process integration for HDR passthrough.
-pub mod external_mpv;
 /// Playback message and subscription DTOs.
 pub mod messages;
-#[cfg(feature = "mpv")]
 mod mpv_adapter;
 /// Event-loop-local orchestration between native slots and platform
 /// presenters. It is compiled only where an integrated presenter exists.
-#[cfg(all(feature = "mpv", feature = "ui", any(target_os = "windows", test)))]
+#[cfg(all(feature = "ui", any(target_os = "windows", test)))]
 mod native_presentation;
 /// Renderer-neutral Iced slot and raw host capture for native presentation.
 #[cfg(feature = "ui")]
 pub mod native_video_slot;
 /// Platform-neutral native presenter lifecycle and geometry model.
 pub mod presenter;
-/// Backend-neutral active playback session handle.
+/// Active embedded playback session handle.
 pub mod session;
 /// Playback state container and notification DTOs.
 pub mod state;
-mod subwave_adapter;
 /// Playback UI theme helpers.
 #[cfg(feature = "ui")]
 pub mod theme;
@@ -56,8 +52,7 @@ pub mod vulkan_compositor;
 /// Windows native-root/transparent-overlay presenter spike.
 ///
 /// The module is target-gated in normal builds. Unit tests compile its pure
-/// relationship and capability model on every host so fallback behavior does
-/// not require a Windows desktop.
+/// relationship and capability model on every host to exercise failure handling.
 #[cfg(any(target_os = "windows", test))]
 pub mod windows_presenter;
 

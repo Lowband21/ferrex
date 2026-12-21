@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Make a self-contained macOS app bundle from Nix-built Mach-O files.
 
-bundle-app.py APP --binary BIN --scanner GST_PLUGIN_SCANNER --icd VULKAN_ICD_JSON
-              --mpv LIBMPV --loader VULKAN_LOADER [--plugins DIR]... [--system DIR]...
+bundle-app.py APP --binary BIN --icd VULKAN_ICD_JSON
+              --mpv LIBMPV --loader VULKAN_LOADER [--system DIR]...
 
 APP must already hold Contents/Info.plist, Contents/MacOS/ferrex-player (the launcher
-script) and Contents/Resources. This copies the player to Contents/MacOS/ferrex-player-bin,
-the GStreamer plugin scanner beside it, the plugins to Contents/Resources/gstreamer-1.0 and
+script) and Contents/Resources. This copies the player to Contents/MacOS/ferrex-player-bin and
 the Vulkan driver named by the ICD manifest (MoltenVK) to Contents/Frameworks with a
 relative manifest in Contents/Resources/vulkan/icd.d. Every library they load from
 /nix/store is copied to Contents/Frameworks and every reference is rewritten to @rpath, so
@@ -35,14 +34,6 @@ STORE = "/nix/store/"
 
 def run(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True).stdout
-
-
-def is_macho(path):
-    if path.is_symlink() or not path.is_file():
-        return False
-    with path.open("rb") as stream:
-        magic = stream.read(4)
-    return magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf")
 
 
 def dependencies(path):
@@ -91,37 +82,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--scanner", type=Path, required=True)
     parser.add_argument("--icd", type=Path, required=True)
     parser.add_argument("--loader", type=Path, required=True)
     parser.add_argument("--mpv", type=Path, required=True)
-    parser.add_argument("--plugins", type=Path, action="append", default=[])
     parser.add_argument("--system", type=Path, action="append", default=[])
     args = parser.parse_args()
     system = [str(directory.resolve()) + "/" for directory in args.system]
 
     contents = args.app / "Contents"
     macos, frameworks = contents / "MacOS", contents / "Frameworks"
-    plugins_dir = contents / "Resources" / "gstreamer-1.0"
     icd_dir = contents / "Resources" / "vulkan" / "icd.d"
-    for directory in (macos, frameworks, plugins_dir, icd_dir):
+    for directory in (macos, frameworks, icd_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     # (bundle file, original store file, rpath the file uses to reach Frameworks)
     work = []
     writable_copy(args.binary, macos / "ferrex-player-bin")
     work.append((macos / "ferrex-player-bin", args.binary, "@executable_path/../Frameworks"))
-    writable_copy(args.scanner, macos / "gst-plugin-scanner")
-    work.append((macos / "gst-plugin-scanner", args.scanner, "@executable_path/../Frameworks"))
-    for directory in args.plugins:
-        for plugin in sorted(directory.iterdir()):
-            if plugin.suffix in (".dylib", ".so") and is_macho(plugin.resolve()):
-                target = plugins_dir / plugin.name
-                if target.exists():
-                    sys.exit(f"duplicate GStreamer plugin {plugin.name}")
-                writable_copy(plugin.resolve(), target)
-                work.append((target, plugin.resolve(), "@loader_path/../../Frameworks"))
-
     icd = json.loads(args.icd.read_text())
     driver = Path(icd["ICD"]["library_path"])
     if not driver.is_absolute():
@@ -169,7 +146,7 @@ def main():
                 run("install_name_tool", "-delete_rpath", old, str(target))
         if rpath not in rpaths(target):
             run("install_name_tool", "-add_rpath", rpath, str(target))
-        # Libraries and GStreamer plugins carry their own install name (executables do not).
+        # Libraries carry their own install name (executables do not).
         if run("otool", "-D", str(target)).splitlines()[1:]:
             run("install_name_tool", "-id", f"@rpath/{target.name}", str(target))
 
@@ -190,7 +167,7 @@ def main():
         run("codesign", "-f", "-s", "-", str(target))
     if leaks:
         sys.exit("load commands still name /nix/store:\n  " + "\n  ".join(leaks))
-    print(f"bundled {len(copied)} libraries and {len(list(plugins_dir.iterdir()))} plugins")
+    print(f"bundled {len(copied)} libraries")
 
 
 if __name__ == "__main__":

@@ -35,10 +35,7 @@ use crate::{
 const PRESENTER_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(target_os = "windows")]
-use crate::{
-    contract::{FallbackReason, FallbackReasonCode},
-    presenter::NativePresenter,
-};
+use crate::presenter::NativePresenter;
 
 trait PlatformPresenterDriver {
     fn execute(
@@ -376,7 +373,6 @@ impl NativePresentation {
                 lifecycle: PresenterLifecycle::new(
                     identity,
                     PlaybackTarget::MPV_INTEGRATED,
-                    PlaybackTarget::MPV_NATIVE_WINDOW,
                     capabilities,
                     false,
                 ),
@@ -405,28 +401,26 @@ impl NativePresentation {
     #[cfg(target_os = "windows")]
     pub(crate) fn try_new(
         generation: SessionGeneration,
-    ) -> Result<Self, FallbackReason> {
+    ) -> Result<Self, PlaybackError> {
         use crate::windows_presenter::{
-            Win32WindowSystem, WindowsPresenterAvailability,
-            WindowsPresenterBuildMode, WindowsPresenterProbe,
+            Win32WindowSystem, WindowsPresenterBuildMode,
             windows_presenter_capabilities,
         };
 
         let build_mode = WindowsPresenterBuildMode::compiled();
         if matches!(build_mode, WindowsPresenterBuildMode::Disabled) {
-            return Err(WindowsPresenterAvailability::evaluate(
-                WindowsPresenterProbe {
-                    build_mode,
-                    ..WindowsPresenterProbe::default()
-                },
-            )
-            .fallback_reason()
-            .expect("disabled presenter has a fallback"));
+            return Err(crate::contract::embedded_playback_unavailable(
+                "The integrated Windows presenter is disabled in this build.",
+            ));
         }
-        let composition = Win32WindowSystem::composition_available()
-            .map_err(|error| platform_fallback(error.to_string()))?;
+        let composition =
+            Win32WindowSystem::composition_available().map_err(|error| {
+                crate::contract::embedded_playback_unavailable(
+                    &error.to_string(),
+                )
+            })?;
         if !composition {
-            return Err(platform_fallback(
+            return Err(crate::contract::embedded_playback_unavailable(
                 "Windows DWM composition is unavailable",
             ));
         }
@@ -868,16 +862,6 @@ fn presenter_error(message: impl Into<String>) -> PlaybackError {
     error
 }
 
-#[cfg(target_os = "windows")]
-fn platform_fallback(detail: impl Into<String>) -> FallbackReason {
-    FallbackReason {
-        code: FallbackReasonCode::UnsupportedPlatform,
-        from: Some(PlaybackTarget::MPV_INTEGRATED),
-        to: PlaybackTarget::MPV_NATIVE_WINDOW,
-        detail: detail.into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -920,7 +904,6 @@ mod tests {
         let capabilities = PresenterCapabilities {
             integrated_overlay: true,
             fullscreen_owner: Some(FullscreenOwner::VideoOutput),
-            native_window_fallback: true,
             ..PresenterCapabilities::default()
         };
         BridgeInner {
@@ -930,7 +913,6 @@ mod tests {
                     PresenterGeneration::INITIAL,
                 ),
                 PlaybackTarget::MPV_INTEGRATED,
-                PlaybackTarget::MPV_NATIVE_WINDOW,
                 capabilities,
                 true,
             ),
@@ -948,7 +930,6 @@ mod tests {
             PresenterCapabilities {
                 integrated_overlay: true,
                 fullscreen_owner: Some(FullscreenOwner::VideoOutput),
-                native_window_fallback: true,
                 ..PresenterCapabilities::default()
             },
         )
@@ -996,7 +977,7 @@ mod tests {
     }
 
     #[test]
-    fn platform_attach_failure_queues_deterministic_native_window_fallback() {
+    fn platform_attach_failure_stops_the_presenter() {
         let mut bridge = bridge(FakeDriver {
             fail_attach: true,
             ..FakeDriver::default()
@@ -1024,11 +1005,7 @@ mod tests {
             PresenterEvent::Failure(error)
                 if error.kind == PlaybackErrorKind::Presenter
         )));
-        assert!(bridge.pending_events.iter().any(|event| matches!(
-            event,
-            PresenterEvent::FallbackRequested(reason)
-                if reason.to == PlaybackTarget::MPV_NATIVE_WINDOW
-        )));
+        assert_eq!(bridge.lifecycle.state(), PresenterState::Failed);
     }
 
     #[test]
@@ -1073,7 +1050,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_timeout_reports_missing_host_and_falls_back_once() {
+    fn readiness_timeout_reports_missing_host_once() {
         let mut bridge = bridge(FakeDriver::default());
         let identity = bridge.lifecycle.identity();
         bridge.handle(
@@ -1107,11 +1084,7 @@ mod tests {
             bridge
                 .pending_events
                 .iter()
-                .filter(|event| matches!(
-                    event,
-                    PresenterEvent::FallbackRequested(reason)
-                        if reason.to == PlaybackTarget::MPV_NATIVE_WINDOW
-                ))
+                .filter(|event| matches!(event, PresenterEvent::Failure(_)))
                 .count(),
             1
         );
@@ -1187,10 +1160,12 @@ mod tests {
             None,
             started_at + PRESENTER_READINESS_TIMEOUT + Duration::from_secs(1),
         ));
-        assert!(!bridge.pending_events.iter().any(|event| matches!(
-            event,
-            PresenterEvent::Failure(_) | PresenterEvent::FallbackRequested(_)
-        )));
+        assert!(
+            !bridge
+                .pending_events
+                .iter()
+                .any(|event| matches!(event, PresenterEvent::Failure(_)))
+        );
     }
 
     #[cfg(not(target_os = "windows"))]

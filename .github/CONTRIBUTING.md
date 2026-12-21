@@ -23,7 +23,7 @@ For substantial changes, please open an issue or discussion first so we can alig
 
 Prerequisites:
 
-- Rust toolchain (stable, `rustc 1.90+`, edition 2024)
+- Rust toolchain (stable, `rustc 1.91+`, edition 2024)
 - just (command runner): https://github.com/casey/just
 - Docker + Docker Compose (for DB/Redis and full stack)
 - pre-commit (to run tracked git hooks)
@@ -62,7 +62,8 @@ Common development tasks:
 
 ```bash
 just run-server       # run server (debug)
-just run-player       # run player (priority profile)
+just check-player-native  # check embedded mpv and the patched compositor
+just run-player           # run the player with the compositor
 just fmt              # format
 just lint             # clippy (workspace)
 just test             # tests (workspace)
@@ -72,14 +73,15 @@ You can also use plain cargo:
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets --all-features -- -W warnings
-cargo test --workspace --all-features --all-targets --no-fail-fast
+cargo clippy --locked --workspace --all-targets -- -W warnings
+cargo test --locked --workspace --all-targets --no-fail-fast
 ```
 
 For player crate graph or UI/domain extraction changes, also run:
 
 ```bash
 ./scripts/check-player-crate-boundaries.sh
+./scripts/check-native-mpv-boundaries.sh
 cargo test -p ferrex-player-app --test ui_end_to_end
 ```
 
@@ -136,7 +138,7 @@ We keep fast checks in `pre-commit` and heavier checks in `pre-push`. After enab
   - rustfmt (check)
 
 - Pre-push (heavier):
-  - cargo clippy (workspace, all targets/features)
+  - cargo clippy (workspace, all targets, default features)
   - SQLx dynamic-query guard (`./scripts/check-sqlx-dynamic-guard.py`)
   - SQLx offline prepare/cache check (`./scripts/dev/sqlx-db.sh prepare-check`)
   - cargo-deny (per `deny.toml`)

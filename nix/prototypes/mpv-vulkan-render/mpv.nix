@@ -221,7 +221,6 @@ mpvUpstreamBase.overrideAttrs (old: {
       independentVulkanVersions = (builtins.elemAt patchSeries 2).sha256;
     };
     ferrexPatchSeries = publicPatchSeries;
-    ferrexStableFallback = ferrexMpv_0_41_0;
     ferrexUpstreamSource = sources.mpvUpstream;
   };
 

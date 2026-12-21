@@ -10,6 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 description = "Cross-platform desktop player binary and compatibility facade for Ferrex"
 
+# The plain Cargo binary supports headless validation. Only the platform
+# packages supply the compositor patches and the matching libmpv.
+[package.metadata.dist]
+dist = false
+
 [lints.rustdoc]
 broken_intra_doc_links = "warn"
 private_intra_doc_links = "warn"

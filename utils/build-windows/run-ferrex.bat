@@ -1,12 +1,6 @@
 @echo off
 echo Starting Ferrex Player...
 
-REM Set GStreamer plugin path
-set GST_PLUGIN_PATH=%~dp0lib\gstreamer-1.0
-
-REM Add bin directory to PATH for DLLs
-set PATH=%~dp0bin;%PATH%
-
 REM Set server URL if provided as argument
 if not "%1"=="" (
     set FERREX_SERVER_URL=%1

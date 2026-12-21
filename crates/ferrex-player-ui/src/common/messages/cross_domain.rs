@@ -326,38 +326,6 @@ pub fn handle_event(
         // }
 
         // Window management events
-        CrossDomainEvent::HideWindow => {
-            log::info!("[CrossDomain] Hide window requested");
-            iced::window::latest().and_then(|id| {
-                log::info!("Hiding window with id: {:?}", id);
-                //iced::window::set_mode(id, iced::window::Mode::Fullscreen)
-                iced::window::minimize(id, true)
-            })
-        }
-
-        CrossDomainEvent::RestoreWindow(fullscreen) => {
-            log::info!(
-                "[CrossDomain] Restore window requested (fullscreen: {})",
-                fullscreen
-            );
-            let minimize_task = iced::window::latest().and_then(|id| {
-                log::info!("Hiding window with id: {:?}", id);
-                //iced::window::set_mode(id, iced::window::Mode::Fullscreen)
-                iced::window::minimize(id, true)
-            });
-
-            let mode = if fullscreen {
-                iced::window::Mode::Fullscreen
-            } else {
-                iced::window::Mode::Windowed
-            };
-            let restore_task = iced::window::latest().and_then(move |id| {
-                log::info!("Re storing window {:?} to mode: {:?}", id, mode);
-                iced::window::set_mode(id, mode)
-            });
-            Task::batch(vec![minimize_task, restore_task])
-        }
-
         CrossDomainEvent::SetWindowMode(mode) => {
             log::info!("[CrossDomain] Set window mode: {:?}", mode);
             iced::window::latest().and_then(move |id| {

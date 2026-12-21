@@ -6,17 +6,15 @@
 use crate::{
     PlayerMessage,
     contract::{
-        BackendKind, BackendRequest, FallbackReason, FallbackReasonCode,
-        PlaybackCommand, PlaybackContentFit, PlaybackError, PlaybackSource,
-        PlaybackTarget, SessionGeneration, default_in_process_mpv_target,
+        BackendRequest, FallbackReasonCode, PlaybackCommand,
+        PlaybackContentFit, PlaybackError, PlaybackSource, PlaybackTarget,
+        SessionGeneration, embedded_playback_unavailable,
     },
+    mpv_adapter::MpvPlaybackAdapter,
     session::PlaybackSession,
     state::PlayerDomainState,
-    subwave_adapter::SubwavePlaybackAdapter,
     update::{PlaybackUiShell, PlaybackUpdatePort},
 };
-#[cfg(feature = "mpv")]
-use crate::{contract::PlaybackErrorKind, mpv_adapter::MpvPlaybackAdapter};
 
 use iced::Task;
 #[cfg(feature = "mpv-vulkan-composited")]
@@ -36,16 +34,9 @@ use crate::vulkan_compositor::MpvVulkanCompositorBroker;
     profiling::function
 )]
 pub fn close_video(state: &mut PlayerDomainState) {
-    if let Some(mut video) = state.video_opt.take() {
-        log::info!("Closing video");
-        let _ = video.apply_command(PlaybackCommand::Stop);
-        drop(video);
-    }
+    state.stop_native_playback();
     state.last_valid_position = 0.0;
     state.last_valid_duration = 0.0;
-    state.dragging = false;
-    state.last_seek_position = None;
-    state.seeking = false;
 }
 
 #[cfg_attr(
@@ -59,30 +50,6 @@ pub fn close_video(state: &mut PlayerDomainState) {
 pub fn load_video<P>(
     state: &mut PlayerDomainState,
     ui: &mut dyn PlaybackUiShell,
-) -> Task<P::AppMessage>
-where
-    P: PlaybackUpdatePort + 'static,
-{
-    load_video_impl::<P>(state, ui, None)
-}
-
-/// Reload playback after a backend failure and attach its one-shot fallback
-/// evidence to the replacement session only.
-pub(crate) fn load_video_with_fallback<P>(
-    state: &mut PlayerDomainState,
-    ui: &mut dyn PlaybackUiShell,
-    fallback: FallbackReason,
-) -> Task<P::AppMessage>
-where
-    P: PlaybackUpdatePort + 'static,
-{
-    load_video_impl::<P>(state, ui, Some(fallback))
-}
-
-fn load_video_impl<P>(
-    state: &mut PlayerDomainState,
-    ui: &mut dyn PlaybackUiShell,
-    replacement_fallback: Option<FallbackReason>,
 ) -> Task<P::AppMessage>
 where
     P: PlaybackUpdatePort + 'static,
@@ -163,9 +130,7 @@ where
         );
     }
 
-    log::info!(
-        "Creating backend-neutral playback provider (source: {source:?})"
-    );
+    log::info!("Opening embedded mpv session");
 
     ui.set_player_view();
 
@@ -190,37 +155,19 @@ where
         .with_start_paused(state.start_paused);
     let start = Duration::try_from_secs_f64(res_pos).unwrap_or_default();
 
-    // Create the selected adapter synchronously and update state immediately.
-    // Auto prefers the built in-process mpv target. macOS propagates
-    // initialization errors to this playback attempt without retrying.
-    #[cfg(feature = "mpv-vulkan-composited")]
-    let opened = open_playback_session_with_compositor(
-        &source,
-        start,
-        generation,
-        state.backend_request,
-        state.mpv_vulkan_compositor.as_ref(),
-        replacement_fallback,
-    );
-    #[cfg(not(feature = "mpv-vulkan-composited"))]
+    // A failed open belongs to this generation. Do not consume the source
+    // again or start a second renderer.
     let opened = open_playback_session_impl(
         &source,
         start,
         generation,
         state.backend_request,
-        replacement_fallback,
+        #[cfg(feature = "mpv-vulkan-composited")]
+        state.mpv_vulkan_compositor.as_ref(),
     );
 
     match opened {
         Ok(mut video) => {
-            if matches!(
-                state.backend_request,
-                BackendRequest::Exact(target) if target.backend == BackendKind::Mpv
-            ) && video.snapshot().target.backend != BackendKind::Mpv
-            {
-                state.backend_request = BackendRequest::Auto;
-            }
-
             let _ =
                 video.apply_command(PlaybackCommand::SetVolume(state.volume));
             let _ =
@@ -256,12 +203,7 @@ where
         }
         Err(e) => {
             log::error!("Failed to create video: {}", e);
-            let message = if cfg!(target_os = "macos") {
-                e.message
-            } else {
-                e.to_string()
-            };
-            ui.set_video_error(message);
+            ui.set_video_error(e.message);
             state.is_loading_video = false;
             Task::done(P::playback_message(PlayerMessage::VideoLoadCompleted {
                 attempt: state.playback_attempt,
@@ -272,11 +214,11 @@ where
     }
 }
 
-/// Open a backend-neutral playback session for an already resolved source.
+/// Open the embedded player for an already resolved source.
 ///
 /// Callers must keep authentication in [`PlaybackSource`] headers or cookies.
-/// Exact backend requests still follow Ferrex's deterministic fallback policy,
-/// which is reflected by the returned session snapshot and diagnostics.
+/// A composited load requires the app's host and cannot start from this
+/// host-free entry point.
 pub fn open_playback_session(
     source: &PlaybackSource,
     start: Duration,
@@ -290,37 +232,7 @@ pub fn open_playback_session(
         request,
         #[cfg(feature = "mpv-vulkan-composited")]
         None,
-        None,
     )
-}
-
-#[cfg(feature = "mpv-vulkan-composited")]
-fn open_playback_session_with_compositor(
-    source: &PlaybackSource,
-    start: Duration,
-    generation: SessionGeneration,
-    request: BackendRequest,
-    compositor: Option<&Arc<MpvVulkanCompositorBroker>>,
-    replacement_fallback: Option<FallbackReason>,
-) -> Result<PlaybackSession, PlaybackError> {
-    open_playback_session_impl(
-        source,
-        start,
-        generation,
-        request,
-        compositor,
-        replacement_fallback,
-    )
-}
-
-fn embedded_playback_unavailable(detail: &str) -> PlaybackError {
-    let mut error = PlaybackError::new(
-        crate::contract::PlaybackErrorKind::BackendUnavailable,
-        format!("Unable to start embedded playback. {detail}"),
-    );
-    error.backend = Some(BackendKind::Mpv);
-    error.recoverable = true;
-    error
 }
 
 fn open_playback_session_impl(
@@ -331,144 +243,40 @@ fn open_playback_session_impl(
     #[cfg(feature = "mpv-vulkan-composited")] compositor: Option<
         &Arc<MpvVulkanCompositorBroker>,
     >,
-    replacement_fallback: Option<FallbackReason>,
 ) -> Result<PlaybackSession, PlaybackError> {
-    let requested_mpv_target = match request {
-        BackendRequest::Auto => default_in_process_mpv_target(),
-        BackendRequest::Exact(target) if target.is_in_process_mpv() => {
-            Some(target)
-        }
-        BackendRequest::Exact(_) => None,
-    };
-    if cfg!(target_os = "macos")
-        && requested_mpv_target != Some(PlaybackTarget::MPV_VULKAN_COMPOSITED)
-    {
-        return Err(embedded_playback_unavailable(
-            "This playback mode is unavailable on macOS.",
-        ));
-    }
-    let mut fallback = None;
-
-    if let Some(requested_target) = requested_mpv_target
-        && let Some((code, detail)) = mpv_vulkan_composited_host_unavailability(
-            requested_target,
-            #[cfg(feature = "mpv-vulkan-composited")]
-            compositor,
-        )
-    {
-        fallback = Some((code, detail.to_string()));
-    }
-
-    #[cfg(feature = "mpv")]
-    if let Some(requested_target) = requested_mpv_target
-        && fallback.is_none()
-    {
-        if let Some(detail) = packaged_mpv_platform_unavailability() {
-            fallback = Some((
-                FallbackReasonCode::UnsupportedPlatform,
-                detail.to_string(),
-            ));
-        } else {
-            let presentation = PlaybackSession::preflight_mpv_presentation(
-                requested_target,
-                generation,
-            );
-            let effective_target = presentation.target();
-            #[cfg(feature = "mpv-vulkan-composited")]
-            let opened = MpvPlaybackAdapter::open_for_target_with_compositor(
-                source,
-                start,
-                generation,
-                effective_target,
-                compositor.cloned(),
-            );
-            #[cfg(not(feature = "mpv-vulkan-composited"))]
-            let opened = MpvPlaybackAdapter::open_for_target(
-                source,
-                start,
-                generation,
-                effective_target,
-            );
-            match opened {
-                Ok(adapter) => {
-                    let report = adapter.compatibility_report();
-                    log::info!(
-                        "Using in-process mpv backend target={} (client API {}, bindings {})",
-                        playback_target_label(effective_target),
-                        report.runtime,
-                        report.bindings
-                    );
-                    if effective_target != requested_target {
-                        let detail = "integrated presenter preflight selected native-window compatibility mode";
-                        log::warn!(
-                            "playback_fallback code=missing_capability from={} to={} detail={detail}",
-                            playback_target_label(requested_target),
-                            playback_target_label(effective_target),
-                        );
-                    }
-                    return Ok(PlaybackSession::from_mpv(
-                        adapter,
-                        request,
-                        presentation,
-                    ));
-                }
-                Err(error) if cfg!(target_os = "macos") => return Err(error),
-                Err(error) => {
-                    let code = mpv_initialization_fallback_code(&error);
-                    fallback = Some((code, error.to_string()));
-                }
-            }
-        }
-    }
-
-    #[cfg(not(feature = "mpv"))]
-    if requested_mpv_target.is_some() && fallback.is_none() {
-        let detail = "in-process mpv support is disabled in this build";
-        fallback = Some((FallbackReasonCode::BackendDisabled, detail.into()));
-    }
-
-    // Every successful mpv open has returned above. Keep this guard at the
-    // provider boundary so a new rejection cannot silently choose Subwave.
-    if cfg!(target_os = "macos") {
-        let detail = fallback
-            .as_ref()
-            .map_or("The embedded renderer is unavailable.", |(_, detail)| {
-                detail.as_str()
-            });
+    let target = request.resolve()?;
+    if let Some((_, detail)) = mpv_vulkan_composited_host_unavailability(
+        target,
+        #[cfg(feature = "mpv-vulkan-composited")]
+        compositor,
+    ) {
         return Err(embedded_playback_unavailable(detail));
     }
-    if let (Some(target), Some((code, detail))) =
-        (requested_mpv_target, fallback.as_ref())
-    {
-        log::warn!(
-            "playback_fallback code={} from={} to=gstreamer-auto detail={detail}",
-            fallback_reason_code_label(*code),
-            playback_target_label(target),
-        );
+    if let Some(detail) = packaged_mpv_platform_unavailability() {
+        return Err(embedded_playback_unavailable(detail));
     }
-    let mut adapter = SubwavePlaybackAdapter::open(source, start, generation)?;
-    if let Some((code, detail)) = fallback {
-        adapter.record_fallback(FallbackReason {
-            code,
-            from: requested_mpv_target,
-            to: adapter.snapshot().target,
-            detail,
-        });
-    }
-    if let Some(fallback) = replacement_fallback {
-        let target = adapter.snapshot().target;
-        adapter
-            .record_fallback(retarget_replacement_fallback(fallback, target));
-    }
-    Ok(PlaybackSession::from_subwave(adapter, request))
-}
 
-fn retarget_replacement_fallback(
-    mut fallback: FallbackReason,
-    replacement_target: PlaybackTarget,
-) -> FallbackReason {
-    fallback.to = replacement_target;
-    fallback
+    let presentation =
+        PlaybackSession::preflight_mpv_presentation(target, generation)?;
+    #[cfg(feature = "mpv-vulkan-composited")]
+    let adapter = MpvPlaybackAdapter::open_for_target_with_compositor(
+        source,
+        start,
+        generation,
+        target,
+        compositor.cloned(),
+    )?;
+    #[cfg(not(feature = "mpv-vulkan-composited"))]
+    let adapter =
+        MpvPlaybackAdapter::open_for_target(source, start, generation, target)?;
+    let report = adapter.compatibility_report();
+    log::info!(
+        "Using in-process mpv backend target={} (client API {}, bindings {})",
+        playback_target_label(target),
+        report.runtime,
+        report.bindings,
+    );
+    Ok(PlaybackSession::from_mpv(adapter, request, presentation))
 }
 
 /// Reject the composited target until Ferrex has installed a live GPU host.
@@ -493,18 +301,24 @@ fn mpv_vulkan_composited_host_unavailability(
         }
         return Some((
             FallbackReasonCode::MissingCapability,
-            "the Ferrex Vulkan compositing host is not ready",
+            if cfg!(target_os = "windows") {
+                "The embedded Vulkan renderer for Windows is still in development."
+            } else if cfg!(target_os = "linux") {
+                "Linux playback requires Wayland and an AMD GPU running Mesa’s RADV Vulkan driver."
+            } else {
+                "The Vulkan renderer is not ready. Check the graphics driver and restart Ferrex."
+            },
         ));
     }
 
     #[cfg(not(feature = "mpv-vulkan-composited"))]
     Some((
         FallbackReasonCode::BackendDisabled,
-        "mpv Vulkan composition is disabled in this build",
+        "This build lacks the embedded Vulkan renderer. Install the desktop player package.",
     ))
 }
 
-#[cfg(all(feature = "mpv", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
     mpv_linux_platform_unavailability(
         option_env!("FERREX_MPV_X11"),
@@ -514,12 +328,12 @@ fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
     )
 }
 
-#[cfg(all(feature = "mpv", not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
     None
 }
 
-#[cfg(all(feature = "mpv", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 fn mpv_linux_platform_unavailability(
     x11_profile: Option<&str>,
     has_wayland_display: bool,
@@ -531,67 +345,17 @@ fn mpv_linux_platform_unavailability(
         && !has_wayland_socket
         && has_x11_display
     {
-        Some(
-            "the packaged LGPL libmpv profile excludes mpv 0.41's GPL-only X11 video output",
-        )
+        Some("This package requires a Wayland session.")
     } else {
         None
     }
 }
 
-fn fallback_reason_code_label(code: FallbackReasonCode) -> &'static str {
-    match code {
-        FallbackReasonCode::RequestedUnavailable => "requested_unavailable",
-        FallbackReasonCode::MissingCapability => "missing_capability",
-        FallbackReasonCode::BackendDisabled => "backend_disabled",
-        FallbackReasonCode::RuntimeIncompatible => "runtime_incompatible",
-        FallbackReasonCode::InitializationFailed => "initialization_failed",
-        FallbackReasonCode::BackendFailed => "backend_failed",
-        FallbackReasonCode::PresenterFailed => "presenter_failed",
-        FallbackReasonCode::UnsupportedPlatform => "unsupported_platform",
-        FallbackReasonCode::Policy => "policy",
-    }
-}
-
-fn playback_target_label(
-    target: crate::contract::PlaybackTarget,
-) -> &'static str {
+fn playback_target_label(target: PlaybackTarget) -> &'static str {
     match target {
-        crate::contract::PlaybackTarget::GSTREAMER_INTEGRATED => {
-            "gstreamer-integrated"
-        }
-        crate::contract::PlaybackTarget::GSTREAMER_EMBEDDED => {
-            "gstreamer-embedded"
-        }
-        crate::contract::PlaybackTarget::MPV_INTEGRATED => "mpv-integrated",
-        crate::contract::PlaybackTarget::MPV_VULKAN_COMPOSITED => {
-            "mpv-vulkan-composited"
-        }
-        crate::contract::PlaybackTarget::MPV_NATIVE_WINDOW => {
-            "mpv-native-window"
-        }
-        crate::contract::PlaybackTarget::EXTERNAL_MPV => "external-mpv",
-        _ => "custom-target",
-    }
-}
-
-#[cfg(feature = "mpv")]
-fn mpv_initialization_fallback_code(
-    error: &PlaybackError,
-) -> FallbackReasonCode {
-    match error.kind {
-        PlaybackErrorKind::BackendUnavailable
-            if error.message.contains("incompatible libmpv") =>
-        {
-            FallbackReasonCode::RuntimeIncompatible
-        }
-        PlaybackErrorKind::BackendUnavailable => {
-            FallbackReasonCode::UnsupportedPlatform
-        }
-        PlaybackErrorKind::BackendInitialization => {
-            FallbackReasonCode::InitializationFailed
-        }
-        _ => FallbackReasonCode::InitializationFailed,
+        PlaybackTarget::MPV_INTEGRATED => "mpv-integrated",
+        PlaybackTarget::MPV_VULKAN_COMPOSITED => "mpv-vulkan-composited",
+        PlaybackTarget::MPV_NATIVE_WINDOW => "mpv-native-window",
     }
 }
 
@@ -630,20 +394,15 @@ pub(crate) fn media_file_metadata_indicates_hdr(
         || primaries_are_wide
 }
 
-#[cfg(all(
-    test,
-    feature = "mpv",
-    any(target_os = "linux", target_os = "macos")
-))]
+#[cfg(test)]
 mod tests {
     #[cfg(target_os = "linux")]
     use super::mpv_linux_platform_unavailability;
     use super::{
-        fallback_reason_code_label, media_file_metadata_indicates_hdr,
+        media_file_metadata_indicates_hdr,
         mpv_vulkan_composited_host_unavailability,
-        retarget_replacement_fallback,
     };
-    use crate::contract::{FallbackReason, FallbackReasonCode, PlaybackTarget};
+    use crate::contract::{FallbackReasonCode, PlaybackTarget};
     #[cfg(feature = "mpv-vulkan-composited")]
     use crate::vulkan_compositor::{
         MpvVulkanCompositorBroker, ReadyTestDevice,
@@ -692,23 +451,6 @@ mod tests {
         let mut ten_bit = metadata();
         ten_bit.bit_depth = Some(10);
         assert!(media_file_metadata_indicates_hdr(&ten_bit));
-    }
-
-    #[test]
-    fn runtime_fallback_label_and_replacement_target_are_stable() {
-        let fallback = retarget_replacement_fallback(
-            FallbackReason {
-                code: FallbackReasonCode::BackendFailed,
-                from: Some(PlaybackTarget::MPV_VULKAN_COMPOSITED),
-                to: PlaybackTarget::GSTREAMER_INTEGRATED,
-                detail: "render worker stopped".to_string(),
-            },
-            PlaybackTarget::GSTREAMER_EMBEDDED,
-        );
-
-        assert_eq!(fallback_reason_code_label(fallback.code), "backend_failed");
-        assert_eq!(fallback.to, PlaybackTarget::GSTREAMER_EMBEDDED);
-        assert_eq!(fallback.from, Some(PlaybackTarget::MPV_VULKAN_COMPOSITED));
     }
 
     #[test]
@@ -765,23 +507,23 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn absent_compositor_and_legacy_targets_return_errors_without_opening_a_provider()
-     {
+    fn absent_compositor_and_separate_window_requests_fail_before_open() {
         use crate::contract::{
             BackendRequest, PlaybackErrorKind, PlaybackSource,
             SessionGeneration,
         };
         let source =
             PlaybackSource::new("file:///unavailable.mkv".parse().unwrap());
+        if crate::contract::default_in_process_mpv_target()
+            == Some(PlaybackTarget::MPV_INTEGRATED)
+        {
+            return;
+        }
         for request in [
             BackendRequest::Auto,
             BackendRequest::Exact(PlaybackTarget::MPV_VULKAN_COMPOSITED),
-            BackendRequest::Exact(PlaybackTarget::MPV_INTEGRATED),
             BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
-            BackendRequest::Exact(PlaybackTarget::EXTERNAL_MPV),
-            BackendRequest::Exact(PlaybackTarget::GSTREAMER_EMBEDDED),
         ] {
             let result = super::open_playback_session(
                 &source,

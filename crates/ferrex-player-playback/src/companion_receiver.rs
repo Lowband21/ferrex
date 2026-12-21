@@ -36,14 +36,12 @@ pub use quiescence::{
     ExecutorDrainFailure, ExecutorRetirementReadback, IdleCompanionQuiescence,
     NativeExecutorQuiescence, NativeOwnerIdentity, PendingExecutorRetirement,
 };
-#[cfg(feature = "mpv")]
 pub(crate) mod pause_probe;
 pub(crate) use controls::EngineControlWitness;
 pub use controls::{
     ConfirmedNativeControl, NativeAction, NativeControlReadback, NativeEffect,
     PendingNativeControl,
 };
-#[cfg(feature = "mpv")]
 pub(crate) mod control_probe;
 
 /// Preserve the complete acknowledged authority. Personal playback never

@@ -88,10 +88,6 @@ lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git"
   "iced",
 ] }
 
-# Unified video abstraction based on subwave
-# subwave_unified = { git = "https://github.com/Lowband21/subwave.git" }
-# subwave_core = { git = "https://github.com/Lowband21/subwave.git" }
-
 
 # Async runtime
 tokio.workspace = true
@@ -244,6 +240,7 @@ profile-with-tracing = ["dep:profiling"] #"profiling/profile-with-tracing"]
 profiling-stats = ["dep:hdrhistogram"]
 
 [dev-dependencies]
+ferrex-player-playback = { workspace = true, features = ["test-support"] }
 # Testing framework
 rand.workspace = true
 iced_test = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_test", default-features = false }

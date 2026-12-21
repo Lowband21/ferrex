@@ -578,23 +578,16 @@ pub(crate) fn message(
 ) -> Option<UiMessage> {
     use personal::Message;
     Some(match effect {
-        DetailEffect::Play {
-            subject,
-            start,
-            mpv,
-        } => {
+        DetailEffect::Play { subject, start, .. } => {
             let media = targets.subject(subject)?;
-            match (mpv, start) {
-                (true, _) => PlaybackMessage::PlayMediaWithIdInMpv(media),
-                (false, StartRequest::FromBeginning) => {
+            match start {
+                StartRequest::FromBeginning => {
                     PlaybackMessage::PlayMediaWithIdFromStart(media)
                 }
-                (false, StartRequest::At { seconds }) => {
+                StartRequest::At { seconds } => {
                     PlaybackMessage::PlayMediaWithIdAt(media, seconds as f32)
                 }
-                (false, StartRequest::Saved) => {
-                    PlaybackMessage::PlayMediaWithId(media)
-                }
+                StartRequest::Saved => PlaybackMessage::PlayMediaWithId(media),
             }
             .into()
         }
@@ -664,7 +657,6 @@ pub(crate) struct ActionIds {
 fn action_id(ids: &ActionIds, kind: DetailActionKind, index: usize) -> String {
     match kind {
         DetailActionKind::StartOver => format!("{}-from-start", ids.primary),
-        DetailActionKind::PlayInMpv => format!("{}-mpv", ids.primary),
         DetailActionKind::SaveToCollection => "save-to-collection".into(),
         DetailActionKind::RetryWatch => "retry-watch".into(),
         DetailActionKind::Recovery {
@@ -726,25 +718,21 @@ fn menu_item(
     }
 }
 
-/// Where watch actions and Play in MPV sit on a standard desktop detail.
+/// Keep the movie's ellipsis icon and the episode's text-only menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Placement {
-    /// Watch actions and Play in MPV under one More menu (movies).
-    MenuWithMpv,
-    /// Play in MPV beside the other starts; watch actions under More.
-    MenuWatchOnly,
+pub(crate) enum MoreStyle {
+    Ellipsis,
+    Text,
 }
 
-/// The standard desktop action row for a Rust view: playback and save at the
-/// top level in Rust order, watch actions (and MPV for movies) under More,
-/// then recovery. Also returns the ids of the top-level playback buttons, for
-/// the action context.
+/// Group personal watch actions under More and preserve the order of playback,
+/// save and recovery actions. Also return the playback ids for the action context.
 pub(crate) fn standard_actions(
     view: &DetailPageView,
     targets: &Targets,
     watch: Option<&PersonalWatch>,
     ids: &ActionIds,
-    placement: Placement,
+    more_style: MoreStyle,
     more_id: &str,
     gate: Option<Gate>,
 ) -> (Vec<DetailAction>, Vec<String>) {
@@ -756,9 +744,7 @@ pub(crate) fn standard_actions(
             gated(gate, action.kind, message(action.effect, targets, watch));
         // A page with a personal watch record keeps its watch actions under
         // More; a season's Retry watch state (D12) stays beside Play.
-        let to_menu = (action.group == ActionGroup::Watch && watch.is_some())
-            || (placement == Placement::MenuWithMpv
-                && action.kind == DetailActionKind::PlayInMpv);
+        let to_menu = action.group == ActionGroup::Watch && watch.is_some();
         if to_menu {
             menu.push(menu_item(action, on_press));
             continue;
@@ -772,8 +758,7 @@ pub(crate) fn standard_actions(
     }
     if !menu.is_empty() {
         let more = DetailAction::menu(more_id, "More", menu);
-        // The movie's More keeps its ellipsis icon; the episode's has none.
-        actions.push(if placement == Placement::MenuWithMpv {
+        actions.push(if more_style == MoreStyle::Ellipsis {
             more.with_icon(Icon::Ellipsis)
         } else {
             more

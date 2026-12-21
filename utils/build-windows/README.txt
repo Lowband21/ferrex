@@ -1,25 +1,12 @@
 Ferrex Player for Windows
-========================
 
-Requirements:
-- Windows 10 or later (64-bit)
-- DirectX 11 compatible graphics
+This is a development build. Windows support for embedded mpv with Vulkan
+is in progress. If the renderer is unavailable, playback will report an error.
 
-Quick Start:
-1. Double-click "run-ferrex.bat" to start the player
-2. Set your server URL when prompted, or:
-   - Set FERREX_SERVER_URL environment variable
-   - Run: run-ferrex.bat http://your-server:3000
+Extract the entire ZIP to one folder. Leave libmpv-2.dll and the other DLLs
+beside ferrex-player.exe. Launch the executable directly or pass your server
+URL to a launcher, for example
 
-Troubleshooting:
-- If you see DLL errors, ensure all files in the 'bin' folder are present
-- For video playback issues, update your graphics drivers
-- Check that your antivirus isn't blocking the executable
+    run-ferrex.bat http://your-server:3000
 
-Advanced Usage:
-- Use run-ferrex.ps1 for better error messages
-- Set GST_DEBUG=3 for GStreamer debugging
-- Check logs in %APPDATA%\ferrex-player\
-
-Support:
-Visit https://github.com/Lowband21/ferrex for issues and discussions
+No separate player or codec pack is required.

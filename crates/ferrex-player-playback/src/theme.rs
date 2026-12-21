@@ -32,7 +32,7 @@ fn with_alpha(color: iced::Color, alpha: f32) -> iced::Color {
 // Container styles
 pub fn container_player(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        // Transparent background to allow Wayland subsurface video to show through
+        // Keep the composited video visible behind the controls.
         background: Some(Background::Color(Color::TRANSPARENT)),
         text_color: Some(Color::WHITE),
         ..Default::default()

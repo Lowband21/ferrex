@@ -3,7 +3,6 @@ use iced::{
     widget::{button, checkbox, container, scrollable, slider, text_input},
 };
 
-use crate::domains::ui::types::ViewState;
 use crate::infra::design_tokens::SurfaceTokens;
 use crate::infra::theme::{accent, accent_glow, accent_hover};
 use crate::state::State;
@@ -162,34 +161,15 @@ impl MediaServerTheme {
     /// - Uses an opaque background everywhere by default.
     /// - Gives the dedicated native-player overlay an explicitly transparent
     ///   surface.
-    /// - Switches the main window to a transparent background when showing the
-    ///   Player view with the Subwave Wayland backend active (so its video
-    ///   subsurface can render behind the controls).
     pub fn theme_for_state(
         state: &State,
         window: Option<iced::window::Id>,
     ) -> Theme {
         let mut palette = theme::Palette::DARK;
 
-        // Default to opaque background
-        let mut use_transparent_bg = false;
-
-        let is_player_overlay = window.is_some_and(|window| {
+        let use_transparent_bg = window.is_some_and(|window| {
             state.windows.is_player_overlay_window(window)
         });
-        if is_player_overlay {
-            use_transparent_bg = true;
-        } else if let Some(main_id) = state
-            .windows
-            .get(crate::domains::ui::windows::WindowKind::Main)
-            && window.map(|w| w == main_id).unwrap_or(true)
-            && matches!(state.domains.ui.state.view, ViewState::Player)
-            && let Some(video) = state.domains.player.state.video_opt.as_ref()
-        {
-            // The legacy integrated Wayland surface also needs host alpha.
-            use_transparent_bg = video.uses_wayland_surface();
-        }
-
         palette.background = if use_transparent_bg {
             Color::TRANSPARENT
         } else {

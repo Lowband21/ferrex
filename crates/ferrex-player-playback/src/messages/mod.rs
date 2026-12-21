@@ -53,21 +53,10 @@ pub enum PlayerMessage {
         generation: crate::contract::SessionGeneration,
         success: bool,
     },
-    ExternalPlaybackFinished {
-        attempt: u64,
-        generation: crate::contract::SessionGeneration,
-    },
     // Media control
     PlayMedia(MediaFile),
     PlayMediaWithId(MediaFile, MediaID),
     ContinueMediaIfCurrent {
-        media: MediaFile,
-        media_id: MediaID,
-        attempt: u64,
-    },
-    /// Accept media and bind an external handoff to the resulting attempt in
-    /// one reducer turn, rather than predicting a future attempt identity.
-    ContinueMediaExternallyIfCurrent {
         media: MediaFile,
         media_id: MediaID,
         attempt: u64,
@@ -117,9 +106,6 @@ pub enum PlayerMessage {
     VideoLoaded(bool), // Success flag
     VideoReadyToPlay, // Video is ready to be loaded and played (from streaming domain)
     EndOfStream,
-    /// Synchronize a legacy adapter snapshot on the bounded controls timer,
-    /// independently of decoded-frame presentation.
-    PlaybackSnapshotTick,
     /// Drain copied events from asynchronous native backends without tying
     /// state updates to decoded-frame redraws.
     PlaybackEventsReady,
@@ -137,10 +123,6 @@ pub enum PlayerMessage {
     NativePresenterRefresh,
     Reload,
 
-    // External player control
-    PlayExternal,
-    /// Queued handoff/retry owned by the accepted media start attempt.
-    PlayExternalIfCurrent(u64),
     // Internal: set a resolved, redacted source and trigger playback.
     SetStreamSource(PlaybackSource),
     // Internal: surface stream authorization failures before opening a renderer
@@ -176,7 +158,6 @@ pub enum PlayerMessage {
     ToggleSubtitles,
     ToggleSubtitleMenu,
     ToggleQualityMenu,
-    ToggleAppsinkBackend,
     CycleAudioTrack,
     CycleSubtitleTrack,
     CycleSubtitleSimple, // Simple subtitle cycling for left-click
@@ -185,14 +166,6 @@ pub enum PlayerMessage {
     // Overlay hide timer
     CheckControlsVisibility,
 
-    // External player status messages
-    ExternalPlaybackStarted,
-    ExternalPlaybackUpdate {
-        position: f64,
-        duration: f64,
-    },
-    ExternalPlaybackEnded,
-    PollExternalMpv,
     ProgressHeartbeat,
 }
 
@@ -228,20 +201,12 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::VideoLoadCompleted { success, .. } => {
                 write!(f, "VideoLoaded({success})")
             }
-            PlayerMessage::ExternalPlaybackFinished { .. } => {
-                write!(f, "ExternalPlaybackEnded")
-            }
             // Media control
             PlayerMessage::PlayMedia(media) => {
                 write!(f, "PlayMedia({:?})", media)
             }
             PlayerMessage::ContinueMediaIfCurrent { attempt, .. } => {
                 write!(f, "ContinueMediaIfCurrent({attempt})")
-            }
-            PlayerMessage::ContinueMediaExternallyIfCurrent {
-                attempt, ..
-            } => {
-                write!(f, "ContinueMediaExternallyIfCurrent({attempt})")
             }
             PlayerMessage::PlayMediaWithId(media, id) => {
                 write!(f, "PlayMediaWithId({:?}, {:?})", media, id)
@@ -296,9 +261,6 @@ impl fmt::Debug for PlayerMessage {
             }
             PlayerMessage::VideoReadyToPlay => write!(f, "VideoReadyToPlay"),
             PlayerMessage::EndOfStream => write!(f, "EndOfStream"),
-            PlayerMessage::PlaybackSnapshotTick => {
-                write!(f, "PlaybackSnapshotTick")
-            }
             PlayerMessage::PlaybackEventsReady => {
                 write!(f, "PlaybackEventsReady")
             }
@@ -320,11 +282,6 @@ impl fmt::Debug for PlayerMessage {
             }
             PlayerMessage::Reload => write!(f, "Reload"),
 
-            // External player control
-            PlayerMessage::PlayExternal => write!(f, "PlayExternal"),
-            PlayerMessage::PlayExternalIfCurrent(attempt) => {
-                write!(f, "PlayExternalIfCurrent({attempt})")
-            }
             PlayerMessage::SetStreamSource(_) => {
                 write!(f, "SetStreamSource(<redacted>)")
             }
@@ -385,9 +342,6 @@ impl fmt::Debug for PlayerMessage {
                 write!(f, "ToggleSubtitleMenu")
             }
             PlayerMessage::ToggleQualityMenu => write!(f, "ToggleQualityMenu"),
-            PlayerMessage::ToggleAppsinkBackend => {
-                write!(f, "ToggleAppsinkBackend")
-            }
             PlayerMessage::CycleAudioTrack => write!(f, "CycleAudioTrack"),
             PlayerMessage::CycleSubtitleTrack => {
                 write!(f, "CycleSubtitleTrack")
@@ -399,21 +353,7 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::CheckControlsVisibility => {
                 write!(f, "CheckControlsVisibility")
             }
-            PlayerMessage::ExternalPlaybackStarted => {
-                write!(f, "ExternalPlaybackStarted")
-            }
             PlayerMessage::ProgressHeartbeat => write!(f, "ProgressHeartbeat"),
-            PlayerMessage::ExternalPlaybackUpdate { position, duration } => {
-                write!(
-                    f,
-                    "ExternalPlaybackUpdate {{ position: {}, duration: {} }}",
-                    position, duration
-                )
-            }
-            PlayerMessage::ExternalPlaybackEnded => {
-                write!(f, "ExternalPlaybackEnded")
-            }
-            PlayerMessage::PollExternalMpv => write!(f, "PollExternalMpv"),
         }
     }
 }

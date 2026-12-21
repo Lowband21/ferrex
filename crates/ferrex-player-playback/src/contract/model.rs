@@ -314,9 +314,7 @@ impl fmt::Debug for PlaybackSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
-    GStreamer,
     Mpv,
-    ExternalMpv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -324,14 +322,10 @@ pub enum BackendKind {
 pub enum PresentationMode {
     /// Native video surface integrated with the Iced host.
     IntegratedNative,
-    /// Decoded frames presented by the legacy Iced/wgpu path.
-    EmbeddedFrames,
     /// Backend video and Iced UI composed into a Ferrex-owned GPU target.
     GpuComposited,
     /// Backend-owned ordinary top-level window.
     NativeWindow,
-    /// Window owned by a separate player process.
-    ExternalWindow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -341,14 +335,6 @@ pub struct PlaybackTarget {
 }
 
 impl PlaybackTarget {
-    pub const GSTREAMER_INTEGRATED: Self = Self {
-        backend: BackendKind::GStreamer,
-        presentation: PresentationMode::IntegratedNative,
-    };
-    pub const GSTREAMER_EMBEDDED: Self = Self {
-        backend: BackendKind::GStreamer,
-        presentation: PresentationMode::EmbeddedFrames,
-    };
     pub const MPV_INTEGRATED: Self = Self {
         backend: BackendKind::Mpv,
         presentation: PresentationMode::IntegratedNative,
@@ -360,10 +346,6 @@ impl PlaybackTarget {
     pub const MPV_NATIVE_WINDOW: Self = Self {
         backend: BackendKind::Mpv,
         presentation: PresentationMode::NativeWindow,
-    };
-    pub const EXTERNAL_MPV: Self = Self {
-        backend: BackendKind::ExternalMpv,
-        presentation: PresentationMode::ExternalWindow,
     };
 
     /// Whether this target uses the in-process mpv backend.
@@ -743,6 +725,7 @@ pub struct PlaybackCapabilities {
     pub video_shader_passthrough: bool,
     pub video_profile_passthrough: bool,
     pub integrated_presentation: bool,
+    /// Retained in diagnostics schema v7. Always false for embedded playback.
     pub native_window_fallback: bool,
     pub native_hdr: bool,
     pub fractional_scaling: bool,
@@ -976,7 +959,6 @@ pub enum PresenterEvent {
     GeometryChanged(Option<SurfaceGeometry>),
     FullscreenChanged(bool),
     Failure(PlaybackError),
-    FallbackRequested(FallbackReason),
 }
 
 #[derive(Debug, Clone, PartialEq)]

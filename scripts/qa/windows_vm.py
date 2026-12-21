@@ -335,12 +335,12 @@ def make_media(directory):
 
 
 def build_player(features, release):
-    command = ["cargo", "build", "-p", "ferrex-player", "--target", RUST_TARGET, "--message-format", "short"]
+    command = ["cargo", "build", "--locked"]
+    if "mpv-vulkan-composited" in features.replace(",", " ").split():
+        command = [sys.executable, "scripts/dev/player-cargo.py", "build"]
+    command += ["-p", "ferrex-player", "--target", RUST_TARGET, "--message-format", "short"]
     if features:
         command += ["--features", features]
-    # The patched iced the composited player needs (nix/windows/iced.nix).
-    if os.environ.get("FERREX_WINDOWS_CARGO_CONFIG"):
-        command += ["--config", os.environ["FERREX_WINDOWS_CARGO_CONFIG"]]
     if release:
         command.append("--release")
     say("building:", " ".join(command))
@@ -545,7 +545,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     go = sub.add_parser("run", help="run scenes in the VM (in a check, in the windows-vm shell)")
     go.add_argument("scenes", nargs="*", help=f"default: {' '.join(DEFAULT_SCENES)}")
-    go.add_argument("--features", default="mpv", help="ferrex-player features for its Windows build (default: mpv)")
+    go.add_argument("--features", default="mpv-vulkan-composited", help="ferrex-player features for its Windows build (default: mpv-vulkan-composited)")
     go.add_argument("--release", action="store_true", help="build the player in the release profile")
     go.add_argument("--exe", help="a ferrex-player.exe already built, instead of building one")
     go.add_argument("--keep-debug", action="store_true", help="stage the player with its debug information")

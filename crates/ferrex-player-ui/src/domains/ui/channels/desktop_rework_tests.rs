@@ -225,7 +225,7 @@ pub(crate) fn native(state: &mut State, ticket: &ChannelPlaybackTicket) {
         PlaybackCapabilities::default(),
     );
     snapshot.state = PlaybackState::Playing;
-    state.domains.player.state.external_mpv_snapshot = Some(snapshot);
+    state.domains.player.state.test_snapshot = Some(snapshot);
 }
 
 #[tokio::test]
@@ -906,7 +906,7 @@ async fn authoritative_owner_read_stops_only_the_captured_old_native_attempt() {
                 matches!(&state.domains.ui.state.view, ViewState::VideoError { message } if message.contains("Living room"))
             );
             assert!(state.domains.player.state.channel_suspended);
-            assert!(state.domains.player.state.external_mpv_snapshot.is_none());
+            assert!(state.domains.player.state.test_snapshot.is_none());
         }
     }
 }
@@ -1068,7 +1068,7 @@ async fn personal_remote_resume_and_exit_settle_the_exact_http_operation_with_na
         } else {
             PlaybackState::Playing
         };
-        state.domains.player.state.external_mpv_snapshot = Some(snapshot);
+        state.domains.player.state.test_snapshot = Some(snapshot);
         assert_eq!(
             remote_playback::status_for_command(&state, channel, id),
             Ok(if paused {

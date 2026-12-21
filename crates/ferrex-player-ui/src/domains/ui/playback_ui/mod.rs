@@ -12,9 +12,6 @@ pub use update::update_playback_ui;
 #[derive(Clone)]
 pub enum PlaybackMessage {
     Ordinary(ordinary::Message),
-    PreparedOverlay {
-        attempt: u64,
-    },
     /// A play-intent effect finished; the controller decides whether it
     /// still applies (I2).
     Intent {
@@ -23,7 +20,6 @@ pub enum PlaybackMessage {
     },
     ContinueMedia {
         media_id: MediaID,
-        mode: ferrex_player_playback::update::PlaybackStartMode,
         attempt: u64,
     },
     NavigateAfterPlayback {
@@ -39,8 +35,6 @@ pub enum PlaybackMessage {
     PlayMediaWithIdFromStart(MediaID),
     /// Resume the exact episode at the offset presented by the action.
     PlayMediaWithIdAt(MediaID, f32),
-    PlayMediaWithIdInMpv(MediaID),
-    PlayMediaWithIdExternally(MediaID),
     PlaySeriesNextEpisode(SeriesID),
 }
 
@@ -54,7 +48,6 @@ impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Ordinary(_) => "UI::IdentifiedOrdinary",
-            Self::PreparedOverlay { .. } => "UI::PreparedOverlay",
             Self::Intent { .. } => "UI::PlayIntent",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
@@ -62,10 +55,6 @@ impl PlaybackMessage {
             Self::PlayMediaWithId(_) => "UI::PlayMediaWithId",
             Self::PlayMediaWithIdAt(_, _) => "UI::PlayMediaWithIdAt",
             Self::PlayMediaWithIdFromStart(_) => "UI::PlayMediaWithIdFromStart",
-            Self::PlayMediaWithIdInMpv(_) => "UI::PlayMediaWithIdInMpv",
-            Self::PlayMediaWithIdExternally(_) => {
-                "UI::PlayMediaWithIdExternally"
-            }
             Self::PlaySeriesNextEpisode(_) => "UI::PlaySeriesNextEpisode",
         }
     }
@@ -78,9 +67,6 @@ impl std::fmt::Debug for PlaybackMessage {
                 .debug_tuple("UI::IdentifiedOrdinary")
                 .field(value)
                 .finish(),
-            Self::PreparedOverlay { attempt } => {
-                write!(f, "UI::PreparedOverlay({attempt})")
-            }
             Self::Intent { op, .. } => write!(f, "UI::PlayIntent({})", op.0),
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
@@ -106,12 +92,6 @@ impl std::fmt::Debug for PlaybackMessage {
             }
             Self::PlayMediaWithIdFromStart(id) => {
                 write!(f, "UI::PlayMediaWithIdFromStart({:?})", id)
-            }
-            Self::PlayMediaWithIdInMpv(id) => {
-                write!(f, "UI::PlayMediaWithIdInMpv({:?})", id)
-            }
-            Self::PlayMediaWithIdExternally(id) => {
-                write!(f, "UI::PlayMediaWithIdExternally({:?})", id)
             }
             Self::PlaySeriesNextEpisode(series) => {
                 write!(f, "UI::PlaySeriesNextEpisode({:?})", series)

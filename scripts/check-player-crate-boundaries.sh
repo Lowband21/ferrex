@@ -15,13 +15,13 @@ non_ui_crates=(
   ferrex-player-user-admin
 )
 
-runtime_dependency_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|subwave[[:alnum:]_-]*)[[:space:]]*='
-runtime_source_pattern='\b(iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)::|\buse[[:space:]]+(iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)\b|\bextern[[:space:]]+crate[[:space:]]+(iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)\b'
+runtime_dependency_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]*='
+runtime_source_pattern='\b(iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)::|\buse[[:space:]]+(iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)\b|\bextern[[:space:]]+crate[[:space:]]+(iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)\b'
 app_layer_dependency_pattern='^[[:space:]]*(ferrex-player|ferrex-player-app|ferrex-player-ui)[[:space:]]*='
 app_layer_source_pattern='\b(ferrex_player|ferrex_player_app|ferrex_player_ui)::|\buse[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui)\b|\bextern[[:space:]]+crate[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui)\b'
-foundation_dependency_pattern='^[[:space:]]*(ferrex-player|ferrex-player-app|ferrex-player-ui|ferrex-core|ferrex-model|ferrex-contracts|iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|subwave[[:alnum:]_-]*)[[:space:]]*='
-foundation_source_pattern='\b(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)::|\buse[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)\b|\bextern[[:space:]]+crate[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|subwave[[:alnum:]_]*)\b'
-tree_runtime_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|subwave[[:alnum:]_-]*)[[:space:]]+v'
+foundation_dependency_pattern='^[[:space:]]*(ferrex-player|ferrex-player-app|ferrex-player-ui|ferrex-core|ferrex-model|ferrex-contracts|iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]*='
+foundation_source_pattern='\b(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)::|\buse[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)\b|\bextern[[:space:]]+crate[[:space:]]+(ferrex_player|ferrex_player_app|ferrex_player_ui|ferrex_core|ferrex_model|ferrex_contracts|iced|iced_[[:alnum:]_]*|iced_aw|ferrex_player_mpv|libmpv2_sys|gstreamer[[:alnum:]_]*|subwave[[:alnum:]_]*)\b'
+tree_runtime_pattern='^[[:space:]]*(iced|iced_[[:alnum:]_-]*|iced_aw|lucide-icons|ferrex-player-mpv|libmpv2-sys|gstreamer[[:alnum:]_-]*|subwave[[:alnum:]_-]*)[[:space:]]+v'
 
 check_manifest() {
   local manifest="$1"
@@ -82,7 +82,7 @@ for crate in "${non_ui_crates[@]}"; do
   check_manifest \
     "$manifest" \
     "$runtime_dependency_pattern" \
-    "$crate has a UI/video runtime dependency; keep Iced/subwave in ferrex-player-ui or ferrex-player-app"
+    "$crate has a UI/video runtime dependency; keep UI and playback dependencies in the desktop layers"
   check_manifest \
     "$manifest" \
     "$app_layer_dependency_pattern" \
@@ -90,7 +90,7 @@ for crate in "${non_ui_crates[@]}"; do
   check_sources \
     "$src_dir" \
     "$runtime_source_pattern" \
-    "$crate imports a UI/video runtime crate; keep Iced/subwave code in UI/app crates"
+    "$crate imports a UI/video runtime crate; keep UI and playback code in the desktop layers"
   check_sources \
     "$src_dir" \
     "$app_layer_source_pattern" \
@@ -133,7 +133,7 @@ check_sources \
 for crate in "${non_ui_crates[@]}"; do
   tree="$(cd "$repo_root" && cargo tree -p "$crate" --edges normal --prefix none)"
   if printf '%s\n' "$tree" | grep -E "$tree_runtime_pattern"; then
-    echo "$crate pulls in Iced/subwave transitively through normal dependencies" >&2
+    echo "$crate pulls in a UI or video runtime transitively through normal dependencies" >&2
     exit 1
   fi
 done
@@ -142,7 +142,7 @@ settings_tree="$(cd "$repo_root" && cargo tree -p ferrex-player-settings --edges
 if printf '%s\n' "$settings_tree" \
   | grep -E "$tree_runtime_pattern" \
   | grep -vE '^[[:space:]]*iced_core[[:space:]]+v'; then
-  echo "ferrex-player-settings pulls in Iced/subwave transitively beyond the allowed iced_core color DTO boundary" >&2
+  echo "ferrex-player-settings pulls in a UI or video runtime transitively beyond the allowed iced_core color DTO boundary" >&2
   exit 1
 fi
 

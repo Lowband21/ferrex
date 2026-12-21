@@ -2,9 +2,8 @@
 # same custom-compositor patch, and the same checks, that the Nix player builds apply when they
 # vendor it (flake.nix, `vulkanPlayerCargoVendorDir`). `config` is a cargo configuration whose
 # [patch] tables point every iced crate, under each source the workspace names, at the patched
-# tree. A Windows build passes it with `--config "$FERREX_WINDOWS_CARGO_CONFIG"`; Linux and macOS
-# builds never see it. A patch in a configuration file wins over the manifest's patch for the same
-# crate and source.
+# tree. scripts/dev/player-cargo.py passes it to the Windows build with --config.
+# A patch in a configuration file wins over the manifest's patch for the same crate and source.
 {
   lib,
   runCommand,

@@ -6,6 +6,7 @@ import io
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -20,7 +21,7 @@ class Closure(unittest.TestCase):
             for name in ("libmpv-2.dll", "avcodec-62.dll", "libdav1d-7.dll", "unused.dll"):
                 (bin_dir / name).write_bytes(b"")
             imports = {
-                "app.exe": ["KERNEL32.dll", "libmpv-2.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "d3d11.dll"],
+                "app.exe": ["KERNEL32.dll", "SHCORE.dll", "bcryptprimitives.dll", "libmpv-2.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "d3d11.dll"],
                 "libmpv-2.dll": ["avcodec-62.dll", "USER32.dll"],
                 "avcodec-62.dll": ["libdav1d-7.dll", "libmpv-2.dll", "mystery.dll"],
                 "libdav1d-7.dll": [],
@@ -28,6 +29,17 @@ class Closure(unittest.TestCase):
             found, missing = windows_vm.pe_closure(["app.exe"], [bin_dir], lambda path: imports[Path(path).name])
             self.assertEqual(sorted(found), ["avcodec-62.dll", "libdav1d-7.dll", "libmpv-2.dll"])
             self.assertEqual(missing, ["mystery.dll"])
+
+    def test_packaging_rejects_a_transitive_library_missing_from_the_sysroot(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            exe = root / "ferrex-player.exe"
+            exe.touch()
+            (root / "libmpv-2.dll").touch()
+            imports = {exe.name: ["libmpv-2.dll"], "libmpv-2.dll": ["avcodec-62.dll"]}
+            with patch("vm.imports_of", side_effect=lambda file, _: imports[file.name]):
+                with self.assertRaisesRegex(windows_vm.Failure, "avcodec-62.dll"):
+                    windows_vm.stage(root / "out", [exe], [root], "objdump", strict=True)
 
 
 class Job(unittest.TestCase):

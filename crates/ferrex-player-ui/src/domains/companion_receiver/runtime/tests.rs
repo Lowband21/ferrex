@@ -314,8 +314,7 @@ async fn confirmed_stop_new_start_live_pause_resume_and_stale_input_remain_scope
     use ferrex_player_playback::{
         channel_mode::{IdentifiedPlaybackBinding, OrdinaryViewingBinding},
         contract::{
-            BackendRequest, PlaybackSource, PlaybackState, PlaybackTarget,
-            SessionGeneration,
+            BackendRequest, PlaybackSource, PlaybackState, SessionGeneration,
         },
         video::open_playback_session,
     };
@@ -381,7 +380,7 @@ async fn confirmed_stop_new_start_live_pause_resume_and_stale_input_remain_scope
                 &source,
                 Duration::ZERO,
                 player.playback_generation,
-                BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+                BackendRequest::NativeWindowProbe,
             )
             .unwrap(),
         );
@@ -520,7 +519,7 @@ async fn confirmed_stop_new_start_live_pause_resume_and_stale_input_remain_scope
 #[ignore = "requires linked libmpv; uses only disposable empty decoders"]
 async fn transfer_destination_private_generation_survives_unknown_prepare_and_exact_reconciliation()
  {
-    use ferrex_player_playback::contract::{BackendRequest, PlaybackTarget};
+    use ferrex_player_playback::contract::BackendRequest;
     let receiver =
         super::super::driver::tests::receiver("http://fixture.invalid".into())
             .await;
@@ -540,8 +539,7 @@ async fn transfer_destination_private_generation_survives_unknown_prepare_and_ex
         Some(SnapshotProjector::new(&runtime.receiver, &ack).unwrap());
     runtime.native_observation_protocol(true);
     let mut player = PlayerDomainState::default();
-    player.backend_request =
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    player.backend_request = BackendRequest::NativeWindowProbe;
     async fn allocate(
         player: &mut PlayerDomainState,
     ) -> AllocatedNativeRuntime {

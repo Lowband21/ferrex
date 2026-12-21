@@ -4,7 +4,6 @@
 use super::*;
 use crate::domains::media::messages::MediaMessage;
 use ferrex_model::MediaID;
-use ferrex_player_playback::contract::BackendKind;
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone)]
@@ -96,20 +95,13 @@ pub(crate) fn capture(state: &mut State) -> Option<Stamp> {
 
 /// Only a real accepted compatibility start/load establishes a fresh delivery.
 /// Stopped/reset state cannot mint a token from an incremented attempt.
-/// External mpv stays live from process exit, which drops the handle but keeps
-/// the final snapshot, until ExternalPlaybackEnded reports it and clears both.
 pub(crate) fn after_player_update(state: &mut State) {
     let player = &state.domains.player.state;
     if player.identified_playback.is_some()
         || player.pending_identified_playback.is_some()
         || !(player.is_loading_video
             || player.is_resolving_stream_url
-            || player.video_opt.is_some()
-            || player.external_mpv_handle.is_some()
-            || player.external_mpv_snapshot.as_ref().is_some_and(|s| {
-                s.target.backend == BackendKind::ExternalMpv
-                    && s.generation == player.playback_generation
-            }))
+            || player.video_opt.is_some())
     {
         state.ordinary_playback.legacy.current = None;
         return;

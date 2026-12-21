@@ -127,7 +127,7 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
     snapshot.duration = Some(Duration::from_secs(180));
     snapshot.last_position_sequence = Some(EventSequence::new(9));
     snapshot.last_sequence = Some(EventSequence::new(10));
-    player.external_mpv_snapshot = Some(snapshot);
+    player.test_snapshot = Some(snapshot);
     state.domains.ui.state.view = ViewState::Player;
     state.domains.ui.state.channels.personal.presentation = Default::default();
     let command = Uuid::new_v4();
@@ -737,6 +737,13 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
 
         // One production Back captures before suspension. Its real output goes
         // through the root queue while the earlier checkpoint Context is in flight.
+        let mut late_sample = state
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .unwrap()
+            .clone();
         let back = update_player(&mut state, PlayerMessage::NavigateBack);
         assert!(back.events.is_empty());
         assert!(state.domains.player.state.channel_suspended);
@@ -809,14 +816,9 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
 
         // No network task is polled: admission uses the existing Runtime and
         // later engine state cannot replace the payload captured by that Back.
-        state
-            .domains
-            .player
-            .state
-            .external_mpv_snapshot
-            .as_mut()
-            .unwrap()
-            .position = Duration::from_secs(99);
+        assert!(state.domains.player.state.playback_snapshot().is_none());
+        late_sample.position = Duration::from_secs(99);
+        state.domains.player.state.test_snapshot = Some(late_sample);
         drop(update(
             &mut state,
             Message::Context(exit_id, Ok(context.clone())),
@@ -1238,8 +1240,7 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 &mut state,
                 move |player, paused| {
                     commands.lock().unwrap().push(paused);
-                    let snapshot =
-                        player.external_mpv_snapshot.as_mut().unwrap();
+                    let snapshot = player.test_snapshot.as_mut().unwrap();
                     snapshot.state = if paused {
                         PlaybackState::Paused
                     } else {
@@ -1269,7 +1270,7 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                 .domains
                 .player
                 .state
-                .external_mpv_snapshot
+                .test_snapshot
                 .as_mut()
                 .unwrap()
                 .state = if paused {
@@ -1488,7 +1489,7 @@ async fn no_effect_remote_source_exit_restores_only_its_captured_native_intent()
                         .domains
                         .player
                         .state
-                        .external_mpv_snapshot
+                        .test_snapshot
                         .as_ref()
                         .unwrap()
                         .state,
@@ -1560,7 +1561,7 @@ async fn failed_actual_context_get_settles_undispatched_exit_and_waits_for_fresh
             .domains
             .player
             .state
-            .external_mpv_snapshot
+            .test_snapshot
             .as_mut()
             .unwrap()
             .state = if paused {
@@ -1574,7 +1575,7 @@ async fn failed_actual_context_get_settles_undispatched_exit_and_waits_for_fresh
             let mut commands = admitted.lock().unwrap();
             commands.push(paused);
             if commands.len() == 1 {
-                let snapshot = player.external_mpv_snapshot.as_mut().unwrap();
+                let snapshot = player.test_snapshot.as_mut().unwrap();
                 snapshot.state = PlaybackState::Paused;
                 snapshot.last_sequence = Some(EventSequence::new(
                     snapshot.last_sequence.unwrap().get() + 1,
@@ -1675,13 +1676,8 @@ async fn failed_actual_context_get_settles_undispatched_exit_and_waits_for_fresh
         };
         assert_eq!(*commands.lock().unwrap(), vec![true, paused]);
         assert_eq!(state.domains.player.state.playback_attempt, attempt);
-        let snapshot = state
-            .domains
-            .player
-            .state
-            .external_mpv_snapshot
-            .as_mut()
-            .unwrap();
+        let snapshot =
+            state.domains.player.state.test_snapshot.as_mut().unwrap();
         snapshot.state = if paused {
             PlaybackState::Paused
         } else {

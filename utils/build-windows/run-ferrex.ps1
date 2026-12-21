@@ -2,12 +2,6 @@
 
 Write-Host "Starting Ferrex Player..." -ForegroundColor Green
 
-# Set GStreamer plugin path
-$env:GST_PLUGIN_PATH = "$PSScriptRoot\lib\gstreamer-1.0"
-
-# Add bin directory to PATH
-$env:PATH = "$PSScriptRoot\bin;$env:PATH"
-
 # Handle server URL
 if ($args.Count -gt 0) {
     $env:FERREX_SERVER_URL = $args[0]

@@ -69,20 +69,16 @@ else
 fi
 
 echo "== preflight: clippy =="
-if [[ $scope == "init" ]]; then
-	if have nix && [[ ${FERREX_RELEASE_USE_NIX:-1} == "1" ]]; then
-		nix develop .#ferrex-player -c cargo clippy -p ferrexctl "${offline_flags[@]}" --all-targets --all-features -- -D warnings
-	else
-		cargo clippy -p ferrexctl "${offline_flags[@]}" --all-targets --all-features -- -D warnings
-	fi
-else
-	# Workspace release includes server + player artifacts; keep scope narrow but relevant.
-	if have nix && [[ ${FERREX_RELEASE_USE_NIX:-1} == "1" ]]; then
-		nix develop .#ferrex-player -c cargo clippy -p ferrex-server -p ferrex-player -p ferrexctl "${offline_flags[@]}" --all-targets --all-features -- -D warnings
-	else
-		cargo clippy -p ferrex-server -p ferrex-player -p ferrexctl "${offline_flags[@]}" --all-targets --all-features -- -D warnings
-	fi
+preflight_cargo=(cargo)
+if have nix && [[ ${FERREX_RELEASE_USE_NIX:-1} == "1" ]]; then
+	preflight_cargo=(nix develop .#ferrex-player -c cargo)
 fi
+services=(-p ferrexctl)
+if [[ $scope == "workspace" ]]; then
+	services+=(-p ferrex-server)
+	"${preflight_cargo[@]}" clippy -p ferrex-player "${offline_flags[@]}" --all-targets -- -D warnings
+fi
+"${preflight_cargo[@]}" clippy "${services[@]}" "${offline_flags[@]}" --all-targets --all-features -- -D warnings
 
 echo "== preflight: tests (ferrexctl) =="
 if have nix && [[ ${FERREX_RELEASE_USE_NIX:-1} == "1" ]]; then

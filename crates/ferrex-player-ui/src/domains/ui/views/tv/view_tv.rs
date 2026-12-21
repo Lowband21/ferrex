@@ -1231,9 +1231,7 @@ impl<'a> TvActionInput<'a> {
     }
 }
 
-/// D10-D12 for a standard series, season or episode detail: the Rust action
-/// set, with Play in MPV beside the starts and watch actions under More, and
-/// the playback group's context.
+/// Shared playback and watch actions for series, seasons and episodes.
 fn tv_actions(
     input: TvActionInput<'_>,
 ) -> (Vec<DetailAction>, Option<DetailActionContext>) {
@@ -1272,7 +1270,7 @@ fn tv_actions(
         }),
         readiness: input.readiness,
         policy,
-        mpv: true,
+        mpv: false,
         recovery: Vec::new(),
         sections: Vec::new(),
     };
@@ -1299,7 +1297,7 @@ fn tv_actions(
         &page::ActionIds {
             primary: input.primary,
         },
-        page::Placement::MenuWatchOnly,
+        page::MoreStyle::Text,
         "episode-more",
         gate,
     );
@@ -1757,7 +1755,7 @@ mod tests {
     }
 
     #[test]
-    fn series_mpv_action_selects_the_explicit_mpv_route() {
+    fn series_has_one_start_for_the_next_episode() {
         let episode_id = EpisodeID(Uuid::from_u128(2));
         let target = test_target(episode_id);
         let (actions, _) = tv_actions(input(
@@ -1766,14 +1764,15 @@ mod tests {
             ProgressFact::Absent,
             None,
         ));
-        let mpv = actions
+        let starts: Vec<_> = actions
             .iter()
-            .find(|action| action.id == "play-next-mpv")
-            .expect("series actions should expose an MPV action");
-        assert_eq!(mpv.label, "Play in MPV");
+            .filter(|action| playback(action).is_some())
+            .collect();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].id, "play-next");
         assert!(matches!(
-            playback(mpv),
-            Some(PlaybackMessage::PlayMediaWithIdInMpv(MediaID::Episode(actual)))
+            playback(starts[0]),
+            Some(PlaybackMessage::PlayMediaWithId(MediaID::Episode(actual)))
                 if *actual == episode_id
         ));
     }
@@ -1841,7 +1840,7 @@ mod tests {
                 (kind != DetailKind::Episode).then_some("S02E03 · The Relay")
             );
             assert!(context.status.is_none());
-            assert_eq!(context.action_ids.len(), 3, "{kind:?}");
+            assert_eq!(context.action_ids.len(), 2, "{kind:?}");
             let resume = &actions[0];
             assert_eq!(resume.label, "Resume · 08:42");
             assert!(context.action_ids.contains(&resume.id));

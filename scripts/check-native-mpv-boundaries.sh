@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+command -v rg >/dev/null || { echo "ripgrep is required" >&2; exit 1; }
 
 fail_on_match() {
   local pattern="$1"
@@ -53,21 +54,16 @@ fail_on_match \
   crates/ferrex-player-playback/src/windows_presenter.rs \
   crates/ferrex-player-playback/src/native_presentation.rs
 
-# Subwave is concrete adapter state. Domain/view policy may use only the
-# Ferrex-owned session, snapshot, commands, events, and capability models.
-subwave_matches="$(
-  rg -n --glob '*.rs' '\bSubwaveVideo\b|\bsubwave_unified::video::(AudioTrack|SubtitleTrack)\b' \
-    crates/ferrex-player-playback/src \
-    crates/ferrex-player-ui/src \
-    crates/ferrex-player-app/src \
-    | rg -v '^crates/ferrex-player-playback/src/subwave_adapter\.rs:' \
-    || true
-)"
-if [[ -n "$subwave_matches" ]]; then
-  printf '%s\n' "$subwave_matches"
-  printf '%s\n' 'Subwave concrete types escaped the playback adapter boundary' >&2
+# Check the locked graph, including inactive target and feature dependencies.
+# A Linux-only check must also catch a Windows-only runtime reintroduction.
+if rg -n '^name = "(gstreamer|subwave|appsink)[^"]*"' Cargo.lock; then
+  printf '%s\n' 'Unexpected desktop video runtime in Cargo.lock' >&2
   exit 1
 fi
+fail_on_match \
+  '(?i)\b(ExternalMpv|PlayMediaWithIdInMpv|FERREX_MPV_PATH|external_mpv|subwave\w*|gstreamer\w*|appsink)\b|Command::new\(\s*"([^"]*[/\\])?mpv(\.exe)?"' \
+  'desktop playback must stay inside the embedded mpv session' \
+  crates/ferrex-player/src crates/ferrex-player-*/src
 
 # Raw libmpv ownership stays in its isolated wrapper.
 fail_on_match \
@@ -140,7 +136,7 @@ if [[ -n "$mpv_dependency_package_aliases" ]]; then
   exit 1
 fi
 
-mpv_dependency_metadata="$(cargo metadata --no-deps --format-version=1)"
+mpv_dependency_metadata="$(cargo metadata --locked --no-deps --format-version=1)"
 renamed_mpv_dependencies="$(
   printf '%s\n' "$mpv_dependency_metadata" \
     | sed 's/{"name":/\n{"name":/g' \

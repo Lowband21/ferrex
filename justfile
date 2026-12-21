@@ -250,11 +250,11 @@ check-quiet:
 
 [no-cd]
 check-all *args="":
-    cargo check --workspace --all-features --all-targets {{ args }}
+    cargo check --workspace --all-targets {{ args }}
 
 [no-cd]
 check-all-quiet:
-    RUSTFLAGS=-Awarnings cargo check --workspace --all-features --all-targets --quiet
+    RUSTFLAGS=-Awarnings cargo check --workspace --all-targets --quiet
 
 [no-cd]
 check-player:
@@ -284,7 +284,7 @@ check-core-nowarn:
 log-error: prep-logs log-core-error log-server-error log-player-error
     #!/usr/bin/env bash
     set -euo pipefail
-    RUSTFLAGS=-Awarnings cargo check --all-targets --all-features --workspace --message-format=json-diagnostic-short |
+    RUSTFLAGS=-Awarnings cargo check --all-targets --workspace --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ error_file }}
 
 [no-cd]
@@ -305,14 +305,14 @@ log-server-error: prep-logs
 log-player-error: prep-logs
     #!/usr/bin/env bash
     set -euo pipefail
-    RUSTFLAGS=-Awarnings cargo check --all-targets --all-features -p ferrex-player --message-format=json-diagnostic-short |
+    RUSTFLAGS=-Awarnings cargo check --all-targets -p ferrex-player --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ error_player_file }}
 
 [no-cd]
 log-warn: prep-logs log-core-warn log-server-warn log-player-warn
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo check --all-targets --all-features --workspace --message-format=json-diagnostic-short |
+    cargo check --all-targets --workspace --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ warn_file }}
 
 [no-cd]
@@ -333,17 +333,17 @@ log-server-warn: prep-logs
 log-player-warn: prep-logs
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo check --all-targets --all-features -p ferrex-player --message-format=json-diagnostic-short |
+    cargo check --all-targets -p ferrex-player --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ warn_player_file }}
 
 # Test
 [no-cd]
 test args="" pt_args="":
-    DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test --workspace --all-features --all-targets --no-fail-fast --quiet {{ args }} -- {{ pt_args }}
+    DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test --workspace --all-targets --no-fail-fast --quiet {{ args }} -- {{ pt_args }}
 
 [no-cd]
 log-tests args="" pt_args=test_output: prep-logs
-    DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test --workspace --all-features --all-targets --no-fail-fast {{ args }} -- {{ pt_args }}
+    DATABASE_URL=$DATABASE_URL_ADMIN RUSTFLAGS=-Awarnings cargo test --workspace --all-targets --no-fail-fast {{ args }} -- {{ pt_args }}
 
 [no-cd]
 test-player:
@@ -377,17 +377,17 @@ fmt-core:
 # Clippy
 [no-cd]
 lint:
-    cargo clippy --workspace --all-targets --all-features
+    cargo clippy --workspace --all-targets
 
 [no-cd]
 lint-player:
-    cargo clippy --all-targets --all-features -p ferrex-player
+    cargo clippy --all-targets -p ferrex-player
 
 [no-cd]
 log-clippy: prep-logs log-core-clippy log-server-clippy log-player-clippy
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo clippy --all-targets --all-features --workspace --message-format=json-diagnostic-short |
+    cargo clippy --all-targets --workspace --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ clippy_file }}
 
 [no-cd]
@@ -408,14 +408,14 @@ log-server-clippy: prep-logs
 log-player-clippy: prep-logs
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo clippy --all-targets --all-features -p ferrex-player --message-format=json-diagnostic-short |
+    cargo clippy --all-targets -p ferrex-player --message-format=json-diagnostic-short |
       jq -r -R -f {{ diagnostic_filter }} > {{ clippy_player_file }}
 
 # Fix
 [no-cd]
 fix: fmt
-    cargo fix --edition-idioms --all-targets --all-features --workspace --message-format short
-    cargo clippy --fix --all-targets --all-features --workspace --message-format short
+    cargo fix --edition-idioms --all-targets --workspace --message-format short
+    cargo clippy --fix --all-targets --workspace --message-format short
 
 [no-cd]
 fixp package="ferrex-core": fmt
@@ -424,34 +424,39 @@ fixp package="ferrex-core": fmt
 
 [no-cd]
 fix-dirty: fmt
-    cargo fix --edition-idioms --all-targets --all-features --workspace --message-format short --allow-dirty --allow-staged
-    cargo clippy --fix --all-targets --all-features --workspace --message-format short --allow-dirty --allow-staged
+    cargo fix --edition-idioms --all-targets --workspace --message-format short --allow-dirty --allow-staged
+    cargo clippy --fix --all-targets --workspace --message-format short --allow-dirty --allow-staged
 
 [no-cd]
 fixp-dirty package="ferrex-core": fmt
     cargo fix -p {{ package }} --edition-idioms --all-targets --all-features --message-format short --allow-dirty --allow-staged
     cargo clippy -p {{ package }} --fix --all-targets --all-features --message-format short --allow-dirty --allow-staged
 
+# Validate native linkage and the same compositor used by the player package.
+[no-cd]
+check-player-native:
+    python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" check -p ferrex-player
+
 # Run
 [no-cd]
 run-player-dev PROFILE="dev":
-    cargo run -p ferrex-player --profile {{ PROFILE }}
+    python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" run -p ferrex-player --profile {{ PROFILE }}
 
 [no-cd]
 run-player PROFILE="priority":
-    cargo run -p ferrex-player --profile {{ PROFILE }}
+    python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" run -p ferrex-player --profile {{ PROFILE }}
 
 [no-cd]
 run-player-nowarn PROFILE="priority":
-    RUSTFLAGS=-Awarnings cargo run -p ferrex-player --profile {{ PROFILE }}
+    RUSTFLAGS=-Awarnings python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" run -p ferrex-player --profile {{ PROFILE }}
 
 [no-cd]
 run-player-release:
-    cargo run --release -p ferrex-player
+    python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" run -p ferrex-player --release
 
 [no-cd]
 run-player-demo PROFILE="release":
-    cargo run -p ferrex-player --profile {{ PROFILE }} --features demo -- --demo
+    python3 "{{justfile_directory()}}/scripts/dev/player-cargo.py" run -p ferrex-player --profile {{ PROFILE }} --features demo -- --demo
 
 # Screenshot capture shortcuts write disposable artifacts under target/ui-screenshots by default.
 [no-cd]
@@ -543,7 +548,7 @@ sqlx-db-destroy:
 
 [no-cd]
 prepare $SQLX_OFFLINE="false":
-    DATABASE_URL=$DATABASE_URL_ADMIN cargo sqlx prepare --workspace -- --all-features --all-targets
+    DATABASE_URL=$DATABASE_URL_ADMIN cargo sqlx prepare --workspace -- --workspace --exclude 'ferrex-player*' --all-features --all-targets
 
 [confirm]
 [no-cd]
@@ -683,15 +688,13 @@ bench-commands:
 
 # Packaging
 [no-cd]
-package-windows target="x86_64-pc-windows-gnu" profile="release" gst_root="" out_dir=".":
-    # For MinGW builds, set gst_root or GST_MINGW_ROOT to .../gstreamer/1.0/mingw_x86_64
-    ferrexctl package windows --target {{ target }} --profile {{ profile }} {{ if gst_root == "" { "" } else { "--gst-root=" + gst_root } }} --out {{ out_dir }}
+package-windows target="x86_64-pc-windows-gnullvm" profile="release" mpv_root="" out_dir=".":
+    # The windows-cross shell supplies FERREX_WINDOWS_LIBMPV and the target DLLs.
+    ferrexctl package windows --target {{ target }} --profile {{ profile }} {{ if mpv_root == "" { "" } else { "--mpv-root=" + quote(mpv_root) } }} --out {{ quote(out_dir) }}
 
 [no-cd]
-package-windows-msvc profile="release" gst_root="" out_dir=".":
-    # For MSVC builds, gst_root or GST_MSVC_ROOT must point to .../gstreamer/1.0/msvc_x86_64
-    if [ -z "{{ gst_root }}" ]; then echo "Set gst_root to MSVC GStreamer root (..../gstreamer/1.0/msvc_x86_64)"; exit 1; fi
-    ferrexctl package windows --target x86_64-pc-windows-msvc --profile {{ profile }} --gst-root={{ gst_root }} --out {{ out_dir }}
+package-windows-msvc profile="release" mpv_root="" out_dir=".":
+    ferrexctl package windows --target x86_64-pc-windows-msvc --profile {{ profile }} {{ if mpv_root == "" { "" } else { "--mpv-root=" + quote(mpv_root) } }} --out {{ quote(out_dir) }}
 
 [no-cd]
 release-workspace version:

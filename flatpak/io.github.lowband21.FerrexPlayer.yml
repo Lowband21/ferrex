@@ -46,67 +46,6 @@ modules:
         url: https://static.rust-lang.org/dist/rust-1.92.0-x86_64-unknown-linux-gnu.tar.xz
         sha256: d2ccef59dd9f7439f2c694948069f789a044dc1addcc0803613232af8f88ee0c
 
-  - name: gstreamer
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-      - -Dintrospection=disabled
-      - -Dauto_features=disabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.4.tar.xz
-        sha256: f5adc7e8f448c10260b3b25aa101c9d540674c8d9a54c2b77a86d04f2b3b50dd
-
-  - name: gst-plugins-base
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-      - -Dintrospection=disabled
-      - -Dauto_features=disabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.4.tar.xz
-        sha256: a898afd5766172b0049e6781558e0689098bf87b9d82b846c652e571c01d60d8
-
-  - name: gst-plugins-good
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-      - -Dauto_features=disabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.4.tar.xz
-        sha256: c825ea737c59cea0e4a0c41da2388045ff5dd32d162220ac93a7a82ee4a04e61
-
-  - name: gst-plugins-bad
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-      - -Dgpl=enabled
-      - -Dwayland=enabled
-      - -Dva=enabled
-      - -Dclosedcaption=enabled
-      - -Dtflite=disabled
-      - -Dmpeghdec=disabled
-      - -Dwpe2=disabled
-      - -Dwebrtc=disabled
-      - -Dwebrtcdsp=disabled
-      - -Dlcevcdecoder=disabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.4.tar.xz
-        sha256: 332b7320f30c60f2d5941446d03b9d05e3781f2c2561befbe88718bd777f0e47
-
-  - name: gst-plugins-ugly
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-      - -Dgpl=enabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gst-plugins-ugly/gst-plugins-ugly-1.28.4.tar.xz
-        sha256: 5486cd145c5af43259fd37caca59d048e2a67ddb07082ea8f50ef0f02a85f8a5
-
   # libmpv is linked into the permissively licensed Ferrex binary, so keep
   # this profile synchronized with D-005 and the Nix LGPL profile.  In
   # particular, never inherit a distro mpv built with its default GPL option.
@@ -178,17 +117,6 @@ modules:
         url: https://github.com/FFmpeg/FFmpeg.git
         tag: n8.1.2
         commit: 38b88335f99e76ed89ff3c93f877fdefce736c13
-
-  # Build gst-libav against the bundled FFmpeg ABI instead of loading a second
-  # runtime FFmpeg into the same process.
-  - name: gst-libav
-    buildsystem: meson
-    config-opts:
-      - -Ddoc=disabled
-    sources:
-      - type: archive
-        url: https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.28.4.tar.xz
-        sha256: bd17a5df2874a7a58bcbaf7b940223379ad9613624db8ead783db03e74bb904b
 
   - name: luajit
     no-autogen: true
@@ -275,8 +203,7 @@ modules:
       - -Dvaapi-x11=disabled
       - -Dvulkan=enabled
       - -Dwayland=enabled
-      # mpv 0.41's X11 VO sources are GPL-only. The Flatpak must keep this
-      # disabled under D-005 and use the existing GStreamer fallback on X11.
+      # The packaged LGPL renderer requires Wayland. X11 VO is GPL-only.
       - -Dx11=disabled
     post-install:
       - >-
@@ -334,30 +261,8 @@ modules:
         '2aaf40fdcf2b5768f2ee8d15ca7174b1fc73d95eae8c6634e73dd6795111b2b7  spikes/mpv-vulkan-render/0002-libmpv-add-vulkan-gpu-next-render-backend.patch'
         'addad97550a1d2cd58b2c2620e5a0b205a2f0a9fbfa6bbb4bdbd400a94c2f73b  spikes/mpv-vulkan-render/0003-libmpv-allow-newer-vulkan-instance.patch'
         | sha256sum --check --strict
-      - cargo fetch --locked
-      - >-
-        iced_checkout="$(find "$CARGO_HOME/git/checkouts" -mindepth 2 -maxdepth 2
-        -type d -name '577abb7*' -print -quit)";
-        test -n "$iced_checkout";
-        test "$(git -C "$iced_checkout" rev-parse HEAD)" = 577abb7fa132ecd160adb5c8dfaf5c187b4f888d;
-        git -C "$iced_checkout" apply --check
-        /run/build/ferrex-player/nix/patches/iced-custom-compositor.patch;
-        git -C "$iced_checkout" apply
-        /run/build/ferrex-player/nix/patches/iced-custom-compositor.patch;
-        grep -Fq 'pub fn run_with_compositor<' "$iced_checkout/winit/src/lib.rs";
-        grep -Fq 'Compositor constructor must only run once' "$iced_checkout/winit/src/lib.rs";
-        grep -Fq 'request_inner_size(requested_size)' "$iced_checkout/winit/src/lib.rs";
-        grep -Fq 'fn resize_viewport(' "$iced_checkout/winit/src/window/state.rs"
-      - >-
-        winit_checkout="$(find "$CARGO_HOME/registry/src" -mindepth 2 -maxdepth 2
-        -type d -name 'winit-0.30.13' -print -quit)";
-        test -n "$winit_checkout";
-        chmod -R u+w "$winit_checkout";
-        patch --batch --forward -d "$winit_checkout" -p1 <
-        /run/build/ferrex-player/nix/patches/winit-wayland-zero-configure-resize.patch;
-        grep -Fq 'fn client_controls_both_dimensions('
-        "$winit_checkout/src/platform_impl/linux/wayland/window/state.rs"
-      - cargo build --release --offline --locked -p ferrex-player --features mpv-vulkan-composited
+      - cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - python3 scripts/dev/player-cargo.py build --release --offline -p ferrex-player
       - install -Dm755 /run/build/ferrex-player/target/release/ferrex-player /app/libexec/ferrex-player
       - install -Dm755 flatpak/ferrex-player-launch /app/bin/ferrex-player
       - 'readelf -d /app/libexec/ferrex-player | grep -q "Shared library: \[libmpv.so.2\]"'

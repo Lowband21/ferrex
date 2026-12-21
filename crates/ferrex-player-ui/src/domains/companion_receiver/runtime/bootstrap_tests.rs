@@ -275,8 +275,7 @@ async fn fresh_idle_startup_publishes_startable_native_state_without_history() {
         )
         .await;
         let mut player = PlayerDomainState::default();
-        player.backend_request =
-            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+        player.backend_request = BackendRequest::NativeWindowProbe;
         let until = Instant::now() + Duration::from_secs(8);
         let mut displayed = None;
         let mut warning = None;
@@ -378,8 +377,7 @@ async fn fresh_idle_restart_publishes_before_retiring_predecessor_and_is_startab
     )
     .await;
     let mut player = PlayerDomainState::default();
-    player.backend_request =
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    player.backend_request = BackendRequest::NativeWindowProbe;
     let until = Instant::now() + Duration::from_secs(8);
     let mut displayed = None;
     let mut warning = None;

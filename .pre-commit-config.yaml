@@ -158,8 +158,13 @@ repos:
             fi
 
       - id: clippy
-        name: cargo clippy (workspace, all targets, all features)
-        entry: cargo clippy --workspace --all-targets --all-features -- -W warnings
+        name: cargo clippy (all targets, desktop validation features)
+        entry: bash
+        args:
+          - -ec
+          - |
+            cargo clippy --locked --workspace --exclude 'ferrex-player*' --all-features --all-targets -- -W warnings
+            cargo clippy --locked -p 'ferrex-player*' --all-targets -- -W warnings
         language: system
         pass_filenames: false
         stages: [pre-push]

@@ -278,7 +278,7 @@ async fn watch_party_cold_guest_uses_the_live_grant_and_only_the_new_player() {
             PlaybackCapabilities::default(),
         );
         old.state = Native::Playing;
-        player.external_mpv_snapshot = Some(old);
+        player.test_snapshot = Some(old);
         tick(&mut state, &mut vec![]);
         assert!(active(&state) && state.remote.party.bound.is_none());
         // End crosses the prepared kickoff. Do not open it a turn later.

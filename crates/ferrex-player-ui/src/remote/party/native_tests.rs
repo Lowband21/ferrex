@@ -4,7 +4,7 @@
 use super::*;
 use ferrex_core::player_prelude::{LibraryId, MediaFile};
 use ferrex_player_playback::{
-    contract::{BackendRequest, PlaybackSource, PlaybackTarget},
+    contract::{BackendRequest, PlaybackSource},
     video::open_playback_session,
 };
 use ferrex_remote_core::{
@@ -31,7 +31,7 @@ async fn screen(file: &MediaFile, url: url::Url, volume: f64) -> Box<State> {
         &source,
         Duration::ZERO,
         SessionGeneration::INITIAL,
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+        BackendRequest::NativeWindowProbe,
     )
     .expect("private display and libmpv required");
     video.set_volume(volume);
@@ -334,8 +334,7 @@ async fn watch_party_host_installs_the_selected_stream_on_the_first_attempt() {
     let path = std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA").unwrap();
     let source = PlaybackSource::new(url::Url::from_file_path(path).unwrap());
     let p = &mut state.domains.player.state;
-    p.backend_request =
-        BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+    p.backend_request = BackendRequest::NativeWindowProbe;
     let attempt = p.playback_attempt;
     let old = p.playback_generation;
     drop(player(

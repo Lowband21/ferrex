@@ -12,13 +12,14 @@ let
   libmpv = pkgs.callPackage ./libmpv.nix { inherit toolchain; };
   image = pkgs.callPackage ./image { inherit toolchain lavapipe; };
   iced = pkgs.callPackage ./iced.nix icedCompositor;
-  # What `cargo build --features mpv` for Windows links (crates/ferrex-player-mpv/build.rs).
+  # What `cargo build --features mpv-vulkan-composited` for Windows links (crates/ferrex-player-mpv/build.rs).
   libmpvEnv = {
     LIBMPV_LIB_DIR = "${libmpv}/lib";
     LIBMPV_INCLUDE_DIR = "${libmpv}/include";
     LIBMPV_DLL = "${libmpv}/bin/libmpv-2.dll";
+    FERREX_WINDOWS_OBJDUMP = "${toolchain.llvm}/bin/llvm-objdump";
     FERREX_WINDOWS_LIBMPV = "${libmpv}";
-    # Pass to every Windows cargo build: `--config "$FERREX_WINDOWS_CARGO_CONFIG"` (iced.nix).
+    # Picked up by scripts/dev/player-cargo.py for the Windows compositor.
     FERREX_WINDOWS_CARGO_CONFIG = "${iced.config}";
   };
 in
@@ -51,7 +52,6 @@ in
         FERREX_WINDOWS_IMAGE = "${image.ready}";
         FERREX_WINDOWS_BASE = "${image.installed}";
         FERREX_WINDOWS_OVMF_CODE = image.ovmfCode;
-        FERREX_WINDOWS_OBJDUMP = "${toolchain.llvm}/bin/llvm-objdump";
       };
     };
   };

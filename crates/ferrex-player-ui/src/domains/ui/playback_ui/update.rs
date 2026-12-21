@@ -1,15 +1,10 @@
 use crate::{
     common::messages::{CrossDomainEvent, DomainMessage, DomainUpdateResult},
-    domains::ui::{
-        messages::UiMessage, playback_ui::PlaybackMessage,
-        shell_ui::UiShellMessage,
-    },
+    domains::ui::{playback_ui::PlaybackMessage, shell_ui::UiShellMessage},
     state::State,
 };
 use ferrex_core::player_prelude::{EpisodeLike, Media, MediaID, MovieLike};
-use ferrex_player_playback::contract::{
-    BackendRequest, PlaybackTarget, default_in_process_mpv_target,
-};
+use ferrex_player_playback::contract::BackendRequest;
 use ferrex_presentation::play_intent::{self, LaunchDecision};
 use iced::Task;
 
@@ -63,96 +58,10 @@ fn play_media_with_position(
     }
 }
 
-fn play_media_with_mpv_mode(
-    state: &mut State,
-    media_id: MediaID,
-    external_process: bool,
-) -> DomainUpdateResult {
-    let external_process = external_process
-        || (!cfg!(target_os = "macos") && !cfg!(feature = "mpv"));
-    state.domains.player.state.backend_request = if external_process {
-        BackendRequest::Auto
-    } else {
-        BackendRequest::Exact(in_process_mpv_target())
-    };
-
-    let media_file = match state.domains.ui.state.repo_accessor.get(&media_id) {
-        Ok(Media::Movie(movie)) => movie.file(),
-        Ok(Media::Episode(episode)) => episode.file(),
-        Ok(_) => {
-            log::error!("Media not playable type {media_id}");
-            return unavailable(state);
-        }
-        Err(_) => {
-            log::error!("Failed to get media with id {media_id}");
-            return unavailable(state);
-        }
-    };
-
-    let watch_state = state.domains.media.state.user_watch_state.as_ref();
-    let resume_opt = super::start::saved_start_seconds(watch_state, media_id);
-    let watch_duration_hint = watch_state
-        .and_then(|watch| watch.get_by_media_id(media_id.as_uuid()))
-        .filter(|item| item.duration > 0.0)
-        .map(|item| item.duration as f64);
-    let metadata_duration_hint = media_file
-        .media_file_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.duration)
-        .filter(|duration| *duration > 0.0);
-    let duration_hint = watch_duration_hint.or(metadata_duration_hint);
-
-    state.domains.player.state.last_valid_position =
-        resume_opt.map(|position| position as f64).unwrap_or(0.0);
-    state.domains.player.state.last_valid_duration =
-        duration_hint.unwrap_or(0.0);
-    state.domains.media.state.pending_resume_position = resume_opt;
-    state.domains.player.state.pending_resume_position = resume_opt;
-
-    let play = Task::done(DomainMessage::Player(
-        crate::domains::player::messages::PlayerMessage::PlayMediaWithId(
-            media_file, media_id,
-        ),
-    ));
-    if external_process {
-        DomainUpdateResult::task(play)
-    } else if in_process_mpv_target() == PlaybackTarget::MPV_INTEGRATED {
-        // Allocate the transparent controls host before playback attachment.
-        // It remains invisible until the presenter reports `Attached`.
-        DomainUpdateResult::task(
-            Task::done(DomainMessage::Ui(
-                UiShellMessage::OpenPlayerOverlay.into(),
-            ))
-            .chain(play),
-        )
-    } else {
-        DomainUpdateResult::task(play)
-    }
-}
-
-const fn in_process_mpv_target() -> PlaybackTarget {
-    match default_in_process_mpv_target() {
-        Some(target) => target,
-        // Backend-disabled builds route the historical action externally
-        // before evaluating this value.
-        None => PlaybackTarget::MPV_NATIVE_WINDOW,
-    }
-}
-
 pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
-    if matches!(message, PlaybackMessage::PlayMediaWithIdExternally(_))
-        && let Some(reason) =
-            ferrex_player_playback::external_mpv::unavailable_reason()
-    {
-        state.domains.ui.state.view =
-            super::super::types::ViewState::VideoError {
-                message: reason.into(),
-            };
-        return DomainUpdateResult::task(Task::none());
-    }
     let (message, start_paused) = match message {
         PlaybackMessage::PlayMediaWithOptions {
             id,
@@ -181,7 +90,6 @@ pub fn update_playback_ui(
                     state,
                     result,
                     attempt,
-                    false,
                     false,
                     Some(decision),
                 )
@@ -217,21 +125,11 @@ pub fn update_playback_ui(
             }
         },
     };
-    let external =
-        matches!(&message, PlaybackMessage::PlayMediaWithIdExternally(_))
-            || (!cfg!(target_os = "macos")
-                && !cfg!(feature = "mpv")
-                && matches!(
-                    &message,
-                    PlaybackMessage::PlayMediaWithIdInMpv(_)
-                ));
     let ordinary = matches!(
         &message,
         PlaybackMessage::PlayMediaWithId(_)
             | PlaybackMessage::PlayMediaWithIdAt(_, _)
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
-            | PlaybackMessage::PlayMediaWithIdInMpv(_)
-            | PlaybackMessage::PlayMediaWithIdExternally(_)
             | PlaybackMessage::PlaySeriesNextEpisode(_)
     );
     if ordinary
@@ -299,21 +197,12 @@ pub fn update_playback_ui(
         }
         Some(Ok(decision)) => {
             let result = update_playback_ui_inner(state, message);
-            fence_prepared_start(
-                state,
-                result,
-                attempt,
-                external,
-                replay,
-                Some(decision),
-            )
+            fence_prepared_start(state, result, attempt, replay, Some(decision))
         }
         None => {
             let result = update_playback_ui_inner(state, message);
             if ordinary {
-                fence_prepared_start(
-                    state, result, attempt, external, replay, None,
-                )
+                fence_prepared_start(state, result, attempt, replay, None)
             } else {
                 result
             }
@@ -329,7 +218,6 @@ fn fence_prepared_start(
     state: &mut State,
     mut result: DomainUpdateResult,
     attempt: u64,
-    external: bool,
     replay: bool,
     decision: Option<LaunchDecision>,
 ) -> DomainUpdateResult {
@@ -370,7 +258,6 @@ fn fence_prepared_start(
                         super::ordinary::Start {
                             media,
                             attempt,
-                            external,
                             replay,
                             position,
                             duration,
@@ -381,11 +268,6 @@ fn fence_prepared_start(
                     .into(),
                 )
             }
-            DomainMessage::Ui(UiMessage::Shell(
-                UiShellMessage::OpenPlayerOverlay,
-            )) => DomainMessage::Ui(
-                PlaybackMessage::PreparedOverlay { attempt }.into(),
-            ),
             other => other,
         }
     });
@@ -403,25 +285,10 @@ fn update_playback_ui_inner(
         PlaybackMessage::Ordinary(_) => {
             unreachable!("handled at the root transport adapter")
         }
-        PlaybackMessage::PreparedOverlay { attempt } => {
-            if !state.is_authenticated
-                || attempt != state.domains.player.state.playback_attempt
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            crate::domains::ui::shell_ui::update::update_shell_ui(
-                state,
-                UiShellMessage::OpenPlayerOverlay,
-            )
-        }
         PlaybackMessage::Intent { .. } => {
             unreachable!("delivered to the play-intent controller")
         }
-        PlaybackMessage::ContinueMedia {
-            media_id,
-            mode,
-            attempt,
-        } => {
+        PlaybackMessage::ContinueMedia { media_id, attempt } => {
             if state.domains.player.state.playback_attempt != attempt
                 || !state.is_authenticated
             {
@@ -437,24 +304,11 @@ fn update_playback_ui_inner(
             // prepare that started the previous episode paused must not leak
             // into the next one.
             state.domains.player.state.start_paused = false;
-            use ferrex_player_playback::update::PlaybackStartMode;
-            let next = match mode {
-                PlaybackStartMode::Internal => {
-                    PlaybackMessage::PlayMediaWithId(media_id)
-                }
-                PlaybackStartMode::MpvNativeWindow => {
-                    PlaybackMessage::PlayMediaWithIdInMpv(media_id)
-                }
-                PlaybackStartMode::External => {
-                    PlaybackMessage::PlayMediaWithIdExternally(media_id)
-                }
-            };
-            let external = mode == PlaybackStartMode::External
-                || (!cfg!(target_os = "macos")
-                    && !cfg!(feature = "mpv")
-                    && mode == PlaybackStartMode::MpvNativeWindow);
-            let result = update_playback_ui_inner(state, next);
-            fence_prepared_start(state, result, attempt, external, false, None)
+            let result = update_playback_ui_inner(
+                state,
+                PlaybackMessage::PlayMediaWithId(media_id),
+            );
+            fence_prepared_start(state, result, attempt, false, None)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             use crate::domains::ui::shell_ui::navigation;
@@ -534,30 +388,10 @@ fn update_playback_ui_inner(
         PlaybackMessage::PlayMediaWithIdFromStart(media_id) => {
             play_media_with_position(state, media_id, 0.0)
         }
-        PlaybackMessage::PlayMediaWithIdInMpv(media_id) => {
-            // Explicitly select the same platform in-process libmpv target
-            // used by Auto, including the platform's failure policy.
-            play_media_with_mpv_mode(state, media_id, false)
-        }
-        PlaybackMessage::PlayMediaWithIdExternally(media_id) => {
-            play_media_with_mpv_mode(state, media_id, true)
-        }
         // Series activations resolve through the play-intent controller,
         // which reads the next-up before any start (see `intent`).
         PlaybackMessage::PlaySeriesNextEpisode(_) => {
             DomainUpdateResult::task(Task::none())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn explicit_in_process_action_selects_the_built_platform_target() {
-        let expected = default_in_process_mpv_target()
-            .unwrap_or(PlaybackTarget::MPV_NATIVE_WINDOW);
-
-        assert_eq!(in_process_mpv_target(), expected);
     }
 }

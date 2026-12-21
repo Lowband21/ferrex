@@ -2547,7 +2547,7 @@ mod tests {
         player.playback_generation = generation;
         player.current_media_id =
             Some(MediaID::Movie(MovieID(session.item.id)));
-        player.external_mpv_snapshot = Some(snapshot.clone());
+        player.test_snapshot = Some(snapshot.clone());
         player.pending_eof = Some((3, snapshot));
         app.remote.template = Some(session.clone());
         app.remote.state.session = Some(session.clone());

@@ -1194,17 +1194,21 @@ fn native_ordinary_player_controls_reference() {
     player.source_duration = Some(7260.0);
     player.buffered_percentage = 0.6;
     player.volume = 0.75;
-    // These helpers only populate a reduced snapshot. No process/session is
-    // started; the direct component reads is_playing() to choose its Pause icon.
-    player.begin_external_playback(
+    // Drive the Pause icon with a renderer-free observation.
+    use ferrex_player_playback::contract::{
+        PlaybackSnapshot, PlaybackState, PlaybackTarget,
+    };
+    let mut snapshot = PlaybackSnapshot::new(
         player.playback_generation,
-        1842.0,
-        7260.0,
-        false,
+        PlaybackTarget::MPV_VULKAN_COMPOSITED,
+        Default::default(),
     );
-    player.mark_external_playback_started();
+    snapshot.position = std::time::Duration::from_secs(1842);
+    snapshot.duration = Some(std::time::Duration::from_secs(7260));
+    snapshot.state = PlaybackState::Playing;
+    player.test_snapshot = Some(snapshot);
     assert!(player.is_playing());
-    assert!(player.video_opt.is_none() && player.external_mpv_handle.is_none());
+    assert!(player.video_opt.is_none());
     let mut captures = Vec::new();
     for (name, bounds) in [
         ("desktop", Size::new(1440.0, 900.0)),
@@ -1238,9 +1242,9 @@ fn native_ordinary_player_controls_reference() {
     }
     fs::write(evidence.join("ordinary-player-controls.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "component":"PlayerDomainState::build_controls()",
-        "fixture":{"state":"Playing","snapshot_holder":"external_mpv_snapshot seeded with snapshot-only lifecycle helpers; no process","title":"Aurora Transit (2024).mkv","position_seconds":1842,"duration_seconds":7260,"volume":0.75,"muted":false,"fullscreen":false,"hdr":false,"controls_visible":true,"subtitle_tracks":0,"menus_open":false,"playback_context":"ordinary non-channel","backend_widget":false},
+        "fixture":{"state":"Playing","snapshot_holder":"embedded mpv test snapshot","title":"Aurora Transit (2024).mkv","position_seconds":1842,"duration_seconds":7260,"volume":0.75,"muted":false,"fullscreen":false,"hdr":false,"controls_visible":true,"subtitle_tracks":0,"menus_open":false,"playback_context":"ordinary non-channel","backend_widget":false},
         "fonts":["bundled Inter","original lucide_icons font bytes"],
         "captures":captures,
-        "limits":["native control-component layout fixture only","no video pixels, decoder, process, whole-player composition or real playback","headless environment has no Wayland backend-toggle affordance","no input, keyboard, physical-device or accessibility acceptance"]
+        "limits":["native control-component layout fixture only","no video pixels, decoder, process, whole-player composition or real playback","no input, keyboard, physical-device or accessibility acceptance"]
     })).unwrap()).unwrap();
 }

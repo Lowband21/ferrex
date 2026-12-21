@@ -138,7 +138,11 @@ tools.overrideAttrs (old: {
       "RANLIB_${envTarget}" = "${tools}/bin/${triple}-ranlib";
       # Line tables only: backtraces keep file:line, and a dev build of the player stays a few
       # GB instead of filling the slot's storage budget with DWARF.
-      "CARGO_TARGET_${lib.toUpper envTarget}_RUSTFLAGS" = "-C debuginfo=line-tables-only";
+      # iroh and iroh-relay also emit cdylibs. Without explicit exports MinGW
+      # tries to export every internal Rust symbol and exceeds the PE limit.
+      # Keep only declared exports. The player links the Rust libraries.
+      "CARGO_TARGET_${lib.toUpper envTarget}_RUSTFLAGS" =
+        "-C debuginfo=line-tables-only -C link-arg=-Wl,--exclude-all-symbols";
       "PKG_CONFIG_ALLOW_CROSS" = "1";
       "PKG_CONFIG_LIBDIR_${envTarget}" = lib.concatStringsSep ":" pkgConfigDirs;
     };

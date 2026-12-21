@@ -138,6 +138,7 @@ profile-with-tracing = ["ferrex-player-ui/profile-with-tracing"]
 profiling-stats = ["ferrex-player-ui/profiling-stats"]
 
 [dev-dependencies]
+ferrex-player-playback = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 ferrex-player-ui = { workspace = true, features = ["iced_tester"] }
 iced_runtime = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_runtime" }

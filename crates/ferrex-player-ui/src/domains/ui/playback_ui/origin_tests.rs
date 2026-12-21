@@ -6,10 +6,7 @@ use ferrex_core::player_prelude::{EpisodeID, LibraryId, SeasonID, SeriesID};
 use ferrex_model::MediaID;
 use ferrex_player_api::{services::api::ApiService, testing::TestApiService};
 use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
-use ferrex_player_playback::{
-    contract::{BackendRequest, PlaybackTarget},
-    update::PlaybackStartMode,
-};
+use ferrex_player_playback::contract::{BackendRequest, PlaybackTarget};
 use futures::StreamExt;
 use iced::{
     Rectangle, Task, Vector,
@@ -462,7 +459,6 @@ async fn continuation_capture_keeps_the_first_detail_origin() {
         &mut state,
         PlaybackMessage::ContinueMedia {
             media_id: MediaID::Episode(EpisodeID(Uuid::from_u128(0x305))),
-            mode: PlaybackStartMode::Internal,
             attempt,
         },
     );
@@ -493,7 +489,6 @@ async fn continue_media_clears_start_paused() {
         &mut state,
         PlaybackMessage::ContinueMedia {
             media_id: next,
-            mode: PlaybackStartMode::Internal,
             attempt: attempt + 1,
         },
     );
@@ -503,7 +498,6 @@ async fn continue_media_clears_start_paused() {
         &mut state,
         PlaybackMessage::ContinueMedia {
             media_id: next,
-            mode: PlaybackStartMode::Internal,
             attempt,
         },
     );
