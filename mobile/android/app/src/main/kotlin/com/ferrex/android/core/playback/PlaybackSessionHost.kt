@@ -23,6 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.companion.ReceivedSessionPlayback
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 
+/** Allow the last decoded frame to trail the container end slightly. */
+private const val CHANNEL_END_TOLERANCE_MS = 2_000L
+
 /** A positively delivered end from the exact installed native owner. */
 internal data class NativePlaybackEnd(val route: PlaybackRouteContract, val launch: Long,
     val generation: Long, val positionMs: Long, val durationMs: Long)
@@ -484,6 +487,17 @@ internal class PlaybackSessionHost(
                 override fun ended() {
                     if (accepts(id) && !audioDecoderRecoveryPending && session.nativeEnd == null && !session.terminalReported) {
                         val end = NativePlaybackEnd(route, id, nativeGeneration, player.positionMs, player.durationMs)
+                        // Media3 can exhaust a short response before reaching the
+                        // declared end. Keep this launch and ticket retryable.
+                        // Never publish a completion to the channel or a receiver.
+                        if (session.context is ChannelExecutionContext &&
+                            end.durationMs > 0 && end.durationMs - end.positionMs > CHANNEL_END_TOLERANCE_MS) {
+                            controller.onPlayerError(PlaybackFailure(
+                                PlaybackFailureKind.Unavailable,
+                                "Playback stopped before the end. Retry this title to keep watching.",
+                            ), end.positionMs)
+                            return
+                        }
                         session.nativeEnd = end
                         // A real EOF can acknowledge a seek even while source
                         // retirement defers progression to the authority owner.

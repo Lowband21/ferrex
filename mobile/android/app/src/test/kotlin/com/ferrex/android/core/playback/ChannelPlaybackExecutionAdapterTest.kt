@@ -20,6 +20,10 @@ class ChannelPlaybackExecutionAdapterTest {
     private var current = true
     private var ordinaryBindings = 0
     private var position = 12000L
+    private fun finishMedia() {
+        position = 100_000L
+        events.ended()
+    }
     private var preparations = 0
     private var eofDuringPrepare = false
     private val offsets = mutableListOf<Long?>()
@@ -37,7 +41,7 @@ class ChannelPlaybackExecutionAdapterTest {
                 override val positionMs get() = position
                 override val durationMs = 100000L
                 override val playing = true
-                override fun prepare(playback: PreparedPlayback) { preparations++; if (eofDuringPrepare) events.ended() }
+                override fun prepare(playback: PreparedPlayback) { preparations++; if (eofDuringPrepare) finishMedia() }
                 override fun listen(events: SessionPlayer.Events) { this@ChannelPlaybackExecutionAdapterTest.events = events }
                 override fun release() {}
             }
@@ -183,6 +187,40 @@ class ChannelPlaybackExecutionAdapterTest {
         assertTrue(commands.isEmpty()); assertEquals(0, ordinaryBindings)
     }
 
+    @Test fun shortChannelStreamRetriesAtTheLastFrameBeforeOneConfirmedEnd() = runtimeTest {
+        for (context in listOf(finite, personal)) {
+            commands.clear()
+            offsets.clear()
+            val adapter = adapter(this)
+            val nativeEnds = mutableListOf<NativePlaybackEnd>()
+            host.onNativePlaybackEnded = { nativeEnds += it }
+            position = 96_500
+            assertTrue(adapter.launch(context)); runCurrent()
+            val launch = host.launchId
+            val source = host.context
+            events.ended(); runCurrent()
+            val failure = host.state.value as PlaybackPlayerState.Error
+            assertTrue(failure.failure.userRetryable)
+            assertTrue(nativeEnds.isEmpty())
+            assertTrue(commands.isEmpty())
+            assertEquals(route, host.activeRoute)
+            host.retry(launch); runCurrent()
+            assertSame(source, host.context)
+            assertEquals(listOf(null, 96_500L), offsets)
+            assertTrue(commands.isEmpty())
+            position = 99_904
+            events.ended(); events.ended(); runCurrent()
+            assertEquals(1, nativeEnds.size)
+            assertEquals(context, commands.single().first)
+            assertTrue(when (val sent = commands.single().second) {
+                is ChannelRuntimeCommand.Finite -> sent.command is FiniteCommand.Advance
+                is ChannelRuntimeCommand.Personal -> sent.command is PersonalCommand.CompleteItem
+            })
+            host.finish(); runCurrent()
+        }
+        assertEquals(0, ordinaryBindings)
+    }
+
     @Test fun personalCheckpointAndEofRetainIndependentViewingAndNeverBecomeFiniteOrOrdinary() = runtimeTest {
         val adapter = adapter(this)
         assertTrue(adapter.launch(personal)); runCurrent()
@@ -211,7 +249,7 @@ class ChannelPlaybackExecutionAdapterTest {
     @Test fun finiteEofUsesAdvanceAndExitReportsOutgoingActualPositionWithTheOriginalTicket() = runtimeTest {
         val adapter = adapter(this)
         assertTrue(adapter.launch(finite)); runCurrent()
-        events.ended(); runCurrent()
+        finishMedia(); runCurrent()
         val advance = (commands.single().second as ChannelRuntimeCommand.Finite).command as FiniteCommand.Advance
         assertEquals(FiniteAdvanceReason.Eof, advance.reason)
         assertEquals(finite.ticket, advance.ticket)
@@ -234,7 +272,7 @@ class ChannelPlaybackExecutionAdapterTest {
             val adapter = adapter(this) { _, _ -> ApiResult.NetworkError("original terminal outcome is unknown") }
             assertTrue(adapter.launch(context)); runCurrent()
             val ended = events
-            ended.ended(); runCurrent()
+            finishMedia(); runCurrent()
             assertNull(host.activeRoute)
             assertTrue(host.state.value is PlaybackPlayerState.Idle)
             assertEquals(1, commands.size)
@@ -266,7 +304,7 @@ class ChannelPlaybackExecutionAdapterTest {
             catch (failure: CancellationException) { cancelled = true; throw failure }
         }
         assertTrue(adapter.launch(personal)); runCurrent()
-        events.ended(); runCurrent()
+        finishMedia(); runCurrent()
         advanceTimeBy(5_001); runCurrent()
         assertNull(host.activeRoute)
         assertFalse(cancelled)
@@ -283,7 +321,7 @@ class ChannelPlaybackExecutionAdapterTest {
         val reply = CompletableDeferred<ApiResult<Unit>>()
         val adapter = adapter(this) { _, _ -> reply.await() }
         assertTrue(adapter.launch(finite)); runCurrent()
-        events.ended(); runCurrent()
+        finishMedia(); runCurrent()
         val originalLaunch = host.launchId
         assertTrue(adapter.launch(finite)); runCurrent()
         val replacementLaunch = host.launchId
@@ -301,7 +339,7 @@ class ChannelPlaybackExecutionAdapterTest {
         val reply = CompletableDeferred<ApiResult<Unit>>()
         val adapter = adapter(this) { _, _ -> reply.await() }
         assertTrue(adapter.launch(finite)); runCurrent()
-        events.ended(); runCurrent()
+        finishMedia(); runCurrent()
         events.activity()
         advanceTimeBy(5_001); runCurrent()
         assertEquals(route, host.activeRoute)
@@ -361,7 +399,7 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(personal.ticket, skip.ticket)
         assertTrue(adapter.skipCurrent() is ApiResult.NetworkError)
         assertEquals(2, commands.size)
-        events.ended(); advanceTimeBy(10000); runCurrent()
+        finishMedia(); advanceTimeBy(10000); runCurrent()
         assertEquals(3, commands.size)
         assertTrue((commands.last().second as ChannelRuntimeCommand.Personal).command is PersonalCommand.CompleteItem)
         assertNull(host.activeRoute)
@@ -382,7 +420,7 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(listOf(null, 42000L), offsets)
         assertEquals(personal, (host.context as ChannelExecutionContext).channel)
         current = false
-        events.ended(); runCurrent()
+        finishMedia(); runCurrent()
         assertTrue(commands.isEmpty())
         assertEquals(0, ordinaryBindings)
     }
