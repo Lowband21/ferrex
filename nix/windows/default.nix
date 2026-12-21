@@ -3,6 +3,7 @@
 {
   pkgs,
   rustToolchain,
+  icedCompositor,
 }:
 let
   sysroot = pkgs.callPackage ./sysroot.nix { set = "sysroot"; };
@@ -10,12 +11,15 @@ let
   toolchain = pkgs.callPackage ./toolchain.nix { inherit sysroot; };
   libmpv = pkgs.callPackage ./libmpv.nix { inherit toolchain; };
   image = pkgs.callPackage ./image { inherit toolchain lavapipe; };
+  iced = pkgs.callPackage ./iced.nix icedCompositor;
   # What `cargo build --features mpv` for Windows links (crates/ferrex-player-mpv/build.rs).
   libmpvEnv = {
     LIBMPV_LIB_DIR = "${libmpv}/lib";
     LIBMPV_INCLUDE_DIR = "${libmpv}/include";
     LIBMPV_DLL = "${libmpv}/bin/libmpv-2.dll";
     FERREX_WINDOWS_LIBMPV = "${libmpv}";
+    # Pass to every Windows cargo build: `--config "$FERREX_WINDOWS_CARGO_CONFIG"` (iced.nix).
+    FERREX_WINDOWS_CARGO_CONFIG = "${iced.config}";
   };
 in
 {
@@ -25,6 +29,7 @@ in
     toolchain
     libmpv
     image
+    iced
     ;
   shells = {
     windows-cross = pkgs.callPackage ./shell.nix {

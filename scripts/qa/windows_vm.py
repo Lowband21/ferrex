@@ -338,6 +338,9 @@ def build_player(features, release):
     command = ["cargo", "build", "-p", "ferrex-player", "--target", RUST_TARGET, "--message-format", "short"]
     if features:
         command += ["--features", features]
+    # The patched iced the composited player needs (nix/windows/iced.nix).
+    if os.environ.get("FERREX_WINDOWS_CARGO_CONFIG"):
+        command += ["--config", os.environ["FERREX_WINDOWS_CARGO_CONFIG"]]
     if release:
         command.append("--release")
     say("building:", " ".join(command))
