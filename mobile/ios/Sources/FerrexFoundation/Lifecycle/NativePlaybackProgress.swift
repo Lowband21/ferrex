@@ -10,6 +10,13 @@ final class NativePlaybackProgress {
         let positionMS: Int64
         let durationMS: Int64?
 
+        /// Check the decoder's last real clock before EOF normalization.
+        /// The final frame may precede the end of the container slightly.
+        var shortOfChannelEnd: Bool {
+            guard let durationMS else { return false }
+            return durationMS - positionMS > 2_000
+        }
+
         init?(positionUS: UInt64, durationUS: UInt64?, terminal: ViewingTerminal) {
             let duration = durationUS.map { Int64($0 / 1_000) }.flatMap { $0 > 0 ? $0 : nil }
             let position = Int64(positionUS / 1_000)

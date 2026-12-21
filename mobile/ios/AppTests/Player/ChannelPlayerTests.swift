@@ -252,6 +252,31 @@ final class ChannelPlayerTests: XCTestCase {
         h.controller.close()
     }
 
+    func testInterruptedStreamRetainsTheTitleWhileALateCheckpointSettles() async throws {
+        let port = ChannelPortDouble()
+        port.delayCheckpoint = true
+        let h = start(port)
+        try await playerEventually { h.owner.plays.count == 1 }
+        let session = try XCTUnwrap(h.controller.channel)
+        let launch = try XCTUnwrap(session.launch)
+        let start = ContinuousClock.now
+        session.observed(position(launch, 3_270_000), now: start)
+        session.observed(position(launch, 3_281_000), now: start.advanced(by: .seconds(11)))
+        try await playerEventually { port.waiting != nil }
+        h.owner.channelPosition = position(launch, 3_283_000)
+        h.owner.phase = .stopped(.streamFailed)
+        try await playerEventually { session.changing }
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint])
+        port.answer()
+        try await playerEventually { !port.finished.isEmpty }
+        XCTAssertEqual(port.writes.map(\.0), [.checkpoint, .loadFailed])
+        XCTAssertNil(port.writes.last?.1)
+        XCTAssertEqual(h.owner.plays.count, 1)
+        XCTAssertEqual(h.layers.ended.count, 1)
+        XCTAssertFalse(h.controller.canRetry)
+        h.controller.close()
+    }
+
     func testMissingFileReportsLoadFailureWithoutAnInventedObservation() async throws {
         let port = ChannelPortDouble()
         port.invalidRoute = true

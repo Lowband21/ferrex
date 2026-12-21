@@ -286,6 +286,17 @@ final class NativePlaybackProgressTests: XCTestCase {
         try await eventually(seconds: 10) { !fixture.progressWrites.isEmpty }
     }
 
+    func testChannelEndChecksTheDecoderTimeBeforeFillingInTheDuration() throws {
+        let lastClock = try XCTUnwrap(NativePlaybackProgress.Sample(
+            positionUS: 596_000_000, durationUS: 600_000_000, terminal: .heartbeat))
+        let finalFrame = try XCTUnwrap(NativePlaybackProgress.Sample(
+            positionUS: 599_955_000, durationUS: 600_000_000, terminal: .heartbeat))
+        XCTAssertTrue(lastClock.shortOfChannelEnd)
+        XCTAssertFalse(finalFrame.shortOfChannelEnd)
+        XCTAssertFalse(try XCTUnwrap(NativePlaybackProgress.Sample(
+            positionUS: 120_000_000, durationUS: nil, terminal: .eof)).shortOfChannelEnd)
+    }
+
     func testChannelEndCarriesTheActualDurationAndSurvivesEngineRelease() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
         defer { origin.stop() }

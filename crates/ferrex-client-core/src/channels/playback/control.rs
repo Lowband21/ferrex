@@ -53,7 +53,9 @@ impl ChannelPlayback {
             ChannelControl::Next => self.view.can_next,
             ChannelControl::Previous => self.view.can_previous,
             ChannelControl::SkipTurn => self.view.can_skip_turn,
-            ChannelControl::LoadFailed => !paused && self.last.is_none(),
+            // A decoder can lose its stream after an acknowledged checkpoint.
+            // Failure has no observation and retains the current delivery.
+            ChannelControl::LoadFailed => !paused,
             ChannelControl::Exit => self.view.can_exit,
             _ => true,
         };

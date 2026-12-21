@@ -195,6 +195,29 @@ fn checkpoint_continues_one_ticket_and_never_manufactures_an_end() {
                 )
                 .is_err()
         );
+        let failure = running
+            .control(&id(11).to_string(), ChannelControl::LoadFailed, None)
+            .unwrap()
+            .request(&grant())
+            .unwrap();
+        let failed: Value =
+            serde_json::from_slice(failure.body.as_ref().unwrap()).unwrap();
+        assert_eq!(failed["command"]["kind"], "load_failed");
+        assert_eq!(
+            failed["command"]["ticket"],
+            value["command"]["observation"]["ticket"]
+        );
+        assert!(failed["command"].get("observation").is_none());
+        assert!(
+            running
+                .control(
+                    &id(11).to_string(),
+                    ChannelControl::LoadFailed,
+                    Some(sample(2))
+                )
+                .is_err()
+        );
+
         let eof = running
             .control(
                 &id(10).to_string(),

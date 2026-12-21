@@ -502,7 +502,9 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     private func fail(_ failure: PlayerFailure) {
         if let channel {
-            channel.failed(stopProgramme())
+            let position = stopProgramme()
+            if case .streamLost = failure { channel.failed(position, interrupted: true) }
+            else { channel.failed(position) }
             return
         }
         party?.browse()

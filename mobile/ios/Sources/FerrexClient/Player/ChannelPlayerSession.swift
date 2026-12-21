@@ -115,11 +115,17 @@ final class ChannelPlayerSession {
         submit(.ended)
     }
 
-    func failed(_ position: NativeChannelPosition?) {
+    func failed(_ position: NativeChannelPosition?, interrupted: Bool = false) {
         remember(position)
         guard !closing, !done else { return }
-        loadError = "This programme couldn’t play. Refresh Channels to check availability."
-        if launch != nil && last == nil { submit(.loadFailed) }
+        loadError = interrupted
+            ? "Playback stopped before the end. Retry this title in Channels."
+            : "This programme couldn’t play. Refresh Channels to check availability."
+        // A pending checkpoint must settle first. Do not close the ticket
+        // on a short stream or pass its last position off as an ending.
+        if launch != nil && (last == nil || (interrupted && !changing && view?.session.phase == .playing)) {
+            submit(.loadFailed)
+        }
         else { close(position) }
     }
 

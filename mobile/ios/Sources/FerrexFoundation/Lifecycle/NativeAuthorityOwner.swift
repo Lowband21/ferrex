@@ -1010,6 +1010,13 @@ public final class NativeAuthorityOwner {
     /// The loaded item played to its end: release it and keep the session.
     private func mediaEnded() {
         guard currentMedia != nil, lifetime?.isCurrent == true else { return }
+        // The local transport can run out of bytes before the final frame.
+        // The ordinary EOF writer fills in the whole duration, so consult
+        // the confirmed clock first and keep channel recovery on this title.
+        if currentRequest?.channelLaunchID != nil, progressSample(.heartbeat)?.shortOfChannelEnd == true {
+            mediaStopped(.streamFailed)
+            return
+        }
         checkpoint()
         reportProgress(.eof)
         mediaAttempt = UUID()
