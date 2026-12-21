@@ -113,6 +113,48 @@ fn acknowledged(record: &journal::Record) -> ArtworkPresentation {
     }
 }
 
+// Local, unsaved backdrop. No session or journal can issue a request.
+pub(in crate::domains::ui) fn seed_channel_artwork(root: &mut State, id: Uuid) {
+    let mut e = search_editor(Entity::Channel(id));
+    e.error = None;
+    e.title = "Evening mysteries".into();
+    e.variant = Variant::Backdrop;
+    let upload_id = Uuid::new_v4();
+    let pixels: Vec<u8> = (0..90)
+        .flat_map(|y| {
+            (0..160).flat_map(move |x| {
+                if (x / 20 + y / 15) % 2 == 0 {
+                    [23, 89, 108, 255]
+                } else {
+                    [37, 151, 144, 255]
+                }
+            })
+        })
+        .collect();
+    e.uploads = vec![Staged {
+        upload: ArtworkUpload {
+            upload_id,
+            iid: Uuid::new_v4(),
+            width: 160,
+            height: 90,
+            expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+        },
+        preview: Some(Handle::from_rgba(160, 90, pixels)),
+    }];
+    e.overrides[1] = Some(ArtworkOverride {
+        source: ArtworkSelection::Upload { upload_id },
+        crop: ArtworkCrop::default(),
+    });
+    root.domains.ui.state.artwork = ArtworkState {
+        authority: ContentTaskAuthority::capture(root),
+        generation: Uuid::new_v4(),
+        negotiated: true,
+        editor: Some(e),
+        route: Some(Entity::Channel(id)),
+        ..Default::default()
+    };
+}
+
 fn search_editor(entity: Entity) -> Editor {
     let base = ArtworkPresentation {
         revision: 3,

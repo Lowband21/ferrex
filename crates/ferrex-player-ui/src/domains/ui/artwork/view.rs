@@ -39,7 +39,11 @@ pub fn entry<'a>(
                 && (art.recovery.is_some()
                     || art.presentations.contains_key(&entity)),
         false,
-        state.domains.ui.state.size_provider.font.caption,
+        if state.interface_mode.is_tenfoot() {
+            state.domains.ui.state.size_provider.scale_font(23.)
+        } else {
+            state.domains.ui.state.size_provider.font.caption
+        },
         state.domains.ui.state.size_provider.scale,
         format!("artwork-entry:{entity:?}"),
     );
@@ -186,7 +190,7 @@ pub(crate) fn card_image<'a>(
     }
     widget.into()
 }
-fn artwork_image<'a>(
+pub(super) fn artwork_image<'a>(
     iid: Option<Uuid>,
     size: Option<ImageSize>,
     crop: ArtworkCrop,
@@ -222,6 +226,55 @@ fn artwork_image<'a>(
         .style(theme::Container::HeaderAccent.style())
         .into()
 }
+pub(super) struct Preview {
+    pub iid: Option<Uuid>,
+    pub size: Option<ImageSize>,
+    pub crop: ArtworkCrop,
+    pub preview: Option<Handle>,
+}
+pub(super) fn preview(state: &State, e: &Editor) -> Preview {
+    let index = e.variant.index();
+    let base = variants(&e.base)[index];
+    let selection = e.overrides[index].as_ref();
+    let (iid, preview) = match selection.map(|s| &s.source) {
+        Some(ArtworkSelection::Existing { iid }) => (Some(*iid), None),
+        Some(ArtworkSelection::Upload { upload_id }) => e
+            .uploads
+            .iter()
+            .find(|s| s.upload.upload_id == *upload_id)
+            .map(|s| (Some(s.upload.iid), s.preview.clone()))
+            .unwrap_or((None, None)),
+        None => (
+            base.filter(|v| v.origin == ArtworkOrigin::Automatic)
+                .map(|v| v.iid),
+            None,
+        ),
+    };
+    let size = iid.and_then(|iid| {
+        let shown =
+            base.filter(|v| v.iid == iid)
+                .cloned()
+                .unwrap_or(ArtworkVariant {
+                    iid,
+                    origin: ArtworkOrigin::Selected,
+                    crop: ArtworkCrop::default(),
+                    image_source: None,
+                });
+        shown.image_size(
+            e.variant.category(),
+            e.known_sources[index],
+            source_metadata(state),
+        )
+    });
+    let crop = selection.map(|s| s.crop).unwrap_or_default();
+    Preview {
+        iid,
+        size,
+        crop,
+        preview,
+    }
+}
+
 pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
     let e = state.domains.ui.state.artwork.editor.as_ref()?;
     let sizes = &state.domains.ui.state.size_provider;
@@ -232,30 +285,9 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 && !e.unknown
                 && !e.conflict
                 && e.pending_upload.is_none();
-            let index = e.variant.index();
-            let base = variants(&e.base)[index];
-            let selection = e.overrides[index].as_ref();
-            let (iid, preview) = match selection.map(|s| &s.source) {
-                Some(ArtworkSelection::Existing { iid }) => (Some(*iid), None),
-                Some(ArtworkSelection::Upload { upload_id }) => e
-                    .uploads
-                    .iter()
-                    .find(|s| s.upload.upload_id == *upload_id)
-                    .map(|s| (Some(s.upload.iid), s.preview.clone()))
-                    .unwrap_or((None, None)),
-                None => (
-                    base.filter(|v| v.origin == ArtworkOrigin::Automatic)
-                        .map(|v| v.iid),
-                    None,
-                ),
-            };
-            let size = iid.and_then(|iid| {
-                let shown = base.filter(|v| v.iid == iid).cloned().unwrap_or(ArtworkVariant {
-                    iid, origin: ArtworkOrigin::Selected, crop: ArtworkCrop::default(), image_source: None,
-                });
-                shown.image_size(e.variant.category(), e.known_sources[index], source_metadata(state))
-            });
-            let crop = selection.map(|s| s.crop).unwrap_or_default();
+            let index=e.variant.index();
+            let base=variants(&e.base)[index];
+            let Preview{iid,size,crop,preview}=preview(state,e);
             let available_width = (bounds.width - 48.0 * scale).max(120.0);
             let preview_height = (bounds.height * 0.36)
                 .clamp(120.0 * scale, 340.0 * scale)

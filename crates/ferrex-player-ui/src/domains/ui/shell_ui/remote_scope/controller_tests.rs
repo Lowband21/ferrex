@@ -3015,6 +3015,126 @@ async fn channels_guide_remote_find_and_archive_have_their_own_back_target() {
 }
 
 #[tokio::test]
+async fn channel_artwork_remote_keeps_crop_and_back_in_the_current_editor() {
+    use crate::domains::ui::{
+        artwork,
+        channels::{self, authoring::personal::model::Route},
+        types::ViewState,
+    };
+    load_party_capture_fonts();
+    let mut state = Box::new(
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
+    );
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    drop(channels::personal_root::synchronize(&mut state));
+    let id = uuid::Uuid::new_v4();
+    state.domains.ui.state.channels.personal.presentation.route =
+        Route::Board(id);
+    artwork::seed_channel_artwork(&mut state, id);
+    let mut frame = Frame::new(state).await;
+    let capture = |frame: &mut Frame, name: &str| {
+        if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            frame
+                .capture_native_root(&std::path::PathBuf::from(dir).join(name));
+        }
+    };
+    frame.size = Size::new(1280., 720.);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.));
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&Id::from("artwork-Backdrop"));
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    frame.layout_tick().await;
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.id == Id::from("artwork-search") && n.focused)
+    );
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    frame.assert_native_action_visible(&Id::from("channel-entry:0:0"));
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    capture(&mut frame, "tv-art-input.png");
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    frame.click_input_control(Id::from("artwork-Zoom in")).await;
+    frame.layout_tick().await;
+    assert!(
+        frame
+            .text_bounds()
+            .0
+            .iter()
+            .any(|(label, _)| label == "110%")
+    );
+    capture(&mut frame, "tv-art-zoom.png");
+    frame.click_input_control(Id::from("artwork-Poster")).await;
+    frame.layout_tick().await;
+    assert!(
+        !frame
+            .text_bounds()
+            .0
+            .iter()
+            .any(|(label, _)| label == "110%")
+    );
+    frame
+        .click_input_control(Id::from("artwork-Backdrop"))
+        .await;
+    frame.size = Size::new(960., 540.);
+    frame.state.window_size = frame.size;
+    frame.layout_tick().await;
+    capture(&mut frame, "tv-art-small.png");
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame.layout_tick().await;
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.id == Id::from("artwork-discard") && n.focused)
+    );
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    capture(&mut frame, "tv-art-keep.png");
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|n| n.id == Id::from("artwork-keep") && n.focused)
+    );
+    frame.controller(SpatialAction::Activate).await;
+    frame.layout_tick().await;
+    assert!(
+        frame
+            .text_bounds()
+            .0
+            .iter()
+            .any(|(label, _)| label == "110%")
+    );
+    let s = &frame.state.domains.ui.state.channels;
+    assert_eq!(s.personal.presentation.route, Route::Board(id));
+    assert!(
+        s.personal.writes.is_empty() && s.personal.playback_pending.is_none()
+    );
+}
+
+#[tokio::test]
 async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_current_guards()
  {
     use crate::domains::ui::{

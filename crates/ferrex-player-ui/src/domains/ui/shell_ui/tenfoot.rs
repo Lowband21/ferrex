@@ -1519,6 +1519,13 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 return super::remote_scope::input(state, action)
                     .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
             }
+            if super::super::artwork::remote::active(state) {
+                if action == SpatialAction::Back {
+                    return super::super::artwork::remote::back(state);
+                }
+                return super::remote_scope::input(state, action)
+                    .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            }
             if state.domains.ui.state.tenfoot_shell.header_focus
                 == Some(HeaderTarget::WatchRecovery)
             {

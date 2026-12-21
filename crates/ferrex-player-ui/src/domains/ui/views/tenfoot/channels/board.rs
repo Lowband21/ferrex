@@ -191,6 +191,16 @@ fn board_contents<'a>(
             ));
         }
     }
+    use crate::domains::ui::artwork::{self, Entity};
+    navigation = navigation.push(
+        artwork::entry(
+            c.root,
+            Entity::Channel(id),
+            &board.title,
+            state.authority.is_some(),
+        )
+        .map(DomainMessage::Ui),
+    );
     let mut content = column![navigation.wrap(), heading].spacing(c.scale(18.));
     if section == Section::Activity {
         content = content

@@ -16,7 +16,7 @@ use iced::{
 };
 use uuid::Uuid;
 
-pub(super) fn view<'a>(
+pub(in crate::domains::ui) fn view<'a>(
     c: PresentationContext<'a>,
     input: &'a Input,
     submit: impl Fn(Uuid, Key) -> DomainMessage + Copy + 'a,

@@ -57,9 +57,26 @@ fn update_ui_inner(
         return super::bulk_watch::update(state, selection);
     }
     if state.domains.ui.state.artwork.editor.is_some()
-        && matches!(&message, UiMessage::Shell(_))
+        && let UiMessage::Shell(shell) = &message
     {
-        return super::artwork::update(state, super::artwork::Message::Close);
+        if !super::artwork::remote::active(state) {
+            return super::artwork::update(
+                state,
+                super::artwork::Message::Close,
+            );
+        }
+        if !super::artwork::remote::routes_input(shell) {
+            // The window may lose focus for the file chooser. Only an explicit
+            // Back can dismiss a field or offer to discard its pending changes.
+            return if matches!(
+                shell,
+                super::shell_ui::UiShellMessage::NavigateBack
+            ) {
+                super::artwork::remote::back(state)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            };
+        }
     }
     super::views::tenfoot::components::navigation::capture_action(
         state, &message,

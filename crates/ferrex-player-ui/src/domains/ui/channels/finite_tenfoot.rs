@@ -463,6 +463,23 @@ pub fn finite_tenfoot_view<'a>(
     for action in finite_tenfoot_actions(s, editor) {
         controls = controls.push(control(root, p, &action));
     }
+    if !reviewing
+        && s.ending_lineup().is_none()
+        && !s.busy
+        && s.commands.pending.is_none()
+        && let Some(d) = definition.filter(|d| !d.archived)
+    {
+        use crate::domains::ui::artwork::{self, Entity};
+        controls = controls.push(
+            artwork::entry(
+                root,
+                Entity::Channel(d.id),
+                &d.preview.request.title,
+                true,
+            )
+            .map(DomainMessage::Ui),
+        );
+    }
     content = content.push(controls.wrap());
     if !reviewing
         && s.ending_lineup().is_none()

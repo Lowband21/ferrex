@@ -28,7 +28,7 @@ pub(super) fn action<'a>(
     domain_action(c, id, label, enabled.then(|| message(action)), selected)
 }
 
-pub(super) fn domain_action<'a>(
+pub(in crate::domains::ui) fn domain_action<'a>(
     c: PresentationContext<'a>,
     id: iced::widget::Id,
     label: impl Into<String>,

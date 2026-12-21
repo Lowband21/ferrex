@@ -733,6 +733,11 @@ pub fn current_scene(state: &State) -> Option<String> {
     ) {
         return None;
     }
+    if let Some((scene, _, _)) =
+        crate::domains::ui::artwork::remote::scope(state)
+    {
+        return Some(scene);
+    }
     let channels = &state.domains.ui.state.channels;
     Some(if channels.personal_finite {
         finite_channel_scene(channels)
@@ -2012,6 +2017,19 @@ pub fn channels<'a>(
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     use crate::domains::ui::channels::authoring::personal;
+    if let Some((scene, preferred, back)) =
+        crate::domains::ui::artwork::remote::scope(state)
+    {
+        let mut native =
+            scope_widget(state, content, scene, Some(preferred), false);
+        native.header = false;
+        native.allow_header = false;
+        native.modal = true;
+        native.back = back;
+        native.reveal_on_layout = true;
+        native.reveal_on_reflow = true;
+        return Element::new(native);
+    }
     let channels = &state.domains.ui.state.channels;
     if channels.personal_finite {
         if let Some((scene, preferred)) = channels.editor_scene() {

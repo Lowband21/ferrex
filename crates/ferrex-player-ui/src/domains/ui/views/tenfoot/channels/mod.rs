@@ -1,9 +1,9 @@
 //! Remote-first channel guide using the same authoring and playback state as desktop.
 mod board;
-mod controls;
+pub(in crate::domains::ui) mod controls;
 mod directory;
 mod follow;
-mod input;
+pub(in crate::domains::ui) mod input;
 mod supplement;
 mod watch;
 
@@ -36,6 +36,9 @@ pub fn view_with_editor<'a>(
     root: &'a State,
     editor: impl Fn(EditorTarget) -> Option<DomainMessage> + Copy + 'a,
 ) -> Element<'a, DomainMessage> {
+    if let Some(editor) = crate::domains::ui::artwork::remote::view(root) {
+        return editor;
+    }
     let channels = &root.domains.ui.state.channels;
     if channels.personal_finite {
         if channels.draft.is_some() && channels.upcoming.is_none() {

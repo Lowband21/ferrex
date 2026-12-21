@@ -2,8 +2,11 @@
 mod candidates;
 mod files;
 mod journal;
+pub(crate) mod remote;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::domains::ui) use tests::seed_channel_artwork;
 mod view;
 use super::{messages::UiMessage, types::ViewState};
 use crate::{
@@ -89,6 +92,7 @@ pub struct ArtworkState {
     cleanup_notice: Option<Entity>,
     route: Option<Entity>,
     pub editor: Option<Editor>,
+    page: remote::Page,
     journal: Option<journal::Journal>,
     recovery: Option<journal::Record>,
     recovery_error: Option<String>,
@@ -184,6 +188,7 @@ pub enum Message {
     StorageFailed(SaveIdentity, String),
     Loaded(Uuid, Entity, Result<ArtworkPresentation, HistoryError>),
     Open(Entity, String),
+    Remote(remote::Action),
     Opened(Uuid, Result<ArtworkPresentation, HistoryError>),
     Variant(Variant),
     Query(String),
@@ -238,6 +243,19 @@ pub fn can_edit_collection(
             .is_some_and(|a| summary.owner.user_id == Some(a.account_id))
 }
 
+fn channel_route(state: &State) -> Option<Entity> {
+    use super::channels::authoring::personal::model::Route;
+    let channels = &state.domains.ui.state.channels;
+    // A retained board can still exist behind the other type of channel.
+    if channels.personal_finite {
+        channels.selected.map(Entity::Channel)
+    } else if let Route::Board(id) = channels.personal.presentation.route {
+        Some(Entity::Channel(id))
+    } else {
+        None
+    }
+}
+
 pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let art = &state.domains.ui.state.artwork;
     if art.authority.as_ref().is_some_and(|a| !a.is_current(state))
@@ -276,21 +294,11 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
         ViewState::CollectionDetail { collection_id } => {
             Some(Entity::Collection(collection_id.0))
         }
-        ViewState::Channels => {
-            use super::channels::authoring::personal::model::Route;
-            match state.domains.ui.state.channels.personal.presentation.route {
-                Route::Board(id) => Some(Entity::Channel(id)),
-                _ => state
-                    .domains
-                    .ui
-                    .state
-                    .channels
-                    .selected
-                    .map(Entity::Channel),
-            }
-        }
+        ViewState::Channels => channel_route(state),
         _ => None,
     };
+    // Give the visible board an artwork slot ahead of background guide cards.
+    entities.extend(route);
     if let Some(tab) = super::collections::collections_tab(state) {
         entities.extend(
             tab.summaries
@@ -312,7 +320,6 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
         entities
             .extend(channels.definitions.iter().map(|s| Entity::Channel(s.id)));
     }
-    entities.extend(route);
     let art = &mut state.domains.ui.state.artwork;
     if art.route != route {
         if let Some(old) = art.route {
@@ -430,12 +437,19 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 }
             }
         }
+        Message::Remote(action) => return remote::update(state, action),
         Message::Open(entity, title) => {
+            let tv = state.interface_mode.is_tenfoot()
+                && matches!(state.domains.ui.state.view, ViewState::Channels);
+            if tv && channel_route(state) != Some(entity) {
+                return DomainUpdateResult::task(Task::none());
+            }
             let art = &mut state.domains.ui.state.artwork;
             if art.session.is_some()
                 && art.journal.is_some()
                 && art.editor.is_none()
             {
+                art.page = remote::Page::Editor;
                 if let Some(pending) = art.recovery.clone() {
                     art.editor = Some(Editor {
                         entity: pending.entity, return_entity: entity, title: pending.title, visit: Uuid::new_v4(),
@@ -455,7 +469,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         return_entity: entity,
                         title,
                         visit: Uuid::new_v4(),
-                        variant: Variant::Poster,
+                        variant: if tv {
+                            Variant::Backdrop
+                        } else {
+                            Variant::Poster
+                        },
                         search: candidates::Search::default(),
                         known_sources: [None; 3],
                         uploads: vec![],
@@ -485,7 +503,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         art.presentations.insert(e.entity, base.clone());
                         e.base = base;
                         work = iced::widget::operation::focus(
-                            iced::widget::Id::from("artwork-Poster"),
+                            iced::widget::Id::from(format!(
+                                "artwork-{}",
+                                e.variant.label()
+                            )),
                         );
                     }
                     Err(_) => {
@@ -706,6 +727,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 restore = Some(e.return_entity);
                 art.cleanup_notice = result.err().map(|_| e.entity);
                 art.editor = None;
+                art.page = remote::Page::Editor;
             }
         }
         Message::Reload => {
