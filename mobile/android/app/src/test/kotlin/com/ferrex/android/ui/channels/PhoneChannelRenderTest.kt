@@ -50,7 +50,7 @@ import kotlinx.coroutines.flow.emptyFlow
 class PhoneChannelRenderTest {
     // Robolectric resets Choreographer across methods. Drive recomposition and
     // layout together so the assertions observe the current, rendered form.
-    private class PhoneScreen(content: @Composable () -> Unit) : AutoCloseable {
+    private class PhoneScreen(private val height: Int = 900, content: @Composable () -> Unit) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val frames = BroadcastFrameClock()
         private val scope = CoroutineScope(Dispatchers.Main.immediate)
@@ -68,8 +68,8 @@ class PhoneChannelRenderTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
                 frames.sendFrame(++frameTime * 32_000_000L)
                 root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
-                root.layout(0, 0, 1080, 900)
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                root.layout(0, 0, 1080, height)
             }
         }
         fun tap(label: String) {
@@ -242,6 +242,41 @@ class PhoneChannelRenderTest {
         }
     }
 
+    @Test fun includeMissingLibraryKeepsTheCurrentChoiceAndWaitsForExplicitReview() {
+        val account = channelBinding().let { it.copy(route = it.route.copy(permittedLibraries = setOf(CH_CHANNEL, CH_SOURCE))) }
+        val library = com.ferrex.android.core.library.LibraryInfo(CH_CHANNEL, "Movies", com.ferrex.android.core.library.LibraryKind.Movies)
+        val state = ChannelFeatureState(binding = account, capabilities = channelCapabilities())
+        val selected = FiniteSource.Manual(listOf(CollectionMediaId("movie", CH_MEDIA)))
+        val draft = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Coastal roads", CH_CHANNEL, source = selected))
+        val form = mutableStateOf(ChannelAuthoringForm(ChannelFormKey(account, 1, 1), null, draft))
+        var previews = 0
+        PhoneScreen(height = 2160) {
+            FerrexTheme {
+                PhoneChannelTheme {
+                    val issues = channelAuthoringIssues(state, form.value)
+                    PhoneChannelAuthoring(ChannelAuthoringReadModel.Finite(form.value, issues, selected, null, issues.isEmpty(), false),
+                        true, rememberLazyListState(), listOf(library, library.copy(id = CH_SOURCE, name = "Family")),
+                        { "The Lighthouse" }, { null }, { null },
+                        onEdit = { form.value = checkNotNull(applyChannelAuthoringFormEdit(form.value, it)) },
+                        onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = { error("Review first") },
+                        onPreview = { previews++ }, artwork = { _, _, _ -> }, recovery = {})
+                }
+            }
+        }.use { screen ->
+            screen.tap("Family")
+            screen.tap("Movies")
+            assertEquals(setOf(CH_CHANNEL), form.value.outOfScopePicks().values.toSet())
+            screen.tap("Include missing library")
+            val request = (form.value.draft as ChannelAuthoringDraft.Finite).request
+            assertEquals(CH_SOURCE, request.library_id)
+            assertEquals(listOf(CH_CHANNEL), request.additional_library_ids)
+            assertEquals(selected, request.source)
+            assertEquals(0, previews)
+            screen.tap("Review lineup")
+            assertEquals(1, previews)
+        }
+    }
+
     @Test fun onlyExplicitConfirmationAfterReviewSavesTheDraft() {
         val binding = channelBinding()
         val draft = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))
@@ -274,7 +309,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters", "saved-source", "replace-source", "lineup-edit", "lineup-move"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters", "missing-library", "saved-source", "replace-source", "lineup-edit", "lineup-move"))
     }
     @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -361,6 +396,20 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
+        "missing-library" -> {
+            val account = binding.copy(route = binding.route.copy(permittedLibraries = setOf(CH_CHANNEL, CH_SOURCE)))
+            val media = CollectionMediaId("movie", CH_MEDIA)
+            val source = FiniteSource.Manual(listOf(media))
+            val draft = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Coastal roads", CH_CHANNEL, source = source))
+            val form = ChannelAuthoringForm(ChannelFormKey(account, 1, 1), null, draft)
+            val editing = checkNotNull(applyChannelAuthoringFormEdit(form, ChannelFormEdit.Libraries(CH_SOURCE)))
+            assertEquals(mapOf(media to CH_CHANNEL), editing.outOfScopePicks())
+            val issue = ChannelFormIssue("libraries", "channel_pick_library_required")
+            val library = com.ferrex.android.core.library.LibraryInfo(CH_CHANNEL, "Movies", com.ferrex.android.core.library.LibraryKind.Movies)
+            PhoneChannelAuthoring(ChannelAuthoringReadModel.Finite(editing, listOf(issue), source, null, false, false),
+                true, rememberLazyListState(), listOf(library, library.copy(id = CH_SOURCE, name = "Family")), { "The Lighthouse" }, { null }, { null },
+                onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
+        }
         "saved-source", "replace-source" -> {
             val original = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Fridays after dark", CH_CHANNEL,
                 source = FiniteSource.Proposal(CH_OPERATION)))

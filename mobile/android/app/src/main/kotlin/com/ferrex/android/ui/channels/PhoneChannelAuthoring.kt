@@ -48,8 +48,13 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     onEdit: (ChannelFormEdit) -> Unit, onPick: () -> Unit, onSource: (String) -> Unit,
     onBack: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
     recovery: @Composable () -> Unit, modifier: Modifier = Modifier, maxEntries: Int = 50, maxSources: Int = 50,
-    onReview: (Boolean) -> Unit = {}, previewing: Boolean = false, episodes: PhoneEpisodeActions? = null) {
+    onReview: (Boolean) -> Unit = {}, previewing: Boolean = false, episodes: PhoneEpisodeActions? = null,
+    libraryOf: (CollectionMediaId) -> String? = { null }) {
     val form = model.form
+    val missing = form.outOfScopePicks(libraryOf)
+    val selection = (form.draft as? ChannelAuthoringDraft.Finite)?.request?.let {
+        (listOf(it.library_id) + it.additional_library_ids).filter(String::isNotBlank)
+    }.orEmpty()
     val personal = model as? ChannelAuthoringReadModel.Personal
     val turnLengthControls = personal != null && (personal.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } ||
         form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
@@ -69,13 +74,15 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                     is ChannelAuthoringReadModel.Finite -> model.preview?.entries?.size
                 }
                 Text(when {
+                    missing.size == 1 -> "One title needs a library you haven’t selected."
+                    missing.isNotEmpty() -> "${missing.size} titles need libraries you haven’t selected."
                     issue != null -> issue.hint()
                     previewing -> "Checking the play order…"
                     personal?.sources?.any { it.startingPointState == ChannelStartingPointState.RequiresChoice } == true -> "Open the marked source to choose where to start."
                     preview != null -> "${if (preview == 1) "1 title" else "$preview titles"} in this preview"
                     else -> "Check the play order before saving."
                 }, color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
-                ChannelAuthoringActions("Review lineup", model.canPreview, { confirmDiscard = true }, {
+                ChannelAuthoringActions("Review lineup", model.canPreview && missing.isEmpty(), { confirmDiscard = true }, {
                     if (!previewing && (preview == null || !model.canSave)) onPreview()
                     onReview(true)
                 }, cancelLabel = "Discard", cancelEnabled = editable)
@@ -186,12 +193,24 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 Text(if (libraries.isEmpty()) "No movie or TV libraries are available." else if (manual == null) "Choose where to look for matches." else "Pick one or more libraries to browse.", color = ChannelPhoneColors.Muted)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     libraries.forEach { library ->
-                                        val selected = library.id == draft.request.library_id || library.id in draft.request.additional_library_ids
+                                        val selected = library.id in selection
                                         ChannelFilterChip(selected, onClick = {
-                                            val ids = (listOf(draft.request.library_id).filter { it.isNotBlank() } + draft.request.additional_library_ids).toMutableList()
+                                            val ids = selection.toMutableList()
                                             if (selected) ids.remove(library.id) else ids.add(library.id)
                                             onEdit(ChannelFormEdit.Libraries(ids.firstOrNull().orEmpty(), ids.drop(1)))
-                                        }, enabled = editable, label = { Text(library.name) })
+                                        }, enabled = editable && (selected || selection.size < 50), label = {
+                                            Text(if (library.id in missing.values) "${library.name} · Needed" else library.name)
+                                        })
+                                    }
+                                }
+                                val restored = (selection + missing.values).distinct()
+                                if (selection.size >= 50 && libraries.size > 50) {
+                                    Text("Choose up to 50 libraries.", color = ChannelPhoneColors.Muted)
+                                }
+                                if (missing.isNotEmpty() && restored.size <= 50 &&
+                                    missing.values.all { it in form.key.binding.route.permittedLibraries }) {
+                                    ChannelButton(if (missing.values.distinct().size == 1) "Include missing library" else "Include missing libraries", editable) {
+                                        onEdit(ChannelFormEdit.Libraries(restored.first(), restored.drop(1)))
                                     }
                                 }
                             }
@@ -201,15 +220,20 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         item("media-title") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Titles · ${manual.media_ids.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                                ChannelButton("Add titles", enabled = editable && draft.request.library_id.isNotBlank() && manual.media_ids.size < 50,
+                                ChannelButton("Add titles", enabled = editable && libraries.any { it.id in selection } && manual.media_ids.size < 50,
                                     primary = manual.media_ids.isEmpty(), onClick = onPick)
                             }
                             Text("A series adds available unwatched episodes. To rewatch an episode or include a special, pick it individually.", color = ChannelPhoneColors.Muted)
                         }
                         itemsIndexed(manual.media_ids, key = { index, media -> "$index:${media.kind}:${media.id}" }) { index, media ->
                             Column {
-                                val title = labels(media) ?: media.kind.replaceFirstChar { it.uppercase() }
+                                val title = labels(media) ?: inputs?.origins?.get(media)?.label?.takeIf(String::isNotBlank)
+                                    ?: media.kind.replaceFirstChar { it.uppercase() }
                                 Text("${index + 1} · $title", style = MaterialTheme.typography.titleMedium)
+                                missing[media]?.let { id ->
+                                    val name = libraries.find { it.id == id }?.name ?: "this title’s library"
+                                    Text("Select $name to include this title.", color = ChannelPhoneColors.Muted)
+                                }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (manual.media_ids.size > 1) ReorderTitle(title, index, manual.media_ids.size, editable) { to ->
                                         val ids = manual.media_ids.toMutableList()

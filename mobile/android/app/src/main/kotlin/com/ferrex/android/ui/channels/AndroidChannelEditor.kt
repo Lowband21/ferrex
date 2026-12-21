@@ -35,6 +35,7 @@ internal class ChannelLibrary(
         }
         return found?.takeIf { it.libraryId in binding?.route?.permittedLibraries.orEmpty() }
     }
+    fun mediaLibrary(media: CollectionMediaId): String? = reference(media)?.libraryId
     fun mediaLabel(media: CollectionMediaId): String? {
         val ref = reference(media) ?: return null
         if (ref !is CachedMediaReference.Episode) return ref.title
@@ -205,6 +206,7 @@ internal fun AndroidChannelEditor(
             }, onPreview = { notice = null; feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery,
             maxEntries = state.capabilities?.max_entries ?: 50, maxSources = state.capabilities?.personal_channels?.max_sources ?: 50,
             onReview = { reviewing -> navigate { it.copy(reviewing = reviewing) } }, previewing = previewing,
+            libraryOf = library::mediaLibrary,
             episodes = PhoneEpisodeActions(
                 navigate = { change -> navigate { it.copy(episodeEditor = change(it.episodeEditor)) } },
                 preview = { row, choice ->

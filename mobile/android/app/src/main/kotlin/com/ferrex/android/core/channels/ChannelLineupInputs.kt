@@ -3,6 +3,23 @@ package com.ferrex.android.core.channels
 import com.ferrex.android.core.collections.CollectionMediaId
 import kotlinx.serialization.json.*
 
+/** Remember the library of a pick even after a different library replaces
+ * the resident cache. Kept on this form, never in the preview or command. */
+internal data class ChannelPickOrigin(val library: String, val label: String? = null)
+
+internal fun ChannelAuthoringForm.outOfScopePicks(
+    libraryOf: (CollectionMediaId) -> String? = { null },
+): Map<CollectionMediaId, String> {
+    val request = (draft as? ChannelAuthoringDraft.Finite)?.request ?: return emptyMap()
+    val manual = request.source as? FiniteSource.Manual ?: return emptyMap()
+    return buildMap {
+        for (id in manual.media_ids) {
+            val library = lineup?.origins?.get(id)?.library ?: libraryOf(id) ?: continue
+            if (library != request.library_id && library !in request.additional_library_ids) put(id, library)
+        }
+    }
+}
+
 /** Both ways to build a lineup keep their input while the editor is open.
  * Only the active source enters a preview, and incomplete minutes stay local. */
 internal data class ChannelLineupInputs(
@@ -10,6 +27,7 @@ internal data class ChannelLineupInputs(
     val genre: String = "",
     val title: String = "",
     val minutes: String = "",
+    val origins: Map<CollectionMediaId, ChannelPickOrigin> = emptyMap(),
 ) {
     val validMinutes: Boolean
         get() = minutes.isBlank() || (minutes.trim().toLongOrNull() ?: 0) > 0
@@ -40,8 +58,15 @@ internal data class ChannelLineupInputs(
         /** Only offer field edits when every predicate, sort, limit and
          * extension can be reproduced exactly. Preserve all other sources. */
         fun forDraft(draft: ChannelAuthoringDraft): ChannelLineupInputs? {
-            val source = (draft as? ChannelAuthoringDraft.Finite)?.request?.source
-            if (source is FiniteSource.Manual) return ChannelLineupInputs(titles = source.media_ids)
+            val request = (draft as? ChannelAuthoringDraft.Finite)?.request ?: return null
+            val source = request.source
+            if (source is FiniteSource.Manual) {
+                // A single-library preview establishes the origin of all its
+                // sources. A multi-library preview needs a qualified lookup.
+                val origins = if (request.additional_library_ids.isEmpty() && request.library_id.isNotBlank())
+                    source.media_ids.associateWith { ChannelPickOrigin(request.library_id) } else emptyMap()
+                return ChannelLineupInputs(titles = source.media_ids, origins = origins)
+            }
             if (source !is FiniteSource.Filter) return null
             val predicate = source.rule["predicate"] as? JsonObject ?: return null
             val fields = predicate["clauses"] as? JsonArray ?: return null
@@ -104,7 +129,16 @@ internal fun ChannelAuthoringForm.changeLineup(edit: ChannelFormEdit): ChannelAu
     val inputs = lineup ?: return null
     val active = finite.request.source
     val next = when (edit) {
-        is ChannelFormEdit.ManualMedia -> if (active is FiniteSource.Manual) inputs.copy(titles = edit.mediaIds.toList()) else return null
+        is ChannelFormEdit.ManualMedia -> {
+            if (active !is FiniteSource.Manual) return null
+            val origins = inputs.origins.filterKeys { it in edit.mediaIds }.toMutableMap()
+            edit.picked?.let { (id, origin) ->
+                if (id !in edit.mediaIds || id in active.media_ids || origin.library !in key.binding.route.permittedLibraries ||
+                    (origin.library != finite.request.library_id && origin.library !in finite.request.additional_library_ids)) return null
+                origins[id] = origin
+            }
+            inputs.copy(titles = edit.mediaIds.toList(), origins = origins)
+        }
         is ChannelFormEdit.LineupMethod -> inputs
         is ChannelFormEdit.Match -> {
             if (active !is FiniteSource.Filter) return null

@@ -79,7 +79,8 @@ internal sealed interface ChannelFormEdit {
     data object RestoreSource : ChannelFormEdit
     data class LineupMethod(val filter: Boolean) : ChannelFormEdit
     data class Match(val field: ChannelFilterField, val value: String) : ChannelFormEdit
-    data class ManualMedia(val mediaIds: List<CollectionMediaId>) : ChannelFormEdit
+    data class ManualMedia(val mediaIds: List<CollectionMediaId>,
+        val picked: Pair<CollectionMediaId, ChannelPickOrigin>? = null) : ChannelFormEdit
     data class Libraries(val primary: String, val additional: List<String> = emptyList()) : ChannelFormEdit
     data class Collection(val collectionId: String) : ChannelFormEdit
     data class FinitePolicy(val value: FiniteChannelPolicy) : ChannelFormEdit
@@ -214,6 +215,8 @@ internal fun channelAuthoringIssues(state: ChannelFeatureState, form: ChannelAut
     }
     if ((form.draft as? ChannelAuthoringDraft.Finite)?.request?.source is FiniteSource.Filter && form.lineup?.validMinutes == false)
         issues += ChannelFormIssue("minutes", "channel_filter_runtime_invalid")
+    if (form.outOfScopePicks().isNotEmpty())
+        issues += ChannelFormIssue("libraries", "channel_pick_library_required")
     val id = form.editingChannelId
     if (id != null) {
         val expected = form.expectedDefinitionRevision

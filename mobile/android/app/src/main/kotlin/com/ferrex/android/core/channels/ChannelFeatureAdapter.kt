@@ -370,7 +370,8 @@ internal class ChannelFeatureAdapter(
                 val media = (option.reference as? PersonalSource.Series)?.media_id ?: return false
                 if (option.libraryId != draft.request.library_id && option.libraryId !in draft.request.additional_library_ids) return false
                 if (media in manual.media_ids) return false
-                edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + media))
+                val origin = ChannelPickOrigin(option.libraryId ?: return false, option.title)
+                edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + media, media to origin))
             }
         }
     }
@@ -414,7 +415,12 @@ internal class ChannelFeatureAdapter(
         val manual = draft.source as? FiniteSource.Manual ?: return false
         if (option.libraryId != draft.library_id && option.libraryId !in draft.additional_library_ids) return false
         if (manual.media_ids.size >= 50 || option.mediaId in manual.media_ids) return false
-        edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + option.mediaId))
+        val episode = option.seasonNumber?.let { season ->
+            "S${season.toString().padStart(2, '0')} E${option.episodeNumber.toString().padStart(2, '0')}"
+        }
+        val label = listOfNotNull(option.seriesTitle, episode, option.title).joinToString(" · ")
+        val origin = ChannelPickOrigin(option.libraryId, label)
+        edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + option.mediaId, option.mediaId to origin))
     }
     /** Success reports local admission, never HTTP acknowledgement or observed native playback. */
     suspend fun playLocal(fence: ChannelFeatureFence, shown: ChannelFeatureReadModel? = null): ApiResult<Unit> {

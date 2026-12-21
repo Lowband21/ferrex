@@ -1325,6 +1325,49 @@ class ChannelFeatureAdapterTest {
         assertNull(rig.adapter.snapshot().authoring); assertNull(rig.adapter.sourcePicker.value.page)
         assertFalse(rig.adapter.loadSources(fence, old)); assertFalse(rig.adapter.edit(form, ChannelFormEdit.Title("Late")))
     }
+    @Test fun changingLibrariesKeepsPicksButOnlyManualReviewNeedsTheirLibraries() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.active = rig.active.copy(route = rig.active.route.copy(permittedLibraries = setOf(CH_CHANNEL, CH_SOURCE)))
+        rig.transport.binding = rig.active
+        rig.bind(); runCurrent()
+        val draft = ChannelAuthoringDraft.Finite(FinitePreviewRequest("North coast", CH_CHANNEL, listOf(CH_SOURCE),
+            source = FiniteSource.Manual(emptyList())))
+        assertTrue(rig.new(draft))
+        val coast = ChannelManualMediaOption("a", CollectionMediaId("movie", CH_MEDIA), CH_CHANNEL, "The Coast")
+        val road = ChannelManualMediaOption("b", CollectionMediaId("movie", CH_VIEWING), CH_SOURCE, "The Road")
+        rig.sources.manualAnswer = { binding, query ->
+            val movie = if (query.libraryId == CH_CHANNEL) coast else road
+            ChannelResult.Success(ChannelManualMediaPage(binding, query, listOf(movie), 1, null))
+        }
+        for (movie in listOf(coast, road)) {
+            val query = ChannelManualMediaQuery(ChannelManualMediaKind.Movies, movie.libraryId)
+            assertTrue(rig.adapter.loadManualMedia(rig.fence(), query)); runCurrent()
+            assertTrue(rig.adapter.addPickedManualMedia(rig.key(), rig.adapter.manualMediaPicker.value.key!!, movie.key))
+        }
+        fun current() = rig.adapter.snapshot().authoring!!
+        fun change(edit: ChannelFormEdit) = assertTrue(rig.adapter.edit(rig.key(), edit))
+        val reordered = listOf(road.mediaId, coast.mediaId)
+        change(ChannelFormEdit.ManualMedia(reordered))
+        change(ChannelFormEdit.Libraries(CH_SOURCE))
+        assertEquals(mapOf(coast.mediaId to CH_CHANNEL), current().form.outOfScopePicks())
+        assertEquals("The Coast", current().form.lineup!!.origins[coast.mediaId]?.label)
+        assertEquals("channel_pick_library_required", current().issues.single().code)
+        assertFalse(current().canPreview)
+        assertFalse(rig.adapter.previewCurrent(rig.key()))
+        change(ChannelFormEdit.LineupMethod(true))
+        assertTrue(current().canPreview)
+        change(ChannelFormEdit.LineupMethod(false))
+        assertFalse(current().canPreview)
+        change(ChannelFormEdit.Libraries(CH_SOURCE, listOf(CH_CHANNEL)))
+        assertEquals(reordered, current().form.lineup!!.titles)
+        assertTrue(current().canPreview)
+        change(ChannelFormEdit.Libraries(CH_SOURCE))
+        change(ChannelFormEdit.ManualMedia(listOf(road.mediaId)))
+        assertEquals(setOf(road.mediaId), current().form.lineup!!.origins.keys)
+        assertTrue(current().canPreview)
+        assertTrue(rig.transport.mutations.isEmpty())
+    }
+
     @Test fun finiteManualMediaEnrollOnceAndLateRepliesCannotBecomePersonalOrCrossScopeSources() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         val draft = emptyFiniteManualDraft(CH_CHANNEL, FiniteChannelPolicy())

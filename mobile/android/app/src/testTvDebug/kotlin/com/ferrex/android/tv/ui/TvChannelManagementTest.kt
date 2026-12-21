@@ -192,7 +192,16 @@ class TvChannelManagementTest {
     fun firstRunStartsAtTheCreationChoicesAndKeepsAnUnfinishedChannelReachable() = renderVisit(Visit.Empty)
 
     @Test(timeout = 60_000)
-    fun replacementAndRestoreBothStartOnKeepAndRequireSeparateRemoteConfirmation() = renderVisit(Visit.Saved)
+    fun replacementAndRestoreBothStartOnKeepAndRequireSeparateRemoteConfirmation() {
+        val cache = verifiedTestScope(binding.origin, binding.route.identity.accountId, listOf(CH_CHANNEL))
+        try {
+            binding = binding.copy(route = binding.route.copy(grantKey = requireNotNull(cache.authorizationKey), epoch = cache.authorizationEpoch))
+            transport.binding = binding
+            renderVisit(Visit.Saved, library = LibraryRepositoryState(cache, listOf(LibraryInfo(CH_CHANNEL, "Movies", LibraryKind.Movies))))
+        } finally {
+            ContentAccessAuthority.lapse()
+        }
+    }
 
     @Test(timeout = 60_000)
     fun theRemoteCanInspectEveryTitleBeforeSavingAndKeepTheDraft() = renderVisit(Visit.Preview)
@@ -454,6 +463,12 @@ class TvChannelManagementTest {
                 assertFocused("Restore original source")
                 press(KeyEvent.KEYCODE_DPAD_DOWN)
                 press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertFocused("Movies")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(draft().request.library_id.isBlank())
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertEquals(CH_CHANNEL, draft().request.library_id)
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
                 settle()
                 assertFocused("Add titles")
                 picture("source-add")
@@ -464,6 +479,7 @@ class TvChannelManagementTest {
                 val y = bounds.center.y.toInt()
                 assertNotEquals("Right edge of focused action was clipped",
                     screen.getPixel(x + 6, y), screen.getPixel(x - 2, y))
+                press(KeyEvent.KEYCODE_DPAD_UP)
                 press(KeyEvent.KEYCODE_DPAD_UP)
                 press(KeyEvent.KEYCODE_DPAD_UP)
                 settle()
