@@ -194,6 +194,14 @@ internal class ChannelFeatureAdapter(
         if (active.key.binding != expected.binding || active.key.generation != expected.generation || state.binding != expected.binding ||
             !active.visible || state.pending != null || state.sending || saveCapture != null) return false
         val changed = applyChannelAuthoringFormEdit(active, edit) ?: return false
+        if (edit == ChannelFormEdit.ReplaceSource || edit == ChannelFormEdit.RestoreSource) {
+            // Invalidate old picker answers and any delayed confirmation from the other source.
+            if (active.key != expected) return false
+            formGeneration++
+            resetManualPicker()
+            form.value = changed.copy(key = ChannelFormKey(expected.binding, formGeneration, 0))
+            return true
+        }
         form.value = changed.copy(key = active.key.copy(revision = Math.addExact(active.key.revision, 1)), stagedFormRevision = null); true
     }
     /** Reflow/recreation may replace the Compose screen, never this form's nested destination.

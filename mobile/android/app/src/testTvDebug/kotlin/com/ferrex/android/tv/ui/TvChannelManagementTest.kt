@@ -63,7 +63,7 @@ class TvChannelManagementTest {
     private var binding = channelBinding()
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
     private val transport = FakeChannelTransport()
-    private enum class Visit { Guide, Programme, Upcoming, Following, Preview, Find, Reorder, Empty }
+    private enum class Visit { Guide, Programme, Upcoming, Following, Preview, Find, Reorder, Empty, Saved }
     private var visit = Visit.Guide
     private val previews = object : ChannelTransport by transport {
         private val rows = List(14) { index ->
@@ -72,9 +72,10 @@ class TvChannelManagementTest {
         }
         private val order = ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 1,
             ChannelLineup(CH_TURN, 1, "hash", rows), 0, false, 0, 1_320_000, FiniteSessionStatus.Paused))
-        private val lineup = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1,
+        private val lineup get() = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1,
             FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("All night", CH_CHANNEL,
-                source = FiniteSource.Manual(rows.map { it.source_media_id })), rows, emptyList()), false))
+                source = if (visit == Visit.Saved) FiniteSource.Proposal(CH_OPERATION)
+                    else FiniteSource.Manual(rows.map { it.source_media_id })), rows, emptyList()), false))
 
         private fun longSession(binding: ChannelBinding): ChannelSessionDocument.Personal {
             val s = personalSession(binding)
@@ -94,20 +95,20 @@ class TvChannelManagementTest {
             else transport.forecast(binding, channelId, negotiation, limit)
 
         override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument> =
-            if (visit == Visit.Reorder) ChannelResult.Success(lineup) else transport.definition(binding, channelId, negotiation)
+            if (visit == Visit.Reorder || visit == Visit.Saved) ChannelResult.Success(lineup) else transport.definition(binding, channelId, negotiation)
         override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> =
-            if (visit == Visit.Reorder) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(order)))
+            if (visit == Visit.Reorder || visit == Visit.Saved) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(order)))
             else if (visit == Visit.Programme) ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(longSession(binding))))
             else if (visit == Visit.Empty) ChannelResult.Success(ChannelModeResponse(ChannelMode(0, null, null, 0), emptyList()))
             else transport.mode(binding, negotiation)
         override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument> =
-            if (visit == Visit.Reorder) ChannelResult.Success(order)
+            if (visit == Visit.Reorder || visit == Visit.Saved) ChannelResult.Success(order)
             else if (visit == Visit.Programme) ChannelResult.Success(longSession(binding))
             else transport.session(binding, channelId, negotiation)
 
         override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
             if (visit == Visit.Empty) return ChannelResult.Success(emptyList())
-            if (visit == Visit.Reorder) return ChannelResult.Success(listOf(lineup))
+            if (visit == Visit.Reorder || visit == Visit.Saved) return ChannelResult.Success(listOf(lineup))
             if (visit != Visit.Find) return transport.list(binding, negotiation)
             val others = List(4) { n ->
                 ChannelDocument.Personal(personalDefinition().copy(id = java.util.UUID(0, n + 1L).toString(), title = "Other show $n"))
@@ -189,6 +190,9 @@ class TvChannelManagementTest {
 
     @Test(timeout = 60_000)
     fun firstRunStartsAtTheCreationChoicesAndKeepsAnUnfinishedChannelReachable() = renderVisit(Visit.Empty)
+
+    @Test(timeout = 60_000)
+    fun replacementAndRestoreBothStartOnKeepAndRequireSeparateRemoteConfirmation() = renderVisit(Visit.Saved)
 
     @Test(timeout = 60_000)
     fun theRemoteCanInspectEveryTitleBeforeSavingAndKeepTheDraft() = renderVisit(Visit.Preview)
@@ -325,8 +329,10 @@ class TvChannelManagementTest {
             settle()
         }
         try {
+            if (visit == Visit.Saved) transport.capability = channelCapabilities().copy(proposal_authoring = true)
             controller.bind(binding)
-            if (visit == Visit.Reorder || visit == Visit.Programme) controller.open(CH_CHANNEL)
+            if (visit == Visit.Reorder || visit == Visit.Programme || visit == Visit.Saved) controller.open(CH_CHANNEL)
+            if (visit == Visit.Saved) assertTrue(presented().management!!.edit())
             if (visit == Visit.Preview) {
                 val movies = List(14) { CollectionMediaId("movie", java.util.UUID(0, it + 1L).toString()) }
                 val request = FinitePreviewRequest("All night", CH_CHANNEL, source = FiniteSource.Manual(movies))
@@ -420,6 +426,59 @@ class TvChannelManagementTest {
                 assertFocused("Keep editing")
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
                 assertTrue(kept)
+                return
+            }
+            if (visit == Visit.Saved) {
+                fun draft() = feature.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Finite
+                val original = draft()
+                assertFocused("Keep draft")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertFocused("Replace source…")
+                picture("source-original")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFocused("Keep editing")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertNull(dialog())
+                assertEquals(original, draft())
+                assertFocused("Replace source…")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFocused("Keep editing")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Replace source")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertNotNull(draft().replacing)
+                assertFalse(feature.snapshot().authoring!!.canPreview)
+                settle()
+                picture("source-edit")
+                assertFocused("Restore original source")
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                settle()
+                assertFocused("Add titles")
+                picture("source-add")
+                // Semantics still expose a full button if its last 30 pixels
+                // were clipped by the scroll layer. Check the painted edge.
+                val bounds = controls().first { "Add titles" in it.labels() }.boundsInRoot
+                val x = bounds.right.toInt()
+                val y = bounds.center.y.toInt()
+                assertNotEquals("Right edge of focused action was clipped",
+                    screen.getPixel(x + 6, y), screen.getPixel(x - 2, y))
+                press(KeyEvent.KEYCODE_DPAD_UP)
+                press(KeyEvent.KEYCODE_DPAD_UP)
+                settle()
+                assertFocused("Restore original source")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFocused("Keep editing")
+                press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                assertFocused("Restore source")
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertFocused("Replace source…")
+                assertEquals(original, draft())
+                assertTrue(feature.snapshot().authoring!!.canPreview)
+                assertFalse(feature.snapshot().authoring!!.canSave)
+                assertTrue(transport.mutations.isEmpty())
+                assertEquals(0, playRequests)
                 return
             }
             if (visit == Visit.Preview) {

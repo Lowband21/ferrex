@@ -7,7 +7,7 @@ internal enum class ChannelSurface { Directory, TurnBoard, Authoring }
 /** All reads carry this identity; old scenes never replace a later selection or draft. */
 internal data class ChannelScene(val generation: Long, val surface: ChannelSurface, val channelId: String? = null)
 internal sealed interface ChannelAuthoringDraft {
-    data class Finite(val request: FinitePreviewRequest) : ChannelAuthoringDraft
+    data class Finite(val request: FinitePreviewRequest, val replacing: ReplacedChannelSource? = null) : ChannelAuthoringDraft
     data class Collection(val request: CollectionPreviewRequest) : ChannelAuthoringDraft
     data class Personal(val request: PersonalPreviewRequest, val episodeEdits: EpisodeEdits = emptyMap()) : ChannelAuthoringDraft
 }

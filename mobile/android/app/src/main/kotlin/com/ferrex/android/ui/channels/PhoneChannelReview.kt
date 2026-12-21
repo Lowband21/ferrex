@@ -97,6 +97,9 @@ internal fun ChannelPreviewReview(model: ChannelAuthoringReadModel, seriesTitle:
                 val count = if (rows == 1) "1 title" else "$rows titles"
                 Column(Modifier.fillMaxWidth().channelReadingStop(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(listOfNotNull(count, duration?.let { "${it / 60_000} min" }).joinToString(" · "), style = MaterialTheme.typography.titleMedium)
+                    if ((model.form.draft as? ChannelAuthoringDraft.Finite)?.replacing != null)
+                        Text("Saving replaces the original source with this selection. Your current run keeps its order.",
+                            color = ChannelPhoneColors.Accent)
                     if (finite.authoring_provenance != null || finite.request.source is FiniteSource.Proposal)
                         Text("This lineup comes from saved programming. Required titles stay in the lineup.", color = ChannelPhoneColors.Muted)
                 }
@@ -195,15 +198,18 @@ private fun PreviewTitle(number: Int, title: String, duration: Long?, start: Lon
  * keyboard, larger text or a small landscape window leaves little height. */
 @Composable
 internal fun ChannelActionList(list: LazyListState, actions: @Composable () -> Unit, content: LazyListScope.() -> Unit) {
-    BoxWithConstraints(Modifier.widthIn(max = 760.dp).fillMaxSize().padding(horizontal = 20.dp)) {
+    // Inset rows inside the scrolling viewport so D-pad scrolling can
+    // paint the end of a row and the full focus ring on the TV canvas.
+    val inset = channelListInset()
+    BoxWithConstraints(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
         val inline = maxHeight < 420.dp || maxHeight < 330.dp * LocalDensity.current.fontScale
         Column(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(vertical = 16.dp),
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = inset, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 content()
                 if (inline) item("actions") { Column { actions() } }
             }
-            if (!inline) actions()
+            if (!inline) Column(Modifier.padding(horizontal = inset)) { actions() }
         }
     }
 }

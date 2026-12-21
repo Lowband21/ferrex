@@ -29,6 +29,9 @@ import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.ui.artwork.EntityArtwork
 import com.ferrex.android.ui.artwork.ChannelCover
 
+/** Register the active source action with the TV shell across form changes. */
+internal val LocalChannelSourceAction = staticCompositionLocalOf<Modifier> { Modifier }
+
 @Composable
 internal fun PhoneChannelSourceArtwork(source: PersonalSource, collectionArtwork: CollectionArtwork?, posterId: String?,
     title: String?, modifier: Modifier, mediaArtwork: PhoneChannelArtwork) {
@@ -50,6 +53,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     val personal = model as? ChannelAuthoringReadModel.Personal
     val turnLengthControls = personal != null && (personal.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } ||
         form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
+    var confirmSource by remember(form.key) { mutableStateOf<ChannelFormEdit?>(null) }
     var confirmDiscard by remember(form.key.generation) { mutableStateOf(false) }
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         if (form.navigation.reviewing) {
@@ -157,6 +161,16 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                     val draft = form.draft
                     val manual = (draft as? ChannelAuthoringDraft.Finite)?.request?.source as? FiniteSource.Manual
                     val inputs = form.lineup
+                    if (draft is ChannelAuthoringDraft.Finite && draft.replacing != null) {
+                        item("restore-source") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("New selection", style = MaterialTheme.typography.titleMedium)
+                                Text("Save after review to replace the original source. Your current run keeps its order.",
+                                    color = ChannelPhoneColors.Muted)
+                                ChannelButton("Restore original source", editable, modifier = LocalChannelSourceAction.current) { confirmSource = ChannelFormEdit.RestoreSource }
+                            }
+                        }
+                    }
                     if (draft is ChannelAuthoringDraft.Finite && inputs != null) {
                         item("method") {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -233,6 +247,10 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                                 }
                                 else -> Text("Choose the source for your lineup.")
                             }
+                            if (form.editingChannelId != null && inputs == null &&
+                                (model.source is FiniteSource.Proposal || model.source is FiniteSource.Filter)) {
+                                ChannelButton("Replace source…", editable, modifier = LocalChannelSourceAction.current) { confirmSource = ChannelFormEdit.ReplaceSource }
+                            }
                         }
                     }
                     val policy = when (draft) {
@@ -248,6 +266,24 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                 }
             }
         }
+    }
+    confirmSource?.let { change ->
+        val restore = change == ChannelFormEdit.RestoreSource
+        AlertDialog(
+            onDismissRequest = { confirmSource = null },
+            title = { Text(if (restore) "Restore the original source?" else "Replace the saved source?") },
+            text = {
+                Text(if (restore) "Discard the new picks and filters and keep your edited channel name."
+                     else "Start with new picks or filters. Required titles from the old selection won’t carry over. You can restore the original source until you save.")
+            },
+            confirmButton = {
+                ChannelTextButton({
+                    confirmSource = null
+                    onEdit(change)
+                }, enabled = editable) { Text(if (restore) "Restore source" else "Replace source") }
+            },
+            dismissButton = { ChannelKeepButton("Keep editing") { confirmSource = null } }
+        )
     }
     if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard these changes?") },
         confirmButton = { ChannelTextButton({ confirmDiscard = false; onCancel() }, enabled = editable) { Text("Discard") } },

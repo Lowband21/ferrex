@@ -75,6 +75,8 @@ internal sealed interface ChannelFormEdit {
     data class SourceSettings(val sourceId: String, val value: ChannelSourceSettings) : ChannelFormEdit
     data class RemoveSource(val sourceId: String) : ChannelFormEdit
     data class SourceOrderIds(val sourceIds: List<String>) : ChannelFormEdit
+    data object ReplaceSource : ChannelFormEdit
+    data object RestoreSource : ChannelFormEdit
     data class LineupMethod(val filter: Boolean) : ChannelFormEdit
     data class Match(val field: ChannelFilterField, val value: String) : ChannelFormEdit
     data class ManualMedia(val mediaIds: List<CollectionMediaId>) : ChannelFormEdit
@@ -139,6 +141,7 @@ internal fun applyChannelFormEdit(draft: ChannelAuthoringDraft, edit: ChannelFor
             require(edit.sourceIds.size == byId.size && edit.sourceIds.toSet() == byId.keys)
             it.copy(request = it.request.copy(draft = it.request.draft.copy(sources = edit.sourceIds.map(byId::getValue))))
         }
+        ChannelFormEdit.ReplaceSource, ChannelFormEdit.RestoreSource,
         is ChannelFormEdit.Match, is ChannelFormEdit.LineupMethod -> error("Switching sources requires the retained form")
         is ChannelFormEdit.ManualMedia -> (draft as ChannelAuthoringDraft.Finite).let {
             require(it.request.source is FiniteSource.Manual)
@@ -160,6 +163,8 @@ internal fun applyChannelAuthoringFormEdit(form: ChannelAuthoringForm, edit: Cha
     val personal = form.draft as? ChannelAuthoringDraft.Personal
     val current = personal?.let { form.turnLengthInput ?: channelTurnLengthInput(it.request.draft.turn_length) }
     val input = when (edit) {
+        ChannelFormEdit.ReplaceSource, ChannelFormEdit.RestoreSource ->
+            return form.switchSavedSource(restore = edit == ChannelFormEdit.RestoreSource)
         is ChannelFormEdit.LineupMethod, is ChannelFormEdit.Match, is ChannelFormEdit.ManualMedia -> return form.changeLineup(edit)
         is ChannelFormEdit.TurnLengthKindEdit -> current?.copy(kind = edit.value) ?: return null
         is ChannelFormEdit.TurnEpisodeCountInput -> current?.copy(episodes = edit.value) ?: return null

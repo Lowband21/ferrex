@@ -95,8 +95,11 @@ internal fun TvChannelEditor(
                 step.picker != null -> "Choose a library or collection, then select a title."
                 step.sourceEditor != null || step.pickedSource != null -> "Choose how this source uses your progress."
                 model is ChannelAuthoringReadModel.Personal -> "Name the channel, add sources and choose how long each turn lasts."
-                model is ChannelAuthoringReadModel.Finite && model.source is FiniteSource.Proposal ->
-                    "Rename the lineup, then review the saved selection."
+                (form.draft as? ChannelAuthoringDraft.Finite)?.replacing != null ->
+                    "Choose new titles or filters. Restore the original selection any time before saving."
+                model is ChannelAuthoringReadModel.Finite && form.lineup == null &&
+                    (model.source is FiniteSource.Proposal || model.source is FiniteSource.Filter) ->
+                    "Review the saved selection or replace it with new titles or filters."
                 else -> "Choose titles, filters or a collection, then review the order."
             }, maxLines = 6)
             TvCompactText(if (step.reviewing && step.episodeEditor == null)

@@ -63,6 +63,40 @@ internal data class ChannelLineupInputs(
     }
 }
 
+/** A local, confirmed change of source. Never part of the preview request.
+ * Only this definition can be replaced or put back in the editor. */
+internal data class ReplacedChannelSource(val channel: String, val revision: Long, val original: FinitePreviewRequest)
+
+internal fun ChannelAuthoringForm.switchSavedSource(restore: Boolean): ChannelAuthoringForm? {
+    val finite = draft as? ChannelAuthoringDraft.Finite ?: return null
+    val id = editingChannelId ?: return null
+    val revision = expectedDefinitionRevision ?: return null
+    if (saveOperationId != null || navigation.reviewing || navigation.picker != null) return null
+    val request = finite.request
+    val next = if (restore) {
+        val saved = finite.replacing?.takeIf { it.channel == id && it.revision == revision } ?: return null
+        ChannelAuthoringDraft.Finite(saved.original.copy(title = request.title))
+    } else {
+        if (finite.replacing != null || lineup != null ||
+            (request.source !is FiniteSource.Proposal && request.source !is FiniteSource.Filter)) return null
+        ChannelAuthoringDraft.Finite(request.copy(source = FiniteSource.Manual(emptyList())),
+            ReplacedChannelSource(id, revision, request))
+    }
+    return copy(draft = next, lineup = ChannelLineupInputs.forDraft(next), navigation = ChannelAuthoringNavigation(),
+        stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null)
+}
+
+internal fun FiniteChannelPreview.matchesSavedSource(saved: FiniteChannelDefinition?, draft: ChannelAuthoringDraft): Boolean {
+    val changed = (draft as? ChannelAuthoringDraft.Finite)?.replacing
+        ?: return saved == null || preservesProgramme(saved.preview)
+    // validPreview has already checked the exact new request. A replacement
+    // cannot inherit required titles, collection evidence or proposal provenance.
+    return saved != null && saved.id == changed.channel && saved.revision == changed.revision &&
+        saved.preview.request.source == changed.original.source &&
+        (request.source is FiniteSource.Manual || request.source is FiniteSource.Filter) &&
+        collection_source == null && authoring_provenance == null && entries.none { it.locked }
+}
+
 internal enum class ChannelFilterField { Genre, Title, Minutes }
 
 internal fun ChannelAuthoringForm.changeLineup(edit: ChannelFormEdit): ChannelAuthoringForm? {

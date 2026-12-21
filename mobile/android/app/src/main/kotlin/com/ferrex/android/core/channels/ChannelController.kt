@@ -808,8 +808,8 @@ internal class ChannelController(
                     is ChannelResult.Failure -> readFailure(fence, result.error)
                     is ChannelResult.Success -> {
                         if (!validPreview(binding, draft, result.value)) { fail("channel_response_invalid", ChannelDelivery.ReadOnly); return@launch }
-                        val saved = (s.selected as? ChannelDocument.Finite)?.takeIf { s.scene.channelId == it.id }?.definition?.preview
-                        if (saved != null && result.value is ChannelAuthoringPreview.Finite && !result.value.value.preservesProgramme(saved)) {
+                        val saved = (s.selected as? ChannelDocument.Finite)?.takeIf { s.scene.channelId == it.id }?.definition
+                        if (result.value is ChannelAuthoringPreview.Finite && !result.value.value.matchesSavedSource(saved, draft)) {
                             fail("channel_programme_changed", ChannelDelivery.ReadOnly)
                             return@launch
                         }

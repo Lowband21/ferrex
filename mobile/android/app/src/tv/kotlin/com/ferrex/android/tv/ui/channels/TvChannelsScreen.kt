@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,9 +95,24 @@ internal fun TvChannelsScreen(
             val readyGuide = p.board == null && p.state.scene.surface == ChannelSurface.Directory &&
                 p.state.status == ChannelFeatureStatus.Ready && p.model.directory != null && manager != null
             if (manager != null && library != null && editorList != null && p.model.authoring != null) {
-                val owner = p.model.authoring.form.key
-                key(owner.binding, owner.generation) {
-                    TvChannelEditor(p, manager, library, editorList, images, imageLoader, editorDemand, syncLibrary, focus)
+                val form = p.model.authoring.form
+                val replacing = (form.draft as? ChannelAuthoringDraft.Finite)?.replacing != null
+                val source = remember(form.key.binding, form.editingChannelId) { FocusRequester() }
+                var previous by remember(source) { mutableStateOf(replacing) }
+                val allowed = LocalTvFocusAllowed.current
+                // A confirmed switch creates a new form to retire stale actions.
+                // Return to its counterpart after the new controls are attached.
+                LaunchedEffect(source, replacing, allowed) {
+                    if (previous != replacing) {
+                        previous = replacing
+                        withFrameNanos { }
+                        if (allowed && manager.active()) runCatching { source.requestFocus() }
+                    }
+                }
+                key(form.key.binding, form.key.generation) {
+                    CompositionLocalProvider(LocalChannelSourceAction provides Modifier.focusRequester(source)) {
+                        TvChannelEditor(p, manager, library, editorList, images, imageLoader, editorDemand, syncLibrary, focus)
+                    }
                 }
                 return@Column
             }

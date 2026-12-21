@@ -1526,6 +1526,56 @@ class ChannelFeatureAdapterTest {
         }
     }
 
+    @Test fun replacingSavedProgrammingRequiresCurrentConfirmationAndASeparatePreviewBeforeSave() = runTest {
+        val source = FiniteSource.Proposal(CH_OPERATION)
+        val request = FinitePreviewRequest("Original", CH_CHANNEL, source = source)
+        val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "First", 1000, 0, CollectionMediaId("series", CH_MEDIA), true)
+        val saved = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "old", request, listOf(entry), emptyList())
+        val doc = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 4, saved, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 4, "old", listOf(entry)),
+            0, false, 0, status = FiniteSessionStatus.Paused)
+        val rig = FeatureRig(backgroundScope) { transport -> object : ChannelTransport by transport {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(doc))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(doc)
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(
+                ChannelModeResponse(ChannelMode(3, null, null, 3), listOf(ChannelSessionDocument.Finite(session))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Finite(session))
+            override suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest): ChannelResult<FiniteChannelPreview> =
+                ChannelResult.Success(saved.copy(request = request, preview_id = CH_VIEWING, content_hash = "new",
+                    entries = listOf(if (request.source is FiniteSource.Proposal) entry else entry.copy(locked = false, source_media_id = entry.media_id))))
+        } }
+        rig.transport.capability = channelCapabilities().copy(proposal_authoring = true)
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val adapter = rig.adapter
+        assertTrue(adapter.editSelected(rig.fence()))
+        val original = rig.key()
+        assertTrue(adapter.edit(original, ChannelFormEdit.Title("Renamed")))
+        assertFalse(adapter.edit(original, ChannelFormEdit.ReplaceSource))
+        assertTrue(adapter.previewCurrent(rig.key())); runCurrent()
+        assertTrue(adapter.snapshot().authoring!!.canSave)
+        val before = rig.key()
+        assertTrue(adapter.edit(before, ChannelFormEdit.ReplaceSource))
+        assertFalse(adapter.saveCurrent(before))
+        assertFalse(adapter.edit(before, ChannelFormEdit.Title("Late")))
+        assertFalse(adapter.previewCurrent(rig.key()))
+        assertTrue(adapter.edit(rig.key(), ChannelFormEdit.ManualMedia(listOf(entry.media_id))))
+        assertTrue(adapter.previewCurrent(rig.key())); runCurrent()
+        val replaced = adapter.snapshot().authoring as ChannelAuthoringReadModel.Finite
+        assertTrue(replaced.canSave)
+        val preview = requireNotNull(replaced.preview)
+        assertTrue(preview.request.source is FiniteSource.Manual)
+        assertFalse(preview.matchesSavedSource(doc.definition.copy(revision = 5), replaced.form.draft))
+        assertFalse(preview.copy(entries = listOf(entry)).matchesSavedSource(doc.definition, replaced.form.draft))
+        assertTrue(adapter.edit(replaced.form.key, ChannelFormEdit.RestoreSource))
+        assertFalse(adapter.saveCurrent(replaced.form.key))
+        assertFalse(adapter.snapshot().authoring!!.canSave)
+        assertTrue(adapter.previewCurrent(rig.key())); runCurrent()
+        val restored = adapter.snapshot().authoring as ChannelAuthoringReadModel.Finite
+        assertEquals(request.copy(title = "Renamed"), restored.preview?.request)
+        assertTrue(restored.preview!!.entries.single().locked)
+        assertTrue(restored.canSave)
+        assertTrue(rig.transport.mutations.isEmpty())
+    }
     @Test fun reopeningAnEditedFiniteDefinitionDoesNotRebaseTheLocalDraftOntoANewerRevision() = runTest {
         val binding = channelBinding(); val delegate = FakeChannelTransport(); var revision = 1L
         val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,

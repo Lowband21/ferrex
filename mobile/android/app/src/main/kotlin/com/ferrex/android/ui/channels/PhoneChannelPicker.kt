@@ -31,6 +31,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     list: LazyListState, onBack: () -> Unit,
     onSource: (ChannelAuthoringSourceSelection) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
     cache: LibraryRepositoryState?, modifier: Modifier = Modifier) {
+    val inset = channelListInset()
     val editor = model?.form
     if (editor == null && mode != "following") return
     val regular by feature.sourcePicker.collectAsState(); val manual by feature.manualMediaPicker.collectAsState()
@@ -83,7 +84,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     val failed = if (mode == "manual") manual.failure != null else regular.failure != null
     Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = inset, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item("heading") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         ChannelHeading(when (mode) { "manual" -> seriesName ?: "Add titles"; "collection" -> "Choose a collection"; "following" -> "Follow a series"; else -> "Add source" },
@@ -197,7 +198,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
             }
             if (mode == "manual") {
                 HorizontalDivider(color = ChannelPhoneColors.Raised)
-                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = inset, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${selected.size} of 50 selected", Modifier.weight(1f))
                     ChannelButton("Done", primary = true, onClick = onBack)
                 }

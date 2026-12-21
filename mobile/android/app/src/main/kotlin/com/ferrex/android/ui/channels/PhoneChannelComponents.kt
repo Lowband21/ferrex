@@ -56,6 +56,10 @@ internal fun PhoneChannelTheme(content: @Composable () -> Unit) {
 /** A TV rail can already provide the current step’s Back control. */
 internal val LocalChannelBackInShell = androidx.compose.runtime.staticCompositionLocalOf { false }
 
+/** Keep the focus ring inside the scrolling viewport on TV. */
+@Composable
+internal fun channelListInset() = if (LocalChannelBackInShell.current) 34.dp else 20.dp
+
 /** Single-field editing on TV keeps Left and Right for the cursor.
  * Intercept vertical D-pad moves before the editor consumes them.
  */

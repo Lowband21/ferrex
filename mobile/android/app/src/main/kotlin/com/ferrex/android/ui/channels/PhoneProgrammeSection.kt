@@ -83,7 +83,7 @@ internal fun PhoneProgrammeSection(
         busy = false
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp),
+        LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = channelListInset(), vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item("heading") {
                 ChannelHeading(if (history) "Recent activity" else "Schedule", "Programme", back)

@@ -73,6 +73,16 @@ class ChannelLineupInputsTest {
             assertNull(applyChannelAuthoringFormEdit(original, ChannelFormEdit.LineupMethod(false)))
             assertNull(applyChannelAuthoringFormEdit(original, ChannelFormEdit.Match(ChannelFilterField.Minutes, "60")))
             assertEquals(source, original.change(ChannelFormEdit.Title("New name")).source())
+            assertNull(applyChannelAuthoringFormEdit(original, ChannelFormEdit.ReplaceSource))
+            val retained = original.copy(editingChannelId = CH_CHANNEL, expectedDefinitionRevision = 2)
+            val replacement = retained.change(ChannelFormEdit.ReplaceSource).change(ChannelFormEdit.LineupMethod(true))
+                .change(ChannelFormEdit.Match(ChannelFilterField.Title, "Comedy"))
+                .change(ChannelFormEdit.Title("Night"))
+            assertNotEquals(source, replacement.source())
+            val restored = replacement.change(ChannelFormEdit.RestoreSource)
+            assertNull(restored.lineup)
+            assertEquals(source, restored.source())
+            assertEquals("Night", restored.draft.title())
         }
     }
 }

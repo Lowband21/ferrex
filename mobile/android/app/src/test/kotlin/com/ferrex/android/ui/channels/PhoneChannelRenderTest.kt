@@ -274,7 +274,7 @@ class PhoneChannelRenderTest {
         }
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
-        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters", "lineup-edit", "lineup-move"))
+        captureScenes(listOf("guide", "empty", "board", "sources", "review", "source-editor", "episodes", "filters", "saved-source", "replace-source", "lineup-edit", "lineup-move"))
     }
     @Test fun turnLengthAndValidationAtBothDeclaredProfiles() {
         captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
@@ -361,6 +361,20 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         }
         "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
             rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
+        "saved-source", "replace-source" -> {
+            val original = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Fridays after dark", CH_CHANNEL,
+                source = FiniteSource.Proposal(CH_OPERATION)))
+            val retained = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), CH_CHANNEL, original, expectedDefinitionRevision = 3)
+            val editing = if (scene == "saved-source") retained else
+                checkNotNull(applyChannelAuthoringFormEdit(retained, ChannelFormEdit.ReplaceSource))
+            val source = (editing.draft as ChannelAuthoringDraft.Finite).request.source
+            val library = com.ferrex.android.core.library.LibraryInfo(CH_CHANNEL, "Movies", com.ferrex.android.core.library.LibraryKind.Movies)
+            val issues = channelFormIssues(binding, editing.draft, channelCapabilities().copy(proposal_authoring = true))
+            assertEquals(scene == "saved-source", issues.isEmpty())
+            PhoneChannelAuthoring(ChannelAuthoringReadModel.Finite(editing, issues, source, null, issues.isEmpty(), false),
+                true, rememberLazyListState(), listOf(library), { null }, { null }, { null },
+                onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
+        }
         "filters" -> {
             val rule = ChannelLineupInputs(genre = "Comedy", minutes = "90").filter()
             val lineup = ChannelAuthoringDraft.Finite(FinitePreviewRequest("Short films", CH_CHANNEL, source = rule))
