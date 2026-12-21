@@ -4,7 +4,9 @@ package com.ferrex.android.core.playback.receiver
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import com.ferrex.android.core.playback.ChannelExecutionContext
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.isShortChannelEnd
 import com.ferrex.android.core.companion.wire.*
 import kotlin.math.roundToInt
 
@@ -37,14 +39,21 @@ internal fun PlaybackSessionHost.captureNativePlaybackFacts(confirmed: Boolean =
     val nativeGeneration = nativeGeneration
     val actual = player.takeIf { playbackAuthorityCurrent }
     val context = context.takeIf { playbackAuthorityCurrent }
+    val interrupted = (context as? ChannelExecutionContext)?.interruptedEnd?.takeIf { it.generation == nativeGeneration }
     val state = if (context == null) RuntimeState.Idle else when (actual?.playbackState) {
         Player.STATE_READY -> if (actual.isPlaying) RuntimeState.Playing else if (!actual.playWhenReady) RuntimeState.Paused else RuntimeState.Loading
-        Player.STATE_ENDED -> RuntimeState.Ended
+        // Passive reads can precede the player's end callback. A receiver
+        // must never observe a queue boundary for an interrupted delivery.
+        Player.STATE_ENDED -> if (context is ChannelExecutionContext &&
+            (interrupted != null || isShortChannelEnd(actual.currentPosition, actual.duration))) RuntimeState.Failed else RuntimeState.Ended
         Player.STATE_IDLE -> if (actual.playerError != null) RuntimeState.Failed else RuntimeState.Loading
         else -> RuntimeState.Loading
     }
     val position = receiverActualPositions.retained(nativeGeneration).let { previous ->
-        if (confirmed && actual != null && context != null && actual.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED))
+        // A decoder reset can snap the clock to the duration after the
+        // failure. Keep the last confirmed native reading in that case.
+        if (confirmed && actual != null && context != null && actual.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED) &&
+            (interrupted == null || actual.currentPosition == interrupted.positionMs))
             receiverActualPositions.sampled(nativeGeneration, actual.currentPosition.coerceAtLeast(0), actual.duration.takeIf { it >= 0 && it != C.TIME_UNSET })
         else previous
     }.takeIf { context != null }

@@ -25,6 +25,8 @@ import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 
 /** Allow the last decoded frame to trail the container end slightly. */
 private const val CHANNEL_END_TOLERANCE_MS = 2_000L
+internal fun isShortChannelEnd(positionMs: Long, durationMs: Long): Boolean =
+    durationMs > 0 && durationMs - positionMs.coerceAtLeast(0) > CHANNEL_END_TOLERANCE_MS
 
 /** A positively delivered end from the exact installed native owner. */
 internal data class NativePlaybackEnd(val route: PlaybackRouteContract, val launch: Long,
@@ -290,6 +292,7 @@ internal class PlaybackSessionHost(
         var preparation = -1L
         var terminalReported = false
         var nativeEnd: NativePlaybackEnd? = null
+        val retryPositionMs get() = (context as? ChannelExecutionContext)?.interruptedEnd?.positionMs ?: player?.positionMs
     }
 
     fun launch(
@@ -477,7 +480,11 @@ internal class PlaybackSessionHost(
                     if (accepts(id)) controller.onPlaybackReady()
                 }
                 override fun activity() {
-                    if (accepts(id)) { session.nativeEnd = null; partyEndedLaunch = null }
+                    if (accepts(id)) {
+                        session.nativeEnd = null
+                        partyEndedLaunch = null
+                        if (player.playing) (session.context as? ChannelExecutionContext)?.interruptedEnd = null
+                    }
                     if (session.context is ChannelExecutionContext && accepts(id)) report(session)
                     if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
                         // A real seek/replay starts another reporting segment, not another player launch.
@@ -487,18 +494,21 @@ internal class PlaybackSessionHost(
                 }
                 override fun ended() {
                     if (accepts(id) && !audioDecoderRecoveryPending && session.nativeEnd == null && !session.terminalReported) {
+                        val channel = session.context as? ChannelExecutionContext
+                        if (channel?.interruptedEnd?.generation == nativeGeneration) return
                         val end = NativePlaybackEnd(route, id, nativeGeneration, player.positionMs, player.durationMs)
                         // Media3 can exhaust a short response before reaching the
                         // declared end. Keep this launch and ticket retryable.
                         // Never publish a completion to the channel or a receiver.
-                        if (session.context is ChannelExecutionContext &&
-                            end.durationMs > 0 && end.durationMs - end.positionMs > CHANNEL_END_TOLERANCE_MS) {
+                        if (channel != null && isShortChannelEnd(end.positionMs, end.durationMs)) {
+                            channel.interruptedEnd = end
                             controller.onPlayerError(PlaybackFailure(
                                 PlaybackFailureKind.Unavailable,
                                 "Playback stopped before the end. Retry this title to keep watching.",
                             ), end.positionMs)
                             return
                         }
+                        channel?.interruptedEnd = null
                         session.nativeEnd = end
                         // A real EOF can acknowledge a seek even while source
                         // retirement defers progression to the authority owner.
@@ -577,7 +587,7 @@ internal class PlaybackSessionHost(
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
-                    if (step.reconnect && accepts(id)) session.controller.retry(session.player?.positionMs)
+                    if (step.reconnect && accepts(id)) session.controller.retry(session.retryPositionMs)
                     step.fail?.let { failure ->
                         if (accepts(id)) {
                             val position = session.player?.positionMs ?: 0
@@ -595,12 +605,13 @@ internal class PlaybackSessionHost(
 
     private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true
     private fun report(session: Live) {
+        if ((session.context as? ChannelExecutionContext)?.interruptedEnd != null) return
         if (accepts(session.id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported && (session.player?.durationMs ?: 0) > 0) {
             session.player?.let { session.controller.reportProgress(it.positionMs, it.durationMs) }
         }
     }
     fun retry(id: Long) {
-        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.let { it.controller.retry(it.player?.positionMs) }
+        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.let { it.controller.retry(it.retryPositionMs) }
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null

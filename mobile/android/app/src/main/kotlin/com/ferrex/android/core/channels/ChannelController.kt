@@ -955,6 +955,36 @@ internal class ChannelController(
         }
         true
     }
+    /**
+     * A short native end still permits in-place retry. Only if the viewer
+     * leaves instead, preserve the last frame and the failed delivery before
+     * releasing its ticket. NeedsAttention cannot take another observation.
+     * Wait for each existing journal entry and its own acknowledgement. A
+     * lost receipt or a replacement owner must stop the sequence.
+     */
+    suspend fun exitInterrupted(context: ChannelPlaybackContext.Personal, last: PersonalObservation?): ChannelResult<Unit> {
+        val ticket = context.ticket
+        val channel = ticket.ticket.channel_id
+        val binding = context.binding
+        val commands = listOfNotNull(last?.let { PersonalCommand.Checkpoint(it) }, PersonalCommand.LoadFailed(ticket), PersonalCommand.Exit())
+        for (command in commands) {
+            val id = UUID.randomUUID().toString()
+            val job = synchronized(lock) {
+                val session = (retainedSessions[channel] as? ChannelSessionDocument.Personal)?.session
+                val mode = retainedMode
+                val required = if (command is PersonalCommand.Exit) PersonalSessionStatus.NeedsAttention else PersonalSessionStatus.Playing
+                if (mutableState.value.binding != binding || mode?.active_channel_id != channel || mode.device_id != binding.deviceId ||
+                    mode.generation != ticket.ticket.server_generation || session?.ticket != ticket || session.status != required ||
+                    !personal(binding, channel, command, commandId = id)) return channelLocalFailure("channel_exit_superseded")
+                mutationJob
+            }
+            job?.join()
+            val receipt = settlement.value?.takeIf { it.operationId == id } ?: return channelLocalFailure("channel_exit_superseded")
+            if (receipt.result is ChannelResult.Failure) return receipt.result
+        }
+        return ChannelResult.Success(Unit)
+    }
+
     /** Explicit Exit supersedes a failed observation after factual server readback. */
     suspend fun prepareExit(channelId: String): ChannelResult<Unit> {
         val starting = synchronized(lock) {

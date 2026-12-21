@@ -44,13 +44,12 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         runCatching { barrier.join() }.onSuccess {
             if (host.player === player && host.nativeGeneration == generation && active && !publicationWithheld() &&
                 player.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED)) {
-                host.receiverActualPositions.sampled(generation, player.currentPosition.coerceAtLeast(0), player.duration.takeIf { it >= 0 })
-                emit(force = true)
+                emit(force = true, confirmed = true)
             }
         }
     }
-    private fun emit(force: Boolean = false): LivePlaybackState {
-        val facts = host.captureNativePlaybackFacts()
+    private fun emit(force: Boolean = false, confirmed: Boolean = false): LivePlaybackState {
+        val facts = host.captureNativePlaybackFacts(confirmed)
         addresses = facts.addresses.mapValues { it.value.override }
         val snapshot = LivePlaybackState(sequence, facts.generation, facts.context, facts.state,
             facts.position, facts.volume, facts.audio, facts.subtitles, facts.selectedAudio, facts.selectedSubtitle,

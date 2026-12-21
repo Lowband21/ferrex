@@ -5,6 +5,8 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.companion.wire.RuntimeState
+import com.ferrex.android.core.playback.receiver.captureNativePlaybackFacts
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -38,6 +40,7 @@ class ChannelRuntimeControllerBindingTest {
         var ordinary = 0
         var ordinaryBinding: ((PlaybackRouteContract) -> BoundPlaybackSession?)? = null
         var position = 700L
+        var duration = 1000L
         lateinit var events: SessionPlayer.Events
         val transport = FakeChannelTransport()
         val store = MemoryChannelStore()
@@ -45,7 +48,7 @@ class ChannelRuntimeControllerBindingTest {
             object : SessionPlayer {
                 override val media3: androidx.media3.common.Player? = native
                 override val positionMs get() = position
-                override val durationMs = 1000L
+                override val durationMs get() = duration
                 override val playing = true
                 override fun prepare(playback: PreparedPlayback) { preparations++; preparedStates += playback }
                 override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
@@ -505,7 +508,9 @@ class ChannelRuntimeControllerBindingTest {
         }
     }
 
-    private fun terminalControlNative(onSeek: () -> Unit = {}): androidx.media3.common.Player {
+    private fun terminalControlNative(
+        endedAt: (() -> Long)? = null, duration: Long = 1_000L, onSeek: () -> Unit = {}
+    ): androidx.media3.common.Player {
         var volume = 1f
         val commands = androidx.media3.common.Player.Commands.Builder().addAll(
             androidx.media3.common.Player.COMMAND_GET_VOLUME, androidx.media3.common.Player.COMMAND_SET_VOLUME,
@@ -517,9 +522,9 @@ class ChannelRuntimeControllerBindingTest {
                 "isCommandAvailable" -> commands.contains(args!![0] as Int)
                 "getVolume" -> volume
                 "setVolume" -> { volume = args!![0] as Float; null }
-                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
-                "getCurrentPosition" -> 700L
-                "getDuration", "getBufferedPosition" -> 1000L
+                "getPlaybackState" -> if (endedAt != null) androidx.media3.common.Player.STATE_ENDED else androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> endedAt?.invoke() ?: 700L
+                "getDuration", "getBufferedPosition" -> duration
                 "getPlayWhenReady", "isPlaying" -> true
                 "seekTo" -> { onSeek(); null }
                 "hashCode" -> System.identityHashCode(self)
@@ -1076,6 +1081,142 @@ class ChannelRuntimeControllerBindingTest {
             metadata.complete(Unit); runCurrent()
             assertEquals(1, f.preparations)
             assertEquals(id, ((f.host.context as ChannelExecutionContext).channel as ChannelPlaybackContext.Personal).ticket.ticket.directive_id)
+        } finally { f.close() }
+    }
+
+    @Test fun receiversNeverSeeAQueueBoundaryOrAFalseFinalSampleForAShortChannelEnd() = runTest(dispatcher) {
+        for (personal in listOf(false, true)) {
+            var clock = 596_000L
+            val f = Fixture(this, native = terminalControlNative(endedAt = { clock }, duration = 600_000L),
+                transportPort = { playbackTransport(personal, it) })
+            try {
+                f.duration = 600_000
+                f.position = clock
+                f.binding.controller.bind(channelBinding()); runCurrent()
+                f.binding.controller.open(CH_CHANNEL); runCurrent()
+                assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))
+                    else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL)))
+                runCurrent()
+                // A confirmed read can win the race with onPlaybackStateChanged.
+                val first = f.host.captureNativePlaybackFacts(confirmed = true)
+                assertEquals(RuntimeState.Failed, first.state)
+                assertEquals(clock, first.position?.positionMs)
+                f.events.ended(); runCurrent()
+                clock = f.duration
+                assertEquals(RuntimeState.Failed, f.host.captureNativePlaybackFacts().state)
+                val later = f.host.captureNativePlaybackFacts(confirmed = true)
+                assertEquals(first.position, later.position)
+                assertEquals(first.generation, later.generation)
+                assertEquals(listOf("resume"), f.kinds())
+
+                f.host.retry(f.host.launchId); runCurrent()
+                clock = 599_965
+                val genuine = f.host.captureNativePlaybackFacts(confirmed = true)
+                assertTrue(genuine.generation > first.generation)
+                assertEquals(RuntimeState.Ended, genuine.state)
+                assertEquals(clock, genuine.position?.positionMs)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun interruptedExitStopsWhenAnotherLoginOwnsTheControllerDuringDelivery() = runTest(dispatcher) {
+        for (hold in listOf("checkpoint", "load_failed")) {
+            val waiting = CompletableDeferred<Unit>()
+            val f = Fixture(this, transportPort = { delegate ->
+                playbackTransport(true, delegate) { mutation ->
+                    if (mutation.commandKind == hold) waiting.await()
+                    null
+                }
+            })
+            try {
+                f.duration = 600_000
+                f.position = 596_000
+                f.start(); runCurrent()
+                f.events.ended(); runCurrent()
+                f.host.finish(); runCurrent()
+                assertEquals(hold, f.kinds().last())
+                val sent = f.transport.mutations.toList()
+                val replacement = channelBinding(login = "new-owner")
+                f.binding.controller.bind(replacement); runCurrent()
+                waiting.complete(Unit); runCurrent()
+                advanceTimeBy(60_000); runCurrent()
+                assertEquals(replacement, f.binding.controller.admittedState().binding)
+                assertEquals(sent, f.transport.mutations)
+                assertNull(f.binding.controller.admittedState().pending)
+                assertEquals(1, f.preparations)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun exitingAfterAShortEndPreservesTheLastFrameAndNeverAdvances() = runTest(dispatcher) {
+        val f = Fixture(this, transportPort = { playbackTransport(true, it) })
+        try {
+            f.position = 596_000
+            f.duration = 600_000
+            f.start(); runCurrent()
+            f.events.ended(); runCurrent()
+            assertTrue(f.host.state.value is PlaybackPlayerState.Error)
+            assertEquals(listOf("resume"), f.kinds())
+            // A second notification and a player that snaps to its duration
+            // on release must not turn the original failure into EOF.
+            f.position = f.duration
+            f.events.ended(); runCurrent()
+            f.host.finish(); runCurrent()
+            assertEquals(listOf("resume", "checkpoint", "load_failed", "exit"), f.kinds())
+            val commands = f.transport.mutations.map { channelJson.decodeFromString<PersonalCommandRequest>(it.body).command }
+            val last = (commands[1] as PersonalCommand.Checkpoint).observation
+            assertEquals(596_000L, last.position_ms)
+            assertEquals(600_000L, last.duration_ms)
+            assertEquals(last.ticket, (commands[2] as PersonalCommand.LoadFailed).ticket)
+            assertNull((commands[3] as PersonalCommand.Exit).observation)
+            assertNull(f.binding.controller.admittedState().mode?.active_channel_id)
+            assertNull(f.binding.controller.admittedState().pending)
+            assertNull(f.host.activeRoute)
+            assertEquals(1, f.preparations)
+            assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    @Test fun exitingAfterAShortEndDoesNotBypassAnUnconfirmedFailureReceipt() = runTest(dispatcher) {
+        val f = Fixture(this, transportPort = { delegate ->
+            playbackTransport(true, delegate) { mutation ->
+                if (mutation.commandKind == "load_failed") ChannelResult.Failure(
+                    ChannelFailure("channel_request_uncertain", 503, ChannelDelivery.Uncertain, mutation.operationId))
+                else null
+            }
+        })
+        try {
+            f.duration = 600_000
+            f.position = 596_000
+            f.start(); runCurrent()
+            f.events.ended(); runCurrent()
+            f.host.finish(); runCurrent()
+            advanceTimeBy(60_000); runCurrent()
+            val pending = requireNotNull(f.binding.controller.admittedState().pending).mutation
+            assertEquals("load_failed", pending.commandKind)
+            assertEquals(listOf("resume", "checkpoint", "load_failed"), f.kinds().distinct())
+            assertTrue(f.transport.mutations.drop(2).all { it.operationId == pending.operationId && it.body == pending.body })
+            assertEquals(1, f.preparations)
+            assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    @Test fun exitingAfterAShortEndAndSuccessfulRetryUsesTheNewPositionNormally() = runTest(dispatcher) {
+        val f = Fixture(this, transportPort = { playbackTransport(true, it) })
+        try {
+            f.duration = 600_000
+            f.position = 596_000
+            f.start(); runCurrent()
+            f.events.ended(); runCurrent()
+            f.host.retry(f.host.launchId); runCurrent()
+            f.position = 597_000
+            f.events.activity(); runCurrent()
+            f.host.finish(); runCurrent()
+            assertEquals(listOf("resume", "checkpoint", "exit"), f.kinds())
+            val request = channelJson.decodeFromString<PersonalCommandRequest>(f.transport.mutations.last().body)
+            assertEquals(597_000L, (request.command as PersonalCommand.Exit).observation?.position_ms)
+            assertEquals(2, f.preparations)
+            assertEquals(0, f.ordinary)
         } finally { f.close() }
     }
 

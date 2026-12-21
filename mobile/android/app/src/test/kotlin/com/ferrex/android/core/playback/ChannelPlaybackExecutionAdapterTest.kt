@@ -204,6 +204,10 @@ class ChannelPlaybackExecutionAdapterTest {
             assertTrue(nativeEnds.isEmpty())
             assertTrue(commands.isEmpty())
             assertEquals(route, host.activeRoute)
+            position = 100_000
+            events.ended(); host.checkpointBackground(); runCurrent()
+            assertTrue(nativeEnds.isEmpty())
+            assertTrue(commands.isEmpty())
             host.retry(launch); runCurrent()
             assertSame(source, host.context)
             assertEquals(listOf(null, 96_500L), offsets)

@@ -17,6 +17,9 @@ import kotlin.math.roundToLong
 /** Exact frozen Channel DTO, including personal viewing binding/policy/cursor and issued revisions. */
 internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext, val servicesPrepared: ChannelPreparedPlayback? = null) : PlaybackContext {
     init { require(servicesPrepared == null || servicesPrepared.context === channel) }
+    // The decoder can send a second end event or reset its clock when
+    // released. Keep the first short sample with this execution alone.
+    var interruptedEnd: NativePlaybackEnd? = null
     private var acknowledgedSource = channel
     private var receiverStarted = servicesPrepared == null
     fun receiverSourceContext(): ChannelPlaybackContext = if (receiverStarted) acknowledgedSource else channel
@@ -43,7 +46,7 @@ internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext,
 }
 internal sealed interface ChannelRuntimeCommand {
     data class Finite(val command: FiniteCommand) : ChannelRuntimeCommand
-    data class Personal(val command: PersonalCommand) : ChannelRuntimeCommand
+    data class Personal(val command: PersonalCommand, val interruptedExit: Boolean = false) : ChannelRuntimeCommand
 }
 
 /**
@@ -123,13 +126,14 @@ internal class ChannelPlaybackExecutionAdapter(
         fun terminal(position: Long, duration: Long, eof: Boolean) {
             val source = attempt.context.channel
             val epoch = attempt.sourceEpoch
+            val interrupted = if (eof) null else attempt.context.interruptedEnd
             val bounded = if (eof && duration > 0) position.coerceIn(0, duration) else position.coerceAtLeast(0)
-            val observation = sample(source, epoch, bounded, duration)
+            val observation = sample(source, epoch, interrupted?.positionMs ?: bounded, interrupted?.durationMs ?: duration)
             if (observation == null && eof) return
             val command = when (observation) {
                 null -> when (source) {
                     is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Exit())
-                    is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Exit())
+                    is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Exit(), interruptedExit = interrupted != null)
                 }
                 is ChannelRuntimeCommand.Finite -> {
                     val value = (observation.command as FiniteCommand.Checkpoint).observation
@@ -137,7 +141,8 @@ internal class ChannelPlaybackExecutionAdapter(
                 }
                 is ChannelRuntimeCommand.Personal -> {
                     val value = (observation.command as PersonalCommand.Checkpoint).observation
-                    ChannelRuntimeCommand.Personal(if (eof) PersonalCommand.CompleteItem(value.ticket, value, PersonalCompletionReason.Eof) else PersonalCommand.Exit(value))
+                    if (eof) ChannelRuntimeCommand.Personal(PersonalCommand.CompleteItem(value.ticket, value, PersonalCompletionReason.Eof))
+                    else ChannelRuntimeCommand.Personal(PersonalCommand.Exit(value), interruptedExit = interrupted != null)
                 }
             }
             // Bound the ended presentation independently of the durable command. A

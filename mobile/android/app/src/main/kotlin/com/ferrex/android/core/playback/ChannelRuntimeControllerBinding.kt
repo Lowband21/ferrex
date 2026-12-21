@@ -830,7 +830,15 @@ internal class ChannelRuntimeControllerBinding(
                 controller.finite(binding, channel, FiniteCommand.Exit(observation))
             }
             is ChannelSessionDocument.Personal -> {
-                val observation = ((command as? ChannelRuntimeCommand.Personal)?.command as? PersonalCommand.Exit)?.observation?.takeIf { it.ticket == session.session.ticket }
+                val personal = command as? ChannelRuntimeCommand.Personal ?: return stale()
+                val observation = (personal.command as? PersonalCommand.Exit)?.observation?.takeIf { it.ticket == session.session.ticket }
+                if (personal.interruptedExit) {
+                    if (context !is ChannelPlaybackContext.Personal || context.binding != binding) return stale()
+                    return when (val result = controller.exitInterrupted(context, observation)) {
+                        is ChannelResult.Success -> ApiResult.Success(Unit)
+                        is ChannelResult.Failure -> ApiResult.HttpError(result.error.httpStatus ?: 503, result.error.displayMessage)
+                    }
+                }
                 controller.personal(binding, channel, PersonalCommand.Exit(observation))
             }
             null -> false
