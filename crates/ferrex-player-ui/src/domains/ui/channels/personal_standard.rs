@@ -113,7 +113,10 @@ fn start(
         }
     }
     if state.draft.is_some() {
-        state.error = Some("Continue or cancel your retained channel draft before starting another.".into());
+        state.error = Some(
+            "Finish or discard your channel draft before starting another."
+                .into(),
+        );
         return Vec::new();
     }
     let mut draft = Draft::new();

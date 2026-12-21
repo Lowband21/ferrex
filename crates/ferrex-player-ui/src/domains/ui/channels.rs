@@ -1,5 +1,6 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
+mod feedback;
 pub mod keypad;
 pub mod lineup;
 pub(crate) mod mark;
@@ -181,6 +182,9 @@ impl ChannelDraft {
     fn request(&self) -> Result<ChannelPreviewRequest, String> {
         if self.title.trim().is_empty() {
             return Err("Give your channel a name".into());
+        }
+        if self.title.trim().len() > authoring::TITLE_MAX_BYTES {
+            return Err(authoring::SHORTEN_TITLE.into());
         }
         if let Some(index) = self
             .items
@@ -436,14 +440,16 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
             let capabilities = api
                 .channel_capabilities()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| feedback::Read::Guide.failure(e))?;
             if capabilities.schema_version != CHANNEL_SCHEMA_VERSION {
                 return Err(
                     "This server uses an unsupported channels version".into()
                 );
             }
-            let definitions =
-                api.list_channels().await.map_err(|e| e.to_string())?;
+            let definitions = api
+                .list_channels()
+                .await
+                .map_err(|e| feedback::Read::Guide.failure(e))?;
             let mode = if let Some(personal) = personal_api {
                 let mode = personal.mode().await.map_err(|e| e.to_string())?;
                 ChannelModeResponse {
@@ -460,10 +466,15 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
                         .collect(),
                 }
             } else {
-                api.channel_mode().await.map_err(|e| e.to_string())?
+                api.channel_mode()
+                    .await
+                    .map_err(|e| feedback::Read::Programme.failure(e))?
             };
-            let device_id =
-                auth.current_device_id().await.map_err(|e| e.to_string())?;
+            let device_id = auth.current_device_id().await.map_err(|_| {
+                String::from(
+                    "Couldn’t identify this device. Sign in again to continue.",
+                )
+            })?;
             Ok((
                 definitions,
                 mode,
@@ -925,9 +936,14 @@ fn verify_save_task(
 ) -> Task<DomainMessage> {
     Task::perform(
         async move {
-            let definitions =
-                api.list_channels().await.map_err(|e| e.to_string())?;
-            let mode = api.channel_mode().await.map_err(|e| e.to_string())?;
+            let definitions = api
+                .list_channels()
+                .await
+                .map_err(|e| feedback::Read::Verification.failure(e))?;
+            let mode = api
+                .channel_mode()
+                .await
+                .map_err(|e| feedback::Read::Verification.failure(e))?;
             Ok((definitions, mode))
         },
         move |result| {
@@ -1645,7 +1661,7 @@ pub fn update(
                         async move {
                             api.preview_channel(request)
                                 .await
-                                .map_err(|e| e.to_string())
+                                .map_err(|e| feedback::Read::Preview.failure(e))
                         },
                         {
                             let epoch = s.epoch;
@@ -1837,21 +1853,15 @@ pub fn update(
                         if attempt.was_unknown {
                             attempt.phase = authoring::Phase::Unknown;
                             s.unresolved_saves.push(attempt);
-                            s.error = Some(format!(
-                                "Retry was rejected. The earlier save remains unresolved and its original request is retained. {error}"
-                            ));
+                            s.error = Some("The retry failed. The earlier save may have gone through. Check the guide before saving another copy.".into());
                         } else {
-                            s.error = Some(format!(
-                                "Save was rejected. Your draft is retained; review or refresh the preview. {error}"
-                            ));
+                            s.error = Some(feedback::save(&error));
                         }
                         s.save_command_id = None;
                     } else {
                         attempt.phase = authoring::Phase::Unknown;
                         attempt.was_unknown = true;
-                        s.error = Some(format!(
-                            "Save is not confirmed; it may have completed. Retry save uses the same request. {error}"
-                        ));
+                        s.error = Some(feedback::save(&error));
                     }
                 }
             }
@@ -1894,9 +1904,7 @@ pub fn update(
                 Err(error) => {
                     s.save_attempt.as_mut().unwrap().phase =
                         authoring::Phase::ReadbackRequired;
-                    s.error = Some(format!(
-                        "Save returned, but readback is not verified. {error}"
-                    ));
+                    s.error = Some(error);
                 }
             }
         }
@@ -1962,10 +1970,7 @@ pub fn update(
                         s.draft = None;
                         s.preview = None;
                     }
-                    s.runtime_notice = Some(format!(
-                        "Save returned revision {}. Current channel read back; it may differ from that accepted preview.",
-                        returned.revision
-                    ));
+                    s.runtime_notice = Some("This is the latest saved channel. It may differ from your preview. Check the order before playing.".into());
                     s.definitions = definitions;
                     if mode.mode.revision >= s.mode.mode.revision {
                         s.mode = mode;
@@ -1977,7 +1982,7 @@ pub fn update(
                 result => {
                     s.save_attempt.as_mut().unwrap().phase =
                         authoring::Phase::ReadbackRequired;
-                    s.error = Some(match result { Err(e) => e, _ => "Current channel or session was not found. The returned Save identity is retained.".into() });
+                    s.error = Some(match result { Err(e) => e, _ => "Couldn’t find the saved channel and its play order. Verify the save again.".into() });
                 }
             }
         }
@@ -1993,7 +1998,7 @@ pub fn update(
                 }
                 Ok(_) => {
                     s.error = Some(
-                        "Archive returned a different channel identity".into(),
+                        "The server replied about another channel. Refresh the guide to check this one.".into(),
                     )
                 }
                 Err(error) => s.error = Some(error),
@@ -2011,7 +2016,7 @@ pub fn update(
                     async move {
                         api.archive_channel(id, request)
                             .await
-                            .map_err(|e| e.to_string())
+                            .map_err(feedback::archive)
                     },
                     move |result| {
                         DomainMessage::Ui(
@@ -2256,9 +2261,9 @@ pub fn update(
                                 work = task(
                                     s.epoch,
                                     async move {
-                                        api.channel_mode()
-                                            .await
-                                            .map_err(|e| e.to_string())
+                                        api.channel_mode().await.map_err(|e| {
+                                            feedback::Read::Programme.failure(e)
+                                        })
                                     },
                                     ChannelsMessage::ModeLoaded,
                                 );
@@ -2299,7 +2304,7 @@ pub fn update(
                                 "Couldn’t apply these changes. Check the saved order before trying again.".into()
                             }
                         } else {
-                            format!("{e}. You can retry or reload channels.")
+                            e
                         },
                     )
                 }
@@ -2786,7 +2791,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         body = body.push(
             row![
                 text(format!(
-                    "Unresolved save · {}",
+                    "Save not confirmed · {}",
                     attempt.preview.request.title
                 ))
                 .width(Length::Fill),
@@ -3054,17 +3059,17 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
         if let Some(attempt) = &s.save_attempt {
             footer = footer.push(
                 text(format!(
-                    "Save request · {} · {} entries",
+                    "{} · {} in the lineup",
                     attempt.preview.request.title,
                     attempt.preview.entries.len()
                 ))
                 .size(14),
             );
             footer = footer.push(text(match attempt.phase {
-                authoring::Phase::Pending => "Saving the accepted preview…",
-                authoring::Phase::Unknown => "Save is not confirmed. Retry save uses the same request; your draft is retained.",
-                authoring::Phase::Verifying => "Save returned. Verifying the saved channel…",
-                authoring::Phase::ReadbackRequired => "Save returned, but readback needs attention. Verification does not save again.",
+                authoring::Phase::Pending => "Saving your lineup…",
+                authoring::Phase::Unknown => "Your draft is here. Retry save checks the same request.",
+                authoring::Phase::Verifying => "Checking the saved lineup…",
+                authoring::Phase::ReadbackRequired => "Check the saved lineup. Verification won’t save a second copy.",
             }).size(14));
         }
         if draft.editing.is_some() && !short {

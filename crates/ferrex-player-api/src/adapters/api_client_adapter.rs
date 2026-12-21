@@ -59,7 +59,7 @@ fn map_collection_query_error(error: anyhow::Error) -> RepositoryError {
     RepositoryError::QueryFailed(error.to_string())
 }
 
-fn map_discovery_error(error: anyhow::Error) -> RepositoryError {
+fn map_query_with_status(error: anyhow::Error) -> RepositoryError {
     if let Some(response) =
         error.downcast_ref::<crate::api_client::HttpStatusError>()
     {
@@ -77,7 +77,7 @@ fn map_creation_read_error(error: anyhow::Error) -> RepositoryError {
         .downcast_ref::<crate::api_client::HttpStatusError>()
         .is_some_and(|response| response.status == reqwest::StatusCode::GONE)
     {
-        map_discovery_error(error)
+        map_query_with_status(error)
     } else {
         map_collection_query_error(error)
     }
@@ -211,11 +211,11 @@ mod discovery_error_tests {
             detail: "400 validation response mentioning a 500 example".into(),
         };
         assert!(matches!(
-            map_discovery_error(response().into()),
+            map_query_with_status(response().into()),
             RepositoryError::HttpStatus { status: 400, .. }
         ));
         assert!(matches!(
-            map_discovery_error(anyhow::anyhow!(
+            map_query_with_status(anyhow::anyhow!(
                 "400 BadRequest text without a response"
             )),
             RepositoryError::QueryFailed(_)
@@ -1134,7 +1134,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .refine_discovery(request)
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn read_discovery_operation(
@@ -1146,7 +1146,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .read_discovery_operation(request_id)
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn read_discovery_events(
@@ -1194,14 +1194,14 @@ impl ApiService for ApiClientAdapter {
         self.client
             .compare_discovery(request)
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
         self.client
             .discovery_profiles()
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     #[cfg(feature = "discovery-diagnostics")]
@@ -1242,7 +1242,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .discovery_pipeline_capabilities()
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn start_discovery(
@@ -1254,7 +1254,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .start_discovery(request)
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
     async fn read_discovery(
         &self,
@@ -1308,13 +1308,13 @@ impl ApiService for ApiClientAdapter {
         self.client
             .channel_capabilities()
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_query_with_status)
     }
     async fn list_channels(&self) -> RepositoryResult<Vec<ChannelDefinition>> {
         self.client
             .list_channels()
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_query_with_status)
     }
     async fn preview_channel(
         &self,
@@ -1323,7 +1323,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .preview_channel(&request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_query_with_status)
     }
     async fn save_channel(
         &self,
@@ -1352,13 +1352,13 @@ impl ApiService for ApiClientAdapter {
         self.client
             .archive_channel(id, &request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_query_with_status)
     }
     async fn channel_mode(&self) -> RepositoryResult<ChannelModeResponse> {
         self.client
             .channel_mode()
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_query_with_status)
     }
     async fn channel_command(
         &self,
@@ -1367,7 +1367,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .channel_command(&request)
             .await
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn list_collections(
@@ -1888,7 +1888,7 @@ impl ApiService for ApiClientAdapter {
             .get(v1::scan::ACTIVE)
             .await
             // Monitoring access is narrower than ordinary library access.
-            .map_err(map_discovery_error)
+            .map_err(map_query_with_status)
     }
 
     async fn fetch_latest_scan_progress(

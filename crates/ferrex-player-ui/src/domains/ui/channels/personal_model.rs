@@ -125,6 +125,7 @@ pub struct DefinitionReview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftIssue {
     Name,
+    NameTooLong,
     Sources,
     SourceLimit,
     Source(Uuid),
@@ -135,6 +136,7 @@ impl DraftIssue {
     pub fn message(&self) -> &'static str {
         match self {
             Self::Name => "Give your channel a name.",
+            Self::NameTooLong => super::super::SHORTEN_TITLE,
             Self::Sources => "Add a saved collection or a series.",
             Self::SourceLimit => "Remove a source to fit the server’s limit.",
             Self::Source(_) => "Review this source’s supported settings.",
@@ -266,6 +268,9 @@ impl Draft {
     pub fn validate(&self, limits: &Limits) -> Result<TurnSize, DraftIssue> {
         if self.title.trim().is_empty() {
             return Err(DraftIssue::Name);
+        }
+        if self.title.trim().len() > super::super::TITLE_MAX_BYTES {
+            return Err(DraftIssue::NameTooLong);
         }
         if self.sources.is_empty() && self.editing.is_none() {
             return Err(DraftIssue::Sources);

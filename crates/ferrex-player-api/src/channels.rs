@@ -747,10 +747,22 @@ impl std::fmt::Display for PersonalChannelError {
             OtherServer(ref code) if code == "channel_duplicate_observation" => "This playback position was already saved. Refresh to continue.",
             OtherServer(ref code) if code == "channel_load_not_confirmed" => "Playback did not start. Retry, skip, or exit the channel.",
             OtherServer(ref code) if code == "channel_exhausted" => "This channel has finished. Start it again to replay.",
+            OtherServer(ref code) if code == "channel_registered_device_required" => "Sign in again to set up playback on this device.",
+            OtherServer(ref code) if code == "channel_target_unavailable" => "This channel or title is no longer available. Refresh the guide.",
+            OtherServer(ref code) if code == "channel_source_upgrade_required" => "This server can’t use the selected channel source.",
+            OtherServer(ref code) if code == "channel_personal_definition_invalid" => "Check the channel name, sources and turn settings before reviewing it again.",
+            Protocol | OtherServer(_) if self.status == Some(401) => "Sign in again to continue.",
+            Protocol | OtherServer(_) if self.status == Some(403) => "Your account no longer has access. Refresh the guide.",
+            Protocol | OtherServer(_) if self.status == Some(429) => "The server is busy. Wait a moment and retry the same action.",
             Protocol if self.delivery == PersonalDelivery::NotDispatched => "This action could not be sent. Refresh the channel and try again.",
             Protocol | OtherServer(_) if self.delivery == PersonalDelivery::Rejected =>
                 "The server rejected this action. Reload the channel before trying again.",
-            OtherServer(_) if self.message.is_some() => self.message.as_deref().unwrap(),
+            // Local notices from an acknowledged playback response include
+            // recovery instructions. A failed HTTP request can contain raw
+            // diagnostics, which remain available on the error for diagnosis.
+            OtherServer(_) if self.status == Some(200) && self.delivery == PersonalDelivery::ReadOnly && self.message.is_some() => self.message.as_deref().unwrap(),
+            Protocol | OtherServer(_) if self.delivery == PersonalDelivery::ReadOnly =>
+                "Couldn’t load the channel information. Check your connection and try again.",
             Protocol | OtherServer(_) => "Couldn’t confirm the server response. Retry the same action or reload.",
         })
     }
@@ -1245,6 +1257,25 @@ mod personal_failure_tests {
         assert_eq!(untyped.delivery, PersonalDelivery::Uncertain);
         assert_eq!(untyped.code, PersonalChannelCode::Protocol);
     }
+    #[test]
+    fn channel_display_keeps_private_diagnostics_out_of_read_and_uncertain_write_messages()
+     {
+        let detail = br#"{"error":{"code":"channel_internal","message":"private/request-detail"}}"#;
+        for (write, delivery) in [
+            (false, PersonalDelivery::ReadOnly),
+            (true, PersonalDelivery::Uncertain),
+        ] {
+            let error =
+                PersonalChannelError::from_server_response(503, write, detail);
+            assert_eq!(error.delivery, delivery);
+            assert_eq!(
+                error.message.as_deref(),
+                Some("private/request-detail")
+            );
+            assert!(!error.to_string().contains("private/"));
+        }
+    }
+
     #[test]
     fn arbitrary_server_text_never_becomes_display_copy_or_an_error_code() {
         let error = PersonalChannelError::from_server_code(

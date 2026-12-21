@@ -7,6 +7,10 @@ use super::*;
 use ferrex_player_auth::AuthenticationFlow;
 use std::sync::Arc;
 
+// Both kinds use the UTF-8 length of the name sent to the server.
+pub(super) const TITLE_MAX_BYTES: usize = 200;
+pub(super) const SHORTEN_TITLE: &str = "Choose a shorter channel name.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     epoch: Uuid,
@@ -101,13 +105,13 @@ impl SaveAttempt {
             Payload::Update(id, request) => {
                 if definition.id != *id {
                     return Err(
-                        "Save returned a different channel identity".into()
+                        "The server replied about another channel.".into()
                     );
                 }
                 request
                     .expected_revision
                     .checked_add(1)
-                    .ok_or("Invalid channel revision")?
+                    .ok_or("Couldn’t check the channel version.")?
             }
         };
         if definition.id.is_nil()
@@ -116,7 +120,10 @@ impl SaveAttempt {
             || definition.revision != expected_revision
             || definition.preview != self.preview
         {
-            return Err("Save response does not match the accepted preview and revision".into());
+            return Err(
+                "The saved channel differs from the lineup you reviewed."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -125,28 +132,30 @@ impl SaveAttempt {
         definitions: &[ChannelDefinition],
         mode: &ChannelModeResponse,
     ) -> Result<(), String> {
-        let returned =
-            self.returned.as_ref().ok_or("Save identity is not known")?;
+        let returned = self
+            .returned
+            .as_ref()
+            .ok_or("The server hasn’t confirmed which channel it saved.")?;
         self.validate_returned(returned)?;
         let current = definitions
             .iter()
             .find(|d| d.id == returned.id)
-            .ok_or("Saved channel was not found during readback")?;
+            .ok_or("Couldn’t find the saved channel. Verify the save again.")?;
         if current != returned {
-            return Err("Save returned a committed revision, but the current definition differs. Reload and review before starting.".into());
+            return Err("This channel changed after you saved. Review the current channel before you play it.".into());
         }
         let session = mode
             .sessions
             .iter()
             .find(|s| s.channel_id == returned.id)
-            .ok_or("Saved session was not found during readback")?;
+            .ok_or("Couldn’t find the play order for this channel. Verify the save again.")?;
         let hash = ferrex_core::application::channels::channel_lineup_hash(
             &session.lineup.entries,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Couldn’t check the saved play order.")?;
         if session.id.is_nil() || session.lineup.content_hash != hash {
             return Err(
-                "Saved session lineup hash does not match its entries".into()
+                "The saved play order couldn’t be verified. Check it again before playing.".into()
             );
         }
         if matches!(self.payload, Payload::Create(_)) {
@@ -164,7 +173,7 @@ impl SaveAttempt {
                         .map_or(0, |e| e.resume_position_ms)
                 || mode.mode.active_channel_id == Some(returned.id)
             {
-                return Err("Channel was saved, but its session is no longer the accepted stopped lineup. Review before starting.".into());
+                return Err("This channel has started or changed since you saved. Review the current channel before playing.".into());
             }
         }
         // Update intentionally retains the prior pinned session, including active playback.
@@ -238,6 +247,24 @@ mod tests {
         };
         (state, definition, mode)
     }
+    #[tokio::test]
+    async fn the_name_limit_counts_the_trimmed_bytes_we_send_without_truncating_the_draft()
+     {
+        let (mut state, _, _) = fixture();
+        let name = "🍿".repeat(50);
+        update(&mut state, ChannelsMessage::Title(format!("  {name}   ")));
+        let draft = state.domains.ui.state.channels.draft.as_ref().unwrap();
+        assert_eq!(draft.request().unwrap().title, name);
+        let too_long = format!("{name}a");
+        update(&mut state, ChannelsMessage::Title(too_long.clone()));
+        update(&mut state, ChannelsMessage::Preview);
+        let s = &state.domains.ui.state.channels;
+        assert!(s.preview_request.is_none() && !s.busy);
+        assert_eq!(s.draft.as_ref().unwrap().title, too_long);
+        assert_eq!(s.draft.as_ref().unwrap().hint(), s.error);
+        assert!(s.error.is_some());
+    }
+
     #[tokio::test]
     async fn rechecking_an_accepted_selection_keeps_required_sources_and_exact_revision()
      {
@@ -634,7 +661,7 @@ mod tests {
             ChannelsMessage::Saved(
                 attempt.id,
                 Err(ferrex_player_api::channels::ChannelWriteError::Unknown(
-                    "connection lost".into(),
+                    "private/connection-detail".into(),
                 )),
             ),
         );
@@ -645,6 +672,7 @@ mod tests {
         let s = &state.domains.ui.state.channels;
         assert_eq!(s.save_attempt.as_ref().unwrap().payload, attempt.payload);
         assert_eq!(s.save_attempt.as_ref().unwrap().phase, Phase::Unknown);
+        assert!(!s.error.as_deref().unwrap().contains("private/"));
         assert_eq!(s.draft.as_ref().unwrap().request().unwrap(), original);
     }
 
@@ -967,6 +995,17 @@ mod tests {
             let attempt = pending(&mut state);
             update(&mut state, ChannelsMessage::Saved(attempt.id, Err(ferrex_player_api::channels::ChannelWriteError::Rejected { status, detail: "review preview".into() })));
             assert!(state.domains.ui.state.channels.save_attempt.is_none());
+            assert!(
+                !state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("review preview")
+            );
             assert!(state.domains.ui.state.channels.preview.is_none());
             update(&mut state, ChannelsMessage::Save);
             assert!(

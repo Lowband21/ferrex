@@ -415,6 +415,27 @@ fn personal_m2_expired_preview_with_unchanged_definition_only_refreshes_preview(
 }
 
 #[test]
+fn a_long_name_cannot_start_a_preview_until_the_trimmed_title_fits() {
+    let (mut state, _) = editing();
+    let name = "🍿".repeat(50);
+    update(&mut state, Message::NameChanged(format!(" {name}  ")));
+    let limits = state.limits.as_ref().unwrap();
+    assert!(state.draft.as_ref().unwrap().validate(limits).is_ok());
+    let effects = update(&mut state, Message::NameChanged(format!("{name}a")));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Read { .. }))
+    );
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(
+        draft.validate(state.limits.as_ref().unwrap()),
+        Err(DraftIssue::NameTooLong)
+    );
+    assert!(state.writes.is_empty());
+}
+
+#[test]
 fn personal_m2_empty_update_requires_server_acceptance_and_keeps_the_committed_turn()
  {
     let (mut state, channel) = editing();

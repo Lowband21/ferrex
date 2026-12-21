@@ -1015,7 +1015,7 @@ fn surface<'a>(
             ),
             Some(authoring::Phase::Unknown) => (
                 "Save not confirmed",
-                "Your lineup is safe here. Retry uses the same save request.",
+                "Your draft is here. Retry save won’t create a second copy.",
                 "Retry save",
             ),
             Some(authoring::Phase::Verifying) => (
@@ -1025,7 +1025,7 @@ fn surface<'a>(
             ),
             Some(authoring::Phase::ReadbackRequired) => (
                 "Saved channel needs verification",
-                "Verify checks the saved result without saving again.",
+                "Verify checks the lineup without saving again. Review opens the latest version.",
                 "Verify saved channel",
             ),
             None if expired => (
@@ -1035,7 +1035,7 @@ fn surface<'a>(
             ),
             None => (
                 "Ready to save",
-                "Playback starts only when you choose Start channel.",
+                "You decide when to start playback.",
                 "Save channel",
             ),
         };
@@ -1130,7 +1130,7 @@ fn surface<'a>(
         .spacing(6);
         let editing = s.draft.as_ref().is_some_and(|d| d.editing.is_some());
         let lineup_copy = || {
-            label(state, "Resume keeps your current lineup. Exit playback before starting the saved revision.", 13.0).color(p.muted)
+            label(state, "Resume keeps your current lineup. Exit playback to start the updated lineup.", 13.0).color(p.muted)
         };
         if short {
             // Explanations belong to the scroll body. The same immutable Save

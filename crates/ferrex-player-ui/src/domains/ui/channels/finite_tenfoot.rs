@@ -498,14 +498,21 @@ pub fn finite_tenfoot_view<'a>(
         content = content.push(label(root, notice, 24.0).color(p.muted));
     }
     if s.commands.pending.is_some() {
-        content = content.push(label(root,
-        if s.busy { "Waiting for the original playback acknowledgement…" } else { "This action is not confirmed. Retry keeps its original request." }, 24.0));
+        content = content.push(label(
+            root,
+            if s.busy {
+                "Waiting for the server to confirm playback…"
+            } else {
+                "This action is unconfirmed. Retry checks the same action."
+            },
+            24.0,
+        ));
     }
     if let Some(attempt) = &s.save_attempt {
         content = content.push(label(
             root,
             format!(
-                "Saved draft  ·  {}  ·  {} titles",
+                "{}  ·  {} in the lineup",
                 attempt.preview.request.title,
                 attempt.preview.entries.len()
             ),
@@ -513,7 +520,7 @@ pub fn finite_tenfoot_view<'a>(
         ));
         content = content.push(label(root, match attempt.phase {
             authoring::Phase::Pending => "Saving your lineup…",
-            authoring::Phase::Unknown => "Save is not confirmed. Retry uses the original save request.",
+            authoring::Phase::Unknown => "Your save is unconfirmed. Retrying won’t make another copy.",
             authoring::Phase::Verifying => "Checking the saved lineup…",
             authoring::Phase::ReadbackRequired => "The saved result needs verification.",
         }, 24.0));
@@ -538,7 +545,7 @@ pub fn finite_tenfoot_view<'a>(
         );
     }
     if s.busy || s.refresh_request.is_some() {
-        content = content.push(label(root, "Loading channel state…", 26.0));
+        content = content.push(label(root, "Checking this channel…", 26.0));
     } else if !s.available {
         content = content.push(label(
             root,
