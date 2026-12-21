@@ -126,7 +126,7 @@ mod tests {
     use super::*;
 
     // No NSWindow or monitor is needed. Render actual Iced primitives over
-    // a known FP16 frame so the edge and middle pixels distinguish keeping
+    // known SDR and FP16 frames so the edge and middle pixels distinguish keeping
     // video, blending controls, and drawing an opaque UI at SDR white.
     #[tokio::test]
     async fn moltenvk_preserves_highlights_and_blends_iced_in_linear_light() {
@@ -155,26 +155,6 @@ mod tests {
             height: 8,
             depth_or_array_layers: 1,
         };
-        let video = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("test extended range frame"),
-            size,
-            format: HDR_TARGET_FORMAT,
-            dimension: wgpu::TextureDimension::D2,
-            mip_level_count: 1,
-            sample_count: 1,
-            view_formats: &[],
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC,
-        });
-        let view = video.create_view(&Default::default());
-        let mut overlay = HdrOverlaySurface::default();
-        let profile = output_for_headroom(2.5, 5.0, true, false);
-        overlay.ensure(
-            &device,
-            size,
-            HDR_TARGET_FORMAT,
-            profile.reference_white_nits / 80.0,
-        );
         let engine = Engine::new(
             &adapter,
             device.clone(),
@@ -188,74 +168,125 @@ mod tests {
             Size::new(size.width, size.height),
             1.0,
         );
-        renderer.reset(Rectangle::with_size(viewport.logical_size()));
-        for (x, alpha) in [(32.0, 0.5), (64.0, 1.0)] {
-            renderer.fill_quad(
-                Quad {
-                    bounds: Rectangle {
-                        x,
-                        y: 0.0,
-                        width: 32.0,
-                        height: 8.0,
-                    },
-                    ..Default::default()
-                },
-                Color::from_rgba(0.0, 1.0, 0.0, alpha),
-            );
-        }
-        renderer.present(
-            Some(Color::TRANSPARENT),
-            SDR_UI_FORMAT,
-            overlay.view(),
-            &viewport,
-        );
-
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let _pass =
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(
-                        wgpu::RenderPassColorAttachment {
-                            view: &view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 2.0,
-                                    g: 0.0,
-                                    b: 0.0,
-                                    a: 1.0,
-                                }),
-                                store: wgpu::StoreOp::Store,
+        // Use the same Iced renderer as the surface alternates between an
+        // FP16 target and the normal UNORM swapchain with its sRGB view.
+        for extended in [true, false] {
+            let format = if extended {
+                HDR_TARGET_FORMAT
+            } else {
+                wgpu::TextureFormat::Bgra8Unorm
+            };
+            let views: &[wgpu::TextureFormat] =
+                if extended { &[] } else { &[SDR_UI_FORMAT] };
+            let video = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Ferrex overlay test frame"),
+                size,
+                format,
+                dimension: wgpu::TextureDimension::D2,
+                mip_level_count: 1,
+                sample_count: 1,
+                view_formats: views,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC,
+            });
+            let view = video.create_view(&wgpu::TextureViewDescriptor {
+                format: views.first().copied(),
+                ..Default::default()
+            });
+            let underlay = if extended { 2.0 } else { 1.0 };
+            let mut encoder =
+                device.create_command_encoder(&Default::default());
+            {
+                let _pass =
+                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(
+                            wgpu::RenderPassColorAttachment {
+                                view: &view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: underlay,
+                                        g: 0.0,
+                                        b: 0.0,
+                                        a: 1.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
                             },
+                        )],
+                        ..Default::default()
+                    });
+            }
+            renderer.reset(Rectangle::with_size(viewport.logical_size()));
+            for (x, alpha) in [(32.0, 0.5), (64.0, 1.0)] {
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle {
+                            x,
+                            y: 0.0,
+                            width: 32.0,
+                            height: 8.0,
                         },
-                    )],
-                    ..Default::default()
-                });
-        }
-        overlay.encode_composite(&mut encoder, &view, LoadOp::Load);
-        queue.submit([encoder.finish()]);
-        let temp = tempfile::tempdir().unwrap();
-        assert!(
-            hdr_smoke_readback::capture_row(
-                &device,
-                &queue,
-                &video,
-                1,
-                temp.path()
+                        ..Default::default()
+                    },
+                    Color::from_rgba(0.0, 1.0, 0.0, alpha),
+                );
+            }
+
+            if extended {
+                let mut overlay = HdrOverlaySurface::default();
+                let profile = output_for_headroom(2.5, 5.0, true, false);
+                overlay.ensure(
+                    &device,
+                    size,
+                    HDR_TARGET_FORMAT,
+                    profile.reference_white_nits / 80.0,
+                );
+                renderer.present(
+                    Some(Color::TRANSPARENT),
+                    SDR_UI_FORMAT,
+                    overlay.view(),
+                    &viewport,
+                );
+
+                overlay.encode_composite(&mut encoder, &view, LoadOp::Load);
+                queue.submit([encoder.finish()]);
+            } else {
+                queue.submit([encoder.finish()]);
+                renderer.present(None, SDR_UI_FORMAT, &view, &viewport);
+            }
+            let temp = tempfile::tempdir().unwrap();
+            assert!(
+                hdr_smoke_readback::capture_row(
+                    &device,
+                    &queue,
+                    &video,
+                    1,
+                    temp.path()
+                )
+                .unwrap()
+            );
+            let pixels: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(temp.path().join("pixel-state.json")).unwrap(),
             )
-            .unwrap()
-        );
-        let pixels: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(temp.path().join("pixel-state.json")).unwrap(),
-        )
-        .unwrap();
-        for (index, red, green) in
-            [(1usize, 2.0, 0.0), (2, 1.0, 0.5), (3, 0.0, 1.0)]
-        {
-            let rgb = &pixels["samples"][index]["rgb"];
-            assert!((rgb[0].as_f64().unwrap() - red).abs() < 0.03, "{rgb}");
-            assert!((rgb[1].as_f64().unwrap() - green).abs() < 0.03, "{rgb}");
+            .unwrap();
+            // The readback returns stored channel values. Linear 0.5 encodes
+            // to about 0.735 in sRGB. A blend in gamma space would return 0.5.
+            let (red_mix, green_mix) =
+                if extended { (1.0, 0.5) } else { (0.735, 0.735) };
+            for (index, red, green) in [
+                (1usize, underlay, 0.0),
+                (2, red_mix, green_mix),
+                (3, 0.0, 1.0),
+            ] {
+                let rgb = &pixels["samples"][index]["rgb"];
+                assert!((rgb[0].as_f64().unwrap() - red).abs() < 0.03, "{rgb}");
+                assert!(
+                    (rgb[1].as_f64().unwrap() - green).abs() < 0.03,
+                    "{rgb}"
+                );
+            }
         }
     }
 

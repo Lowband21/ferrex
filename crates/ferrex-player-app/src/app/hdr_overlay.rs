@@ -6,8 +6,14 @@ use iced_wgpu::wgpu;
 
 use super::gpu_host::LoadOp;
 
+// Keep one set of Iced pipelines across SDR and EDR. Use MoltenVK's
+// native sRGB view on the Mac so ordinary frames need no UI intermediate.
 pub(crate) const SDR_UI_FORMAT: wgpu::TextureFormat =
-    wgpu::TextureFormat::Rgba8UnormSrgb;
+    if cfg!(target_os = "macos") {
+        wgpu::TextureFormat::Bgra8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    };
 pub(crate) const HDR_TARGET_FORMAT: wgpu::TextureFormat =
     wgpu::TextureFormat::Rgba16Float;
 

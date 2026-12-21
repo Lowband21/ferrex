@@ -152,7 +152,9 @@ libmpv with render API 2.6. Iced composites the controls over video in the
 Ferrex window. The in-process renderer ignores user mpv configuration.
 VideoToolbox decodes supported video with copy-back. Direct Metal plane
 imports failed Vulkan image validation on the M2 Pro. Rendering and overlay
-composition stay on the same GPU device.
+composition stay on the same GPU device. When the swapchain has a matching
+BGRA sRGB view, Iced draws controls directly over the video without allocating
+an additional full-window UI texture as the window changes size.
 
 For PQ and HLG content the player samples the window's current screen. It
 uses extended linear sRGB on an RGBA16F surface when the display has EDR
@@ -175,7 +177,10 @@ Each requires an active Mac desktop and opens local fixtures with a temporary
 profile. The smoke run checks validation output, presentation, seeking,
 resizing, fullscreen transitions, repeated opens and HDR-to-SDR mapping.
 Pass `--auto` to check automatic display selection, including the measured
-headroom and final surface values for both HDR test clips.
+headroom and final surface values for both HDR test clips. Pass
+`--resize-burst` to request 30 sizes at 60 Hz during the H.264 run. The
+report counts intermediate frames and times reconfiguration through the
+first video presentation at each size. It excludes panel scanout.
 A final launch with GPU drivers hidden from the Vulkan loader checks that
 playback fails visibly in the same Ferrex window.
 It does not install the app or change the active profile.

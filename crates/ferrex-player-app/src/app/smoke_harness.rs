@@ -84,6 +84,8 @@ struct SmokeConfig {
     hdr_control_dir: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     expect_unavailable: bool,
+    #[cfg(target_os = "macos")]
+    resize_burst: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +145,8 @@ impl SmokeConfig {
         config.resize_policy = resize_policy;
         #[cfg(target_os = "macos")]
         {
+            config.resize_burst =
+                env_bool("FERREX_MPV_VULKAN_SMOKE_RESIZE_BURST", false)?;
             config.expect_unavailable =
                 env_bool("FERREX_MPV_VULKAN_SMOKE_EXPECT_UNAVAILABLE", false)?;
         }
@@ -191,6 +195,8 @@ impl SmokeConfig {
             hdr_control_dir: None,
             #[cfg(target_os = "macos")]
             expect_unavailable: false,
+            #[cfg(target_os = "macos")]
+            resize_burst: false,
         })
     }
 }
@@ -1298,6 +1304,12 @@ impl SmokeHarness {
                         expected[0],
                         expected[1],
                     );
+                    #[cfg(target_os = "macos")]
+                    if self.config.resize_burst
+                        && let Some(id) = main_window(state)
+                    {
+                        return resize_burst(id, baseline.logical_size, size);
+                    }
                 } else {
                     log::info!(
                         "FERREX_SMOKE event=resize width={:.0} height={:.0}",
@@ -1426,6 +1438,85 @@ fn verify_outcome(outcome: Option<SmokeOutcome>) -> Result<(), SmokeRunError> {
             Err(SmokeRunError::Failed(failure))
         }
         None => Err(SmokeRunError::Incomplete),
+    }
+}
+
+// Send real AppKit resizes at a fixed cadence, independent of the render
+// thread. AppKit may coalesce requests. The ordinary strict resize proof
+// still checks the final extent, image rotation and playback progress.
+#[cfg(target_os = "macos")]
+fn resize_burst(
+    id: window::Id,
+    from: iced::Size,
+    to: iced::Size,
+) -> Task<DomainMessage> {
+    use iced::futures::{StreamExt as _, stream};
+    let start = *RESIZE_START.get_or_init(Instant::now);
+    let sizes = stream::iter(1..=30u32).then(move |step| async move {
+        let deadline = start + Duration::from_secs_f64(f64::from(step) / 60.0);
+        tokio::time::sleep_until(deadline.into()).await;
+        let t = step as f32 / 30.0;
+        iced::Size::new(
+            (from.width + t * (to.width - from.width)).round(),
+            (from.height + t * (to.height - from.height)).round(),
+        )
+    });
+    Task::run(sizes, std::convert::identity)
+        .then(move |size| window::resize(id, size))
+}
+
+#[cfg(target_os = "macos")]
+static RESIZE_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+// Follow each reconfiguration to the first frame actually handed to the
+// presenter. Only an explicit burst starts this clock.
+#[cfg(target_os = "macos")]
+pub(super) struct ResizeTiming {
+    origin: Instant,
+    started: Instant,
+    configured: Instant,
+    video: Instant,
+    composition: super::gpu_host::GpuHostFrameComposition,
+}
+
+#[cfg(target_os = "macos")]
+impl ResizeTiming {
+    pub(super) fn begin() -> Option<Self> {
+        let origin = *RESIZE_START.get()?;
+        let started = Instant::now();
+        Some(Self {
+            origin,
+            started,
+            configured: started,
+            video: started,
+            composition: Default::default(),
+        })
+    }
+
+    pub(super) fn configured(&mut self) {
+        self.configured = Instant::now();
+    }
+
+    pub(super) fn video(
+        &mut self,
+        composition: super::gpu_host::GpuHostFrameComposition,
+    ) {
+        self.video = Instant::now();
+        self.composition = composition;
+    }
+
+    pub(super) fn presented(self, size: iced::Size<u32>) {
+        let now = Instant::now();
+        log::info!(
+            "FERREX_SMOKE event=resize_present extent={}x{} at_us={} configure_us={} video_us={} ui_us={} composition={:?}",
+            size.width,
+            size.height,
+            now.duration_since(self.origin).as_micros(),
+            self.configured.duration_since(self.started).as_micros(),
+            self.video.duration_since(self.configured).as_micros(),
+            now.duration_since(self.video).as_micros(),
+            self.composition
+        );
     }
 }
 

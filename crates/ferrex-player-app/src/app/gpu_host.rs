@@ -428,6 +428,8 @@ pub struct GpuHostFrame<'a> {
     pub surface_id: GpuHostSurfaceId,
     /// Exact texture acquired from [`wgpu::Surface::get_current_texture`].
     pub texture: &'a wgpu::Texture,
+    /// Actual render attachment view, which may be sRGB over an UNORM image.
+    pub view_format: wgpu::TextureFormat,
     /// Iced viewport for the current redraw.
     pub viewport: &'a Viewport,
 }
@@ -935,6 +937,8 @@ pub(super) struct Surface {
     // Destroy foreign color objects before the native surface/window.
     color: Option<SurfaceColor>,
     smoke_readback_generation: Option<u64>,
+    #[cfg(target_os = "macos")]
+    resize_timing: Option<super::smoke_harness::ResizeTiming>,
     host: Option<Arc<SharedGpuHost>>,
     raw: wgpu::Surface<'static>,
     configuration: Option<wgpu::SurfaceConfiguration>,
@@ -955,6 +959,8 @@ impl Surface {
         Self {
             color: selection.map(SurfaceColor::new),
             smoke_readback_generation: None,
+            #[cfg(target_os = "macos")]
+            resize_timing: None,
             host,
             raw,
             configuration: None,
@@ -1445,8 +1451,8 @@ impl Compositor {
                             device.clone(),
                             queue.clone(),
                         ));
-                        // Iced pipelines retain their creation format. A stable
-                        // UI intermediate lets each output change independently.
+                        // Iced pipelines retain their creation format. Use an
+                        // intermediate when an output needs a different view.
                         let render_format = SDR_UI_FORMAT;
                         let engine = Engine::new(
                             &adapter,
@@ -1705,6 +1711,10 @@ impl Compositor {
         width: u32,
         height: u32,
     ) {
+        #[cfg(target_os = "macos")]
+        {
+            surface.resize_timing = super::smoke_harness::ResizeTiming::begin();
+        }
         let configuration = surface_configuration(policy, width, height);
         if let Some(host) = surface.host.as_ref() {
             host.lock()
@@ -1727,6 +1737,10 @@ impl Compositor {
         let _queue = graph.as_ref().map(|graph| graph.queue_gate.guard());
         surface.raw.configure(&self.device, &configuration);
         surface.configuration = Some(configuration);
+        #[cfg(target_os = "macos")]
+        if let Some(timing) = &mut surface.resize_timing {
+            timing.configured();
+        }
     }
 
     fn present_prepared(
@@ -1756,6 +1770,7 @@ impl Compositor {
         let frame_context = GpuHostFrame {
             surface_id: surface.id,
             texture: &frame.texture,
+            view_format: render_format,
             viewport,
         };
 
@@ -1769,6 +1784,10 @@ impl Compositor {
                 compositor::SurfaceError::Other
             })?;
             video_rendered = matches!(plan.load_op, GpuHostLoadOp::Load);
+            #[cfg(target_os = "macos")]
+            if let Some(timing) = &mut surface.resize_timing {
+                timing.video(plan.composition);
+            }
             let submission = match plan.composition {
                 GpuHostFrameComposition::Direct => renderer.present(
                     direct_clear_color(plan.load_op, background_color),
@@ -1845,6 +1864,12 @@ impl Compositor {
         }
         on_pre_present();
         frame.present();
+        #[cfg(target_os = "macos")]
+        if let Some(timing) = surface.resize_timing.take()
+            && video_rendered
+        {
+            timing.presented(viewport.physical_size());
+        }
         if let Some(host) = surface.host.as_ref() {
             host.lock().after_present(GpuHostPresentedFrame {
                 surface_id: surface.id,
@@ -2038,9 +2063,15 @@ impl VulkanCompositingHost {
     }
 
     fn frame_plan(
-        _format: wgpu::TextureFormat,
+        view_format: wgpu::TextureFormat,
         load_op: GpuHostLoadOp,
     ) -> GpuHostFramePlan {
+        // A matching sRGB view performs linear blending in the attachment.
+        // In particular, avoid allocating and sampling another full-size UI
+        // texture on every AppKit resize. FP16 still needs the white transform.
+        if cfg!(target_os = "macos") && view_format == SDR_UI_FORMAT {
+            return GpuHostFramePlan::direct(load_op);
+        }
         GpuHostFramePlan::sdr_overlay(load_op)
     }
 
@@ -2116,7 +2147,7 @@ impl VulkanCompositingHost {
     fn clear_after_failure(
         &mut self,
         surface_id: u64,
-        surface_format: wgpu::TextureFormat,
+        view_format: wgpu::TextureFormat,
         error: impl fmt::Display,
     ) -> GpuHostFramePlan {
         self.unlock_queue_for_iced();
@@ -2128,7 +2159,7 @@ impl VulkanCompositingHost {
             ));
         }
         self.lock_queue_for_iced();
-        Self::frame_plan(surface_format, GpuHostLoadOp::Clear)
+        Self::frame_plan(view_format, GpuHostLoadOp::Clear)
     }
 
     fn render_primary_frame(
@@ -2136,6 +2167,7 @@ impl VulkanCompositingHost {
         frame: GpuHostFrame<'_>,
     ) -> Result<GpuHostFramePlan, MpvVulkanCompositorError> {
         let surface_id = frame.surface_id.get();
+        #[cfg(target_os = "macos")]
         let surface_format = frame.texture.format();
         self.next_timeline_value =
             self.next_timeline_value.checked_add(1).ok_or_else(|| {
@@ -2209,7 +2241,10 @@ impl VulkanCompositingHost {
         let Some(ticket) = (unsafe { self.broker.render(surface_id, target) })?
         else {
             self.lock_queue_for_iced();
-            return Ok(Self::frame_plan(surface_format, GpuHostLoadOp::Clear));
+            return Ok(Self::frame_plan(
+                frame.view_format,
+                GpuHostLoadOp::Clear,
+            ));
         };
 
         let (command, new_image, generation, image_count) = {
@@ -2268,7 +2303,7 @@ impl VulkanCompositingHost {
         }
         self.pending_swaps.insert(surface_id, ticket);
 
-        Ok(Self::frame_plan(surface_format, GpuHostLoadOp::Load))
+        Ok(Self::frame_plan(frame.view_format, GpuHostLoadOp::Load))
     }
 }
 
@@ -2344,11 +2379,13 @@ impl VulkanCompositingHost {
     ) -> Result<GpuHostFramePlan, GpuHostError> {
         self.unlock_queue_for_iced();
         let surface_id = frame.surface_id.get();
-        let surface_format = frame.texture.format();
         if self.primary_surface != Some(surface_id) || !self.native_output_ready
         {
             self.lock_queue_for_iced();
-            return Ok(Self::frame_plan(surface_format, GpuHostLoadOp::Clear));
+            return Ok(Self::frame_plan(
+                frame.view_format,
+                GpuHostLoadOp::Clear,
+            ));
         }
 
         if !self.logged_first_frame {
@@ -2393,7 +2430,7 @@ impl VulkanCompositingHost {
         Ok(match self.render_primary_frame(frame) {
             Ok(plan) => plan,
             Err(error) => {
-                self.clear_after_failure(surface_id, surface_format, error)
+                self.clear_after_failure(surface_id, frame.view_format, error)
             }
         })
     }
@@ -3809,6 +3846,25 @@ mod tests {
         assert!(policy.validate(&caps, &downlevel).is_ok());
         #[cfg(target_os = "macos")]
         {
+            // Both the native sRGB image and a mutable view over an UNORM
+            // image can receive Iced directly, including on video frames.
+            let mutable = select_advertised_surface_policy(
+                &caps,
+                false,
+                SurfacePacing::Fifo,
+                true,
+            )
+            .unwrap();
+            for selected in [policy, mutable] {
+                let view = selected.view_format.unwrap_or(selected.format);
+                assert_eq!(
+                    VulkanCompositingHost::frame_plan(
+                        view,
+                        GpuHostLoadOp::Load
+                    ),
+                    GpuHostFramePlan::direct(GpuHostLoadOp::Load)
+                );
+            }
             let only_srgb =
                 capabilities(vec![wgpu::TextureFormat::Bgra8UnormSrgb]);
             assert_eq!(

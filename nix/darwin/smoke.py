@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import math
 import re
-import subprocess
 import shutil
+import statistics
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,6 +16,30 @@ from pathlib import Path
 def receipt(directory, name):
     path = directory / name
     return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def report_resize(log):
+    # Compare first video presentations at successive sizes. These are host
+    # timings up to present(), not measurements of display scanout.
+    burst = log.partition("FERREX_SMOKE event=resize ")[2].partition(
+        "FERREX_SMOKE event=resize_verified "
+    )[0]
+    rows = re.findall(
+        r"event=resize_present extent=(\d+x\d+) at_us=(\d+) configure_us=(\d+) video_us=(\d+) ui_us=(\d+)",
+        burst,
+    )
+    if len({row[0] for row in rows}) < 2:
+        raise SystemExit("No intermediate size presented during the resize burst")
+    modes = sorted(set(re.findall(r"event=resize_present .*?composition=(\w+)", burst)))
+    times = [list(map(int, row[1:])) for row in rows]
+    ends = [t[0] for t in times]
+    costs = sorted(sum(t[1:]) for t in times)
+    stages = [round(statistics.median(s) / 1000, 2) for s in list(zip(*times))[1:]]
+    gaps = [b - a for a, b in zip(ends, ends[1:])]
+    print(f"resize_burst=30@60Hz presents={len(rows)} composition={modes} end_ms={ends[-1]/1000:.1f} "
+          f"max_gap_ms={max(gaps)/1000:.1f} median_ms={statistics.median(costs)/1000:.2f} "
+          f"p95_ms={costs[math.ceil(0.95*len(costs))-1]/1000:.2f} "
+          f"median_ms(configure/acquire+video/ui+present)={stages}")
 
 
 def playback(app, args, home, stream):
@@ -46,6 +72,8 @@ def playback(app, args, home, stream):
         "FERREX_MPV_VULKAN_SMOKE_TIMEOUT_SECS": "100",
         "FERREX_FORCE_SDR": "0" if args.auto else "1",
     }
+    if args.resize_burst and stream == "sdr-h264":
+        env["FERREX_MPV_VULKAN_SMOKE_RESIZE_BURST"] = "1"
     if unavailable:
         # Suppress every ICD for just this launch to exercise the UI-only device.
         env["VK_LOADER_DRIVERS_DISABLE"] = "*"
@@ -78,7 +106,9 @@ def playback(app, args, home, stream):
                     and surface.get("presented_frames", 0) >= 3
                     and surface.get("distinct_images", 0) >= 2
                     and surface["color_generation"] == pixels["color_generation"]):
-                print(f"surface={surface} format={pixels['format']} max={pixels['max_rgb']}")
+                levels = [round(point["rgb"][1], 3) for point in pixels["samples"]
+                          if point["rgb"][1] is not None]
+                print(f"surface={surface} format={pixels['format']} green_steps={levels}")
                 extended = surface["hdr"]
                 verified_pixels = (
                     pixels["non_finite_channels"] == 0
@@ -89,6 +119,7 @@ def playback(app, args, home, stream):
                     and (surface["peak_nits"] > 80) == extended
                     and (pixels["above_one_channels"] > 0) == extended
                     and (pixels["encoding"] == "linear-scrgb") == extended
+                    and (pixels["format"] == "Rgba16Float") == extended
                 )
                 # A failed receipt should close just as promptly as a good one.
                 tmp = control / "finish.tmp"
@@ -113,8 +144,14 @@ def playback(app, args, home, stream):
             raise SystemExit("Output does not match the current display headroom")
         if extended and abs(float(peak) - 80 * min(float(current), float(potential))) > 1:
             raise SystemExit("EDR peak does not track current headroom")
-    print(f"visible_windows={windows} decoders={decoders} image_uploads={uploads}")
-    for line in re.findall(r"(?m)FERREX_(?:SMOKE|HDR_SMOKE|COLOR) event=(?:resize_verified|fullscreen_reconfiguration_verified|seek_verified|complete|applied) .*$", log)[:7]:
+    print(f"visible_windows={windows} decoders={sorted(set(decoders))} image_uploads={uploads}")
+    if vectors:
+        # Keep both packages' reports within the remote capture limit even
+        # when the panel changes gain on every sample while warming up.
+        outputs = re.findall(r"FERREX_COLOR event=applied .*?hdr=(true|false) .*?format=(\w+)", log)
+        print(f"color_changes={len(outputs)} last_output={outputs[-1:]}")
+
+    for line in re.findall(r"(?m)FERREX_(?:SMOKE|HDR_SMOKE) event=(?:resize_verified|fullscreen_reconfiguration_verified|seek_verified|complete) .*$", log)[:7]:
         print(line[:330])
     phases = re.findall(r"event=phase phase=(\w*fullscreen\w*)", log)
     if stream == "sdr-h264":
@@ -148,6 +185,8 @@ def playback(app, args, home, stream):
         for line in (failures[:2] + messages[-12:]):
             print(line[:225], file=sys.stderr)
         raise SystemExit(f"{stream} verification failed")
+    if stream == "sdr-h264" and args.resize_burst:
+        report_resize(log)
 
 
 def main():
@@ -155,6 +194,8 @@ def main():
     for key in ("app", "fixtures", "layers", "settings"):
         parser.add_argument(f"--{key}", type=Path, required=True)
     parser.add_argument("--auto", action="store_true")
+    parser.add_argument("--resize-burst", action="store_true",
+                        help="Time 30 paced AppKit resize requests in the H.264 run")
     parser.add_argument("--vector", choices=["sdr-h264", "pq", "hlg", "unavailable"])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ferrex-smoke-") as tmp:
