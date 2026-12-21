@@ -36,9 +36,16 @@ class Job(unittest.TestCase):
         script = windows_vm.job_script(scenes)
         for scene in scenes:
             self.assertIn(f"Log 'scene {scene.name}'", script)
-        self.assertEqual(script.count("try {"), len(scenes))
+        self.assertEqual(script.count("try {\n"), len(scenes))
         self.assertIn("--gpu-api=d3d11", script)
         self.assertIn("lvp_icd.x86_64.json", script)
+        # lavapipe is registered around the Vulkan scenes only, and removed after each.
+        self.assertEqual(script.count("New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), 2)
+        self.assertEqual(script.count("Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), 2)
+        self.assertIn('"--log-file=$Out\\mpv-d3d11.mpv.log"', script)
+        # libplacebo takes a software device only by name: the Vulkan scene asks mpv for lavapipe's.
+        self.assertIn("--vulkan-device=help", script)
+        self.assertIn('"--vulkan-device=$device"', script)
         self.assertTrue(script.rstrip().endswith("if ($failures.Count) { throw ($failures -join '; ') }"))
 
     def test_a_scene_passes_only_on_a_drawn_screenshot_and_its_log_line(self):

@@ -136,6 +136,9 @@ tools.overrideAttrs (old: {
       "CXX_${envTarget}" = "${tools}/bin/${triple}-clang++";
       "AR_${envTarget}" = "${tools}/bin/${triple}-ar";
       "RANLIB_${envTarget}" = "${tools}/bin/${triple}-ranlib";
+      # Line tables only: backtraces keep file:line, and a dev build of the player stays a few
+      # GB instead of filling the slot's storage budget with DWARF.
+      "CARGO_TARGET_${lib.toUpper envTarget}_RUSTFLAGS" = "-C debuginfo=line-tables-only";
       "PKG_CONFIG_ALLOW_CROSS" = "1";
       "PKG_CONFIG_LIBDIR_${envTarget}" = lib.concatStringsSep ":" pkgConfigDirs;
     };

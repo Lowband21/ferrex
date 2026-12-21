@@ -89,38 +89,58 @@ class Scene:
     about: str
     script: str
     needs: tuple = ()                 # "player", "mpv", "media"
+    vulkan: bool = False              # lavapipe registered with the Vulkan loader while it runs
     checks: tuple = ()                # ("shot", NAME) | ("log", FILE, REGEX)
     fetch: tuple = ()                 # files under the job's out folder whose tails the log shows
 
 
-LAVAPIPE = "@{ VK_DRIVER_FILES = 'C:\\ferrex\\mesa\\lvp_icd.x86_64.json' }"
+# The Vulkan loader ignores VK_DRIVER_FILES in an elevated process, as the agent and what it starts
+# are, so a scene that wants lavapipe registers it where the loader looks, for the scene alone.
+LAVAPIPE_ICD = "C:\\ferrex\\mesa\\lvp_icd.x86_64.json"
+DRIVERS_KEY = "HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers"
 
 
-def mpv_scene(name, api, environment="@{}"):
+def mpv_scene(name, api, vulkan=False):
     log = f"{name}.mpv.log"
+    device, device_arg = "", ""
+    if vulkan:
+        # libplacebo passes over software devices unless one is named, so ask mpv for lavapipe's
+        # exact name (it carries the LLVM version) and name it.
+        device = f"""
+$probe = Start-Program '{name}-devices' "$Job\\mpv\\mpv.exe" @('--no-config', '--vo=gpu-next', '--gpu-api=vulkan',
+    '--vulkan-device=help')
+$null = $probe.WaitForExit(60000)
+$listed = Get-Content -Raw (Join-Path $Out '{name}-devices.stdout.log')
+$device = [regex]::Match($listed, "'(llvmpipe[^']*)'").Groups[1].Value
+if (-not $device) {{ throw "mpv listed no lavapipe device: $listed" }}
+Log "lavapipe device: $device"
+"""
+        device_arg = ', "--vulkan-device=$device"'
     return Scene(
         name=name,
         about=f"mpv.exe from the Windows libmpv plays generated 720p H.264 in its own window with gpu-api={api}",
         needs=("mpv", "media"),
-        script=f"""
-$process = Start-Program '{name}' "$Job\\mpv\\mpv.exe" @('--no-config', '--log-file=' + (Join-Path $Out '{log}'),
+        vulkan=vulkan,
+        script=f"""{device}
+$process = Start-Program '{name}' "$Job\\mpv\\mpv.exe" @('--no-config', "--log-file=$Out\\{log}",
     '--msg-level=all=v', '--vo=gpu-next', '--gpu-api={api}', '--hwdec=no', '--loop-file=inf',
-    '--geometry=1280x720+80+60', '--force-window=immediate', "$Job\\media\\h264-720p.mp4") {environment}
+    '--geometry=1280x720+80+60', '--force-window=immediate'{device_arg}, "$Job\\media\\h264-720p.mp4")
 Wait-MainWindow $process 60 | Out-Null
 Start-Sleep -Seconds 6
 Checkpoint '{name}' $process | Out-Null
 Stop-Program $process | Out-Null
 """,
         checks=(("shot", name), ("log", log, r"VO: \[gpu-next\] 1280x720")),
-        fetch=(log,),
+        fetch=(log, f"{name}.stderr.log", f"{name}.stdout.log") + ((f"{name}-devices.stdout.log",) if vulkan else ()),
     )
 
 
-def player_scene(name, backend, environment):
+def player_scene(name, backend, environment, vulkan=False):
     return Scene(
         name=name,
         about=f"ferrex-player's first screen with wgpu on {backend}",
         needs=("player",),
+        vulkan=vulkan,
         script=f"""
 $process = Start-Program '{name}' "$Job\\player\\ferrex-player.exe" @() {environment}
 Wait-MainWindow $process 90 | Out-Null
@@ -148,10 +168,9 @@ Checkpoint 'probes-desktop' | Out-Null
         fetch=("adapters.txt", "vulkan-icds.txt"),
     ),
     mpv_scene("mpv-d3d11", "d3d11"),
-    mpv_scene("mpv-vulkan", "vulkan", LAVAPIPE),
+    mpv_scene("mpv-vulkan", "vulkan", vulkan=True),
     player_scene("player-dx12", "DX12 (WARP)", "@{ WGPU_BACKEND = 'dx12'; RUST_LOG = 'info' }"),
-    player_scene("player-vulkan", "Vulkan (lavapipe)",
-                 "@{ WGPU_BACKEND = 'vulkan'; RUST_LOG = 'info'; VK_DRIVER_FILES = 'C:\\ferrex\\mesa\\lvp_icd.x86_64.json' }"),
+    player_scene("player-vulkan", "Vulkan (lavapipe)", "@{ WGPU_BACKEND = 'vulkan'; RUST_LOG = 'info' }", vulkan=True),
 )}
 DEFAULT_SCENES = ("probes", "mpv-d3d11", "mpv-vulkan", "player-dx12", "player-vulkan")
 
@@ -163,11 +182,17 @@ def job_script(scenes):
              f"try {{ Set-Resolution {WIDTH} {HEIGHT} }} catch {{ Log ('resolution: ' + $_.Exception.Message) }}",
              "Log ('screen ' + (Get-Screen).width + 'x' + (Get-Screen).height)"]
     for scene in scenes:
+        if scene.vulkan:
+            parts.append(f"New-Item -Path '{DRIVERS_KEY}' -Force | Out-Null\n"
+                         f"New-ItemProperty -Path '{DRIVERS_KEY}' -Name '{LAVAPIPE_ICD}' -Value 0 "
+                         f"-PropertyType DWord -Force | Out-Null")
         parts.append(f"Log 'scene {scene.name}'\ntry {{{scene.script}}} catch {{\n"
                      f"    $failures += '{scene.name}: ' + $_.Exception.Message\n"
                      f"    Log ('scene {scene.name} failed: ' + $_.Exception.Message)\n"
                      f"    if ($process -and -not $process.HasExited) {{ Checkpoint '{scene.name}-failed' $process | Out-Null; Stop-Program $process | Out-Null }}\n"
                      f"}}\n$process = $null")
+        if scene.vulkan:
+            parts.append(f"Remove-ItemProperty -Path '{DRIVERS_KEY}' -Name '{LAVAPIPE_ICD}' -ErrorAction SilentlyContinue")
     parts.append("if ($failures.Count) { throw ($failures -join '; ') }")
     return "\n".join(parts) + "\n"
 
@@ -379,6 +404,31 @@ def run(args):
                      incoming=None if args.cold else image / "state")
     shots, results, files = [], {}, {}
     started = time.monotonic()
+    try:
+        _drive(args, scenes, argv, runtime, work, disc, shots, results, files, started)
+    finally:
+        # The slot's storage is shared: keep only the generated media between runs.
+        for path in (overlay, variables, disc):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(work / "job", ignore_errors=True)
+        shutil.rmtree(runtime, ignore_errors=True)
+    for name in sorted(files):
+        tail = files[name].splitlines()[-args.tail:]
+        print(f"--- {name}, last {len(tail)} lines", flush=True)
+        print("\n".join(line[:290] for line in tail), flush=True)
+    failed = {}
+    for scene in scenes:
+        problems = judge(scene, results, files)
+        if problems:
+            failed[scene.name] = problems
+        say(f"scene {scene.name}:", "FAILED: " + "; ".join(problems) if problems else "passed")
+    print_shots(shots)
+    say(f"{len(scenes) - len(failed)} of {len(scenes)} scenes passed in {time.monotonic() - started:.0f} s")
+    return 1 if failed else 0
+
+
+def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, started):
+    """Restores the VM, runs the job and collects what the scenes judge."""
     with one_at_a_time(), Vm(argv, runtime, work / "qemu.log") as vm:
         try:
             qmp = vm.qmp()
@@ -427,6 +477,7 @@ def run(args):
                     say("job", "finished" if message.get("ok") else f"failed: {message.get('error')}")
                     out = message.get("out")
                     listed = {entry["path"]: entry["size"] for entry in message.get("files") or []}
+                    say("guest out folder:", ", ".join(f"{name} ({size})" for name, size in sorted(listed.items())))
                     wanted = {name for scene in scenes for name in scene.fetch}
                     wanted |= {check[1] for scene in scenes for check in scene.checks if check[0] == "log"}
                     for name in sorted(wanted):
@@ -439,19 +490,6 @@ def run(args):
         except Failure:
             vm.qemu_log()
             raise
-    for name in sorted(files):
-        tail = files[name].splitlines()[-args.tail:]
-        print(f"--- {name}, last {len(tail)} lines", flush=True)
-        print("\n".join(line[:290] for line in tail), flush=True)
-    failed = {}
-    for scene in scenes:
-        problems = judge(scene, results, files)
-        if problems:
-            failed[scene.name] = problems
-        say(f"scene {scene.name}:", "FAILED: " + "; ".join(problems) if problems else "passed")
-    print_shots(shots)
-    say(f"{len(scenes) - len(failed)} of {len(scenes)} scenes passed in {time.monotonic() - started:.0f} s")
-    return 1 if failed else 0
 
 
 def main(argv=None):
