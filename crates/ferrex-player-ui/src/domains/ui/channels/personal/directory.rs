@@ -300,6 +300,7 @@ fn starter<'a>(
 ) -> Element<'a, Message> {
     let style = match message {
         Message::New => mark::Starter::Personal,
+        Message::Guide(Action::CollectionLineup) => mark::Starter::Collection,
         Message::NewPreset(ChannelPresetV1::FavoriteReruns) => {
             mark::Starter::Reruns
         }
@@ -351,6 +352,15 @@ fn creation<'a>(
         choices = choices
             .push(c.muted("This server supports fixed lineups only.", 15.));
     }
+    let reruns = ChannelPresetV1::FavoriteReruns;
+    if state.draft.is_none()
+        && super::standard::descriptor(state, reruns).is_some()
+    {
+        choices = choices.push(starter(
+            c, "Favorite reruns", "Shuffle favorites one title at a time. Keep progress just for this channel.",
+            Message::NewPreset(reruns), super::standard::available(state, reruns),
+        ));
+    }
     if s.draft.is_some() || s.upcoming.is_some() {
         choices = choices.push(c.action(
             "Continue lineup changes",
@@ -360,50 +370,34 @@ fn creation<'a>(
         ));
     } else {
         choices=choices.push(starter(c,"Build a lineup",if has_library{
-            "Pick titles or use filters. Review the play order. Playback stops at the end."
+            "Pick titles or filter by genre, name and runtime. The lineup stops at the end."
         }else{"Enable a library to make a lineup."},send(Action::NewLineup),has_library&&!s.busy));
+        if state.collection_lineups && has_library {
+            choices = choices.push(starter(
+                c,
+                "Lineup from a collection",
+                "Start with a private collection and review the play order.",
+                send(Action::CollectionLineup),
+                !s.busy,
+            ));
+        }
     }
-    if state.draft.is_none() {
-        let mut title = true;
-        for (preset, label, hint) in [
-            (
-                ChannelPresetV1::Following,
-                "Follow a series",
-                "Keep up with new episodes using your regular watch progress.",
-            ),
-            (
-                ChannelPresetV1::FavoriteReruns,
-                "Favorite reruns",
-                "Revisit favorites with separate progress.",
-            ),
-        ] {
-            if super::standard::descriptor(state, preset).is_some() {
-                if title {
-                    choices = choices.push(c.label("Quick starts", 18.));
-                    title = false;
-                }
-                choices = choices.push(starter(
-                    c,
-                    label,
-                    hint,
-                    if preset == ChannelPresetV1::Following {
-                        send(Action::FindSeries)
-                    } else {
-                        Message::NewPreset(preset)
-                    },
-                    super::standard::available(state, preset),
-                ));
-                if preset == ChannelPresetV1::Following
-                    && state.following_channel.is_some()
-                {
-                    choices = choices.push(c.action(
-                        "Open Following",
-                        Message::NewPreset(preset),
-                        super::standard::available(state, preset),
-                        false,
-                    ));
-                }
-            }
+    let follow = ChannelPresetV1::Following;
+    if state.draft.is_none()
+        && super::standard::descriptor(state, follow).is_some()
+    {
+        let available = super::standard::available(state, follow);
+        choices = choices.push(starter(
+            c, "Follow a series", "Keep new episodes together in Following, using your regular watch progress.",
+            send(Action::FindSeries), available,
+        ));
+        if state.following_channel.is_some() {
+            choices = choices.push(c.action(
+                "Open Following",
+                Message::NewPreset(follow),
+                available,
+                false,
+            ));
         }
     }
     choices.width(Length::Fill).into()

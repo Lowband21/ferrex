@@ -100,6 +100,7 @@ pub enum ReadResponse {
         channels: Vec<ChannelRow>,
     },
     DirectoryStandard {
+        collection_lineups: bool,
         item_navigation: bool,
         facts: guide::GuideFacts,
         limits: Option<Limits>,
@@ -217,9 +218,7 @@ pub enum Effect {
         operation: Uuid,
         change: guide::Archive,
     },
-    Lineup {
-        resume: bool,
-    },
+    Lineup(guide::LineupStart),
     Details(MediaID),
     OpenFinite(Uuid),
     /// Root opens Channels first, then feeds Open while visible. No playback.
@@ -347,6 +346,7 @@ pub struct PersonalState {
     pub limits: Option<Limits>,
     /// Only an exact v1 response for this authority enables item controls.
     pub item_navigation: bool,
+    pub collection_lineups: bool,
     pub capability_checked: bool,
     pub standard: Option<
         ferrex_player_api::channels::StandardDesktopChannelsCapabilityV1,
@@ -1807,6 +1807,7 @@ fn read_completed(
                 state.channels = channels;
                 state.capability_checked = true;
                 state.item_navigation = false;
+                state.collection_lineups = false;
                 state.standard = None;
                 state.guide.facts.clear();
                 state.guide.confirm = None;
@@ -1815,6 +1816,7 @@ fn read_completed(
             }
             Ok(ReadResponse::DirectoryStandard {
                 item_navigation,
+                collection_lineups,
                 facts,
                 limits,
                 channels,
@@ -1825,6 +1827,7 @@ fn read_completed(
                 state.channels = channels;
                 state.standard = standard;
                 state.item_navigation = item_navigation;
+                state.collection_lineups = collection_lineups;
                 state.guide.facts = facts;
                 state.guide.confirm = None;
                 state.selection.missing_route = false;

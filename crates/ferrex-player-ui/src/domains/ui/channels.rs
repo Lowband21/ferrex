@@ -1388,13 +1388,13 @@ pub fn update(
                 Ok((definitions, mode, device_id, support)) => {
                     s.personal.item_navigation = support.item_navigation;
                     s.collection_supported = support.collections;
-                    if !support.collections {
-                        s.lineup.collections = None;
-                    }
+                    s.personal.collection_lineups = support.collections;
+                    let picker_unavailable = !support.collections
+                        && s.lineup.collections.take().is_some();
                     s.device_id = device_id;
                     s.definitions = definitions;
                     s.available = true;
-                    s.error = None;
+                    s.error = picker_unavailable.then(|| "Collection lineups are no longer available. Choose titles or use filters.".into());
                     if mode.mode.revision >= s.mode.mode.revision {
                         s.mode = mode;
                         if let Some((_, draft)) = discard {

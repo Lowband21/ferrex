@@ -8,25 +8,21 @@ use crate::domains::ui::channels::authoring::personal::{
 };
 
 pub(super) fn seed(state: &mut State, scenario: PlayerScenario) {
+    use crate::domains::ui::channels::{self, ChannelsMessage};
+    // Bind the preset through the normal directory entry point. Both
+    // channel reads and a lineup editor need the same content grant.
+    drop(channels::update(state, ChannelsMessage::PersonalDirectory));
     let channels = &mut state.domains.ui.state.channels;
     let s = &mut channels.personal;
-    // Match the isolated preset's account and API identity. Root updates
-    // discard a directory from a different login before the first frame.
-    let super::AuthenticationFlow::Authenticated { user, .. } =
-        &state.domains.auth.state.auth_flow
-    else {
+    if s.authority.is_none() {
         return;
-    };
-    s.authority = Some(Authority {
-        epoch: channels.epoch,
-        account_id: user.id,
-        server: state.server_url.clone(),
-        api_identity: std::sync::Arc::as_ptr(&state.api_service) as *const ()
-            as usize,
-    });
+    }
+    s.error = None;
+    s.reads.leave_scene();
     s.scene = id(180);
     s.visible = true;
     s.capability_checked = true;
+    s.collection_lineups = channels.collection_supported;
     s.standard = Some(serde_json::from_value(serde_json::json!({
         "version":1, "independent_selection_version":1, "recent_activity_version":1,
         "presets":[

@@ -251,6 +251,18 @@ fn creation<'a>(
                 .map(|_| controls::message(Message::New)),
         ));
     }
+    let reruns = ChannelPresetV1::FavoriteReruns;
+    if state.draft.is_none()
+        && editor(EditorTarget::ChannelPreset(reruns)).is_some()
+    {
+        choices = choices.push(choice(
+            Starter::Reruns,
+            "Favorite reruns",
+            "Shuffle favorites with separate progress.",
+            "tenfoot-reruns",
+            Some(controls::message(Message::NewPreset(reruns))),
+        ));
+    }
     let lineup = EditorTarget::Lineup { resume };
     let order = c.root.domains.ui.state.channels.upcoming.is_some();
     choices = choices.push(choice(
@@ -282,55 +294,33 @@ fn creation<'a>(
             })
         },
     ));
-    if state.draft.is_none() {
-        for (preset, id, label, hint) in [
-            (
-                ChannelPresetV1::Following,
-                "tenfoot-follow",
-                "Follow a series",
-                "Keep up with shows using library progress.",
-            ),
-            (
-                ChannelPresetV1::FavoriteReruns,
-                "tenfoot-reruns",
-                "Favorite reruns",
-                "Shuffle favorites with separate progress.",
-            ),
-        ] {
-            let action = if preset == ChannelPresetV1::Following {
-                personal::standard::available(state, preset).then(|| {
-                    controls::message(Message::Guide(Action::FindSeries))
-                })
-            } else {
-                editor(EditorTarget::ChannelPreset(preset))
-                    .map(|_| controls::message(Message::NewPreset(preset)))
-            };
-            if action.is_some() {
-                choices = choices.push(choice(
-                    if preset == ChannelPresetV1::Following {
-                        Starter::Following
-                    } else {
-                        Starter::Reruns
-                    },
-                    label,
-                    hint,
-                    id,
-                    action,
-                ));
-            }
-        }
-    }
-    if state.draft.is_none()
-        && state.following_channel.is_some()
-        && personal::standard::available(state, ChannelPresetV1::Following)
-    {
-        choices = choices.push(controls::action(
-            c,
-            "Open Following",
-            Message::NewPreset(ChannelPresetV1::Following),
-            true,
-            false,
+    if !resume && state.collection_lineups && editor(lineup).is_some() {
+        choices = choices.push(choice(
+            Starter::Collection,
+            "Lineup from a collection",
+            "Review the order of a private collection.",
+            "tenfoot-channel-collection",
+            Some(controls::message(Message::Guide(Action::CollectionLineup))),
         ));
+    }
+    let follow = ChannelPresetV1::Following;
+    if state.draft.is_none() && personal::standard::available(state, follow) {
+        choices = choices.push(choice(
+            Starter::Following,
+            "Follow a series",
+            "Keep up with shows using library progress.",
+            "tenfoot-follow",
+            Some(controls::message(Message::Guide(Action::FindSeries))),
+        ));
+        if state.following_channel.is_some() {
+            choices = choices.push(controls::action(
+                c,
+                "Open Following",
+                Message::NewPreset(follow),
+                true,
+                false,
+            ));
+        }
     }
     if !order && let Some(open) = editor(lineup) {
         choices = choices.push(controls::domain_action(

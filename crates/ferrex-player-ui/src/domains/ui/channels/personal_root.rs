@@ -377,12 +377,18 @@ fn apply(
                 crate::common::input_focus::main(personal::focus_id(&key)),
             ),
             personal::Effect::Restore(token) => tasks.push(restore(&token)),
-            personal::Effect::Lineup { resume } => {
+            personal::Effect::Lineup(start) => {
+                use personal::guide::LineupStart;
                 if !visible(state) {
                     continue;
                 }
                 let channels = &state.domains.ui.state.channels;
-                if resume {
+                if start == LineupStart::Collection
+                    && !channels.personal.collection_lineups
+                {
+                    continue;
+                }
+                if start == LineupStart::Resume {
                     if channels.draft.is_none() && channels.upcoming.is_none() {
                         continue;
                     }
@@ -413,7 +419,27 @@ fn apply(
                         continue;
                     }
                 }
-                state.domains.ui.state.channels.open_lineup();
+                let channels = &mut state.domains.ui.state.channels;
+                channels.open_lineup();
+                if start == LineupStart::Collection {
+                    // The guide negotiated collection support for this account.
+                    // Reuse the editor's read-only picker and recheck support
+                    // with the normal lineup refresh before enabling a choice.
+                    channels.collection_supported =
+                        channels.personal.collection_lineups;
+                    let token = channels.draft_generation;
+                    tasks.push(
+                        super::update(
+                            state,
+                            ChannelsMessage::Collection(
+                                super::lineup::collection::Message::Begin(
+                                    token,
+                                ),
+                            ),
+                        )
+                        .task,
+                    );
+                }
                 tasks.push(super::refresh(state));
             }
             personal::Effect::Details(media) => {
@@ -650,6 +676,73 @@ mod tests {
         state.domains.ui.state.view = ViewState::Channels;
         let _ = synchronize(&mut state);
         state
+    }
+
+    #[tokio::test]
+    async fn collection_starter_reuses_the_silent_picker_only_for_supported_lineups()
+     {
+        use crate::domains::ui::channels::{GuideSupport, update as finite};
+        use ferrex_core::player_prelude::{Library, LibraryType};
+        use ferrex_model::LibraryLikeMut;
+        let mut state = fixture().await;
+        let library =
+            Library::new("Movies".into(), LibraryType::Movies, vec![]);
+        state.domains.library.state.libraries = vec![library];
+        let open =
+            || personal::guide::send(personal::guide::Action::CollectionLineup);
+        drop(update(&mut state, open()));
+        assert!(state.domains.ui.state.channels.draft.is_none());
+
+        state.domains.ui.state.channels.personal.collection_lineups = true;
+        drop(update(&mut state, open()));
+        let channels = &state.domains.ui.state.channels;
+        assert!(channels.personal_finite);
+        assert!(channels.lineup.collections.is_some());
+        assert!(channels.draft.as_ref().unwrap().items.is_empty());
+        assert!(
+            channels.commands.pending.is_none()
+                && channels.preview_request.is_none()
+        );
+        assert!(
+            channels.personal.writes.is_empty()
+                && channels.personal.playback_pending.is_none()
+        );
+        let token = channels.draft_generation;
+        let refresh = channels.refresh_request.unwrap();
+
+        // A repeated activation must not replace the editor. A refresh may
+        // remove the capability while the picker read is outstanding.
+        drop(update(&mut state, open()));
+        assert_eq!(state.domains.ui.state.channels.draft_generation, token);
+        drop(finite(
+            &mut state,
+            ChannelsMessage::Loaded(
+                refresh,
+                Ok((
+                    vec![],
+                    Default::default(),
+                    Uuid::new_v4(),
+                    GuideSupport::default(),
+                )),
+            ),
+        ));
+        let channels = &state.domains.ui.state.channels;
+        assert!(
+            !channels.collection_supported
+                && !channels.personal.collection_lineups
+        );
+        assert!(channels.lineup.collections.is_none());
+        assert!(
+            channels
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("Collection"))
+        );
+        assert!(channels.draft.is_some() && channels.preview.is_none());
+        assert!(
+            channels.commands.pending.is_none()
+                && channels.save_attempt.is_none()
+        );
     }
 
     #[tokio::test]

@@ -481,6 +481,12 @@ async fn read(
             }
             api.check_current()?;
             Ok(ReadResponse::DirectoryStandard {
+                collection_lineups: capabilities.schema_version
+                    == wire::CHANNEL_SCHEMA_VERSION
+                    && capabilities
+                        .collection_source
+                        .as_ref()
+                        .is_some_and(|v| v.supports_v1()),
                 item_navigation: capabilities.item_navigation_version
                     == Some(1),
                 facts,

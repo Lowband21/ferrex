@@ -246,8 +246,16 @@ pub enum Action {
         success: bool,
     },
     NewLineup,
+    CollectionLineup,
     ContinueLineup,
     ContinueDraft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineupStart {
+    New,
+    Collection,
+    Resume,
 }
 
 fn valid(state: &PersonalState, change: Archive) -> bool {
@@ -461,8 +469,15 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
                 change,
             }];
         }
-        Action::NewLineup => return vec![Effect::Lineup { resume: false }],
-        Action::ContinueLineup => return vec![Effect::Lineup { resume: true }],
+        Action::NewLineup => return vec![Effect::Lineup(LineupStart::New)],
+        Action::CollectionLineup
+            if state.visible && state.collection_lineups =>
+        {
+            return vec![Effect::Lineup(LineupStart::Collection)];
+        }
+        Action::ContinueLineup => {
+            return vec![Effect::Lineup(LineupStart::Resume)];
+        }
         _ => {}
     }
     state.guide.confirm = None;

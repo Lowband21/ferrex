@@ -104,6 +104,7 @@ pub(crate) fn mark<'a, M: 'a>(
 pub(crate) enum Starter {
     Personal,
     Lineup,
+    Collection,
     Reruns,
     Following,
 }
@@ -131,6 +132,7 @@ impl Starter {
             Self::Reruns => (Icon::Star, Color::from_rgb8(243, 181, 137)),
             Self::Following => (Icon::Tv, Color::from_rgb8(195, 220, 145)),
             Self::Lineup => (Icon::ListVideo, Color::from_rgb8(168, 186, 255)),
+            Self::Collection => (Icon::Layers, Color::from_rgb8(203, 180, 255)),
         };
         let ink = if enabled { ink } else { p.muted };
         let header = row![

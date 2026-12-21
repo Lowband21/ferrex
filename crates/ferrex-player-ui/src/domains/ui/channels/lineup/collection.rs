@@ -350,7 +350,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
         body = body.push(c.muted("Loading collections…", 15.));
     } else if p.failed {
         body=body.push(c.muted("Couldn’t load collections. You can try again without losing the draft.",15.))
-            .push(control(c,"Try again",ChannelsMessage::Collection(Message::More(visit)),true,false));
+            .push(control(c,"Try again",ChannelsMessage::Collection(Message::More(visit)),!s.busy,false));
     } else if p.next.is_some() {
         if matches == 0 {
             body = body.push(
@@ -361,7 +361,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
             c,
             "Load more collections",
             ChannelsMessage::Collection(Message::More(visit)),
-            true,
+            !s.busy,
             false,
         ));
     } else if matches == 0 {

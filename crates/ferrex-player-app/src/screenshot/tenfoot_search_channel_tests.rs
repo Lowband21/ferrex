@@ -426,6 +426,80 @@ fn native_tenfoot_channel_editor_retains_draft_and_blocks_conflicting_channel()
 
 #[test]
 #[ignore = "native WGPU and isolated XDG/capture directory required; no live services"]
+fn native_collection_starter_returns_to_the_same_empty_lineup() {
+    collection_starter(true);
+}
+
+#[test]
+#[ignore = "native WGPU and isolated XDG/capture directory required; no live services"]
+fn native_collection_starter_uses_the_desktop_picker() {
+    collection_starter(false);
+}
+
+fn collection_starter(remote: bool) {
+    use super::collection_save_tests::stage_live;
+    use crate::common::focus::SpatialDirection::{Down, Right};
+    use Step::Input as I;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = if remote {
+        PlayerScenario::TenFootChannelsCreate
+    } else {
+        PlayerScenario::DesktopChannelsBrowse
+    }
+    .build(&config);
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap())
+            .join("tenfoot-channel-editor");
+    fs::create_dir_all(&output).unwrap();
+    let (target, size, steps) = if remote {
+        (
+            "tv",
+            Size::new(1280., 720.),
+            vec![
+                Step::move_focus(Right),
+                Step::move_focus(Down),
+                I("type enter"),
+            ],
+        )
+    } else {
+        (
+            "desktop",
+            Size::new(1440., 900.),
+            vec![I("click \"Lineup from a collection\"")],
+        )
+    };
+    let shot = |name: &str| output.join(format!("{target}-{name}.png"));
+    state = stage_live(state, &[], &shot("choose-collection"), size);
+    assert!(state.domains.ui.state.channels.draft.is_none());
+    // This preset has collection support and no live catalogue. Opening
+    // or backing out must never select, save or play anything.
+    state = stage_live(state, &steps, &shot("private-collections"), size);
+    let channels = &state.domains.ui.state.channels;
+    assert_eq!(state.interface_mode.is_tenfoot(), remote);
+    assert!(channels.draft.as_ref().unwrap().items.is_empty());
+    let generation = channels.draft_generation;
+    state = stage_live(
+        state,
+        &[I("click \"Back to lineup\"")],
+        &shot("empty-lineup"),
+        size,
+    );
+    let channels = &state.domains.ui.state.channels;
+    assert_eq!(state.interface_mode.is_tenfoot(), remote);
+    assert_eq!(channels.draft_generation, generation);
+    assert!(channels.draft.as_ref().unwrap().items.is_empty());
+    assert!(channels.preview.is_none() && channels.preview_request.is_none());
+    assert!(
+        channels.personal.writes.is_empty()
+            && channels.personal.playback_pending.is_none()
+    );
+}
+
+#[test]
+#[ignore = "native WGPU and isolated XDG/capture directory required; no live services"]
 fn native_tenfoot_adding_another_follow_stays_on_the_couch_and_waits_for_consent()
  {
     use Step::Input as I;
