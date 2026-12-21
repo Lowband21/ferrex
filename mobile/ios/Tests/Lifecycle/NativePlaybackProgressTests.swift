@@ -325,6 +325,46 @@ final class NativePlaybackProgressTests: XCTestCase {
         XCTAssertTrue(fixture.progressWrites.isEmpty)
     }
 
+    func testLocalChannelEndKeepsAnEpisodeWhosePacketsStopEarly() async throws {
+        let sample = try await localChannelEnd(bytes: MatchedAudioFixture.earlyEndMatroska(), startMS: 9_000)
+        XCTAssertEqual(sample.stop, .streamFailed)
+        XCTAssertFalse(sample.position.ended)
+        XCTAssertGreaterThan(sample.position.positionMS, 10_000)
+        XCTAssertLessThan(sample.position.positionMS, 14_000)
+    }
+
+    func testLocalChannelEndCompletesAnIntactEpisode() async throws {
+        let sample = try await localChannelEnd(bytes: MatchedAudioFixture.load().mkv, startMS: 14_000)
+        XCTAssertNil(sample.stop)
+        XCTAssertTrue(sample.position.ended)
+        XCTAssertEqual(sample.position.positionMS, sample.position.durationMS)
+    }
+
+    private func localChannelEnd(bytes: Data, startMS: UInt64) async throws
+        -> (position: NativeChannelPosition, stop: NativePlaybackStop?) {
+        let origin = try AuthenticatedPlaybackFixture(bytes: bytes)
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let host = try window(containing: owner.localSurface)
+        defer { host.isHidden = true }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let launch = UUID()
+        var request = productRequest(file: origin.mediaID, kind: .episode, authority: identity.authority,
+                                     startMS: startMS, extension: "mkv")
+        request.channelLaunchID = launch
+        try await owner.play(request)
+        XCTAssertEqual(owner.playback.engine, .local)
+        try await eventually(seconds: 25) { owner.playbackStop != nil || owner.playback.phase == .ended }
+        await owner.progressWritten()
+        let sample = try XCTUnwrap(owner.channelPosition)
+        XCTAssertEqual(sample.id, launch)
+        XCTAssertGreaterThan(try XCTUnwrap(sample.durationMS), 17_000)
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        return (sample, owner.playbackStop)
+    }
+
     func testChannelEndCarriesTheActualDurationAndSurvivesEngineRelease() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
         defer { origin.stop() }

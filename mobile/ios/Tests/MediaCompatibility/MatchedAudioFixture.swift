@@ -58,13 +58,20 @@ struct MatchedAudioFixture {
         try await matroska(from: syntheticMovie(), padding: 64 * 1024)
     }
 
-    private static func matroska(from mp4: Data, verifySilence: Bool = false, padding: Int = 0) async throws -> Data {
+    /// Keep the full 18-second duration in the segment header, but end
+    /// both tracks at 13 seconds. The transport still serves the whole file.
+    static func earlyEndMatroska() async throws -> Data {
+        try await matroska(from: syntheticMovie(), packetEndMS: 13_000)
+    }
+
+    private static func matroska(from mp4: Data, verifySilence: Bool = false, padding: Int = 0,
+                                 packetEndMS: Int? = nil) async throws -> Data {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: file) }
         try mp4.write(to: file)
         let asset = AVURLAsset(url: file)
         if verifySilence { try await verifyAudio(asset, signal: .silence) }
-        return try await remux(asset, padding: padding)
+        return try await remux(asset, padding: padding, packetEndMS: packetEndMS)
     }
 
     enum Failure: Error {
@@ -161,7 +168,7 @@ struct MatchedAudioFixture {
         }
     }
 
-    private static func remux(_ movie: AVURLAsset, padding: Int) async throws -> Data {
+    private static func remux(_ movie: AVURLAsset, padding: Int, packetEndMS: Int?) async throws -> Data {
         var avc: Data?
         var packets = [FixtureMatroska.Packet]()
         for kind in [AVMediaType.video, .audio] {
@@ -210,6 +217,7 @@ struct MatchedAudioFixture {
             }
         }
         guard let avc else { throw Failure.missingAVCConfiguration }
+        if let packetEndMS { packets.removeAll { $0.ms >= packetEndMS } }
         return FixtureMatroska.make(avc: avc, packets: packets, padding: padding)
     }
 }
