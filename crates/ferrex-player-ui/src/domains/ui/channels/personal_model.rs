@@ -762,6 +762,20 @@ pub struct ForecastView {
     pub has_more: bool,
 }
 impl ForecastView {
+    /// A partial turn either ran short of eligible episodes or reached
+    /// the end of the requested forecast window.
+    pub fn turn_note(&self, turn: &TurnView) -> Option<&'static str> {
+        turn.partial.then(|| {
+            if self.has_more
+                && self.turns.last().is_some_and(|last| last.key == turn.key)
+            {
+                "This turn may continue beyond the preview."
+            } else {
+                "Fewer episodes are available for this turn."
+            }
+        })
+    }
+
     pub fn is_stale(&self) -> bool {
         self.stale
             || self

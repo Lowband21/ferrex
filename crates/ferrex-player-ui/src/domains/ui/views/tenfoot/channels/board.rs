@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub(super) fn primary(
     state: &PersonalState,
     board: &Board,
+    retained: bool,
 ) -> (&'static str, Option<Message>) {
     let supported = state.limits.is_some() && state.authority.is_some();
     let idle = state.playback_pending.is_none();
@@ -26,18 +27,28 @@ pub(super) fn primary(
     }
     if board.status == PlaybackStatus::NeedsAttention {
         return (
-            "Retry item",
-            (supported && idle)
-                .then_some(Message::RetryCurrent(board.channel_id)),
+            "Retry programme",
+            (supported && idle).then_some(if retained {
+                Message::RetryCurrent(board.channel_id)
+            } else {
+                Message::Resume(board.channel_id)
+            }),
         );
     }
     let has_turn = board
         .current
         .as_ref()
         .is_some_and(|turn| !turn.items.is_empty());
-    let ready = has_turn
-        || (!board.sources.is_empty()
-            && board.status != PlaybackStatus::Waiting);
+    if !has_turn && board.status == PlaybackStatus::Waiting {
+        // A waiting channel has no item to skip. Resume can switch from a
+        // different active channel, and will play a new turn if one is ready.
+        return (
+            "Check for episodes",
+            (supported && idle && !board.sources.is_empty())
+                .then_some(Message::Resume(board.channel_id)),
+        );
+    }
+    let ready = has_turn || !board.sources.is_empty();
     let label = if board.has_started { "Resume" } else { "Play" };
     (
         label,
@@ -52,8 +63,10 @@ pub(super) fn primary(
 pub(super) fn next_turn(
     state: &PersonalState,
     board: &Board,
+    retained: bool,
 ) -> Option<Message> {
-    (state.limits.is_some()
+    (retained
+        && state.limits.is_some()
         && state.authority.is_some()
         && state.playback_pending.is_none()
         && (!board.replaying || state.item_navigation)
@@ -312,10 +325,24 @@ fn board_contents<'a>(
             content.push(panel).push(controls::errors(state, c)).into(),
         );
     }
-    let (label, play) = primary(state, board);
     let takeover = state.takeover_offered(id);
     let retained=crate::domains::ui::channels::playback_bridge::personal::retained_ticket(c.root)
         .is_some_and(|ticket|ticket.ticket.channel_id==id);
+    let (label, play) = primary(state, board, retained);
+    let preview = board
+        .future
+        .turns
+        .first()
+        .filter(|_| {
+            board.current.is_none()
+                && !board.future.is_stale()
+                && state.forecast_error.is_none()
+                && !matches!(
+                    board.status,
+                    PlaybackStatus::Waiting | PlaybackStatus::NeedsAttention
+                )
+        })
+        .and_then(|turn| turn.items.first());
     let selected = state
         .guide
         .facts
@@ -348,7 +375,11 @@ fn board_contents<'a>(
     let mut current = column![
         row![
             c.label(
-                if board.replaying {
+                if preview.is_some() {
+                    "First up"
+                } else if board.current.is_none() {
+                    "Programme"
+                } else if board.replaying {
                     "Replay"
                 } else if board.has_started {
                     "Current programme"
@@ -360,6 +391,7 @@ fn board_contents<'a>(
             .color(c.palette.accent),
             c.muted(
                 match board.status {
+                    _ if preview.is_some() => "Preview",
                     PlaybackStatus::Playing if retained => "In player",
                     PlaybackStatus::Playing => "Saved place",
                     PlaybackStatus::NeedsAttention => "Needs attention",
@@ -378,44 +410,47 @@ fn board_contents<'a>(
     if takeover {
         current=current.push(c.muted("Another device is using Channels. Moving playback here will stop it there.",22.));
     }
-    current = current.push(
-        row![
-            controls::retained_domain_action(
-                c,
-                personal::focus_id(&FocusKey::Play(id)),
-                label,
-                play.map(controls::message),
-                true,
-                pending_focus.as_ref()
-                    == Some(&personal::focus_id(&FocusKey::Play(id)))
-            ),
-            controls::retained_domain_action(
-                c,
-                personal::focus_id(&FocusKey::NextTurn(id)),
-                if board.replaying {
-                    "Next title"
-                } else {
-                    "Next turn"
-                },
-                next_turn(state, board).map(controls::message),
-                false,
-                pending_focus.as_ref()
-                    == Some(&personal::focus_id(&FocusKey::NextTurn(id)))
-            ),
-            controls::retained_domain_action(
-                c,
-                personal::action_id(&Message::Exit(id)),
-                "Exit channel",
-                (idle && !takeover && selected && board.has_started)
-                    .then(|| controls::message(Message::Exit(id))),
-                false,
-                pending_focus.as_ref()
-                    == Some(&personal::action_id(&Message::Exit(id)))
-            ),
-        ]
-        .spacing(c.scale(16.0))
-        .wrap(),
-    );
+    let mut actions = row![controls::retained_domain_action(
+        c,
+        personal::focus_id(&FocusKey::Play(id)),
+        label,
+        play.map(controls::message),
+        true,
+        pending_focus.as_ref()
+            == Some(&personal::focus_id(&FocusKey::Play(id)))
+    )]
+    .spacing(c.scale(16.));
+    let next = next_turn(state, board, retained);
+    let next_id = personal::focus_id(&FocusKey::NextTurn(id));
+    if next.is_some() || pending_focus.as_ref() == Some(&next_id) {
+        actions = actions.push(controls::retained_domain_action(
+            c,
+            next_id.clone(),
+            if board.replaying {
+                "Next title"
+            } else {
+                "Next turn"
+            },
+            next.map(controls::message),
+            false,
+            pending_focus.as_ref() == Some(&next_id),
+        ));
+    }
+    let exit_id = personal::action_id(&Message::Exit(id));
+    if (selected && board.has_started && !takeover)
+        || pending_focus.as_ref() == Some(&exit_id)
+    {
+        actions = actions.push(controls::retained_domain_action(
+            c,
+            exit_id.clone(),
+            "Exit channel",
+            (idle && !takeover && selected && board.has_started)
+                .then(|| controls::message(Message::Exit(id))),
+            false,
+            pending_focus.as_ref() == Some(&exit_id),
+        ));
+    }
+    current = current.push(actions.wrap());
     if let Some(turn) = &board.current {
         if let Some(item) = turn.items.get(board.item_index) {
             if item.occurrence_id.is_some() {
@@ -433,15 +468,23 @@ fn board_contents<'a>(
             ));
         }
     } else {
+        if let Some(item) = preview {
+            current = current.push(c.label(&item.title, 30.));
+            if let Some(subtitle) = c.item_subtitle(item) {
+                current = current.push(c.muted(subtitle, 23.));
+            }
+        }
         current = current.push(c.muted(
             if board.sources.is_empty() {
-                "No sources · Saved place kept"
+                "Add a source in Schedule. Your saved place is kept."
             } else if board.status == PlaybackStatus::Waiting {
-                "Waiting for new episodes"
+                "Checking starts playback if a new episode is ready."
+            } else if board.status == PlaybackStatus::NeedsAttention {
+                "Try again to pick up where playback stopped."
             } else {
-                "Ready to play"
+                "The next turn is chosen when playback starts."
             },
-            26.0,
+            22.0,
         ));
     }
     content = content.push(
@@ -726,12 +769,18 @@ fn forecast<'a>(
         .floor()
         .clamp(1.0, 3.0) as usize;
     let count = future.turns.len().min(state.forecast_groups.max(3));
-    for turns in future.turns[..count].chunks(columns) {
+    for (group_index, turns) in
+        future.turns[..count].chunks(columns).enumerate()
+    {
         let mut groups = row![].spacing(c.scale(18.0));
-        for turn in turns {
+        for (offset, turn) in turns.iter().enumerate() {
+            let number = group_index * columns + offset + 1;
             let mut group = column![
                 row![
-                    c.label(&turn.source_title, 28.0),
+                    c.label(
+                        format!("Turn {number} · {}", turn.source_title),
+                        28.0
+                    ),
                     c.muted(personal::progress_label(turn.progress), 22.0)
                 ]
                 .spacing(c.scale(18.0))
@@ -755,8 +804,8 @@ fn forecast<'a>(
                 ));
                 group = group.push(labels);
             }
-            if turn.partial {
-                group = group.push(c.muted("Preview continues", 22.0));
+            if let Some(note) = future.turn_note(turn) {
+                group = group.push(c.muted(note, 22.0));
             }
 
             let reading = container(group)

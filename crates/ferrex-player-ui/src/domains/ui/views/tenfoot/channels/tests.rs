@@ -111,7 +111,7 @@ fn current_turn_remains_resumable_after_final_source_removal_and_future_failure(
     let board = board();
     state.forecast_error = Some("Unavailable".into());
     assert!(board.sources.is_empty());
-    let (label, action) = board::primary(&state, &board);
+    let (label, action) = board::primary(&state, &board, true);
     assert_eq!(label, "Resume");
     assert!(
         matches!(action, Some(Message::Resume(id)) if id == board.channel_id)
@@ -124,13 +124,14 @@ fn pending_skip_blocks_repeat_play_and_captures_one_existing_next_turn_intent()
     let mut state = state();
     let board = board();
     state.boards.insert(board.channel_id, board.clone());
-    let action = board::next_turn(&state, &board).expect("committed turn");
+    let action =
+        board::next_turn(&state, &board, true).expect("committed turn");
     let effects = personal::update(&mut state, action);
     assert!(
         matches!(effects.as_slice(), [personal::Effect::Playback { intent: PlaybackIntent::NextTurn(id), .. }] if *id == board.channel_id)
     );
-    assert!(board::primary(&state, &board).1.is_none());
-    assert!(board::next_turn(&state, &board).is_none());
+    assert!(board::primary(&state, &board, true).1.is_none());
+    assert!(board::next_turn(&state, &board, true).is_none());
     assert!(
         personal::update(&mut state, Message::NextTurn(board.channel_id))
             .is_empty()
@@ -144,6 +145,37 @@ fn pending_skip_blocks_repeat_play_and_captures_one_existing_next_turn_intent()
             .position_ms,
         75_000
     );
+}
+
+#[test]
+fn a_cold_guide_reopens_the_saved_programme_without_advancing_another_delivery()
+{
+    let state = state();
+    let mut board = board();
+    let id = board.channel_id;
+    assert!(board::next_turn(&state, &board, false).is_none());
+    board.status = PlaybackStatus::NeedsAttention;
+    assert!(
+        matches!(board::primary(&state,&board,true).1,Some(Message::RetryCurrent(v)) if v==id)
+    );
+    assert!(
+        matches!(board::primary(&state,&board,false).1,Some(Message::Resume(v)) if v==id)
+    );
+    board.current = None;
+    board.status = PlaybackStatus::Waiting;
+    board.sources.push(DraftSource {
+        id: Uuid::new_v4(),
+        target: SourceTarget::Series(SeriesID(Uuid::new_v4())),
+        title: "A series".into(),
+        progress: Progress::Ordinary,
+        start: None,
+        processing: Processing::AfterTurn,
+        caught_up: CaughtUp::Wait,
+    });
+    assert!(board::next_turn(&state, &board, true).is_none());
+    let (label, check) = board::primary(&state, &board, false);
+    assert_eq!(label, "Check for episodes");
+    assert!(matches!(check,Some(Message::Resume(v)) if v==id));
 }
 
 #[test]
@@ -176,17 +208,19 @@ fn a_refused_resume_only_offers_takeover_on_the_requested_board() {
         },
     );
     assert!(effects.is_empty());
-    assert!(board::next_turn(&state, &board).is_none());
+    assert!(board::next_turn(&state, &board, true).is_none());
     assert!(
-        matches!(board::primary(&state,&other).1,Some(Message::Resume(id)) if id==other.channel_id)
+        matches!(board::primary(&state,&other,true).1,Some(Message::Resume(id)) if id==other.channel_id)
     );
-    let action = board::primary(&state, &board).1.expect("explicit takeover");
+    let action = board::primary(&state, &board, true)
+        .1
+        .expect("explicit takeover");
     assert!(matches!(action,Message::TakeOver(id) if id==channel));
     let effects = personal::update(&mut state, action);
     assert!(
         matches!(effects.as_slice(),[personal::Effect::Playback{intent:PlaybackIntent::TakeOver(id),..}] if *id==channel)
     );
-    assert!(board::primary(&state, &board).1.is_none());
+    assert!(board::primary(&state, &board, true).1.is_none());
 }
 
 #[test]
@@ -194,7 +228,7 @@ fn capability_loss_cannot_turn_personal_play_into_ordinary_play() {
     let mut state = state();
     state.limits = None;
     let board = board();
-    assert!(board::primary(&state, &board).1.is_none());
+    assert!(board::primary(&state, &board, true).1.is_none());
     assert!(
         personal::update(&mut state, Message::Resume(board.channel_id))
             .is_empty()

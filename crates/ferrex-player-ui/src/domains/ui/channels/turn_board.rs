@@ -565,13 +565,13 @@ fn spotlight<'a>(
             true,
         ));
     } else if board.status == PlaybackStatus::Waiting {
-        body = body
-            .push(c.label("All caught up", 22.))
-            .push(c.muted("This channel is waiting for new episodes.", 15.));
+        body = body.push(c.label("All caught up", 22.)).push(
+            c.muted("Checking starts playback if a new episode is ready.", 15.),
+        );
         if !takeover {
             controls = controls.push(c.action(
                 "Check for episodes",
-                Message::NextTurn(id),
+                Message::Resume(id),
                 idle,
                 true,
             ));
@@ -757,9 +757,8 @@ pub(super) fn forecast<'a>(
                 group = group.push(line);
             }
         }
-        if turn.partial {
-            group = group
-                .push(c.muted("This turn continues beyond the preview.", 14.));
+        if let Some(note) = forecast.turn_note(turn) {
+            group = group.push(c.muted(note, 14.));
         }
         content = content.push(
             container(group)
