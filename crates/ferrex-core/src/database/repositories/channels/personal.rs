@@ -25,12 +25,35 @@ pub(super) struct StoredPersonal {
     #[serde(default)]
     navigation: PersonalNavigation,
 }
+
+impl StoredPersonal {
+    fn release_delivery(&mut self) {
+        // Exit acknowledges a paused session to existing players. Remember
+        // which delivery failed separately, so a late watch checkpoint cannot
+        // complete that occurrence on the next cold resume.
+        if self.session.status == PersonalSessionStatus::NeedsAttention {
+            self.navigation.interrupted_occurrence = self
+                .session
+                .current_turn
+                .as_ref()
+                .and_then(|turn| {
+                    turn.items.get(self.session.item_index as usize)
+                })
+                .map(|item| item.occurrence_id);
+        }
+        self.session.ticket = None;
+        self.session.status = PersonalSessionStatus::Paused;
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct PersonalNavigation {
     visits: Vec<PersonalVisit>,
     position: usize,
     /// Scheduler frontier retained while replaying earlier visits.
     frontier: Option<PersonalChannelSessionV2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupted_occurrence: Option<Uuid>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct PersonalVisit {
@@ -1584,6 +1607,11 @@ impl PostgresChannelRepository {
                             .unwrap()
                             .items
                             [stored.session.item_index as usize];
+                        if stored.navigation.interrupted_occurrence
+                            == Some(item.occurrence_id)
+                        {
+                            break;
+                        }
                         ledger::finish_saved_channel_viewing_on(
                             tx,
                             &corpus,
@@ -1645,8 +1673,7 @@ impl PostgresChannelRepository {
                     )
                     .await?;
                 }
-                previous.session.status = PersonalSessionStatus::Paused;
-                previous.session.ticket = None;
+                previous.release_delivery();
                 bump(&mut previous.session.revision)?;
                 self.store_personal_on(tx, owner, previous).await?;
                 if stored.session.current_turn.is_none() {
@@ -1670,8 +1697,7 @@ impl PostgresChannelRepository {
                     request.command,
                     PersonalChannelCommand::Pause { .. }
                 ) {
-                    stored.session.status = PersonalSessionStatus::Paused;
-                    stored.session.ticket = None;
+                    stored.release_delivery();
                     bump(&mut mode.generation)?;
                 }
             }
@@ -1687,8 +1713,7 @@ impl PostgresChannelRepository {
                     )
                     .await?;
                 }
-                stored.session.status = PersonalSessionStatus::Paused;
-                stored.session.ticket = None;
+                stored.release_delivery();
                 mode.active_channel_id = None;
                 mode.device_id = None;
                 bump(&mut mode.generation)?;
@@ -2699,6 +2724,7 @@ async fn deliver_current_on(
     };
     let ticket = bind_current_on(tx, corpus, mode, stored, device).await?;
     stored.session.status = PersonalSessionStatus::Playing;
+    stored.navigation.interrupted_occurrence = None;
     if stored.navigation.frontier.is_none() {
         if stored.navigation.visits.last() != Some(&visit) {
             stored.navigation.visits.push(visit);
@@ -3071,8 +3097,7 @@ impl PostgresChannelRepository {
             return Ok(());
         }
         let mut stored = self.load_personal_on(tx, owner, id).await?;
-        stored.session.ticket = None;
-        stored.session.status = PersonalSessionStatus::Paused;
+        stored.release_delivery();
         bump(&mut stored.session.revision)?;
         self.store_personal_on(tx, owner, &stored).await
     }

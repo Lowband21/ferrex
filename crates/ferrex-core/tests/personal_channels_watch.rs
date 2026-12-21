@@ -2468,6 +2468,107 @@ async fn interrupted_tail_reopens_the_same_viewing_until_real_eof(
         assert_eq!(near_end.session.unwrap().item_index, 0);
         let mut current = resumed;
         let mut owner = device;
+
+        // Leaving the failed delivery must release ownership, without treating
+        // its last checkpoint as evidence of a natural end on the next visit.
+        let other = create(
+            &repo,
+            user,
+            vec![standalone(
+                series(&pool, 2).await?.media,
+                ChannelProgressPolicy::Ordinary,
+                None,
+            )],
+            TurnLength::EpisodeCount { episodes: 1 },
+        )
+        .await?;
+        for leave in [
+            PersonalChannelCommand::Exit { observation: None },
+            PersonalChannelCommand::Switch {
+                channel_id: other.id,
+                observation: None,
+            },
+            PersonalChannelCommand::TakeOver {
+                channel_id: other.id,
+            },
+        ] {
+            cmd(
+                &repo,
+                user,
+                owner,
+                &def,
+                PersonalChannelCommand::LoadFailed {
+                    ticket: current.clone(),
+                },
+            )
+            .await?;
+            let takeover =
+                matches!(leave, PersonalChannelCommand::TakeOver { .. });
+            if takeover {
+                owner = Uuid::now_v7();
+            }
+            let away = cmd(
+                &repo,
+                user,
+                owner,
+                if takeover { &other } else { &def },
+                leave,
+            )
+            .await?;
+            if away.mode.active_channel_id.is_none() {
+                assert!(away.directive.is_none());
+                assert_eq!(
+                    away.session.as_ref().unwrap().status,
+                    PersonalSessionStatus::Paused
+                );
+            } else {
+                assert_eq!(away.mode.active_channel_id, Some(other.id));
+                cmd(
+                    &repo,
+                    user,
+                    owner,
+                    &other,
+                    PersonalChannelCommand::Exit { observation: None },
+                )
+                .await?;
+            }
+            let inactive =
+                repo.personal_session(user, def.id, negotiation()).await?;
+            assert!(inactive.ticket.is_none());
+            assert_eq!(inactive.status, PersonalSessionStatus::Paused);
+            let reopened = cmd(
+                &repo,
+                user,
+                owner,
+                &def,
+                PersonalChannelCommand::Resume { channel_id: def.id },
+            )
+            .await?
+            .directive
+            .unwrap();
+            assert_eq!(
+                reopened.ticket.occurrence_id,
+                first.ticket.occurrence_id
+            );
+            assert_eq!(reopened.ticket.resume_position_ms, 596_000);
+            assert_eq!(reopened.viewing_binding, first.viewing_binding);
+            assert_ne!(
+                reopened.ticket.directive_id,
+                current.ticket.directive_id
+            );
+            assert!(
+                cmd(
+                    &repo,
+                    user,
+                    owner,
+                    &def,
+                    PersonalChannelCommand::RetryCurrent { ticket: current }
+                )
+                .await
+                .is_err()
+            );
+            current = reopened;
+        }
         for takeover in [false, true] {
             let failed = cmd(
                 &repo,
