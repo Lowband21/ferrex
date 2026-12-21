@@ -682,13 +682,10 @@ impl MpvPlaybackAdapter {
                 // The composited path never creates or falls through to an
                 // mpv-owned compatibility window.
                 capabilities.native_window_fallback = false;
-                capabilities.native_hdr = matches!(
-                    vulkan_surface_color_profile,
-                    Some(
-                        MpvVulkanSurfaceColorProfile::GamescopeHdr
-                            | MpvVulkanSurfaceColorProfile::WaylandScRgb
-                    )
-                );
+                capabilities.native_hdr = vulkan_surface_color_profile
+                    .is_some_and(|profile| {
+                        profile.output_mode() == MpvVulkanOutputMode::ScRgb
+                    });
             }
             capabilities
         };
@@ -1446,6 +1443,13 @@ impl MpvPlaybackAdapter {
         let Some(lease) = self.compositor_lease.as_ref() else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        lease.set_input_transfer(
+            self.mapper
+                .input_video
+                .as_ref()
+                .and_then(|video| video.color_transfer.as_deref()),
+        );
         let Some((profile, generation)) = lease.output_profile() else {
             self.snapshot.capabilities.native_hdr = false;
             return;

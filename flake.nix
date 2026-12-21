@@ -1015,6 +1015,10 @@
             extraDummyScript = restoreSubwaveDependencySource;
           });
           darwinPlayerTests = suffix: checks: craneLibPlayer.mkCargoDerivation (darwinTestArgs // {
+            # The FP16 overlay test reads back Iced and video pixels on the
+            # same Vulkan backend as the app, without a window session.
+            VK_DRIVER_FILES = darwinIcd;
+            DYLD_FALLBACK_LIBRARY_PATH = "${pkgsPlayer.vulkan-loader}/lib";
             RUST_MIN_STACK = "33554432";
             RUST_TEST_THREADS = "4";
             # The app test binary includes this reviewed image at compile time.
@@ -1179,12 +1183,12 @@
               cargoWithProfile test --locked --no-fail-fast ${darwinPlaybackTestArgs}
               cargoWithProfile test --locked ${darwinAppTestArgs} --lib -- \
                 app::bootstrap:: app::composited:: app::gpu_host:: app::hdr_overlay:: \
-                app::hdr_smoke_readback:: app::output_color:: app::smoke_harness:: \
+                app::hdr_smoke_readback:: app::output_color:: app::appkit_color:: app::smoke_harness:: \
                 app::quit:: update::quit_tests:: subscriptions::
             '';
             ferrex-player-hdr-tests = darwinPlayerTests "hdr" ''
               cargoWithProfile test ${darwinTestArgs.cargoExtraArgs} --lib -- \
-                gpu_host:: output_color:: hdr_overlay:: hdr_smoke_readback:: smoke_harness:: \
+                gpu_host:: output_color:: appkit_color:: hdr_overlay:: hdr_smoke_readback:: smoke_harness:: \
                 vulkan_compositor:: mpv_adapter:: render:: contract::channel:: \
                 messages::subscriptions:: quit:: quit_tests::
             '';

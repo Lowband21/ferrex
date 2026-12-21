@@ -153,16 +153,29 @@ Ferrex window. The in-process renderer ignores user mpv configuration.
 VideoToolbox decodes supported video with copy-back. Direct Metal plane
 imports failed Vulkan image validation on the M2 Pro. Rendering and overlay
 composition stay on the same GPU device.
+
+For PQ and HLG content the player samples the window's current screen. It
+uses extended linear sRGB on an RGBA16F surface when the display has EDR
+headroom. SDR white stays at 1.0 in scRGB and the peak follows current
+headroom, bounded by the display's potential. Titles are tone mapped to
+SDR when extended range is unavailable. Set `FERREX_FORCE_SDR=1` to keep
+SDR output on an EDR display.
+
 A missing device or failed render context shows a playback error in Ferrex.
 The Mac app does not launch an external player or allocate a controls window.
 
-The `ferrex-moltenvk-import` derivation checks the device import without
-opening a window. The Darwin Vulkan and HDR test packages run on the Mac
-builder. The `ferrex-player-macos-smoke` and `ferrex-player-macos-zip-smoke`
+The `ferrex-moltenvk-import` derivation checks the device import and the
+Metal layer's switch between extended range and SDR without opening a window.
+The Darwin Vulkan and HDR test packages run on the Mac builder. Their GPU
+check draws Iced over a known FP16 frame and reads back the result.
+
+The `ferrex-player-macos-smoke` and `ferrex-player-macos-zip-smoke`
 packages provide interactive checks for the Nix app and portable archive.
 Each requires an active Mac desktop and opens local fixtures with a temporary
 profile. The smoke run checks validation output, presentation, seeking,
 resizing, fullscreen transitions, repeated opens and HDR-to-SDR mapping.
+Pass `--auto` to check automatic display selection, including the measured
+headroom and final surface values for both HDR test clips.
 A final launch with GPU drivers hidden from the Vulkan loader checks that
 playback fails visibly in the same Ferrex window.
 It does not install the app or change the active profile.

@@ -90,6 +90,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let surface_api = khr::surface::Instance::new(shared.entry(), raw);
     let metal_api = ext::metal_surface::Instance::new(shared.entry(), raw);
     let layer = metal::MetalLayer::new();
+    let mut size = layer.drawable_size();
+    size.width = 64.0;
+    size.height = 64.0;
+    layer.set_drawable_size(size);
     let info =
         vk::MetalSurfaceCreateInfoEXT::default().layer(layer.as_ptr().cast());
     // SAFETY: the layer is retained through the surface queries and destruction.
@@ -233,5 +237,90 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     worker.shutdown()?;
     println!("libmpv_vulkan_import=ok");
+
+    // Check the actual WSI transition even on builders without an HDR monitor.
+    // This layer is detached. No NSApplication or window session is needed.
+    let supports = |format, space| {
+        formats
+            .iter()
+            .any(|f| f.format == format && f.color_space == space)
+    };
+    if supports(
+        vk::Format::R16G16B16A16_SFLOAT,
+        vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT,
+    ) && supports(
+        vk::Format::B8G8R8A8_UNORM,
+        vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    ) {
+        let swapchain = khr::swapchain::Device::new(raw, native.raw_device());
+        // SAFETY: the same instance, device and layer stay live until the last
+        // swapchain is destroyed. No images are acquired or submitted here.
+        let surface = unsafe { metal_api.create_metal_surface(&info, None)? };
+        let result = check_layer(&swapchain, &layer, surface, caps);
+        unsafe { surface_api.destroy_surface(surface, None) };
+        result?;
+    } else {
+        println!("edr_layer=unsupported");
+    }
+    Ok(())
+}
+
+fn check_layer(
+    api: &khr::swapchain::Device,
+    layer: &metal::MetalLayerRef,
+    surface: vk::SurfaceKHR,
+    caps: vk::SurfaceCapabilitiesKHR,
+) -> Result<(), Box<dyn Error>> {
+    let alpha = [
+        vk::CompositeAlphaFlagsKHR::OPAQUE,
+        vk::CompositeAlphaFlagsKHR::INHERIT,
+        vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+        vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+    ]
+    .into_iter()
+    .find(|alpha| caps.supported_composite_alpha.contains(*alpha))
+    .ok_or("no supported alpha mode")?;
+    for (format, space, pixel, extended) in [
+        (
+            vk::Format::R16G16B16A16_SFLOAT,
+            vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT,
+            metal::MTLPixelFormat::RGBA16Float,
+            true,
+        ),
+        (
+            vk::Format::B8G8R8A8_UNORM,
+            vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            metal::MTLPixelFormat::BGRA8Unorm,
+            false,
+        ),
+    ] {
+        let info = vk::SwapchainCreateInfoKHR::default()
+            .surface(surface)
+            .min_image_count(caps.min_image_count)
+            .image_format(format)
+            .image_color_space(space)
+            .image_extent(vk::Extent2D {
+                width: 64,
+                height: 64,
+            })
+            .image_array_layers(1)
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .pre_transform(caps.current_transform)
+            .composite_alpha(alpha)
+            .present_mode(vk::PresentModeKHR::FIFO)
+            .clipped(true);
+        // SAFETY: only advertised pairs are tested, on an idle device.
+        let chain = unsafe { api.create_swapchain(&info, None)? };
+        let wants_edr = layer.wants_extended_dynamic_range_content();
+        let actual = layer.pixel_format();
+        unsafe { api.destroy_swapchain(chain, None) };
+        println!("layer={actual:?} space={space:?} wants_edr={wants_edr}");
+        if wants_edr != extended || actual != pixel {
+            return Err(
+                "MoltenVK did not apply the requested layer format".into()
+            );
+        }
+    }
     Ok(())
 }

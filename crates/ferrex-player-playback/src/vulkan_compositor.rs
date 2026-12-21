@@ -33,6 +33,8 @@ pub enum MpvVulkanSurfaceColorProfile {
     /// `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` source description is applied
     /// by Vulkan WSI through `color-management-v1`.
     WaylandScRgb,
+    /// MoltenVK presents extended linear sRGB on the active AppKit screen.
+    MacOsEdr,
     /// The same composited path using an sRGB swapchain and deterministic mpv
     /// tone mapping because the HDR presentation gate was not satisfied.
     SdrFallback(MpvVulkanSdrFallbackReason),
@@ -42,7 +44,7 @@ impl MpvVulkanSurfaceColorProfile {
     /// Exact libmpv output contract for this surface profile.
     pub const fn output_mode(self) -> MpvVulkanOutputMode {
         match self {
-            Self::GamescopeHdr | Self::WaylandScRgb => {
+            Self::GamescopeHdr | Self::WaylandScRgb | Self::MacOsEdr => {
                 MpvVulkanOutputMode::ScRgb
             }
             Self::SdrFallback(_) => MpvVulkanOutputMode::SdrSrgb,
@@ -64,7 +66,7 @@ impl MpvVulkanSurfaceColorProfile {
     }
 }
 
-/// Capability or setup evidence that kept a composited Wayland surface on its
+/// Capability or setup evidence that kept a composited surface on its
 /// correctly tagged SDR presentation path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,6 +326,8 @@ struct ActiveSession {
     pending_swaps: BTreeSet<u64>,
     failure: Option<String>,
     failure_reported: bool,
+    #[cfg(target_os = "macos")]
+    hdr_source: bool,
     output_profile: MpvVulkanOutputProfile,
     color_generation: u64,
 }
@@ -478,6 +482,16 @@ impl MpvVulkanCompositorBroker {
         start.startup =
             Some(start.device.render_startup(start.notifier.clone())?);
         Ok(start)
+    }
+
+    /// Request EDR only during a live HDR session. Keeping the Mac display in
+    /// EDR while browsing or watching SDR affects power and screen brightness.
+    #[cfg(target_os = "macos")]
+    pub fn has_hdr_source(&self) -> bool {
+        self.lock()
+            .active
+            .as_ref()
+            .is_some_and(|active| active.failure.is_none() && active.hdr_source)
     }
 
     /// Apply a display contract before acquiring or rendering the next image.
@@ -713,6 +727,8 @@ impl MpvVulkanCompositorBroker {
             pending_swaps: BTreeSet::new(),
             failure: None,
             failure_reported: false,
+            #[cfg(target_os = "macos")]
+            hdr_source: false,
             output_profile,
             color_generation,
         });
@@ -975,6 +991,27 @@ impl fmt::Debug for MpvVulkanSessionLease {
 }
 
 impl MpvVulkanSessionLease {
+    /// Use the input transfer function. Wide primaries and peak metadata
+    /// alone also occur on SDR sources. Never feed the VO's output back into
+    /// selection, since it changes when the swapchain changes.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_input_transfer(&self, transfer: Option<&str>) {
+        if !self.attached {
+            return;
+        }
+        let mut state = self.broker.lock();
+        if let Some(active) = state.active.as_mut()
+            && active.generation == self.generation
+            && active.device_id == self.device_id
+        {
+            active.hdr_source = transfer.is_some_and(|trc| {
+                ["pq", "smpte2084", "smpte-st-2084", "hlg", "arib-std-b67"]
+                    .iter()
+                    .any(|expected| trc.eq_ignore_ascii_case(expected))
+            });
+        }
+    }
+
     /// Acknowledged output contract for this exact live playback attachment.
     /// Failed, detached, and replaced sessions have no usable output contract.
     pub fn output_profile(&self) -> Option<(MpvVulkanOutputProfile, u64)> {
@@ -1154,6 +1191,27 @@ mod tests {
         fn report_swap(&self) -> Result<(), MpvVulkanCompositorError> {
             Ok(())
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn edr_request_follows_the_attached_input_and_dies_with_it() {
+        let (broker, _device, mut session, _, _) =
+            committed_fake_session(false, false, false);
+        assert!(!broker.has_hdr_source());
+        session.set_input_transfer(Some("smpte2084"));
+        assert!(broker.has_hdr_source());
+        session.set_input_transfer(None);
+        assert!(!broker.has_hdr_source());
+        session.set_input_transfer(Some("PQ"));
+        assert!(broker.has_hdr_source());
+        session.set_input_transfer(Some("bt.1886"));
+        assert!(!broker.has_hdr_source());
+        session.set_input_transfer(Some("hlg"));
+        assert!(broker.has_hdr_source());
+        session.detach().unwrap();
+        session.set_input_transfer(Some("pq"));
+        assert!(!broker.has_hdr_source());
     }
 
     fn committed_fake_session(

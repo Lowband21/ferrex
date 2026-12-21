@@ -15,7 +15,7 @@ Ferrex’s native zero‑copy HDR path depends on Wayland subsurfaces and recent
 
 ## How does playback work on macOS and Windows?
 
-The Apple silicon app includes libmpv and MoltenVK. Video stays under the controls in the Ferrex window. HDR titles are tone mapped for SDR. If the embedded renderer cannot start, Ferrex displays a playback error. Installing a separate copy of mpv will not fix this error.
+The Apple silicon app includes libmpv and MoltenVK. Video stays under the controls in the Ferrex window. PQ and HLG titles use the active screen's extended dynamic range when available. On SDR displays Ferrex tone maps them to SDR. If the embedded renderer cannot start, Ferrex displays a playback error. Installing a separate copy of mpv will not fix this error.
 
 Windows supports the cross‑platform backend and the “Open with MPV” hand‑off.
 

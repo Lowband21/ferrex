@@ -63,12 +63,18 @@ def playback(app, args, home, stream):
     process = subprocess.Popen([*cmd, app])
     limit = time.monotonic() + 130
     verified_pixels = False
+    playing_at = None
+    extended = False
     while process.poll() is None and time.monotonic() < limit:
         if vectors and not verified_pixels:
             state = receipt(control, "state.json")
             surface = state.get("surface") or {}
             pixels = receipt(control, "pixel-state.json")
-            if (state.get("playing") and pixels and state["pid"] == pixels["pid"]
+            if state.get("playing") and playing_at is None:
+                playing_at = time.monotonic()
+            # Wait for the display to settle after an EDR swapchain activates.
+            settled = not args.auto or (playing_at is not None and time.monotonic() - playing_at > 5)
+            if (settled and state.get("playing") and pixels and state["pid"] == pixels["pid"]
                     and surface.get("presented_frames", 0) >= 3
                     and surface.get("distinct_images", 0) >= 2
                     and surface["color_generation"] == pixels["color_generation"]):
@@ -78,6 +84,9 @@ def playback(app, args, home, stream):
                     pixels["non_finite_channels"] == 0
                     and max(pixels["max_rgb"]) - min(pixels["min_rgb"]) > 0.1
                     and (args.auto or not extended)
+                    and state["native_hdr"] == extended
+                    and surface["reference_white_nits"] == 80
+                    and (surface["peak_nits"] > 80) == extended
                     and (pixels["above_one_channels"] > 0) == extended
                     and (pixels["encoding"] == "linear-scrgb") == extended
                 )
@@ -94,6 +103,16 @@ def playback(app, args, home, stream):
     windows = re.findall(r"event=macos_presentation visible_windows=(\d+)", log)
     decoders = re.findall(r"event=decoder hwdec=(\S+)", log)
     uploads = log.count("Ferrex Vulkan image worker submission")
+    if vectors and args.auto:
+        samples = re.findall(r"FERREX_EDR event=screen hdr_video=true current=([0-9.]+) potential=([0-9.]+) extended=(true|false) peak_nits=([0-9.]+)", log)
+        print(f"EDR samples (current, potential, extended, peak)={samples[-4:]}")
+        if not samples:
+            raise SystemExit("No live HDR display feedback")
+        current, potential, _, peak = samples[-1]
+        if (min(float(current), float(potential)) >= 1.013) != extended:
+            raise SystemExit("Output does not match the current display headroom")
+        if extended and abs(float(peak) - 80 * min(float(current), float(potential))) > 1:
+            raise SystemExit("EDR peak does not track current headroom")
     print(f"visible_windows={windows} decoders={decoders} image_uploads={uploads}")
     for line in re.findall(r"(?m)FERREX_(?:SMOKE|HDR_SMOKE|COLOR) event=(?:resize_verified|fullscreen_reconfiguration_verified|seek_verified|complete|applied) .*$", log)[:7]:
         print(line[:330])

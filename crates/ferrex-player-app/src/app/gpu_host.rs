@@ -15,7 +15,9 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-use std::ptr::{self, NonNull};
+use std::ptr;
+#[cfg(target_os = "linux")]
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc::SyncSender};
 
@@ -108,7 +110,8 @@ pub struct GpuHostDeviceRequest<'a> {
 /// The capabilities come from the window-compatible surface that Iced uses to
 /// select `adapter`. A host must choose values from these advertised
 /// capabilities; Iced validates the returned policy before creating a device.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+#[cfg_attr(target_os = "linux", derive(Copy))]
 pub struct GpuHostSurfacePolicyRequest<'a> {
     /// The instance selected by the Iced compositor.
     pub instance: &'a wgpu::Instance,
@@ -118,22 +121,24 @@ pub struct GpuHostSurfacePolicyRequest<'a> {
     pub capabilities: &'a wgpu::SurfaceCapabilities,
     /// Native identity of the compatible window, when it is a reviewed target.
     ///
-    /// The pointers are borrowed from the live window and may only be retained
-    /// by a host whose lifecycle ends before that window is destroyed.
+    /// Wayland handles borrow the live window. AppKit retains its NSView
+    /// on the event loop until surface feedback is dropped.
     pub window: Option<GpuHostWindowHandle>,
 }
 
 /// Reviewed native window identities exposed to a GPU host during policy
 /// selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(target_os = "linux", derive(Copy, PartialEq, Eq))]
 #[non_exhaustive]
 pub enum GpuHostWindowHandle {
     #[cfg(target_os = "linux")]
     /// A native Wayland display and its Ferrex-owned `wl_surface`.
     Wayland(GpuHostWaylandWindow),
-    /// The borrowed NSView of the Ferrex window that wgpu presents to.
+    /// The NSView of the Ferrex window that wgpu presents to, retained
+    /// and accessed only on the AppKit event thread.
     #[cfg(target_os = "macos")]
-    AppKit(NonNull<c_void>),
+    AppKit(objc2::rc::Retained<objc2_app_kit::NSView>),
     /// A window system without native color feedback.
     Unsupported,
 }
@@ -149,7 +154,13 @@ impl GpuHostWindowHandle {
         match (window_handle, display_handle) {
             #[cfg(target_os = "macos")]
             (RawWindowHandle::AppKit(window), RawDisplayHandle::AppKit(_)) => {
-                Some(Self::AppKit(window.ns_view))
+                let _main = objc2::MainThreadMarker::new()?;
+                // SAFETY: the borrowed AppKit handle identifies a live NSView
+                // on this thread. Retain it before the borrow ends.
+                let view = unsafe {
+                    objc2::rc::Retained::retain(window.ns_view.as_ptr().cast())
+                }?;
+                Some(Self::AppKit(view))
             }
             #[cfg(target_os = "linux")]
             (
@@ -992,14 +1003,14 @@ impl SurfaceColor {
         }
     }
 
-    fn pump(&mut self) -> bool {
+    fn pump(&mut self, hdr_video: bool) -> bool {
         if let Some(feedback) = self.feedback.as_mut() {
-            match feedback.poll() {
+            match feedback.poll(hdr_video) {
                 Ok(Some(target)) => {
                     self.observed = target;
                     self.target = target;
                     self.decision = if target.hdr {
-                        MpvVulkanSurfaceColorProfile::WaylandScRgb
+                        super::output_color::extended_profile()
                     } else {
                         MpvVulkanSurfaceColorProfile::SdrFallback(
                             if target.known {
@@ -1136,15 +1147,33 @@ impl Compositor {
         self.force_sdr
     }
 
+    fn poll_color(&self, surface: &mut Surface) -> bool {
+        let Some(color) = surface.color.as_mut() else {
+            return false;
+        };
+        // Only the primary surface presents video. On Wayland the compositor's
+        // preferred description governs the surface independently of playback.
+        #[cfg(target_os = "linux")]
+        let hdr_video = false;
+        #[cfg(target_os = "macos")]
+        let hdr_video = !self.sdr_required()
+            && surface.host.as_ref().is_some_and(|shared| {
+                let host = shared.lock();
+                host.primary_surface == Some(surface.id.get())
+                    && host.broker.has_hdr_source()
+            });
+        color.pump(hdr_video)
+    }
+
     fn prepare_output(
         &mut self,
         surface: &mut Surface,
     ) -> Result<(), GpuHostError> {
         let force_sdr = self.sdr_required();
+        self.poll_color(surface);
         let Some(color) = surface.color.as_mut() else {
             return Ok(());
         };
-        color.pump();
         if color.dirty {
             // Mesa discovers color-management globals during capability queries.
             // Query only on creation, resize/recreation or output feedback.
@@ -1168,7 +1197,7 @@ impl Compositor {
                 {
                     MpvVulkanSurfaceColorProfile::GamescopeHdr
                 } else {
-                    MpvVulkanSurfaceColorProfile::WaylandScRgb
+                    super::output_color::extended_profile()
                 }
             } else {
                 MpvVulkanSurfaceColorProfile::SdrFallback(
@@ -1588,7 +1617,7 @@ impl graphics::Compositor for Compositor {
     }
 
     fn poll_surface(&mut self, surface: &mut Self::Surface) -> bool {
-        surface.color.as_mut().is_some_and(SurfaceColor::pump)
+        self.poll_color(surface)
     }
 
     fn information(&self) -> compositor::Information {

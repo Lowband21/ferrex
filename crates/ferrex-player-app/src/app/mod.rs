@@ -17,6 +17,8 @@ use crate::domains::ui::{
 use crate::state::State;
 use crate::{subscriptions, update, view};
 
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "macos"))]
+mod appkit_color;
 pub mod bootstrap;
 #[cfg(all(
     feature = "mpv-vulkan-composited",

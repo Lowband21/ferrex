@@ -150,7 +150,7 @@ See `ferrexctl --help` for all packaging options.
 | Linux (Wayland)   | GStreamer + subsurface     | Yes (1.28.x)    | Yes       | Primary, supported |
 | Linux (Xorg)      | Alt backend / mpv hand‑off | No              | No        | Works, less ideal  |
 | Windows           | Alt backend / mpv hand‑off | No (today)      | No        | Experimental       |
-| macOS (Apple silicon) | Embedded libmpv / MoltenVK | SDR tone mapping | No (VideoToolbox copy-back) | Experimental |
+| macOS (Apple silicon) | Embedded libmpv / MoltenVK | EDR or SDR tone mapping | No (VideoToolbox copy-back) | Experimental |
 
 ## Security notes
 
