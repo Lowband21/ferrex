@@ -1560,11 +1560,17 @@ impl PostgresChannelRepository {
             PersonalChannelCommand::Start { .. }
             | PersonalChannelCommand::Resume { .. }
             | PersonalChannelCommand::TakeOver { .. } => {
-                if matches!(
-                    request.command,
-                    PersonalChannelCommand::Resume { .. }
-                        | PersonalChannelCommand::TakeOver { .. }
-                ) {
+                // A failed delivery is still pending even if a checkpoint
+                // already counted the viewing. Retry from the guide, or
+                // moving it to another device, must reopen that title.
+                if stored.session.status
+                    != PersonalSessionStatus::NeedsAttention
+                    && matches!(
+                        request.command,
+                        PersonalChannelCommand::Resume { .. }
+                            | PersonalChannelCommand::TakeOver { .. }
+                    )
+                {
                     while stored.session.current_turn.is_some()
                         && near_end(
                             stored.session.position_ms,
@@ -2607,7 +2613,8 @@ async fn observe_current_on(
 }
 fn near_end(position: u64, duration: Option<u64>) -> bool {
     duration.is_some_and(|d| {
-        d > 0
+        position > 0
+            && d > 0
             && (d.saturating_sub(position) <= 5_000
                 || u128::from(position) * 100 >= u128::from(d) * 99)
     })

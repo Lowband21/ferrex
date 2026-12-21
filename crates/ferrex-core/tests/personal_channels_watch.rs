@@ -2394,6 +2394,140 @@ async fn previous_crosses_actual_turn_visits_and_fresh_replays_preserve_complete
     migrator = "ferrex_core::MIGRATOR",
     fixtures(path = "../fixtures", scripts("test_libraries"))
 )]
+async fn interrupted_tail_reopens_the_same_viewing_until_real_eof(
+    pool: PgPool,
+) -> Result<()> {
+    for policy in [
+        ChannelProgressPolicy::Ordinary,
+        ChannelProgressPolicy::Independent,
+    ] {
+        let (user, corpus) = user(&pool).await?;
+        let show = series(&pool, 2).await?;
+        let repo = PostgresChannelRepository::new(pool.clone());
+        let watch = PostgresWatchStatusRepository::new(pool.clone());
+        let device = Uuid::now_v7();
+        let start = (policy == ChannelProgressPolicy::Independent)
+            .then_some(IndependentStart::Beginning);
+        let def = create(
+            &repo,
+            user,
+            vec![standalone(show.media, policy, start)],
+            TurnLength::EpisodeCount { episodes: 2 },
+        )
+        .await?;
+        let first = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Start { channel_id: def.id },
+        )
+        .await?
+        .directive
+        .unwrap();
+        // A new, short item at zero cannot have played to completion.
+        let mut start = observation(first.clone(), 0, 1);
+        start.duration_ms = Some(4_000);
+        cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Checkpoint { observation: start },
+        )
+        .await?;
+        let resumed = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Resume { channel_id: def.id },
+        )
+        .await?
+        .directive
+        .unwrap();
+        assert_eq!(resumed.ticket.occurrence_id, first.ticket.occurrence_id);
+        assert_eq!(resumed.ticket.resume_position_ms, 0);
+        assert_eq!(
+            global(&watch, &corpus, show.episodes[0])
+                .await?
+                .completion_count,
+            0
+        );
+        let near_end = cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Checkpoint {
+                observation: observation(resumed.clone(), 596_000, 1),
+            },
+        )
+        .await?;
+        assert!(near_end.directive.is_none());
+        assert_eq!(near_end.session.unwrap().item_index, 0);
+        let mut current = resumed;
+        let mut owner = device;
+        for takeover in [false, true] {
+            let failed = cmd(
+                &repo,
+                user,
+                owner,
+                &def,
+                PersonalChannelCommand::LoadFailed { ticket: current },
+            )
+            .await?;
+            assert!(failed.directive.is_none());
+            assert_eq!(
+                failed.session.unwrap().status,
+                PersonalSessionStatus::NeedsAttention
+            );
+            let action = if takeover {
+                owner = Uuid::now_v7();
+                PersonalChannelCommand::TakeOver { channel_id: def.id }
+            } else {
+                PersonalChannelCommand::Resume { channel_id: def.id }
+            };
+            current = cmd(&repo, user, owner, &def, action)
+                .await?
+                .directive
+                .unwrap();
+            assert_eq!(current.ticket.media_id, show.episodes[0]);
+            assert_eq!(
+                current.ticket.occurrence_id,
+                first.ticket.occurrence_id
+            );
+            assert_ne!(current.ticket.directive_id, first.ticket.directive_id);
+            assert_eq!(current.ticket.resume_position_ms, 596_000);
+            assert_eq!(current.viewing_binding, first.viewing_binding);
+        }
+        let next = cmd(
+            &repo,
+            user,
+            owner,
+            &def,
+            PersonalChannelCommand::CompleteItem {
+                ticket: current.clone(),
+                observation: observation(current, 600_000, 1),
+                reason: PersonalCompletionReason::Eof,
+            },
+        )
+        .await?;
+        assert_eq!(next.directive.unwrap().ticket.media_id, show.episodes[1]);
+        assert_eq!(
+            global(&watch, &corpus, show.episodes[0])
+                .await?
+                .completion_count,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
 async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advancement(
     pool: PgPool,
 ) -> Result<()> {
