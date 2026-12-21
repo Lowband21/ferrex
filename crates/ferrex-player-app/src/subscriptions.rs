@@ -22,7 +22,7 @@ pub fn subscription_with_controller(
     }
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     if crate::app::smoke_harness::SmokeHarness::quiet_requested() {
         return quit;
@@ -61,7 +61,7 @@ fn subscription_inner(
     }
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     if crate::app::smoke_harness::SmokeHarness::requested() {
         return Subscription::batch([

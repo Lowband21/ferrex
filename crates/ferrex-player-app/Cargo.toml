@@ -93,6 +93,19 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std", "NSApplication", "NSResponder", "NSView", "NSWindow", "NSScreen", "objc2-core-foundation",
 ], optional = true }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Display feedback for HDR output (src/app/windows_color.rs) and the first
+# window's fit to the screen. The same release the playback crate uses.
+windows = { version = "0.58.0", features = [
+  "Win32_Devices_Display",
+  "Win32_Foundation",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", optional = true }
 wayland-backend = { version = "0.3.16", features = ["client_system"], optional = true }

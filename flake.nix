@@ -50,6 +50,8 @@
             baseRev = icedFerrexCompositorBaseRev;
             patch = icedFerrexCompositorPatch;
             patchSha256 = icedFerrexCompositorPatchSha256;
+            imageQueuePatch = icedMacImageQueuePatch;
+            imageQueuePatchSha256 = icedMacImageQueuePatchSha256;
           };
           rustToolchain = pkgs.callPackage ./nix/dev-toolchain.nix {
             targets = [ "x86_64-pc-windows-gnullvm" ];

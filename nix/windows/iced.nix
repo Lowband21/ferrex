@@ -1,6 +1,9 @@
 # Iced for Windows cargo builds of the composited player: the locked iced-ferrex revision with the
 # same custom-compositor patch, and the same checks, that the Nix player builds apply when they
-# vendor it (flake.nix, `vulkanPlayerCargoVendorDir`). `config` is a cargo configuration whose
+# vendor it (flake.nix, `vulkanPlayerCargoVendorDir`), and the image-queue patch the macOS build
+# also takes: iced's image worker submits uploads off the event thread, and on a device shared
+# with libmpv those submissions must take the same queue lock as libplacebo's. `config` is a cargo
+# configuration whose
 # [patch] tables point every iced crate, under each source the workspace names, at the patched
 # tree. scripts/dev/player-cargo.py passes it to the Windows build with --config.
 # A patch in a configuration file wins over the manifest's patch for the same crate and source.
@@ -11,9 +14,13 @@
   baseRev,
   patch,
   patchSha256,
+  imageQueuePatch,
+  imageQueuePatchSha256,
 }:
 assert lib.assertMsg (builtins.hashFile "sha256" patch == patchSha256)
   "Ferrex's Iced custom-compositor patch hash drifted";
+assert lib.assertMsg (builtins.hashFile "sha256" imageQueuePatch == imageQueuePatchSha256)
+  "Ferrex's Iced image queue patch hash drifted";
 let
   url = "https://github.com/Lowband21/iced-ferrex.git";
   base = builtins.fetchGit {
@@ -25,10 +32,12 @@ let
     cp -r --no-preserve=mode ${base} $out
     cd $out
     patch -p1 < ${patch}
+    patch -p1 < ${imageQueuePatch}
     grep -Fq 'pub fn run_with_compositor<' winit/src/lib.rs
     grep -Fq 'Compositor constructor must only run once' winit/src/lib.rs
     grep -Fq 'request_inner_size(requested_size)' winit/src/lib.rs
     grep -Fq 'fn resize_viewport(' winit/src/window/state.rs
+    grep -Fq 'pub fn with_image_submit(' wgpu/src/engine.rs
   '';
   # Every package of the iced-ferrex workspace that Cargo.lock holds, by its folder.
   crates = {

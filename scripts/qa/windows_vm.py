@@ -91,7 +91,9 @@ class Scene:
     needs: tuple = ()                 # "player", "mpv", "media"
     vulkan: bool = False              # lavapipe registered with the Vulkan loader while it runs
     checks: tuple = ()                # ("shot", NAME) | ("log", FILE, REGEX) | ("bars", NAME, COLOURS)
+                                      # | ("differs", NAME, OTHER, "controls") | ("dpi", NAME, DPI)
     fetch: tuple = ()                 # files under the job's out folder whose tails the log shows
+    helpers: bool = False             # dot-source COMPOSITED_HELPERS (window states, scale, harness mailbox)
 
 
 # The Vulkan loader ignores VK_DRIVER_FILES in an elevated process, as the agent and what it starts
@@ -159,6 +161,286 @@ Stop-Program $process | Out-Null
     )
 
 
+# --- Composited player scenes ------------------------------------------------------------------
+
+# Helpers the composited scenes dot-source after the agent's own: window states through Win32, the
+# pointer, the display's scale, and the smoke harness's control mailbox (smoke_harness.rs), through
+# which a scene holds one playback session while it changes the window and reads back the result.
+COMPOSITED_HELPERS = r"""
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class FerrexScene {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+    [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint pathCount, int[] paths, ref uint modeCount, int[] modes, IntPtr topology);
+    [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(int[] packet);
+    [DllImport("user32.dll")] public static extern int DisplayConfigSetDeviceInfo(int[] packet);
+
+    static readonly int[] Scales = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+
+    // The first active display's scale, through the display configuration's DPI-scale packets
+    // (types -3 and -4, as Settings uses them): relative steps from the recommended scale.
+    static int[] Source() {
+        uint pathCount, modeCount;
+        GetDisplayConfigBufferSizes(2, out pathCount, out modeCount);
+        int[] paths = new int[pathCount * 18], modes = new int[modeCount * 16];
+        int result = QueryDisplayConfig(2, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+        if (result != 0 || pathCount == 0) throw new Exception("QueryDisplayConfig returned " + result);
+        return new int[] { paths[0], paths[1], paths[2] };
+    }
+
+    public static int GetScale() {
+        int[] source = Source();
+        int[] packet = { -3, 32, source[0], source[1], source[2], 0, 0, 0 };
+        int result = DisplayConfigGetDeviceInfo(packet);
+        if (result != 0) throw new Exception("reading the display's scale returned " + result);
+        int recommended = Math.Abs(packet[5]);
+        return Scales[Math.Max(0, Math.Min(Scales.Length - 1, recommended + packet[6]))];
+    }
+
+    public static void SetScale(int percent) {
+        int index = Array.IndexOf(Scales, percent);
+        if (index < 0) throw new Exception("no display scale " + percent + "%");
+        int[] source = Source();
+        int[] read = { -3, 32, source[0], source[1], source[2], 0, 0, 0 };
+        int result = DisplayConfigGetDeviceInfo(read);
+        if (result != 0) throw new Exception("reading the display's scale returned " + result);
+        int[] packet = { -4, 24, source[0], source[1], source[2], index - Math.Abs(read[5]) };
+        result = DisplayConfigSetDeviceInfo(packet);
+        if (result != 0) throw new Exception("setting the display's scale returned " + result);
+    }
+}
+'@
+
+function Set-Scale([int]$percent) {
+    [FerrexScene]::SetScale($percent)
+    $deadline = (Get-Date).AddSeconds(10)
+    while ([FerrexScene]::GetScale() -ne $percent -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    Start-Sleep -Seconds 2
+    Log "display scale $([FerrexScene]::GetScale())%"
+}
+
+# SW_ commands for Set-WindowState.
+$WindowStates = @{ maximize = 3; minimize = 6; restore = 9 }
+
+# These take the window's handle as the scene took it while the window showed: once it is
+# minimised, Process.MainWindowHandle can name another of the program's top-level windows.
+function Set-WindowState([IntPtr]$window, [string]$state) {
+    [FerrexScene]::ShowWindow($window, $WindowStates[$state]) | Out-Null
+    if ($state -ne 'minimize') { [FerrexWin32]::SetForegroundWindow($window) | Out-Null }
+}
+
+function Resize-Window([IntPtr]$window, [int]$width, [int]$height) {
+    # SWP_NOMOVE | SWP_NOZORDER
+    [FerrexScene]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, $width, $height, 0x0006) | Out-Null
+}
+
+# Move the pointer over the window's video, so the player shows its controls over it.
+function Show-Controls($process) {
+    $info = Get-WindowInfo $process
+    $client = $info.client
+    $x = [int](($client[0] + $client[2]) / 2); $y = [int](($client[1] + $client[3]) / 2)
+    [FerrexScene]::SetCursorPos($x - 40, $y) | Out-Null
+    Start-Sleep -Milliseconds 150
+    [FerrexScene]::SetCursorPos($x, $y + 20) | Out-Null
+    Start-Sleep -Milliseconds 600
+}
+
+# Park the pointer off the window and wait for the controls to hide.
+function Hide-Controls {
+    [FerrexScene]::SetCursorPos(1910, 1070) | Out-Null
+    Start-Sleep -Seconds 5
+}
+
+$script:ControlSequence = 0
+
+function Read-PlayerState([string]$dir) {
+    $path = Join-Path $dir 'state.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    # Share delete access: the player replaces state.json by renaming over it, which Windows refuses
+    # while a reader holds the file without that share.
+    try {
+        $stream = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { (New-Object System.IO.StreamReader($stream)).ReadToEnd() | ConvertFrom-Json } finally { $stream.Dispose() }
+    } catch { $null }
+}
+
+# Wait until the player's receipt satisfies `test`, its surface has presented `frames` more frames
+# since it was called, and return that receipt. A new swapchain generation counts its frames afresh.
+function Wait-PlayerState([string]$dir, [scriptblock]$test, [string]$what, [int]$seconds = 30, [int]$frames = 10) {
+    $first = Read-PlayerState $dir
+    $generation = if ($first -and $first.surface) { $first.surface.generation } else { $null }
+    $start = if ($first -and $first.surface) { [long]$first.surface.presented_frames } else { 0 }
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $state = Read-PlayerState $dir
+        $base = if ($state -and $state.surface -and $state.surface.generation -eq $generation) { $start } else { 0 }
+        if ($state -and $state.surface -and (& $test $state) -and
+            ([long]$state.surface.presented_frames - $base) -ge $frames) {
+            Log ("player: $what; extent " + ($state.surface.extent -join 'x') + ", frames " +
+                 $state.surface.presented_frames + ", position " + [math]::Round($state.position_seconds, 2))
+            return $state
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    $state = Read-PlayerState $dir
+    throw "the player did not reach: $what (last receipt: $($state | ConvertTo-Json -Compress -Depth 4))"
+}
+
+function Send-PlayerCommand([string]$dir, [string]$action) {
+    $script:ControlSequence += 1
+    $body = @{ sequence = $script:ControlSequence; action = $action } | ConvertTo-Json -Compress
+    $temporary = Join-Path $dir 'command.json.tmp'
+    Set-Content -LiteralPath $temporary -Value $body -Encoding ASCII
+    Move-Item -LiteralPath $temporary -Destination (Join-Path $dir 'command.json') -Force
+    Log "player command $action"
+}
+"""
+
+
+def composited_env(name, media, extra=""):
+    return (f"@{{ FERREX_MPV_VULKAN_SMOKE_MEDIA = \"$Job\\media\\{media}\"; "
+            f"FERREX_MPV_VULKAN_SMOKE_HDR_CONTROL_DIR = $control; FERREX_MPV_VULKAN_SMOKE_TIMEOUT_SECS = '600'; "
+            f"FERREX_MPV_VULKAN_SMOKE_SEEK_SECONDS = '4'; RUST_LOG = 'info'{extra} }}")
+
+
+def composited_scene(name, scale=100, about=""):
+    """The composited player on lavapipe: one playback session held through the harness's mailbox
+    while the scene changes the window, each state shot with the controls over the video."""
+    log = f"{name}.stderr.log"
+    shots = [f"{name}-{part}" for part in
+             ("play", "controls", "resized", "maximized", "fullscreen", "restored", "seeked", "tracks")]
+    scale_on = f"Set-Scale {scale}\n" if scale != 100 else ""
+    scale_off = "Set-Scale 100\n" if scale != 100 else ""
+    script = f"""
+{scale_on}$control = Join-Path $Out '{name}-control'
+New-Item -ItemType Directory -Force -Path $control | Out-Null
+try {{
+$process = Start-Program '{name}' "$Job\\player\\ferrex-player.exe" @() {composited_env(name, "tracks-720p.mkv")}
+Wait-MainWindow $process 90 | Out-Null
+$state = Wait-PlayerState $control {{ param($s) $s.playing -and $s.target -match 'GpuComposited' }} 'composited playback' 120 30
+# The main window, taken once playback shows in it: earlier, the program's first top-level window
+# can be another one, and once it is minimised Process.MainWindowHandle can name another again.
+$process.Refresh()
+$window = $process.MainWindowHandle
+Hide-Controls
+Checkpoint '{shots[0]}' $process | Out-Null
+Show-Controls $process
+Checkpoint '{shots[1]}' $process | Out-Null
+Hide-Controls
+
+$before = (Wait-PlayerState $control {{ param($s) $true }} 'steady' 10 2).surface.extent
+Resize-Window $window 1100 700
+Wait-PlayerState $control {{ param($s) ($s.surface.extent -join 'x') -ne ($before -join 'x') }} 'resized' | Out-Null
+Checkpoint '{shots[2]}' $process | Out-Null
+
+Set-WindowState $window maximize
+Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -ge 1800 }} 'maximized' | Out-Null
+Checkpoint '{shots[3]}' $process | Out-Null
+Set-WindowState $window restore
+Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -lt 1800 }} 'restored from maximized' | Out-Null
+
+Send-PlayerCommand $control toggle_fullscreen
+Wait-PlayerState $control {{ param($s) $s.fullscreen -and [int]$s.surface.extent[0] -ge 1900 }} 'fullscreen' | Out-Null
+Checkpoint '{shots[4]}' $process | Out-Null
+Send-PlayerCommand $control toggle_fullscreen
+Wait-PlayerState $control {{ param($s) -not $s.fullscreen -and [int]$s.surface.extent[0] -lt 1900 }} 'windowed' | Out-Null
+
+Set-WindowState $window minimize
+Start-Sleep -Seconds 2
+Set-WindowState $window restore
+Wait-PlayerState $control {{ param($s) $s.playing }} 'restored from minimized' 30 30 | Out-Null
+Checkpoint '{shots[5]}' $process | Out-Null
+
+$position = (Read-PlayerState $control).position_seconds
+Send-PlayerCommand $control seek_forward
+Wait-PlayerState $control {{ param($s) $s.position_seconds -ge $position + 3 }} 'seeked forward' | Out-Null
+$position = (Read-PlayerState $control).position_seconds
+Send-PlayerCommand $control seek_backward
+Wait-PlayerState $control {{ param($s) $s.position_seconds -le $position - 2 }} 'seeked back' | Out-Null
+Checkpoint '{shots[6]}' $process | Out-Null
+
+$tracks = Read-PlayerState $control
+Send-PlayerCommand $control cycle_audio
+Wait-PlayerState $control {{ param($s) $s.selected_audio -ne $tracks.selected_audio }} 'audio track changed' | Out-Null
+Send-PlayerCommand $control cycle_subtitle
+Wait-PlayerState $control {{ param($s) $s.selected_subtitle -ne $tracks.selected_subtitle }} 'subtitle track changed' 30 30 | Out-Null
+Checkpoint '{shots[7]}' $process | Out-Null
+
+Send-PlayerCommand $control finish
+if (-not $process.WaitForExit(30000)) {{ throw 'the player did not exit after finish' }}
+Log "player exited with $($process.ExitCode)"
+if ($process.ExitCode -ne 0) {{ throw "the player exited with $($process.ExitCode)" }}
+}} finally {{
+{scale_off}}}
+"""
+    checks = [("log", log, r"FERREX_VULKAN event=windows_device name=\"llvmpipe"),
+              ("log", log, r"Ferrex adopted Vulkan GPU host device"),
+              ("log", log, r"FERREX_SMOKE event=playback_ready .*GpuComposited"),
+              ("log", log, r"FERREX_COLOR event=windows_display .*hdr_mode=false"),
+              ("log", log, r"FERREX_(HDR_)?SMOKE event=complete status=passed")]
+    for shot in shots:
+        checks += [("shot", shot), ("bars", shot, TESTSRC2_BARS)]
+    checks.append(("differs", shots[1], shots[0], "controls"))
+    if scale != 100:
+        checks.append(("dpi", shots[0], scale * 96 // 100))
+    return Scene(name=name, about=about, needs=("player", "media"), vulkan=True, helpers=True,
+                 script=script, checks=tuple(checks), fetch=(log, f"{name}.stdout.log"))
+
+
+def no_vulkan_scene(name):
+    """The composited build with no Vulkan driver, as on a PC whose GPU has none: the player says why
+    in its log and opens its UI on Direct3D 12."""
+    log = f"{name}.stderr.log"
+    return Scene(
+        name=name,
+        about="the composited player with no Vulkan driver: it logs why and opens its UI on Direct3D 12",
+        needs=("player",),
+        script=f"""
+$process = Start-Program '{name}' "$Job\\player\\ferrex-player.exe" @() @{{ RUST_LOG = 'info' }}
+Wait-MainWindow $process 90 | Out-Null
+Start-Sleep -Seconds 10
+Checkpoint '{name}' $process | Out-Null
+Stop-Program $process | Out-Null
+""",
+        checks=(("shot", name), ("log", log, r"Embedded Vulkan renderer unavailable.*Direct3D 12")),
+        fetch=(log, f"{name}.stdout.log"),
+    )
+
+
+def hdr_clip_scene(name):
+    """An HDR10 clip on the VM's SDR display: the player keeps the SDR surface and tone maps."""
+    log = f"{name}.stderr.log"
+    script = f"""
+$control = Join-Path $Out '{name}-control'
+New-Item -ItemType Directory -Force -Path $control | Out-Null
+$process = Start-Program '{name}' "$Job\\player\\ferrex-player.exe" @() {composited_env(name, "hdr10-720p.mkv")}
+Wait-MainWindow $process 90 | Out-Null
+Wait-PlayerState $control {{ param($s) $s.playing }} 'HDR10 playback' 120 30 | Out-Null
+Start-Sleep -Seconds 2
+Hide-Controls
+Checkpoint '{name}' $process | Out-Null
+$state = Read-PlayerState $control
+if ($state.surface.hdr) {{ throw 'the surface went HDR on an SDR display' }}
+Send-PlayerCommand $control finish
+if (-not $process.WaitForExit(30000)) {{ throw 'the player did not exit after finish' }}
+"""
+    return Scene(
+        name=name, about="an HDR10 (PQ, BT.2020) clip on the VM's SDR display: SDR surface, tone mapped",
+        needs=("player", "media"), vulkan=True, helpers=True, script=script,
+        checks=(("shot", name),
+                ("log", log, r"FERREX_COLOR event=windows_display .*hdr_mode=false .*hdr_video=true"),
+                ("log", log, r"FERREX_SMOKE event=playback_ready .*GpuComposited"),
+                ("log", log, r"FERREX_(HDR_)?SMOKE event=complete status=passed")),
+        fetch=(log, f"{name}.stdout.log"),
+    )
+
+
 SCENES = {scene.name: scene for scene in (
     Scene(
         name="probes",
@@ -183,8 +465,15 @@ Checkpoint 'probes-desktop' | Out-Null
     mpv_scene("mpv-vulkan", "vulkan", vulkan=True, bars=SWAPPED_BARS),
     player_scene("player-dx12", "DX12 (WARP)", "@{ WGPU_BACKEND = 'dx12'; RUST_LOG = 'info' }"),
     player_scene("player-vulkan", "Vulkan (lavapipe)", "@{ WGPU_BACKEND = 'vulkan'; RUST_LOG = 'info' }", vulkan=True),
+    composited_scene("composited", about="the composited player on lavapipe: the test clip in the Ferrex window "
+                     "with its controls over it, through resize, maximise, fullscreen, minimise and restore, "
+                     "seeks and track changes"),
+    composited_scene("composited-150", scale=150, about="the composited scene at 150% display scale"),
+    hdr_clip_scene("composited-hdr10"),
+    no_vulkan_scene("composited-no-vulkan"),
 )}
-DEFAULT_SCENES = ("probes", "mpv-d3d11", "mpv-vulkan", "player-dx12", "player-vulkan")
+DEFAULT_SCENES = ("probes", "mpv-d3d11", "mpv-vulkan", "player-dx12", "player-vulkan", "composited",
+                  "composited-150", "composited-hdr10", "composited-no-vulkan")
 
 
 def job_script(scenes):
@@ -193,6 +482,8 @@ def job_script(scenes):
              "$failures = @()",
              f"try {{ Set-Resolution {WIDTH} {HEIGHT} }} catch {{ Log ('resolution: ' + $_.Exception.Message) }}",
              "Log ('screen ' + (Get-Screen).width + 'x' + (Get-Screen).height)"]
+    if any(scene.helpers for scene in scenes):
+        parts.append(COMPOSITED_HELPERS)
     for scene in scenes:
         if scene.vulkan:
             parts.append(f"New-Item -Path '{DRIVERS_KEY}' -Force | Out-Null\n"
@@ -250,6 +541,24 @@ def bar_colours(png, box):
         strip = image.crop((middle - 4, top + height // 10, middle + 4, top + height // 2))
         colours.append(COLOUR_NAMES[tuple(int(value >= 128) for value in ImageStat.Stat(strip).median)])
     return tuple(colours)
+
+
+# The player draws its controls along the bottom of the video. A ("differs", A, B, ...) check compares
+# that band of the window between two shots: one with the controls shown, one without.
+BAND_DIFFERENCE = 6.0
+
+
+def lower_band(png, box):
+    """The bottom fifth of the box, as 64 by 12 grey levels."""
+    from PIL import Image
+    left, top, right, bottom = box
+    image = Image.open(io.BytesIO(png)).convert("L").crop((left, bottom - (bottom - top) // 5, right, bottom))
+    return list(image.resize((64, 12)).getdata())
+
+
+def band_difference(band, other):
+    """Mean absolute difference between two bands, in grey levels."""
+    return sum(abs(a - b) for a, b in zip(band, other)) / max(1, len(band))
 
 
 def encode_shot(png, box=None, budget=SHOT_BYTES):
@@ -316,21 +625,43 @@ def unpack(directory, stream=sys.stdin):
 
 # --- A run -------------------------------------------------------------------------------------
 
+# Two subtitle cues for tracks-720p.mkv's subtitle track, written beside the media.
+SUBTITLES = "".join(f"{n}\n00:00:{2 * n - 2:02d},000 --> 00:00:{2 * n - 1:02d},500\nFerrex subtitle {n}\n\n"
+                    for n in range(1, 31))
+
 MEDIA = {
     "h264-720p.mp4": ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=20",
                       "-f", "lavfi", "-i", "sine=frequency=440:duration=20",
                       "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"],
+    # Long enough for a composited scene's window changes; two audio tracks and a subtitle track.
+    "tracks-720p.mkv": ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=300",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=300",
+                        "-f", "lavfi", "-i", "sine=frequency=660:duration=300",
+                        "-i", "subtitles.srt",
+                        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+                        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "srt",
+                        "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=fra",
+                        "-metadata:s:s:0", "language=eng", "-t", "300"],
+    # The test pattern tagged as HDR10 (PQ, BT.2020), for the SDR display's tone-mapping path.
+    "hdr10-720p.mkv": ["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=30",
+                       "-c:v", "libx265", "-preset", "veryfast", "-pix_fmt", "yuv420p10le",
+                       "-x265-params", "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+                       "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
+                       "max-cll=1000,400:log-level=error",
+                       "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"],
 }
 
 
 def make_media(directory):
     """Generated test media, cached by the command that makes it."""
     directory.mkdir(parents=True, exist_ok=True)
+    (directory / "subtitles.srt").write_text(SUBTITLES, encoding="utf-8")
     for name, arguments in MEDIA.items():
         digest = hashlib.sha256(json.dumps(arguments).encode()).hexdigest()[:12]
         cached = directory / f"{digest}-{name}"
         if not cached.exists():
-            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *arguments, str(cached)], check=True)
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *arguments, str(cached)],
+                           check=True, cwd=directory)
         yield name, cached
 
 
@@ -415,6 +746,17 @@ def judge(scene, shots, files):
             elif tuple(bars) != tuple(check[2]):
                 failures.append(f"{check[1]} shows the test pattern's bars as {' '.join(bars)}, "
                                 f"where it should show {' '.join(check[2])}")
+        elif check[0] == "differs":
+            band, other = ((shots.get(name) or {}).get("band") for name in check[1:3])
+            if band is None or other is None:
+                failures.append(f"{check[1]}: no window band to compare with {check[2]}")
+            elif band_difference(band, other) < BAND_DIFFERENCE:
+                failures.append(f"{check[1]}'s lower band matches {check[2]}'s "
+                                f"(difference {band_difference(band, other):.1f}): no {check[3]} drawn over the video")
+        elif check[0] == "dpi":
+            dpi = (shots.get(check[1]) or {}).get("dpi")
+            if dpi != check[2]:
+                failures.append(f"{check[1]}'s window is at {dpi} DPI, where it should be at {check[2]}")
     return failures
 
 
@@ -457,7 +799,9 @@ def run(args):
     for name in sorted(files):
         tail = files[name].splitlines()[-args.tail:]
         print(f"--- {name}, last {len(tail)} lines", flush=True)
-        print("\n".join(line[:290] for line in tail), flush=True)
+        # Legion keeps lines of at most 300 characters: wrap longer ones rather than cut them.
+        print("\n".join(line[start:start + 290] for line in tail for start in range(0, max(1, len(line)), 290)),
+              flush=True)
     failed = {}
     for scene in scenes:
         problems = judge(scene, results, files)
@@ -472,6 +816,7 @@ def run(args):
 def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, started):
     """Restores the VM, runs the job and collects what the scenes judge."""
     read_bars = {check[1] for scene in scenes for check in scene.checks if check[0] == "bars"}
+    read_bands = {name for scene in scenes for check in scene.checks if check[0] == "differs" for name in check[1:3]}
     with one_at_a_time(), Vm(argv, runtime, work / "qemu.log") as vm:
         try:
             qmp = vm.qmp()
@@ -510,9 +855,12 @@ def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, start
                     shots.append((name, ext, data))
                     window = message.get("window") or {}
                     results[name] = {"stddev": stddev, "colours": colours, "mean": mean,
-                                     "alive": window.get("alive", True), "window": window.get("frame")}
+                                     "alive": window.get("alive", True), "window": window.get("frame"),
+                                     "dpi": window.get("dpi")}
                     bars = ""
                     client = window_box(window, screen, "client")
+                    if client and name in read_bands:
+                        results[name]["band"] = lower_band(png, client)
                     if client and name in read_bars:
                         results[name]["bars"] = bar_colours(png, client)
                         bars = ", bars " + " ".join(results[name]["bars"])
@@ -545,7 +893,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     go = sub.add_parser("run", help="run scenes in the VM (in a check, in the windows-vm shell)")
     go.add_argument("scenes", nargs="*", help=f"default: {' '.join(DEFAULT_SCENES)}")
-    go.add_argument("--features", default="mpv-vulkan-composited", help="ferrex-player features for its Windows build (default: mpv-vulkan-composited)")
+    go.add_argument("--features", default="mpv-vulkan-composited",
+                    help="ferrex-player features for its Windows build (default: mpv-vulkan-composited)")
     go.add_argument("--release", action="store_true", help="build the player in the release profile")
     go.add_argument("--exe", help="a ferrex-player.exe already built, instead of building one")
     go.add_argument("--keep-debug", action="store_true", help="stage the player with its debug information")

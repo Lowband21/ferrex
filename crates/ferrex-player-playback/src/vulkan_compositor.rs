@@ -35,6 +35,9 @@ pub enum MpvVulkanSurfaceColorProfile {
     WaylandScRgb,
     /// MoltenVK presents extended linear sRGB on the active AppKit screen.
     MacOsEdr,
+    /// A Windows fp16 swapchain in `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`
+    /// (scRGB), which DWM composites on a display in HDR mode.
+    WindowsScRgb,
     /// The same composited path using an sRGB swapchain and deterministic mpv
     /// tone mapping because the HDR presentation gate was not satisfied.
     SdrFallback(MpvVulkanSdrFallbackReason),
@@ -44,9 +47,10 @@ impl MpvVulkanSurfaceColorProfile {
     /// Exact libmpv output contract for this surface profile.
     pub const fn output_mode(self) -> MpvVulkanOutputMode {
         match self {
-            Self::GamescopeHdr | Self::WaylandScRgb | Self::MacOsEdr => {
-                MpvVulkanOutputMode::ScRgb
-            }
+            Self::GamescopeHdr
+            | Self::WaylandScRgb
+            | Self::MacOsEdr
+            | Self::WindowsScRgb => MpvVulkanOutputMode::ScRgb,
             Self::SdrFallback(_) => MpvVulkanOutputMode::SdrSrgb,
         }
     }
@@ -326,7 +330,7 @@ struct ActiveSession {
     pending_swaps: BTreeSet<u64>,
     failure: Option<String>,
     failure_reported: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     hdr_source: bool,
     output_profile: MpvVulkanOutputProfile,
     color_generation: u64,
@@ -484,9 +488,10 @@ impl MpvVulkanCompositorBroker {
         Ok(start)
     }
 
-    /// Request EDR only during a live HDR session. Keeping the Mac display in
-    /// EDR while browsing or watching SDR affects power and screen brightness.
-    #[cfg(target_os = "macos")]
+    /// Request extended range only during a live HDR session. Keeping a Mac
+    /// in EDR, or a Windows swapchain in scRGB, while browsing or watching SDR
+    /// costs power and bandwidth and can shift the desktop's brightness.
+    #[cfg(not(target_os = "linux"))]
     pub fn has_hdr_source(&self) -> bool {
         self.lock()
             .active
@@ -727,7 +732,7 @@ impl MpvVulkanCompositorBroker {
             pending_swaps: BTreeSet::new(),
             failure: None,
             failure_reported: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             hdr_source: false,
             output_profile,
             color_generation,
@@ -994,7 +999,7 @@ impl MpvVulkanSessionLease {
     /// Use the input transfer function. Wide primaries and peak metadata
     /// alone also occur on SDR sources. Never feed the VO's output back into
     /// selection, since it changes when the swapchain changes.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn set_input_transfer(&self, transfer: Option<&str>) {
         if !self.attached {
             return;
@@ -1193,7 +1198,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn edr_request_follows_the_attached_input_and_dies_with_it() {
         let (broker, _device, mut session, _, _) =

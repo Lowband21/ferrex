@@ -20,7 +20,7 @@ use super::{quit, steamos_host};
 use std::sync::Mutex;
 
 pub(super) fn run(config: AppConfig) -> crate::Result {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     if native_service_qa::requested() {
         return Err(iced::Error::WindowCreationFailed(Box::new(
             std::io::Error::other(

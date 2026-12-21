@@ -140,7 +140,7 @@ fn begin(state: &mut State, source: &str) -> Task<DomainMessage> {
     });
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         broker.begin_app_shutdown();
@@ -182,7 +182,7 @@ fn poll(state: &mut State) -> Task<DomainMessage> {
     let mut owners_released = native_stopped && !quit.native_error;
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     if let Some(broker) = &state.domains.player.state.mpv_vulkan_compositor {
         owners_released &= broker.shutdown_native_owners_released();
@@ -272,7 +272,7 @@ mod tests {
 
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     mod native_startup {
         include!("quit/native_startup_tests.rs");

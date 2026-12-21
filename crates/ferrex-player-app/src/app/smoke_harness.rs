@@ -83,7 +83,7 @@ struct SmokeConfig {
     resize_policy: ResizePolicy,
     hdr_control_dir: Option<PathBuf>,
     expect_unavailable: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     resize_burst: bool,
 }
 
@@ -142,7 +142,7 @@ impl SmokeConfig {
             Duration::from_secs(hold_secs),
         )?;
         config.resize_policy = resize_policy;
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         {
             config.resize_burst =
                 env_bool("FERREX_MPV_VULKAN_SMOKE_RESIZE_BURST", false)?;
@@ -193,7 +193,7 @@ impl SmokeConfig {
             resize_policy: ResizePolicy::AllowFullscreenReconfiguration,
             hdr_control_dir: None,
             expect_unavailable: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             resize_burst: false,
         })
     }
@@ -575,7 +575,7 @@ impl SmokeMachine {
                         // AppKit can report fullscreen during a transition
                         // which it then cancels. Require rotating video on
                         // the new swapchain before starting the hold.
-                        deferred_resize: if cfg!(target_os = "macos") {
+                        deferred_resize: if !cfg!(target_os = "linux") {
                             resize_baseline(observation)
                         } else {
                             None
@@ -740,6 +740,17 @@ enum HdrControlAction {
     Resume,
     QuietPaused,
     Finish,
+    /// Seek by the configured distance, forward or back. The receipt's
+    /// position is the proof.
+    SeekForward,
+    SeekBackward,
+    /// Toggle the player's fullscreen mode; the receipt's `fullscreen` and
+    /// surface extent are the proof.
+    ToggleFullscreen,
+    /// Select the next audio or subtitle track; the receipt's selected
+    /// tracks are the proof.
+    CycleAudio,
+    CycleSubtitle,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -930,6 +941,27 @@ impl SmokeHarness {
                     HdrControlAction::Finish => {
                         self.execute(state, Action::ExitSuccess)
                     }
+                    HdrControlAction::SeekForward => Task::done(
+                        DomainMessage::Player(PlayerMessage::SeekRelative(
+                            self.config.seek_seconds,
+                        )),
+                    ),
+                    HdrControlAction::SeekBackward => Task::done(
+                        DomainMessage::Player(PlayerMessage::SeekRelative(
+                            -self.config.seek_seconds,
+                        )),
+                    ),
+                    HdrControlAction::ToggleFullscreen => Task::done(
+                        DomainMessage::Player(PlayerMessage::ToggleFullscreen),
+                    ),
+                    HdrControlAction::CycleAudio => Task::done(
+                        DomainMessage::Player(PlayerMessage::CycleAudioTrack),
+                    ),
+                    HdrControlAction::CycleSubtitle => {
+                        Task::done(DomainMessage::Player(
+                            PlayerMessage::CycleSubtitleTrack,
+                        ))
+                    }
                     HdrControlAction::Pause | HdrControlAction::Resume => {
                         let snapshot =
                             state.domains.player.state.playback_snapshot();
@@ -942,8 +974,7 @@ impl SmokeHarness {
                                     HdrControlAction::Resume => {
                                         snapshot.is_playing()
                                     }
-                                    HdrControlAction::QuietPaused
-                                    | HdrControlAction::Finish => false,
+                                    _ => false,
                                 }
                             });
                         if already_observed {
@@ -1038,14 +1069,38 @@ impl SmokeHarness {
             "paused": snapshot.is_paused(),
             "position_seconds": snapshot.position.as_secs_f64(),
             "native_hdr": snapshot.capabilities.native_hdr,
+            "fullscreen": snapshot.fullscreen,
+            "target": format!("{:?}", snapshot.target),
+            "audio_tracks": snapshot.tracks.audio.len(),
+            "subtitle_tracks": snapshot.tracks.subtitles.len(),
+            "selected_audio": snapshot
+                .tracks
+                .selected_audio
+                .as_ref()
+                .map(ToString::to_string),
+            "selected_subtitle": snapshot
+                .tracks
+                .selected_subtitle
+                .as_ref()
+                .map(ToString::to_string),
             "surface": surface,
         });
         let temporary = directory.join("state.json.tmp");
         let destination = directory.join("state.json");
         std::fs::write(&temporary, receipt.to_string())
-            .and_then(|()| std::fs::rename(&temporary, &destination))
             .map_err(|_| SmokeFailure::HdrControlUnavailable)?;
-        Ok(())
+        match std::fs::rename(&temporary, &destination) {
+            Ok(()) => Ok(()),
+            // Windows refuses to replace a file a reader holds open. The
+            // next tick publishes a newer receipt; the runner sees no gap.
+            Err(error)
+                if cfg!(target_os = "windows")
+                    && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Ok(())
+            }
+            Err(_) => Err(SmokeFailure::HdrControlUnavailable),
+        }
     }
 
     fn report_seek_proof(&self, previous: Phase, observation: Observation) {
@@ -1298,7 +1353,7 @@ impl SmokeHarness {
                         expected[0],
                         expected[1],
                     );
-                    #[cfg(target_os = "macos")]
+                    #[cfg(not(target_os = "linux"))]
                     if self.config.resize_burst
                         && let Some(id) = main_window(state)
                     {
@@ -1434,7 +1489,7 @@ fn verify_outcome(outcome: Option<SmokeOutcome>) -> Result<(), SmokeRunError> {
 // Send real AppKit resizes at a fixed cadence, independent of the render
 // thread. AppKit may coalesce requests. The ordinary strict resize proof
 // still checks the final extent, image rotation and playback progress.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn resize_burst(
     id: window::Id,
     from: iced::Size,
@@ -1455,12 +1510,12 @@ fn resize_burst(
         .then(move |size| window::resize(id, size))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 static RESIZE_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 // Follow each reconfiguration to the first frame actually handed to the
 // presenter. Only an explicit burst starts this clock.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub(super) struct ResizeTiming {
     origin: Instant,
     started: Instant,
@@ -1469,7 +1524,7 @@ pub(super) struct ResizeTiming {
     composition: super::gpu_host::GpuHostFrameComposition,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 impl ResizeTiming {
     pub(super) fn begin() -> Option<Self> {
         let origin = *RESIZE_START.get()?;

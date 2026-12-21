@@ -665,7 +665,7 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     let overlay = state.windows.get(WindowKind::PlayerOverlay);
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     let compositor = state.domains.player.state.mpv_vulkan_compositor.clone();
     let config = AppConfig::new("http://127.0.0.1:9")
@@ -680,7 +680,7 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
     }
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     {
         next.domains.player.state.mpv_vulkan_compositor = compositor;

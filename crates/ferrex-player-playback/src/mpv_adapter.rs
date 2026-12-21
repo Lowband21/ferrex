@@ -1378,7 +1378,7 @@ impl MpvPlaybackAdapter {
         let Some(lease) = self.compositor_lease.as_ref() else {
             return;
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         lease.set_input_transfer(
             self.mapper
                 .input_video

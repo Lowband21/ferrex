@@ -6,10 +6,11 @@ use iced_wgpu::wgpu;
 
 use super::gpu_host::LoadOp;
 
-// Keep one set of Iced pipelines across SDR and EDR. Use MoltenVK's
-// native sRGB view on the Mac so ordinary frames need no UI intermediate.
+// Keep one set of Iced pipelines across SDR and EDR. Use the BGRA sRGB view
+// MoltenVK and Windows drivers present natively (DWM's own format) so
+// ordinary frames need no UI intermediate.
 pub(crate) const SDR_UI_FORMAT: wgpu::TextureFormat =
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         wgpu::TextureFormat::Bgra8UnormSrgb
     } else {
         wgpu::TextureFormat::Rgba8UnormSrgb

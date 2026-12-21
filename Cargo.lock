@@ -2870,6 +2870,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wgpu",
+ "windows 0.58.0",
  "x11rb",
 ]
 

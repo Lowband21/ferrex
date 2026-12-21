@@ -422,7 +422,12 @@ impl MpvSessionConfig {
             // and let libplacebo upload the copied planes on the host device.
             #[cfg(target_os = "macos")]
             MpvOption::new("hwdec", "videotoolbox-copy"),
-            #[cfg(not(target_os = "macos"))]
+            // Decode on mpv's own Direct3D 11 device and copy frames back;
+            // libplacebo uploads them on Ferrex's Vulkan device. Nothing is
+            // imported across APIs, so any Vulkan driver can present them.
+            #[cfg(target_os = "windows")]
+            MpvOption::new("hwdec", "d3d11va-copy"),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             MpvOption::new("hwdec", "auto-safe"),
         ];
 
@@ -1569,7 +1574,19 @@ fn check_native(
     }
 }
 
+/// libmpv's `MPV_ERROR_OPTION_NOT_FOUND`.
+const OPTION_NOT_FOUND: i32 = -5;
+
+/// Options that only turn off mpv's scripts (script loading, the on-screen
+/// controller and the URL resolver). A libmpv built without a scripting
+/// backend, as the Windows one is (`nix/windows/libmpv.nix`), has no such
+/// options and nothing to turn off.
+const LUA_SCRIPT_OPTIONS: [&str; 3] = ["load-scripts", "osc", "ytdl"];
+
 fn check_option(name: &str, code: i32) -> Result<(), MpvSessionError> {
+    if code == OPTION_NOT_FOUND && LUA_SCRIPT_OPTIONS.contains(&name) {
+        return Ok(());
+    }
     if code < 0 {
         Err(MpvSessionError::OptionRejected {
             name: name.to_owned(),
@@ -1708,6 +1725,19 @@ fn redact_url_userinfo(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_lua_script_options_are_ignored_and_others_are_rejected() {
+        assert!(super::check_option("osc", super::OPTION_NOT_FOUND).is_ok());
+        assert!(super::check_option("ytdl", super::OPTION_NOT_FOUND).is_ok());
+        assert!(
+            super::check_option("load-scripts", super::OPTION_NOT_FOUND)
+                .is_ok()
+        );
+        assert!(super::check_option("vo", super::OPTION_NOT_FOUND).is_err());
+        assert!(super::check_option("osc", -7).is_err());
+        assert!(super::check_option("hwdec", 0).is_ok());
+    }
+
     use std::{cell::RefCell, collections::VecDeque};
 
     use super::*;
@@ -2450,6 +2480,8 @@ mod tests {
         assert_eq!(value("gpu-api"), Some("vulkan"));
         #[cfg(target_os = "macos")]
         assert_eq!(value("hwdec"), Some("videotoolbox-copy"));
+        #[cfg(target_os = "windows")]
+        assert_eq!(value("hwdec"), Some("d3d11va-copy"));
         #[cfg(target_os = "linux")]
         assert_eq!(value("hwdec"), Some("auto-safe"));
         assert_eq!(value("target-trc"), Some("scrgb"));

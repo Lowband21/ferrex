@@ -94,6 +94,30 @@ impl ColorSelection {
             }
             #[cfg(target_os = "macos")]
             None => Reason::UnsupportedWindowSystem,
+            #[cfg(target_os = "windows")]
+            Some(GpuHostWindowHandle::Win32(window)) => {
+                // Start in SDR, as on macOS: an HDR display alone does not
+                // warrant an fp16 swapchain while browsing.
+                let mut feedback =
+                    super::windows_color::WindowsColorSession::new(
+                        window.hwnd(),
+                    );
+                let target = feedback.poll(false).unwrap_or_default();
+                let reason = if !rgba16_float {
+                    Reason::Rgba16FloatUnavailable
+                } else if target.known {
+                    Reason::OutputSdr
+                } else {
+                    Reason::OutputUnknown
+                };
+                return Self {
+                    decision: Profile::SdrFallback(reason),
+                    target,
+                    session: Some(ColorSession::Windows(feedback)),
+                };
+            }
+            #[cfg(target_os = "windows")]
+            None => Reason::UnsupportedWindowSystem,
             Some(GpuHostWindowHandle::Unsupported) => {
                 Reason::UnsupportedWindowSystem
             }
@@ -112,6 +136,8 @@ pub(super) enum ColorSession {
     AppKit(super::appkit_color::AppKitFeedback),
     #[cfg(target_os = "linux")]
     Wayland(super::wayland_color::WaylandColorSession),
+    #[cfg(target_os = "windows")]
+    Windows(super::windows_color::WindowsColorSession),
 }
 
 impl ColorSession {
@@ -124,6 +150,8 @@ impl ColorSession {
             Self::AppKit(ref mut feedback) => Ok(feedback.poll(_hdr_video)),
             #[cfg(target_os = "linux")]
             Self::Wayland(ref mut feedback) => feedback.pump_guest_queue(),
+            #[cfg(target_os = "windows")]
+            Self::Windows(ref mut feedback) => Ok(feedback.poll(_hdr_video)),
         }
     }
 }
@@ -136,4 +164,9 @@ pub(super) const fn extended_profile() -> Profile {
 #[cfg(target_os = "linux")]
 pub(super) const fn extended_profile() -> Profile {
     Profile::WaylandScRgb
+}
+
+#[cfg(target_os = "windows")]
+pub(super) const fn extended_profile() -> Profile {
+    Profile::WindowsScRgb
 }

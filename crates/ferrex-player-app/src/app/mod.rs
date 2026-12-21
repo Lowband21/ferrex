@@ -22,22 +22,22 @@ mod appkit_color;
 pub mod bootstrap;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod composited;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod gpu_host;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod hdr_overlay;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod hdr_smoke_readback;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "macos"))]
@@ -45,14 +45,14 @@ mod moltenvk;
 pub(crate) mod native_service_qa;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 mod output_color;
 pub mod presets;
 pub(crate) mod quit;
 #[cfg(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 pub(crate) mod smoke_harness;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -63,6 +63,16 @@ mod steamos_host;
 mod steamos_identity;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod wayland_color;
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "windows", test)
+))]
+mod windows_color;
+#[cfg(all(
+    feature = "mpv-vulkan-composited",
+    any(target_os = "windows", test)
+))]
+mod windows_vulkan;
 
 pub use bootstrap::AppConfig;
 
@@ -131,7 +141,7 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
         })?;
     #[cfg(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     {
         let result = composited::run(config);
@@ -141,7 +151,7 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
     }
     #[cfg(not(all(
         feature = "mpv-vulkan-composited",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     )))]
     {
         if native_service_qa::requested() {
@@ -160,7 +170,7 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
 
 #[cfg(not(all(
     feature = "mpv-vulkan-composited",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 )))]
 fn run_standard(config: AppConfig) -> crate::Result {
     let tenfoot_enabled = config.tenfoot_enabled();
@@ -208,7 +218,11 @@ fn daemon_boot(
         } else {
             #[cfg(all(
                 feature = "mpv-vulkan-composited",
-                any(target_os = "linux", target_os = "macos")
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows"
+                )
             ))]
             {
                 if smoke_harness::SmokeHarness::requested() {
@@ -221,7 +235,11 @@ fn daemon_boot(
             }
             #[cfg(not(all(
                 feature = "mpv-vulkan-composited",
-                any(target_os = "linux", target_os = "macos")
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows"
+                )
             )))]
             {
                 bootstrap::runtime_boot(config)
@@ -234,7 +252,7 @@ fn daemon_boot(
         } else if tenfoot_enabled {
             iced::Size::new(1920.0, 1080.0)
         } else {
-            iced::Size::new(1620.0, 1080.0)
+            fit_main_window(iced::Size::new(1620.0, 1080.0))
         },
         resizable: true,
         decorations: !tenfoot_enabled,
@@ -259,6 +277,65 @@ fn daemon_boot(
     ]);
 
     (state, boot)
+}
+
+/// Logical room a window's frame takes around its content on Windows: the
+/// caption and the resize borders.
+const WINDOW_FRAME: iced::Size = iced::Size::new(16.0, 40.0);
+
+/// The main window's size, shrunk to fit the primary display's work area where
+/// the platform reports one, so a 1080-pixel screen, or a scaled one, shows
+/// the whole window.
+fn fit_main_window(size: iced::Size) -> iced::Size {
+    match work_area() {
+        Some(area) => fit_within(size, area),
+        None => size,
+    }
+}
+
+fn fit_within(size: iced::Size, area: iced::Size) -> iced::Size {
+    let room = iced::Size::new(
+        (area.width - WINDOW_FRAME.width).max(320.0),
+        (area.height - WINDOW_FRAME.height).max(240.0),
+    );
+    iced::Size::new(size.width.min(room.width), size.height.min(room.height))
+}
+
+/// The primary display's work area in logical pixels. The event loop has made
+/// the process aware of per-monitor DPI by the time the first window opens.
+#[cfg(target_os = "windows")]
+fn work_area() -> Option<iced::Size> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW,
+    };
+
+    let mut area = RECT::default();
+    // SAFETY: SPI_GETWORKAREA writes one RECT to the pointer it is given.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(std::ptr::from_mut(&mut area).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .ok()?;
+    // SAFETY: a plain query of the system's DPI.
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    (scale > 0.0).then(|| {
+        iced::Size::new(
+            (area.right - area.left) as f32 / scale,
+            (area.bottom - area.top) as f32 / scale,
+        )
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn work_area() -> Option<iced::Size> {
+    None
 }
 
 fn daemon_settings() -> Settings {
@@ -417,4 +494,27 @@ pub fn application_with_presets(
         ..Default::default()
     })
     .presets(custom_presets)
+}
+
+#[cfg(test)]
+mod window_fit_tests {
+    use super::fit_within;
+    use iced::Size;
+
+    #[test]
+    fn the_main_window_shrinks_to_a_small_or_scaled_work_area() {
+        let wanted = Size::new(1620.0, 1080.0);
+        // 1920x1080 at 100% with a 48-pixel taskbar.
+        assert_eq!(
+            fit_within(wanted, Size::new(1920.0, 1032.0)),
+            Size::new(1620.0, 992.0)
+        );
+        // The same screen at 150%.
+        assert_eq!(
+            fit_within(wanted, Size::new(1280.0, 688.0)),
+            Size::new(1264.0, 648.0)
+        );
+        // A large screen leaves it alone.
+        assert_eq!(fit_within(wanted, Size::new(2560.0, 1400.0)), wanted);
+    }
 }
