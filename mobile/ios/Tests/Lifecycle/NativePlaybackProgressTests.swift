@@ -297,6 +297,34 @@ final class NativePlaybackProgressTests: XCTestCase {
             positionUS: 120_000_000, durationUS: nil, terminal: .eof)).shortOfChannelEnd)
     }
 
+    func testAnEarlyAVPlayerEndKeepsTheChannelAtTheLastFrameForRecovery() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
+        defer { origin.stop() }
+        let (owner, fixture) = try await signedInOwner(origin)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        var request = productRequest(file: origin.mediaID, kind: .movie, authority: identity.authority,
+                                     startMS: 7_000, extension: "mp4")
+        let launch = UUID()
+        request.channelLaunchID = launch
+        try await owner.play(request)
+        // Deliver a real didPlayToEnd notification with five seconds of
+        // the media left. The item's duration still covers the whole movie.
+        let item = try XCTUnwrap(owner.player.currentItem)
+        item.forwardPlaybackEndTime = CMTime(seconds: 11, preferredTimescale: 600)
+        try await eventually(seconds: 20) { owner.playbackStop != nil || owner.playback.phase == .ended }
+        await owner.progressWritten()
+        XCTAssertEqual(owner.playbackStop, .streamFailed)
+        XCTAssertNotEqual(owner.playback.phase, .ended)
+        let last = try XCTUnwrap(owner.channelPosition)
+        XCTAssertEqual(last.id, launch)
+        XCTAssertFalse(last.ended)
+        XCTAssertEqual(Double(last.positionMS), 11_000, accuracy: 500)
+        XCTAssertGreaterThan(try XCTUnwrap(last.durationMS), 15_000)
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+    }
+
     func testChannelEndCarriesTheActualDurationAndSurvivesEngineRelease() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 16))
         defer { origin.stop() }
