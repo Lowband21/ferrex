@@ -269,7 +269,11 @@ pub fn finite_tenfoot_actions(
         actions.push(action(
             s,
             &format!("retained-save:{}", attempt.id),
-            "Retry retained save",
+            &format!(
+                "{} · {}",
+                attempt.retry_label(),
+                attempt.preview.request.title
+            ),
             ChannelsMessage::RetryRetainedSave(attempt.id),
             idle,
             false,
@@ -525,13 +529,6 @@ pub fn finite_tenfoot_view<'a>(
             authoring::Phase::ReadbackRequired => "The saved result needs verification.",
         }, 24.0));
     }
-    for attempt in &s.unresolved_saves {
-        content = content.push(label(
-            root,
-            format!("Unconfirmed save  ·  {}", attempt.preview.request.title),
-            24.0,
-        ));
-    }
     if s.upcoming_applied {
         content = content.push(
             c.label("Upcoming changes applied to this run.", 23.)
@@ -577,6 +574,7 @@ pub fn finite_tenfoot_view<'a>(
             },
             None => status(definition, session),
         };
+        let viewing_status = s.saved_status(definition, viewing_status);
         content = content.push(
             label(root, format!("{viewing_status} · Stops at the end"), 26.0)
                 .color(p.muted),

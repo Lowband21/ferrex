@@ -339,7 +339,7 @@ impl FiniteControl {
 const REVIEW_ACTIONS: &str = "finite-review-actions-open";
 
 fn review_scene(state: &State) -> Option<String> {
-    state.domains.ui.state.channels.draft.as_ref()?;
+    state.domains.ui.state.channels.review_preview()?;
     menu_scene(state)
 }
 fn menu_scene(state: &State) -> Option<String> {
@@ -350,7 +350,7 @@ fn menu_scene(state: &State) -> Option<String> {
         || state.domains.search.state.presentation.is_open()
         || state.domains.ui.state.artwork.editor.is_some()
         || !super::lineup_ready(state)
-        || !s.available
+        || (!s.available && s.save_attempt.is_none())
         || s.upcoming.is_some()
         || s.lineup.pending.is_some()
         || s.lineup.archive.is_some()
@@ -359,7 +359,7 @@ fn menu_scene(state: &State) -> Option<String> {
     {
         return None;
     }
-    if s.draft.is_none() {
+    if !s.lineup_form_open() {
         let d = s.definitions.iter().find(|d| Some(d.id) == s.selected)?;
         return Some(format!(
             "finite-programme:{}:{}:{}:{:?}:{}:{}",
@@ -371,11 +371,7 @@ fn menu_scene(state: &State) -> Option<String> {
             s.mode.mode.generation
         ));
     }
-    let preview = s
-        .save_attempt
-        .as_ref()
-        .map(|a| &a.preview)
-        .or(s.preview.as_ref())?;
+    let preview = s.review_preview()?;
     Some(format!(
         "finite-review:{}:{}:{}:{:?}",
         s.epoch,
@@ -419,7 +415,7 @@ pub(super) fn update_review_menu(
                 && s.save_attempt.is_none()
                 && s.preview_request.is_none()
                 && s.archive_request.is_none();
-            let enabled = if s.draft.is_none() {
+            let enabled = if !s.lineup_form_open() {
                 s.definitions
                     .iter()
                     .find(|d| Some(d.id) == s.selected)
@@ -587,18 +583,15 @@ fn finite_actions_menu<'a>(state: &'a State) -> Element<'a, UiMessage> {
 pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let s = &state.domains.ui.state.channels;
     if (!s.available
+        && s.save_attempt.is_none()
         && !(state.interface_mode.is_tenfoot() && s.draft.is_some()))
         || s.upcoming.is_some()
     {
         return None;
     }
-    let preview = s
-        .save_attempt
-        .as_ref()
-        .map(|a| &a.preview)
-        .or(s.preview.as_ref());
+    let preview = s.review_preview();
     let definition = s.definitions.iter().find(|d| Some(d.id) == s.selected);
-    let reviewing = s.draft.is_some() && preview.is_some();
+    let reviewing = preview.is_some();
     if !reviewing && (s.draft.is_some() || definition.is_none()) {
         return None;
     }
@@ -608,6 +601,14 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     )
 }
 
+fn save_notice(s: &super::ChannelsState) -> Option<&String> {
+    s.error.as_ref().filter(|_| {
+        s.save_attempt
+            .as_ref()
+            .is_none_or(|a| a.phase == authoring::Phase::ReadbackRequired)
+    })
+}
+
 fn surface<'a>(
     state: &'a State,
     preview: Option<&'a ChannelPreview>,
@@ -615,7 +616,7 @@ fn surface<'a>(
     bounds: Size,
 ) -> Element<'a, UiMessage> {
     let s = &state.domains.ui.state.channels;
-    let reviewing = s.draft.is_some() && preview.is_some();
+    let reviewing = preview.is_some();
     let p = Palette::new(state);
     let sizes = &state.domains.ui.state.size_provider;
     let (compact, short) = super::viewport_modes(state, bounds);
@@ -940,7 +941,7 @@ fn surface<'a>(
                 action(
                     state,
                     p,
-                    "Retry save",
+                    attempt.retry_label(),
                     ChannelsMessage::RetryRetainedSave(attempt.id),
                     editable,
                     false
@@ -949,9 +950,9 @@ fn surface<'a>(
             .spacing(8),
         );
     }
-    // An in-flight Save has its own fixed recovery region. Keep diagnostic
-    // transport wording in State instead of repeating it above the program.
-    let unhandled_error = s.error.as_ref().filter(|_| s.save_attempt.is_none());
+    // Verification can fail for different reasons, including changes made
+    // since the preview. Keep the cause beside the read-only recovery controls.
+    let unhandled_error = save_notice(s);
     for notice in [
         s.preview_notice.as_ref(),
         s.runtime_notice.as_ref(),
@@ -1015,7 +1016,7 @@ fn surface<'a>(
             ),
             Some(authoring::Phase::Unknown) => (
                 "Save not confirmed",
-                "Your draft is here. Retry save won’t create a second copy.",
+                "This is the original lineup. Retry save won’t create a second copy.",
                 "Retry save",
             ),
             Some(authoring::Phase::Verifying) => (
@@ -1128,7 +1129,7 @@ fn surface<'a>(
             label(state, explanation, 13.0).color(p.muted),
         ]
         .spacing(6);
-        let editing = s.draft.as_ref().is_some_and(|d| d.editing.is_some());
+        let editing = s.reviewing_update();
         let lineup_copy = || {
             label(state, "Resume keeps your current lineup. Exit playback to start the updated lineup.", 13.0).color(p.muted)
         };
@@ -1234,6 +1235,7 @@ fn surface<'a>(
         } else {
             status(d, session).to_owned()
         };
+        let clock = s.saved_status(d, &clock);
         footer = if short {
             let mut bar =
                 row![].spacing(sizes.scale(8.0)).align_y(Alignment::Center);
@@ -1387,13 +1389,13 @@ fn tv_review<'a>(
     ]
     .spacing(c.scale(12.))
     .width(Length::Fill);
-    if s.draft.as_ref().is_some_and(|d| d.editing.is_some()) {
+    if s.reviewing_update() {
         rows=rows.push(c.muted("Resume keeps your current order. Exit playback to start the updated lineup.",17.));
     }
     for message in [
         s.preview_notice.as_ref(),
         s.runtime_notice.as_ref(),
-        s.error.as_ref().filter(|_| s.save_attempt.is_none()),
+        save_notice(s),
     ]
     .into_iter()
     .flatten()

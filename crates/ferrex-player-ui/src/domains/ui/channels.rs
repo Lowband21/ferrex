@@ -747,6 +747,7 @@ fn send_command_with_id(
             | ChannelCommand::PreviousItem { .. }
     ) {
         s.runtime_notice = None;
+        s.last_saved_definition = None;
     }
     if !command_matches_active(s, &command) {
         return Task::none();
@@ -1073,6 +1074,8 @@ pub fn update(
         ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.close_save_check();
+        state.domains.ui.state.channels.last_saved_definition = None;
         state.domains.ui.state.channels.close_lineup_input();
         state.domains.ui.state.channels.lineup.collections = None;
         state.domains.ui.state.channels.lineup.pending = None;
@@ -1882,7 +1885,7 @@ pub fn update(
             match result {
                 Ok((definitions, mode)) => {
                     let definition = attempt.returned.as_ref().unwrap();
-                    if s.draft_generation == attempt.draft_generation {
+                    if attempt.owns_review(s) {
                         s.upcoming_applied = false;
                         if s.selected != Some(definition.id) {
                             s.upcoming = None;
@@ -1965,7 +1968,7 @@ pub fn update(
                     let returned = attempt.returned.as_ref().unwrap();
                     s.last_saved_definition = Some(returned.clone());
                     s.refresh_request = None;
-                    if s.draft_generation == attempt.draft_generation {
+                    if attempt.owns_review(s) {
                         s.selected = Some(returned.id);
                         s.draft = None;
                         s.preview = None;
@@ -2796,7 +2799,7 @@ fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
                 ))
                 .width(Length::Fill),
                 action(
-                    "Retry save",
+                    attempt.retry_label(),
                     ChannelsMessage::RetryRetainedSave(attempt.id)
                 )
                 .on_press_maybe(

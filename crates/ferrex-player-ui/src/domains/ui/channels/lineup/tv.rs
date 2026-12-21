@@ -183,8 +183,7 @@ impl ChannelsState {
     }
 
     pub(crate) fn editor_scene(&self) -> Option<(String, Id)> {
-        self.draft.as_ref()?;
-        if self.upcoming.is_some() {
+        if !self.lineup_form_open() || self.upcoming.is_some() {
             return None;
         }
         let visit = self.lineup.visit;
@@ -194,12 +193,7 @@ impl ChannelsState {
             (format!("confirm:{token}:{choice:?}"), "lineup:Keep editing")
         } else if let Some(p) = &self.lineup.collections {
             (format!("collection:{}", p.visit), "lineup:Back to lineup")
-        } else if let Some(preview) = self
-            .save_attempt
-            .as_ref()
-            .map(|a| &a.preview)
-            .or(self.preview.as_ref())
-        {
+        } else if let Some(preview) = self.review_preview() {
             (format!("review:{}", preview.preview_id), "lineup:first")
         } else {
             ("edit".to_owned(), "lineup:field:Name")
@@ -400,7 +394,7 @@ pub(crate) fn view(state: &State) -> Element<'_, UiMessage> {
                 ))
                 .push(control(
                     c,
-                    "Retry retained save",
+                    attempt.retry_label(),
                     ChannelsMessage::RetryRetainedSave(attempt.id),
                     enabled,
                     false,

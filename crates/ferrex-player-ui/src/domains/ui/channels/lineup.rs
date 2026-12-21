@@ -70,6 +70,7 @@ impl ChannelsState {
         self.lineup.searched = false;
     }
     pub(super) fn begin_editor(&mut self) {
+        self.last_saved_definition = None;
         self.reset_picker();
         self.lineup = Workspace {
             visit: Uuid::new_v4(),

@@ -213,3 +213,103 @@ fn native_tenfoot_lineup_form_review_and_same_save_retry() {
     assert_eq!(writes[0], writes[1]);
     assert!(api.channel_acceptance_effects().is_empty());
 }
+
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_channel_guide_recovers_the_exact_save_after_the_draft_is_gone() {
+    use super::collection_save_tests::stage_live;
+    use crate::state::InterfaceMode;
+    use Step::Input as I;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temporary = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temporary.path().to_owned());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    for (name, mode, size) in [
+        ("desktop", InterfaceMode::Desktop, Size::new(1100., 720.)),
+        ("tv", InterfaceMode::TenFoot, Size::new(1280., 720.)),
+    ] {
+        let (mut state, api) = presets::channels::acceptance_fixture(&config);
+        state.interface_mode = mode;
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        let shot =
+            |step: &str| output.join(format!("{name}-check-save-{step}.png"));
+        api.lose_next_channel_acceptance_save_response().unwrap();
+        state = stage_live(
+            state,
+            &[I("click \"Save channel\"")],
+            &shot("lost"),
+            size,
+        );
+        let s = &mut state.domains.ui.state.channels;
+        let original = s.save_attempt.take().unwrap();
+        assert_eq!(original.phase, Phase::Unknown);
+        // Start at the parked checkpoint after a rejected retry and a
+        // closed draft. The controller tests exercise that transition.
+        s.unresolved_saves.push(original.clone());
+        s.draft = None;
+        s.preview = None;
+        s.draft_generation = uuid::Uuid::new_v4();
+        s.save_command_id = None;
+        s.error = None;
+        api.expire_channel_acceptance_preview(original.preview.preview_id)
+            .unwrap();
+        state = stage_live(
+            state,
+            &[Step::Message(DomainMessage::Ui(
+                ChannelsMessage::PersonalDirectory.into(),
+            ))],
+            &shot("guide"),
+            size,
+        );
+        for step in ["inspect", "reopen"] {
+            let steps = if state.interface_mode.is_tenfoot() {
+                use crate::common::focus::SpatialDirection::Down;
+                // The first visit starts at Refresh. Back should restore
+                // focus to the same save instead of the first guide row.
+                if step == "inspect" {
+                    vec![Step::move_focus(Down), I("type enter")]
+                } else {
+                    vec![I("type enter")]
+                }
+            } else {
+                vec![I("click \"Check save · Strange company\"")]
+            };
+            state = stage_live(state, &steps, &shot(step), size);
+            let s = &state.domains.ui.state.channels;
+            assert!(s.draft.is_none());
+            let shown = s.save_attempt.as_ref().unwrap();
+            assert_eq!(shown.id, original.id);
+            assert_eq!(shown.preview, original.preview);
+            assert_eq!(api.channel_acceptance_save_requests().len(), 1);
+            if step == "inspect" {
+                let back = if state.interface_mode.is_tenfoot() {
+                    "type escape"
+                } else {
+                    "click \"All channels\""
+                };
+                state = stage_live(state, &[I(back)], &shot("return"), size);
+                let s = &state.domains.ui.state.channels;
+                assert!(s.save_attempt.is_none());
+                assert_eq!(s.unresolved_saves.len(), 1);
+            }
+        }
+        state = stage_live(
+            state,
+            &[I("click \"Retry save\"")],
+            &shot("saved"),
+            size,
+        );
+        let s = &state.domains.ui.state.channels;
+        assert!(s.unresolved_saves.is_empty() && s.save_attempt.is_none());
+        assert!(s.selected.is_some() && s.draft.is_none());
+        let writes = api.channel_acceptance_save_requests();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0], writes[1]);
+        assert!(api.channel_acceptance_effects().is_empty());
+        assert!(api.channel_acceptance_command_requests().is_empty());
+    }
+}

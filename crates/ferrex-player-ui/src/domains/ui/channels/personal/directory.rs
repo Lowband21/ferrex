@@ -361,9 +361,13 @@ fn creation<'a>(
             Message::NewPreset(reruns), super::standard::available(state, reruns),
         ));
     }
-    if s.draft.is_some() || s.upcoming.is_some() {
+    if s.has_lineup_changes() {
         choices = choices.push(c.action(
-            "Continue lineup changes",
+            if s.save_attempt.is_some() && s.draft.is_none() {
+                "Check lineup save"
+            } else {
+                "Continue lineup changes"
+            },
             send(Action::ContinueLineup),
             true,
             true,
@@ -420,9 +424,8 @@ pub(super) fn view<'a>(
     )]
     .spacing(c.scale(12.))
     .align_y(Alignment::Center);
-    let unfinished = state.draft.is_some()
-        || c.root.domains.ui.state.channels.draft.is_some()
-        || c.root.domains.ui.state.channels.upcoming.is_some();
+    let finite = &c.root.domains.ui.state.channels;
+    let unfinished = state.draft.is_some() || finite.has_lineup_changes();
     let make_now = state.channels.is_empty() && !loading;
     if !wide && !make_now {
         header = header.push(c.action(
@@ -446,6 +449,17 @@ pub(super) fn view<'a>(
         content = content.push(
             row![title.width(Length::Fill), header].align_y(Alignment::Center),
         );
+    }
+    if finite.guide_save_checks().next().is_some() {
+        content = content.push(c.muted("A lineup save needs checking. Open it to review the order before retrying.", 16.));
+    }
+    for save in finite.guide_save_checks() {
+        content = content.push(c.action(
+            format!("Check save · {}", save.preview.request.title),
+            send(Action::CheckLineupSave(save.id)),
+            !finite.busy && finite.commands.pending.is_none(),
+            false,
+        ));
     }
     if (!wide && guide.creating) || make_now {
         content = content.push(creation(state, c));

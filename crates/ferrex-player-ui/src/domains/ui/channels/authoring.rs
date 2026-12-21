@@ -63,7 +63,113 @@ pub struct SaveAttempt {
     pub draft_generation: Uuid,
     pub was_unknown: bool,
 }
+impl ChannelsState {
+    /// An earlier save can still need verification after the editable draft
+    /// was discarded. Its own immutable preview is enough to render review.
+    pub(crate) fn lineup_form_open(&self) -> bool {
+        self.draft.is_some() || self.save_attempt.is_some()
+    }
+
+    pub(crate) fn has_lineup_changes(&self) -> bool {
+        self.lineup_form_open() || self.upcoming.is_some()
+    }
+
+    pub(super) fn saved_status(
+        &self,
+        definition: &ChannelDefinition,
+        status: &str,
+    ) -> String {
+        if self.last_saved_definition.as_ref() == Some(definition)
+            && self.runtime_notice.is_none()
+        {
+            format!("Lineup saved · {status}")
+        } else {
+            status.to_owned()
+        }
+    }
+
+    pub(super) fn reviewing_update(&self) -> bool {
+        match &self.save_attempt {
+            Some(save) => matches!(save.payload, Payload::Update(..)),
+            None => self.draft.as_ref().is_some_and(|d| d.editing.is_some()),
+        }
+    }
+
+    pub(super) fn review_preview(&self) -> Option<&ChannelPreview> {
+        self.save_attempt
+            .as_ref()
+            .map(|s| &s.preview)
+            .or_else(|| self.draft.as_ref().and(self.preview.as_ref()))
+    }
+
+    pub(crate) fn guide_save_checks(
+        &self,
+    ) -> impl Iterator<Item = &SaveAttempt> {
+        self.unresolved_saves.iter().filter(|save| {
+            !self.has_lineup_changes()
+                && self.authoring_scope.as_ref() == Some(&save.scope)
+        })
+    }
+
+    /// Read-only until the viewer explicitly retries or verifies that save.
+    pub(super) fn open_save_check(&mut self, scope: &Scope, id: Uuid) -> bool {
+        if self.busy
+            || self.has_lineup_changes()
+            || self.commands.pending.is_some()
+            || self.authoring_scope.as_ref() != Some(scope)
+        {
+            return false;
+        }
+        let Some(index) = self.unresolved_saves.iter().position(|a| {
+            a.scope == *scope
+                && a.id == id
+                && matches!(a.phase, Phase::Unknown | Phase::ReadbackRequired)
+        }) else {
+            return false;
+        };
+        self.begin_editor();
+        self.save_attempt = Some(self.unresolved_saves.remove(index));
+        self.open_lineup();
+        true
+    }
+
+    /// Closing a separate review returns the exact save to the guide.
+    /// A live request or a save tied to an open draft keeps its original owner.
+    pub(super) fn close_save_check(&mut self) {
+        if !self.busy
+            && let Some(attempt) = self.save_attempt.take_if(|a| {
+                (self.draft.is_none()
+                    || self.draft_generation != a.draft_generation)
+                    && matches!(
+                        a.phase,
+                        Phase::Unknown | Phase::ReadbackRequired
+                    )
+            })
+        {
+            self.unresolved_saves.push(attempt);
+            self.error = None;
+        }
+    }
+}
+
 impl SaveAttempt {
+    /// A result may finish the original editor or an explicit standalone
+    /// review. It must never replace a different draft or its selection.
+    pub(super) fn owns_review(&self, state: &ChannelsState) -> bool {
+        self.draft_generation == state.draft_generation
+            || (state.personal_finite
+                && state.draft.is_none()
+                && state.upcoming.is_none())
+    }
+
+    pub(super) fn retry_label(&self) -> &'static str {
+        if self.returned.is_some() {
+            "Verify saved channel"
+        } else {
+            "Retry save"
+        }
+    }
+
     pub fn new(
         scope: Scope,
         preview: ChannelPreview,
@@ -616,6 +722,56 @@ mod tests {
             .save_attempt
             .clone()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_the_original_account_can_reopen_a_parked_verification_and_it_never_saves_twice()
+     {
+        let (mut state, definition, mode) = fixture();
+        let attempt = pending(&mut state);
+        update(
+            &mut state,
+            ChannelsMessage::Saved(attempt.id, Ok(definition.clone())),
+        );
+        update(
+            &mut state,
+            ChannelsMessage::SaveVerified(attempt.id, Err("offline".into())),
+        );
+        let s = &mut state.domains.ui.state.channels;
+        s.close_save_check();
+        assert!(
+            s.unresolved_saves.is_empty(),
+            "the current draft still owns this save"
+        );
+        s.draft = None;
+        s.preview = None;
+        s.draft_generation = Uuid::new_v4();
+        s.close_save_check();
+        let mut other = attempt.scope.clone();
+        other.epoch = Uuid::new_v4();
+        assert!(!s.open_save_check(&other, attempt.id));
+        assert!(!s.open_save_check(&attempt.scope, Uuid::new_v4()));
+        assert_eq!(s.guide_save_checks().count(), 1);
+        assert!(s.open_save_check(&attempt.scope, attempt.id));
+        assert_eq!(s.review_preview(), Some(&attempt.preview));
+        assert!(s.commands.pending.is_none() && !s.busy);
+        update(&mut state, ChannelsMessage::Save);
+        let s = &mut state.domains.ui.state.channels;
+        s.close_save_check();
+        let verification = s.save_attempt.as_ref().unwrap();
+        assert_eq!(verification.phase, Phase::Verifying);
+        assert_eq!(verification.payload, attempt.payload);
+        update(
+            &mut state,
+            ChannelsMessage::SaveVerified(
+                attempt.id,
+                Ok((vec![definition.clone()], mode)),
+            ),
+        );
+        let s = &state.domains.ui.state.channels;
+        assert_eq!(s.selected, Some(definition.id));
+        assert!(!s.has_lineup_changes() && s.unresolved_saves.is_empty());
+        assert!(s.commands.pending.is_none());
     }
 
     #[tokio::test]

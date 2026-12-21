@@ -382,6 +382,11 @@ fn apply(
                 if !visible(state) {
                     continue;
                 }
+                if let LineupStart::CheckSave(id) = start {
+                    let scope = authoring::Scope::capture(state);
+                    state.domains.ui.state.channels.open_save_check(&scope, id);
+                    continue;
+                }
                 let channels = &state.domains.ui.state.channels;
                 if start == LineupStart::Collection
                     && !channels.personal.collection_lineups
@@ -389,12 +394,12 @@ fn apply(
                     continue;
                 }
                 if start == LineupStart::Resume {
-                    if channels.draft.is_none() && channels.upcoming.is_none() {
+                    if !channels.has_lineup_changes() {
                         continue;
                     }
                 } else {
-                    if channels.draft.is_some() || channels.upcoming.is_some() {
-                        state.domains.ui.state.channels.personal.error=Some("Finish or discard your lineup changes before making a new one.".into());
+                    if channels.has_lineup_changes() {
+                        state.domains.ui.state.channels.personal.error=Some("Finish your lineup changes before making a new one.".into());
                         continue;
                     }
                     let Some(library) = state
@@ -462,8 +467,8 @@ fn apply(
             }
             personal::Effect::OpenFinite(id) => {
                 let channels = &state.domains.ui.state.channels;
-                if channels.draft.is_some() || channels.upcoming.is_some() {
-                    state.domains.ui.state.channels.personal.error=Some("Continue or discard the current lineup changes before opening another lineup.".into());
+                if channels.has_lineup_changes() {
+                    state.domains.ui.state.channels.personal.error=Some("Finish the current lineup changes before opening another lineup.".into());
                     continue;
                 }
                 state.domains.ui.state.channels.open_lineup();

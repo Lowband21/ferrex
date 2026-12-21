@@ -41,7 +41,7 @@ pub fn view_with_editor<'a>(
     }
     let channels = &root.domains.ui.state.channels;
     if channels.personal_finite {
-        if channels.draft.is_some() && channels.upcoming.is_none() {
+        if channels.lineup_form_open() && channels.upcoming.is_none() {
             use crate::domains::ui::channels::{ChannelsMessage, lineup::tv};
             if let Some(entry) = channels.lineup_input() {
                 return input::view(

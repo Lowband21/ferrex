@@ -248,6 +248,7 @@ pub enum Action {
     NewLineup,
     CollectionLineup,
     ContinueLineup,
+    CheckLineupSave(Uuid),
     ContinueDraft,
 }
 
@@ -256,6 +257,7 @@ pub enum LineupStart {
     New,
     Collection,
     Resume,
+    CheckSave(Uuid),
 }
 
 fn valid(state: &PersonalState, change: Archive) -> bool {
@@ -288,6 +290,7 @@ pub(crate) fn can_archive(
     let finite = &root.domains.ui.state.channels;
     change.personal
         || (!finite.busy
+            && finite.save_attempt.is_none()
             && finite
                 .draft
                 .as_ref()
@@ -474,6 +477,9 @@ pub fn update(state: &mut PersonalState, action: Action) -> Vec<Effect> {
             if state.visible && state.collection_lineups =>
         {
             return vec![Effect::Lineup(LineupStart::Collection)];
+        }
+        Action::CheckLineupSave(id) => {
+            return vec![Effect::Lineup(LineupStart::CheckSave(id))];
         }
         Action::ContinueLineup => {
             return vec![Effect::Lineup(LineupStart::Resume)];

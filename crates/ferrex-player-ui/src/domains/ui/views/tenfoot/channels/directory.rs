@@ -88,7 +88,7 @@ fn contents<'a>(
     .spacing(c.scale(22.0))
     .align_y(Alignment::Center);
     let finite = &c.root.domains.ui.state.channels;
-    let resume = finite.draft.is_some() || finite.upcoming.is_some();
+    let resume = finite.has_lineup_changes();
     let has_draft = state.draft.is_some() || resume;
     let choosing = guide.creating || state.channels.is_empty() && !loading;
     if !state.channels.is_empty() {
@@ -107,10 +107,27 @@ fn contents<'a>(
         ));
     }
     let mut content = column![top.wrap()].spacing(c.scale(18.));
-    if !choosing && finite.upcoming.is_some() {
+    if finite.guide_save_checks().next().is_some() {
+        content = content.push(c.muted("A lineup save needs checking. Open it to review the order before retrying.", 22.));
+    }
+    for save in finite.guide_save_checks() {
         content = content.push(controls::action(
             c,
-            "Continue upcoming changes",
+            format!("Check save · {}", save.preview.request.title),
+            Message::Guide(Action::CheckLineupSave(save.id)),
+            !finite.busy && finite.commands.pending.is_none(),
+            false,
+        ));
+    }
+    if !choosing && (finite.upcoming.is_some() || finite.save_attempt.is_some())
+    {
+        content = content.push(controls::action(
+            c,
+            if finite.upcoming.is_some() {
+                "Continue upcoming changes"
+            } else {
+                "Check lineup save"
+            },
             Message::Guide(Action::ContinueLineup),
             true,
             true,
@@ -269,6 +286,8 @@ fn creation<'a>(
         Starter::Lineup,
         if order {
             "Continue upcoming changes"
+        } else if c.root.domains.ui.state.channels.save_attempt.is_some() {
+            "Check lineup save"
         } else if resume {
             "Continue lineup"
         } else {

@@ -500,11 +500,10 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
                     personal::model::Route::Directory
                 )
                 && if resume {
-                    finite.draft.is_some() || finite.upcoming.is_some()
+                    finite.has_lineup_changes()
                 } else {
                     !finite.busy
-                        && finite.draft.is_none()
-                        && finite.upcoming.is_none()
+                        && !finite.has_lineup_changes()
                         && state
                             .domains
                             .library
@@ -1722,7 +1721,7 @@ pub fn content_input(
         Some(Route::Channels) if action == SpatialAction::Back => {
             let channels = &state.domains.ui.state.channels;
             let back =
-                if channels.draft.is_some() && channels.upcoming.is_none() {
+                if channels.lineup_form_open() && channels.upcoming.is_none() {
                     channels.editor_back()
                 } else if let Some(draft) = &channels.upcoming {
                     if draft.discarding() {
