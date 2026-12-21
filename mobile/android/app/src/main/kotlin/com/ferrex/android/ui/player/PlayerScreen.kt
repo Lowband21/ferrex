@@ -331,6 +331,11 @@ fun PlayerScreen(
     val videoOnly = picture?.videoOnly == true
     val launchId = session.launchId
     val playerState by session.state.collectAsState()
+    val channelStatus by session.host.channelStatus.collectAsState()
+    // Keep one decision and one focus owner. Authentication recovery always
+    // takes precedence over an old delivery's channel notification.
+    val recovery = channelStatus?.takeIf { !videoOnly && it.problem != null &&
+        playerState !is PlaybackPlayerState.SessionInvalidated }
     val feedback by session.feedback.collectAsState()
     val attachment = remember(session, launchId) { session.attach(launchId) }
     DisposableEffect(session, attachment) { onDispose { attachment?.let(session::detach) } }
@@ -375,7 +380,7 @@ fun PlayerScreen(
                 // orientation and exit action; no outgoing ticket/player is kept executable.
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             }
-            is PlaybackPlayerState.Loading -> if (!videoOnly) PlaybackStatus(
+            is PlaybackPlayerState.Loading -> if (!videoOnly && recovery == null) PlaybackStatus(
                 feedback = feedback.takeUnless { it.kind == PlaybackFeedbackKind.None }
                     ?: PlaybackFeedback(PlaybackFeedbackKind.Preparing, "Preparing playback", spinner = true),
                 chrome = chrome, fullScreen = true, onBack = ::exitPlayback,
@@ -400,7 +405,7 @@ fun PlayerScreen(
                 tvDialogVisible = tvDialogVisible,
                 localDevices = localDevices,
             )
-            is PlaybackPlayerState.Error -> if (!videoOnly) PlaybackErrorPanel(
+            is PlaybackPlayerState.Error -> if (!videoOnly && recovery == null) PlaybackErrorPanel(
                 failure = state.failure,
                 actions = state.actions,
                 chrome = chrome,
@@ -423,8 +428,15 @@ fun PlayerScreen(
                 onOpenDiagnostics = onOpenDiagnostics?.let { action -> { attachedAction(action) } },
             )
         }
-        if (!videoOnly) ChannelPlayerChrome(session, onExit = ::exitPlayback, modifier = Modifier.align(Alignment.TopStart), tv = chrome == PlayerChrome.Tv)
-        if (!videoOnly && playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
+        if (recovery != null) {
+            val error = playerState as? PlaybackPlayerState.Error
+            val account = error?.failure?.accountRecoveryRelevant() == true
+            ChannelPlayerChrome(session, recovery, ::exitPlayback, tv = chrome == PlayerChrome.Tv,
+                onChangeServer = onChangeServer.takeIf { account && error?.actions?.changeServer == true },
+                onSignOut = onSignOut.takeIf { account && error?.actions?.signOut == true },
+                onDiagnostics = onOpenDiagnostics?.takeIf { error?.actions?.diagnostics == true }
+                    ?.let { action -> { attachedAction(action) } })
+        } else if (!videoOnly && playerState is PlaybackPlayerState.Ready && feedback.kind != PlaybackFeedbackKind.None) {
             PlaybackStatus(feedback, chrome, onBack = ::exitPlayback, onRetry = { session.retry(launchId) }, onSignOut = onSignOut)
         }
     }
@@ -1798,7 +1810,7 @@ internal fun Tracks.unsupportedAudioWarning(): String? {
 
 private fun Long.safeDurationMs(): Long = takeUnless { it == C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
 
-private fun formatTime(ms: Long): String {
+internal fun formatTime(ms: Long): String {
     val totalSeconds = ms.coerceAtLeast(0L) / 1000
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60

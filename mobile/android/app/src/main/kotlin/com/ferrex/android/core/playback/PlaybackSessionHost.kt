@@ -62,6 +62,7 @@ internal class PlaybackSessionHost(
     internal var channelDeviceName: (String) -> String? = { null }
     internal var retryChannel: (ChannelPlayerStatus) -> Unit = {}
     internal var skipChannel: (ChannelPlayerStatus) -> Unit = {}
+    internal var skipFailedTitle: (ChannelPlayerStatus) -> Unit = {}
     internal var lineupControl: (ChannelLineupAction) -> Boolean = { false }
 
     /** Local lineup actions belong to the source that displayed the sheet. */

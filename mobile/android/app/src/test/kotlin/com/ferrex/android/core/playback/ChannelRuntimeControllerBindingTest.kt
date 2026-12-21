@@ -789,7 +789,7 @@ class ChannelRuntimeControllerBindingTest {
     }
 
     @Test fun finiteAndPersonalNeedsAttentionRetainRecoveryWithoutRenderingPermitAndUseNewTicketForSkipExit() = runTest(dispatcher) {
-        for (personal in listOf(false, true)) {
+        for ((personal, single) in listOf(false to false, true to false, true to true)) {
             val oldTicket = finiteTicket()
             val newTicket = oldTicket.copy(directive_id = CH_SOURCE, server_generation = 4)
             val wrapped = personalTicket().copy(ticket = newTicket)
@@ -806,10 +806,10 @@ class ChannelRuntimeControllerBindingTest {
                     ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Finite(finiteSession))))
                 override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = if (personal) delegate.session(binding, channelId, negotiation) else ChannelResult.Success(ChannelSessionDocument.Finite(finiteSession))
                 override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
-                    if (personal && mutation.commandKind !in setOf("complete_item", "skip_turn")) return delegate.mutate(binding, mutation)
+                    if (personal && mutation.commandKind !in setOf("complete_item", "skip_turn", "next_item")) return delegate.mutate(binding, mutation)
                     delegate.mutations += mutation
                     val modeRevision = mutation.expectedModeRevision!! + 1
-                    if (mutation.commandKind == "skip_turn" || mutation.commandKind == "advance" && advanced)
+                    if (mutation.commandKind in setOf("skip_turn", "next_item") || mutation.commandKind == "advance" && advanced)
                         return ChannelResult.Failure(ChannelFailure("channel_retry", 503, ChannelDelivery.Rejected, mutation.operationId))
                     if (personal) {
                         val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
@@ -829,6 +829,7 @@ class ChannelRuntimeControllerBindingTest {
                 }
             } })
             try {
+                if (single) f.transport.capability = channelCapabilities().copy(item_navigation_version = 1)
                 f.binding.controller.bind(channelBinding()); runCurrent(); f.binding.controller.open(CH_CHANNEL); runCurrent()
                 assertTrue(if (personal) f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)) else f.binding.controller.finite(channelBinding(), CH_CHANNEL, FiniteCommand.Resume(CH_CHANNEL))); runCurrent()
                 f.events.ended(); runCurrent()
@@ -837,14 +838,36 @@ class ChannelRuntimeControllerBindingTest {
                 val shown = requireNotNull(f.host.channelStatus.value)
                 val action = requireNotNull(shown.recovery)
                 assertEquals(if (personal) ChannelLineupAction.Kind.NextTurn else ChannelLineupAction.Kind.SkipLast, action.skip)
+                assertEquals(single, action.canSkipTitle)
+                assertEquals(if (personal) "Derek" else "Unavailable next", action.programme)
+                assertEquals(700L, action.savedPositionMs)
                 // Model a delayed UI delivery before the status flow publishes the replacement ticket.
                 val stale = shown.copy(recovery = action.copy(directive = oldTicket.directive_id))
                 val before = f.transport.mutations.size
                 f.host.channelStatus.value = stale
+                f.host.skipFailedTitle(stale)
                 f.host.skipChannel(stale)
                 runCurrent()
                 assertEquals(before, f.transport.mutations.size)
                 f.host.channelStatus.value = shown
+                f.host.skipFailedTitle(shown)
+                if (single) {
+                    f.host.skipFailedTitle(shown)
+                    runCurrent()
+                    val sent = f.transport.mutations.single { it.commandKind == "next_item" }
+                    // A transient 503 can redeliver this command. A second tap
+                    // must never create a second operation, even for a retry.
+                    advanceTimeBy(7_001); runCurrent()
+                    val deliveries = f.transport.mutations.filter { it.commandKind == "next_item" }
+                    assertTrue(deliveries.size > 1)
+                    assertTrue(deliveries.all { it.operationId == sent.operationId && it.body == sent.body })
+                    val request = channelJson.decodeFromString<PersonalCommandRequest>(sent.body)
+                    assertEquals(PersonalCommand.NextItem(wrapped, observation = null), request.command)
+                    assertFalse(f.kinds().contains("skip_turn"))
+                    continue
+                }
+                runCurrent()
+                assertEquals(before, f.transport.mutations.size)
                 val skipped = backgroundScope.async { f.binding.skipCurrent() }; runCurrent(); advanceTimeBy(7_001); runCurrent()
                 assertTrue(skipped.await() is ApiResult.HttpError)
                 val skip = if (personal) f.transport.mutations.first { it.commandKind == "skip_turn" } else f.transport.mutations.filter { it.commandKind == "advance" }[1]

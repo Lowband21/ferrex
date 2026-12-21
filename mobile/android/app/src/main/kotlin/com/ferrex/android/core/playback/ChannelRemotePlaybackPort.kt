@@ -30,4 +30,7 @@ internal data class ChannelRecovery(
     private val sessionRevision: Long?,
     private val directive: String?,
     private val pendingOperation: String?,
+    val canSkipTitle: Boolean = false,
+    val programme: String? = null,
+    val savedPositionMs: Long? = null,
 )

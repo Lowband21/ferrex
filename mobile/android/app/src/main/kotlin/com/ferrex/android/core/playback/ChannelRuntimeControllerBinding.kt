@@ -208,6 +208,18 @@ internal class ChannelRuntimeControllerBinding(
             host.beforeLocalMutation()
             scope.launch(start = CoroutineStart.UNDISPATCHED) { skipCurrent() }
         }
+        host.skipFailedTitle = single@{ shown ->
+            // Only the acknowledged failed delivery can move by one. The native
+            // player may still contain the preceding episode and its position.
+            if (shown.recovery?.canSkipTitle != true || currentRecovery(shown) == null ||
+                host.partyControl?.invoke(PlaybackControl.Next) != null) return@single
+            val binding = controller.admittedState().binding ?: return@single
+            val failed = (channelQueueState()?.second as? ChannelSessionDocument.Personal)?.session ?: return@single
+            val ticket = failed.ticket ?: return@single
+            host.beforeLocalMutation()
+            if (currentRecovery(shown) != null)
+                controller.personal(binding, failed.channel_id, PersonalCommand.NextItem(ticket))
+        }
         host.lineupControl = advance@{ action ->
             val expected = (host.context as? ChannelExecutionContext)?.channel ?: return@advance false
             val state = controller.admittedState()
@@ -334,8 +346,26 @@ internal class ChannelRuntimeControllerBinding(
             session is ChannelSessionDocument.Personal && !session.session.replayingItem -> ChannelLineupAction.Kind.NextTurn
             else -> null
         }
+        val failed = when {
+            skip == null || ticket == null -> null
+            session is ChannelSessionDocument.Finite -> session.session.let { run ->
+                run.lineup.entries.getOrNull(run.cursor)?.takeIf { run.status == FiniteSessionStatus.NeedsAttention &&
+                    it.occurrence_id == ticket.occurrence_id }?.let { it.title to run.position_ms }
+            }
+            session is ChannelSessionDocument.Personal -> session.session.let { run ->
+                run.current_turn?.items?.getOrNull(run.item_index)?.takeIf {
+                    run.status == PersonalSessionStatus.NeedsAttention && it.occurrence_id == ticket.occurrence_id &&
+                        run.displayItem(it).notice == null
+                }?.let { it.title to run.position_ms }
+            }
+            else -> null
+        }
+        val single = skip == ChannelLineupAction.Kind.NextTurn && session is ChannelSessionDocument.Personal &&
+            session.session.status == PersonalSessionStatus.NeedsAttention && state.capabilities?.item_navigation_version == 1 &&
+            ticket?.lease_epoch == null
         return ChannelRecovery(skip, host.launchId, host.nativeGeneration, state.binding?.route?.epoch, mode?.revision, session?.revision,
-            ticket?.directive_id, state.pending?.mutation?.operationId)
+            ticket?.directive_id, state.pending?.mutation?.operationId, canSkipTitle = single,
+            programme = failed?.first?.takeIf(String::isNotBlank), savedPositionMs = failed?.second)
     }
 
     private fun currentRecovery(shown: ChannelPlayerStatus): ChannelPlaybackContext? {
