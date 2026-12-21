@@ -9,6 +9,7 @@ struct SeriesFollowAction: View {
     let item: ItemKey
     let series: UInt64
     var open: ((String) -> Void)? = nil
+    @Environment(PhoneShellModel.self) private var shell: PhoneShellModel?
 
     private enum Status {
         case checking, available, sending, unavailable, uncertain
@@ -23,14 +24,33 @@ struct SeriesFollowAction: View {
         VStack(alignment: .leading, spacing: 8) {
             switch status {
             case .enrolled(let id):
-                Label("In Following", systemImage: "checkmark.circle")
-                if let open { Button("Open channel") { open(id) } }
+                let current = visit
+                if let open {
+                    Label("In Following", systemImage: "checkmark.circle")
+                    Button("Open channel") {
+                        guard current == visit, features.session == session else { return }
+                        open(id)
+                    }
+                } else if let shell {
+                    let navigator = PhoneShellBrowseNavigator(shell: shell)
+                    let caller = navigator.caller
+                    Button("Open Following", systemImage: "checkmark.circle") {
+                        guard current == visit, features.session == session, session.fullAccess,
+                              case .enrolled(let channel) = status, channel == id else { return }
+                        navigator.openChannel(id, guide: features.channelGuide, caller: caller, leaving: nil)
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Opens the channel where you follow this series.")
+                } else {
+                    Label("In Following", systemImage: "checkmark.circle")
+                }
             case .checking:
                 if open != nil { ProgressView("Checking Following…") }
             case .sending:
                 ProgressView("Following series…")
             case .uncertain:
-                Text("Couldn’t confirm the change. Check Following in Channels.")
+                Text("Couldn’t confirm the change. Check Following before trying again.")
+                Button("Check Following") { attempt &+= 1 }.frame(minHeight: 44)
             case .unavailable:
                 if open != nil {
                     Text("Couldn’t check whether you follow this series.")

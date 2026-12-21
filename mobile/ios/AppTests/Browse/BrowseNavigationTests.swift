@@ -55,6 +55,28 @@ final class BrowseNavigationTests: XCTestCase {
         XCTAssertNil(shell.takeAnchor(for: grid))
     }
 
+    @MainActor
+    func testSeriesCanOpenFollowingWithoutPlayingOrRetargetingANewerVisit() {
+        let shell = PhoneShellModel(clock: FixedClock())
+        shell.select(.libraries)
+        let navigator = PhoneShellBrowseNavigator(shell: shell)
+        let guide = ChannelGuideMemory()
+        let route = BrowseDetailRoute(kind: .series, media: BrowseFixture.id(37), library: BrowseFixture.shows.id)
+        navigator.openDetail(route, title: nil, caller: navigator.caller, leaving: nil)
+        let original = navigator.caller
+        shell.back(.explicit)
+        navigator.openDetail(route, title: nil, caller: navigator.caller, leaving: nil)
+        navigator.openChannel(BrowseFixture.id(43).value, guide: guide, caller: original, leaving: nil)
+        XCTAssertNil(guide.selectedID)
+        XCTAssertEqual(shell.view.top.surface, .detail(item: route.item))
+        let channel = BrowseFixture.id(51).value
+        navigator.openChannel(channel, guide: guide, caller: navigator.caller, leaving: nil)
+        XCTAssertEqual(shell.view.destination, .channels)
+        XCTAssertEqual(guide.selectedID, channel)
+        XCTAssertEqual(guide.revision, 1)
+        XCTAssertNil(shell.view.playback)
+    }
+
     /// See all opens the real collection under Collections; Back returns home.
     @MainActor
     func testSeeAllOpensTheCollectionUnderCollections() {

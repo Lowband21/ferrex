@@ -238,6 +238,9 @@ struct ChannelBoard: View {
             if let schedule = selection.detail.schedule {
                 Text("Schedule").font(.headline).accessibilityAddTraits(.isHeader)
                 Text(schedule.subtitle).foregroundStyle(GuideInk.quiet)
+                if card.following, schedule.sources.contains(where: { $0.kind == .series && $0.progress == .ordinary }) {
+                    Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.").font(.callout).foregroundStyle(GuideInk.quiet)
+                }
                 Button("Edit sources & schedule", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
             } else if selection.detail.lineup != nil {
                 Button("Edit saved lineup", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
