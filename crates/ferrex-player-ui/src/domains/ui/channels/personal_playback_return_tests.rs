@@ -501,6 +501,87 @@ async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_
 }
 
 #[tokio::test]
+async fn channel_retry_at_the_end_keeps_the_delivery_and_refuses_a_replacement()
+{
+    for replaced in [false, true] {
+        let (mut state, _, channel) = pending(Case::Pause).await;
+        let ticket = bridge::retained_ticket(&state).unwrap().clone();
+        let channels = &mut state.domains.ui.state.channels;
+        channels
+            .personal_runtime
+            .as_mut()
+            .unwrap()
+            .discard_pending();
+        let playback = &mut channels.personal_playback;
+        playback.pending = None;
+        playback.pending_target = None;
+        playback.error = Some(invalid());
+        let session = playback.sessions.get_mut(&channel).unwrap();
+        session.position_ms = 178_800;
+        session.status = PersonalSessionStatus::NeedsAttention;
+        let mut refreshed = session.clone();
+        if replaced {
+            refreshed.ticket.as_mut().unwrap().ticket.directive_id =
+                Uuid::new_v4();
+            refreshed.revision += 1;
+        }
+        let context = Context {
+            mode: NegotiatedChannelModeResponse {
+                mode: playback.mode.clone(),
+                sessions: vec![ChannelSessionDocument::Personal(refreshed)],
+            },
+            definition: PersonalChannelDefinitionV2 {
+                id: channel,
+                schema_version: 2,
+                revision: 1,
+                title: "Playback recovery".into(),
+                archived: false,
+                source_order: SourceOrder::Ordered,
+                turn_length: TurnLength::OneItem,
+                sources: vec![],
+                follow_role: None,
+            },
+            device_id: Uuid::new_v4(),
+        };
+        drop(update(&mut state, Message::Retry));
+        let id = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .preparing
+            .as_ref()
+            .unwrap()
+            .capture
+            .command_id;
+        drop(update(&mut state, Message::Context(id, Ok(context))));
+        let request = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_runtime
+            .as_ref()
+            .unwrap()
+            .commands
+            .pending
+            .as_ref();
+        if replaced {
+            assert!(
+                request.is_none(),
+                "Retry must never reopen a different delivery"
+            );
+        } else {
+            assert_eq!(
+                request.unwrap().command,
+                PersonalChannelCommand::RetryCurrent { ticket }
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
     use crate::domains::player::{
         messages::PlayerMessage, update::update_player,

@@ -1259,12 +1259,31 @@ pub(crate) fn update(
                 else {
                     return drain(state);
                 };
-                return control(
-                    state,
-                    authority,
-                    Uuid::new_v4(),
-                    personal::PlaybackIntent::Resume(ticket.ticket.channel_id),
-                );
+                // A fresh Resume can advance a saved near-end cursor. Keep
+                // Retry bound to the interrupted delivery, including on the
+                // following context read. Only a settled selection failure
+                // with no ticket needs to ask the scheduler to resume.
+                let id = ticket.ticket.channel_id;
+                let resume = state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|session| {
+                        session.id == ticket.ticket.session_id
+                            && session.status
+                                == PersonalSessionStatus::NeedsAttention
+                            && session.ticket.is_none()
+                    });
+                let intent = if resume {
+                    personal::PlaybackIntent::Resume(id)
+                } else {
+                    personal::PlaybackIntent::Retry(id)
+                };
+                return control(state, authority, Uuid::new_v4(), intent);
             }
             let (Some(pending), Some(runtime)) =
                 (&c.pending, &channels.personal_runtime)
