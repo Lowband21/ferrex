@@ -48,17 +48,60 @@ class Job(unittest.TestCase):
         self.assertIn('"--vulkan-device=$device"', script)
         self.assertTrue(script.rstrip().endswith("if ($failures.Count) { throw ($failures -join '; ') }"))
 
-    def test_a_scene_passes_only_on_a_drawn_screenshot_and_its_log_line(self):
+    def test_a_scene_passes_only_on_a_drawn_screenshot_its_log_line_and_its_colours(self):
         scene = windows_vm.SCENES["mpv-d3d11"]
-        drawn = {"mpv-d3d11": {"stddev": 40.0, "colours": 300, "alive": True}}
+        bars = windows_vm.TESTSRC2_BARS
+        drawn = {"mpv-d3d11": {"stddev": 40.0, "colours": 300, "alive": True, "bars": bars}}
         log = {"mpv-d3d11.mpv.log": "[vo/gpu-next] VO: [gpu-next] 1280x720 yuv420p\n"}
         self.assertEqual(windows_vm.judge(scene, drawn, log), [])
-        flat = {"mpv-d3d11": {"stddev": 0.5, "colours": 2, "alive": True}}
+        flat = {"mpv-d3d11": {"stddev": 0.5, "colours": 2, "alive": True, "bars": bars}}
         self.assertTrue(any("nearly one colour" in problem for problem in windows_vm.judge(scene, flat, log)))
         self.assertTrue(any("no line matching" in problem for problem in windows_vm.judge(scene, drawn, {"mpv-d3d11.mpv.log": ""})))
+        swapped = {"mpv-d3d11": dict(drawn["mpv-d3d11"], bars=windows_vm.SWAPPED_BARS)}
+        self.assertTrue(any("where it should show red green" in problem
+                            for problem in windows_vm.judge(scene, swapped, log)))
+        # lavapipe's presentation swaps red and blue, and the Vulkan scene says so.
+        vulkan = windows_vm.SCENES["mpv-vulkan"]
+        shown = {"mpv-vulkan": dict(drawn["mpv-d3d11"], bars=windows_vm.SWAPPED_BARS)}
+        self.assertEqual(windows_vm.judge(vulkan, shown, {"mpv-vulkan.mpv.log": log["mpv-d3d11.mpv.log"]}), [])
+
+    def test_the_bars_are_read_from_the_window_through_what_moves_over_them(self):
+        from PIL import Image, ImageDraw
+        client = (81, 91, 1361, 811)
+        width = client[2] - client[0]
+        rgb = {"red": (250, 10, 0), "green": (0, 210, 0), "yellow": (255, 240, 0), "blue": (0, 20, 250),
+               "magenta": (250, 40, 250), "cyan": (0, 230, 255)}
+        image = Image.new("RGB", (1920, 1080), (32, 32, 32))
+        draw = ImageDraw.Draw(image)
+        for bar, colour in enumerate(windows_vm.TESTSRC2_BARS):
+            left = client[0] + bar * width // 6
+            draw.rectangle((left, client[1], client[0] + (bar + 1) * width // 6 - 1, client[3] - 1), fill=rgb[colour])
+        draw.rectangle((client[0], client[1] + 30, client[0] + 103, client[1] + 70), fill=(60, 0, 0))  # the counter
+        draw.line((client[0], client[1] + 300, client[2], client[1] + 120), fill=(255, 255, 255), width=16)
+        for dot in range(12):  # the clock's dots, down the middle of the fifth bar
+            middle = client[0] + 9 * width // 12
+            draw.rectangle((middle - 4, client[1] + 80 + 24 * dot, middle + 4, client[1] + 88 + 24 * dot), fill=(90, 90, 90))
+        png = io.BytesIO()
+        image.save(png, "PNG")
+        self.assertEqual(windows_vm.bar_colours(png.getvalue(), client), windows_vm.TESTSRC2_BARS)
+        swapped = Image.merge("RGB", image.split()[::-1])
+        png = io.BytesIO()
+        swapped.save(png, "PNG")
+        self.assertEqual(windows_vm.bar_colours(png.getvalue(), client), windows_vm.SWAPPED_BARS)
 
 
 class Shots(unittest.TestCase):
+    def test_a_screenshot_is_measured_in_its_box(self):
+        from PIL import Image
+        image = Image.new("RGB", (160, 90), (0, 0, 0))
+        image.paste((255, 255, 255), (80, 0, 160, 90))
+        png = io.BytesIO()
+        image.save(png, "PNG")
+        mean, _, colours = windows_vm.image_stats(png.getvalue())
+        self.assertEqual(colours, 2)
+        self.assertAlmostEqual(mean, 127.5, delta=0.5)
+        self.assertEqual(windows_vm.image_stats(png.getvalue(), (0, 0, 80, 90))[2], 1)
+
     def test_shots_survive_the_log(self):
         shots = [("first", "png", bytes(range(256)) * 10), ("second-failed", "jpg", b"\xff\xd8" + b"x" * 999)]
         printed = io.StringIO()

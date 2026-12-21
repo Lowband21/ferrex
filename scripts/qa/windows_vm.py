@@ -90,7 +90,7 @@ class Scene:
     script: str
     needs: tuple = ()                 # "player", "mpv", "media"
     vulkan: bool = False              # lavapipe registered with the Vulkan loader while it runs
-    checks: tuple = ()                # ("shot", NAME) | ("log", FILE, REGEX)
+    checks: tuple = ()                # ("shot", NAME) | ("log", FILE, REGEX) | ("bars", NAME, COLOURS)
     fetch: tuple = ()                 # files under the job's out folder whose tails the log shows
 
 
@@ -99,8 +99,14 @@ class Scene:
 LAVAPIPE_ICD = "C:\\ferrex\\mesa\\lvp_icd.x86_64.json"
 DRIVERS_KEY = "HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers"
 
+# The test media's frame, from FFmpeg's testsrc2, is six bars of these colours, left to right, under
+# shapes that move. A ("bars", NAME, COLOURS) check reads them back from the program's window.
+TESTSRC2_BARS = ("red", "green", "yellow", "blue", "magenta", "cyan")
+# The same bars with red and blue swapped.
+SWAPPED_BARS = ("blue", "green", "cyan", "red", "magenta", "yellow")
 
-def mpv_scene(name, api, vulkan=False):
+
+def mpv_scene(name, api, vulkan=False, bars=TESTSRC2_BARS):
     log = f"{name}.mpv.log"
     device, device_arg = "", ""
     if vulkan:
@@ -130,7 +136,7 @@ Start-Sleep -Seconds 6
 Checkpoint '{name}' $process | Out-Null
 Stop-Program $process | Out-Null
 """,
-        checks=(("shot", name), ("log", log, r"VO: \[gpu-next\] 1280x720")),
+        checks=(("shot", name), ("log", log, r"VO: \[gpu-next\] 1280x720"), ("bars", name, bars)),
         fetch=(log, f"{name}.stderr.log", f"{name}.stdout.log") + ((f"{name}-devices.stdout.log",) if vulkan else ()),
     )
 
@@ -156,19 +162,25 @@ Stop-Program $process | Out-Null
 SCENES = {scene.name: scene for scene in (
     Scene(
         name="probes",
-        about="what Windows offers this VM: its display adapters, Direct3D (dxdiag) and the Vulkan drivers",
+        about="what Windows offers this VM: its display adapters, Direct3D (dxdiag), the Vulkan drivers "
+              "and the state of its licence",
         script=r"""
 Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, VideoModeDescription |
     Out-String | ForEach-Object { Save-Text 'adapters.txt' $_ }
 Start-Process dxdiag.exe -ArgumentList '/whql:off', "/t $(Join-Path $Out 'dxdiag.txt')" -Wait
 Get-ChildItem C:\ferrex\mesa\*.json | ForEach-Object { $_.Name } | Out-String | ForEach-Object { Save-Text 'vulkan-icds.txt' $_ }
+& cscript.exe //nologo "$env:SystemRoot\System32\slmgr.vbs" /dlv | Out-String | ForEach-Object { Save-Text 'licence.txt' $_ }
 Checkpoint 'probes-desktop' | Out-Null
 """,
         checks=(("log", "dxdiag.txt", r"Feature Levels:.*11_1"),),
-        fetch=("adapters.txt", "vulkan-icds.txt"),
+        fetch=("adapters.txt", "vulkan-icds.txt", "licence.txt"),
     ),
     mpv_scene("mpv-d3d11", "d3d11"),
-    mpv_scene("mpv-vulkan", "vulkan", vulkan=True),
+    # lavapipe lists R8G8B8A8 for a window, libplacebo picks it, and lavapipe's Windows presentation
+    # shows it with red and blue swapped. Direct3D 11 with the same format, and wgpu's B8G8R8A8 on
+    # lavapipe (player-vulkan), show the right colours. The scene expects the swap, so a change
+    # there shows up.
+    mpv_scene("mpv-vulkan", "vulkan", vulkan=True, bars=SWAPPED_BARS),
     player_scene("player-dx12", "DX12 (WARP)", "@{ WGPU_BACKEND = 'dx12'; RUST_LOG = 'info' }"),
     player_scene("player-vulkan", "Vulkan (lavapipe)", "@{ WGPU_BACKEND = 'vulkan'; RUST_LOG = 'info' }", vulkan=True),
 )}
@@ -207,17 +219,37 @@ def image_stats(png, box=None):
         image = image.crop(box)
     stat = ImageStat.Stat(image)
     sample = image.resize((min(160, image.width), min(90, image.height)))
-    return (sum(stat.mean) / 3, sum(stat.stddev) / 3, len(set(sample.getdata())))
+    return (sum(stat.mean) / 3, sum(stat.stddev) / 3, len(sample.getcolors(sample.width * sample.height)))
 
 
-def window_box(window, screen):
-    """The window's DWM frame within the screen, as a crop box, or None."""
-    if not window or not window.get("frame"):
+def window_box(window, screen, part="frame"):
+    """The window's DWM frame (or its "client" area) within the screen, as a crop box, or None."""
+    if not window or not window.get(part):
         return None
-    left, top, right, bottom = window["frame"]
+    left, top, right, bottom = window[part]
     left, top = max(0, left), max(0, top)
     right, bottom = min(screen[0], right), min(screen[1], bottom)
     return (left, top, right, bottom) if right - left > 8 and bottom - top > 8 else None
+
+
+COLOUR_NAMES = {(1, 0, 0): "red", (0, 1, 0): "green", (1, 1, 0): "yellow", (0, 0, 1): "blue",
+                (1, 0, 1): "magenta", (0, 1, 1): "cyan", (0, 0, 0): "black", (1, 1, 1): "white"}
+
+
+def bar_colours(png, box):
+    """The colours of six equal bars across the box, left to right. Each is named by the channels lit
+    in the median of a strip down the middle of the bar's upper half, which testsrc2's moving shapes
+    cross only in part."""
+    from PIL import Image, ImageStat
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    left, top, right, bottom = box
+    width, height = right - left, bottom - top
+    colours = []
+    for bar in range(6):
+        middle = left + (2 * bar + 1) * width // 12
+        strip = image.crop((middle - 4, top + height // 10, middle + 4, top + height // 2))
+        colours.append(COLOUR_NAMES[tuple(int(value >= 128) for value in ImageStat.Stat(strip).median)])
+    return tuple(colours)
 
 
 def encode_shot(png, box=None, budget=SHOT_BYTES):
@@ -373,6 +405,13 @@ def judge(scene, shots, files):
                 failures.append(f"no {check[1]}")
             elif not re.search(check[2], text):
                 failures.append(f"{check[1]} has no line matching {check[2]!r}")
+        elif check[0] == "bars":
+            bars = (shots.get(check[1]) or {}).get("bars")
+            if bars is None:
+                failures.append(f"{check[1]}: no window to read the test pattern from")
+            elif tuple(bars) != tuple(check[2]):
+                failures.append(f"{check[1]} shows the test pattern's bars as {' '.join(bars)}, "
+                                f"where it should show {' '.join(check[2])}")
     return failures
 
 
@@ -429,6 +468,7 @@ def run(args):
 
 def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, started):
     """Restores the VM, runs the job and collects what the scenes judge."""
+    read_bars = {check[1] for scene in scenes for check in scene.checks if check[0] == "bars"}
     with one_at_a_time(), Vm(argv, runtime, work / "qemu.log") as vm:
         try:
             qmp = vm.qmp()
@@ -468,8 +508,13 @@ def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, start
                     window = message.get("window") or {}
                     results[name] = {"stddev": stddev, "colours": colours, "mean": mean,
                                      "alive": window.get("alive", True), "window": window.get("frame")}
+                    bars = ""
+                    client = window_box(window, screen, "client")
+                    if client and name in read_bars:
+                        results[name]["bars"] = bar_colours(png, client)
+                        bars = ", bars " + " ".join(results[name]["bars"])
                     say(f"shot {name}: window {window.get('frame')}, mean {mean:.0f}, stddev {stddev:.1f}, "
-                        f"{colours} colours, alive {window.get('alive', True)}")
+                        f"{colours} colours, alive {window.get('alive', True)}{bars}")
                     agent.send(op="ack", name=name)
                 elif event == "error":
                     say("agent error:", message.get("error"))
