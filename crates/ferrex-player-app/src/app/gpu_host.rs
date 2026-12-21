@@ -625,6 +625,7 @@ impl VulkanHostFactory {
             .capabilities
             .formats
             .contains(&wgpu::TextureFormat::Rgba16Float);
+        let pacing = SurfacePacing::for_window(request.window);
         let color_selection = match request.window {
             Some(GpuHostWindowHandle::Wayland(window)) => {
                 WaylandColorSelection::discover(window, rgba16_float_advertised)
@@ -657,9 +658,11 @@ impl VulkanHostFactory {
 
         // Live HDR always needs a usable SDR destination on the same device.
         // Validate it before accepting the host, including HDR-first startup.
-        let Some(sdr_policy) =
-            select_advertised_surface_policy(request.capabilities, false)
-        else {
+        let Some(sdr_policy) = select_advertised_surface_policy(
+            request.capabilities,
+            false,
+            pacing,
+        ) else {
             return decline(
                 "the composited output requires an advertised SDR fallback",
             );
@@ -671,9 +674,11 @@ impl VulkanHostFactory {
             return decline(error);
         }
 
-        let Some(policy) =
-            select_advertised_surface_policy(request.capabilities, use_sc_rgb)
-        else {
+        let Some(policy) = select_advertised_surface_policy(
+            request.capabilities,
+            use_sc_rgb,
+            pacing,
+        ) else {
             return decline(
                 "surface has no advertised render-attachment policy for the selected HDR/scRGB or SDR format",
             );
@@ -901,6 +906,7 @@ pub(super) struct Surface {
     raw: wgpu::Surface<'static>,
     configuration: Option<wgpu::SurfaceConfiguration>,
     capabilities: wgpu::SurfaceCapabilities,
+    pacing: SurfacePacing,
     hdr_overlay: HdrOverlaySurface,
     id: GpuHostSurfaceId,
 }
@@ -911,6 +917,7 @@ impl Surface {
         host: Option<Arc<SharedGpuHost>>,
         selection: Option<WaylandColorSelection>,
         capabilities: wgpu::SurfaceCapabilities,
+        pacing: SurfacePacing,
     ) -> Self {
         Self {
             color: selection.map(SurfaceColor::new),
@@ -919,6 +926,7 @@ impl Surface {
             raw,
             configuration: None,
             capabilities,
+            pacing,
             hdr_overlay: HdrOverlaySurface::default(),
             id: GpuHostSurfaceId::new(
                 NEXT_SURFACE_ID.fetch_add(1, Ordering::Relaxed),
@@ -1457,6 +1465,7 @@ impl graphics::Compositor for Compositor {
         height: u32,
     ) -> Self::Surface {
         let native = GpuHostWindowHandle::from_window(&window);
+        let pacing = SurfacePacing::for_window(native);
         let raw = self
             .instance
             .create_surface(window)
@@ -1474,8 +1483,13 @@ impl graphics::Compositor for Compositor {
             }
             None => WaylandColorSelection::missing_window(),
         });
-        let mut surface =
-            Surface::new(raw, self.host.clone(), selection, capabilities);
+        let mut surface = Surface::new(
+            raw,
+            self.host.clone(),
+            selection,
+            capabilities,
+            pacing,
+        );
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
         }
@@ -1552,14 +1566,16 @@ impl Compositor {
             capabilities.formats.contains(&HDR_TARGET_FORMAT)
                 && !self.sdr_required(),
         );
-        select_advertised_surface_policy(&capabilities, target.hdr)
-            .ok_or_else(|| {
-                GpuHostError::new(
-                    "output has no compatible SDR/HDR surface format",
-                )
-            })?
-            .validate(&capabilities, &self.adapter.get_downlevel_capabilities())
-            .map_err(|error| GpuHostError::new(error.to_string()))
+        select_advertised_surface_policy(
+            capabilities,
+            target.hdr,
+            surface.pacing,
+        )
+        .ok_or_else(|| {
+            GpuHostError::new("output has no compatible SDR/HDR surface format")
+        })?
+        .validate(&capabilities, &self.adapter.get_downlevel_capabilities())
+        .map_err(|error| GpuHostError::new(error.to_string()))
     }
 
     fn configure_with_policy(
@@ -3137,9 +3153,56 @@ fn unsupported_adapter_reason(
     None
 }
 
+/// How the composited window paces its presents.
+///
+/// On Wayland, Mesa's Vulkan FIFO swapchain commits every frame behind a
+/// `wp_fifo_v1` barrier and a `wp_commit_timing_v1` target, and the compositor
+/// holds that commit until it next presents the output. Hyprland releases the
+/// hold only when the monitor presents, so a fullscreen player on a monitor
+/// with nothing else to redraw (the cursor is elsewhere) can stop on its last
+/// frame while audio continues, until other damage such as the cursor makes
+/// that monitor present again. MAILBOX uses neither protocol: each frame
+/// commits at once and its damage schedules the next output frame. Redraws
+/// stay one per compositor frame because Iced calls `pre_present_notify`, and
+/// winit then waits for the surface's frame callback before redrawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfacePacing {
+    /// Wayland frame callbacks pace redraws; present in MAILBOX when offered.
+    FrameCallbacks,
+    /// Other window systems keep FIFO vsync.
+    Fifo,
+}
+
+impl SurfacePacing {
+    fn for_window(window: Option<GpuHostWindowHandle>) -> Self {
+        match window {
+            Some(GpuHostWindowHandle::Wayland(_)) => Self::FrameCallbacks,
+            Some(GpuHostWindowHandle::Unsupported) | None => Self::Fifo,
+        }
+    }
+
+    fn present_mode(
+        self,
+        advertised: &[wgpu::PresentMode],
+    ) -> Option<wgpu::PresentMode> {
+        let preferred: &[wgpu::PresentMode] = match self {
+            Self::FrameCallbacks => {
+                &[wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo]
+            }
+            Self::Fifo => &[wgpu::PresentMode::Fifo],
+        };
+        preferred
+            .iter()
+            .copied()
+            .find(|mode| advertised.contains(mode))
+            .or_else(|| advertised.first().copied())
+    }
+}
+
 fn select_advertised_surface_policy(
     capabilities: &wgpu::SurfaceCapabilities,
     use_sc_rgb: bool,
+    pacing: SurfacePacing,
 ) -> Option<GpuHostSurfacePolicy> {
     // gpu-next's libplacebo target contract requires both raster rendering and
     // destination blits. `pl_vulkan_wrap` derives `renderable` from
@@ -3191,11 +3254,7 @@ fn select_advertised_surface_policy(
             (format, Some(format.add_srgb_suffix()))
         };
 
-    let present_mode = capabilities
-        .present_modes
-        .contains(&wgpu::PresentMode::Fifo)
-        .then_some(wgpu::PresentMode::Fifo)
-        .or_else(|| capabilities.present_modes.first().copied())?;
+    let present_mode = pacing.present_mode(&capabilities.present_modes)?;
 
     let alpha_mode = [
         wgpu::CompositeAlphaMode::Opaque,
@@ -3304,6 +3363,7 @@ mod tests {
         let policy = select_advertised_surface_policy(
             &capabilities(vec![wgpu::TextureFormat::Bgra8Unorm]),
             false,
+            SurfacePacing::FrameCallbacks,
         )
         .unwrap();
         assert_eq!(
@@ -3476,12 +3536,16 @@ mod tests {
             wgpu::TextureFormat::Rgba16Float,
         ]);
 
-        let policy = select_advertised_surface_policy(&capabilities, true)
-            .expect("advertised HDR policy");
+        let policy = select_advertised_surface_policy(
+            &capabilities,
+            true,
+            SurfacePacing::FrameCallbacks,
+        )
+        .expect("advertised HDR policy");
 
         assert_eq!(policy.format, wgpu::TextureFormat::Rgba16Float);
         assert_eq!(policy.view_format, None);
-        assert_eq!(policy.present_mode, wgpu::PresentMode::Fifo);
+        assert_eq!(policy.present_mode, wgpu::PresentMode::Mailbox);
         assert_eq!(policy.alpha_mode, wgpu::CompositeAlphaMode::Opaque);
         assert_eq!(
             policy.usage,
@@ -3504,8 +3568,12 @@ mod tests {
             wgpu::TextureFormat::Bgra8UnormSrgb,
         ]);
 
-        let policy = select_advertised_surface_policy(&capabilities, false)
-            .expect("advertised SDR policy");
+        let policy = select_advertised_surface_policy(
+            &capabilities,
+            false,
+            SurfacePacing::FrameCallbacks,
+        )
+        .expect("advertised SDR policy");
 
         assert_eq!(policy.format, wgpu::TextureFormat::Rgba8Unorm);
         assert_eq!(
@@ -3529,8 +3597,12 @@ mod tests {
             wgpu::TextureFormat::Bgra8Unorm,
         ]);
 
-        let policy = select_advertised_surface_policy(&capabilities, false)
-            .expect("advertised SDR fallback policy");
+        let policy = select_advertised_surface_policy(
+            &capabilities,
+            false,
+            SurfacePacing::FrameCallbacks,
+        )
+        .expect("advertised SDR fallback policy");
 
         assert_eq!(policy.format, wgpu::TextureFormat::Bgra8Unorm);
         assert_eq!(
@@ -3553,24 +3625,66 @@ mod tests {
         capabilities.present_modes = vec![wgpu::PresentMode::Immediate];
         capabilities.alpha_modes = vec![wgpu::CompositeAlphaMode::Inherit];
 
-        let policy = select_advertised_surface_policy(&capabilities, false)
-            .expect("advertised fallback modes");
+        for pacing in [SurfacePacing::FrameCallbacks, SurfacePacing::Fifo] {
+            let policy =
+                select_advertised_surface_policy(&capabilities, false, pacing)
+                    .expect("advertised fallback modes");
 
-        assert_eq!(policy.present_mode, wgpu::PresentMode::Immediate);
-        assert_eq!(policy.alpha_mode, wgpu::CompositeAlphaMode::Inherit);
+            assert_eq!(policy.present_mode, wgpu::PresentMode::Immediate);
+            assert_eq!(policy.alpha_mode, wgpu::CompositeAlphaMode::Inherit);
+            assert_eq!(
+                policy.validate(
+                    &capabilities,
+                    &compatible_downlevel_capabilities()
+                ),
+                Ok(policy)
+            );
+        }
+    }
+
+    #[test]
+    fn wayland_surfaces_present_in_mailbox_and_others_keep_fifo() {
+        let wayland = SurfacePacing::for_window(Some(
+            GpuHostWindowHandle::Wayland(GpuHostWaylandWindow {
+                display: NonNull::dangling(),
+                surface: NonNull::dangling(),
+            }),
+        ));
+        assert_eq!(wayland, SurfacePacing::FrameCallbacks);
         assert_eq!(
-            policy
-                .validate(&capabilities, &compatible_downlevel_capabilities()),
-            Ok(policy)
+            SurfacePacing::for_window(Some(GpuHostWindowHandle::Unsupported)),
+            SurfacePacing::Fifo
+        );
+        assert_eq!(SurfacePacing::for_window(None), SurfacePacing::Fifo);
+
+        // Mesa's Wayland swapchain advertises both; only MAILBOX keeps the
+        // player's frames out of the compositor's FIFO and timing queues.
+        let advertised = [wgpu::PresentMode::Fifo, wgpu::PresentMode::Mailbox];
+        assert_eq!(
+            wayland.present_mode(&advertised),
+            Some(wgpu::PresentMode::Mailbox)
+        );
+        assert_eq!(
+            SurfacePacing::Fifo.present_mode(&advertised),
+            Some(wgpu::PresentMode::Fifo)
+        );
+        assert_eq!(
+            wayland.present_mode(&[
+                wgpu::PresentMode::Immediate,
+                wgpu::PresentMode::Fifo,
+            ]),
+            Some(wgpu::PresentMode::Fifo),
+            "without MAILBOX a Wayland surface keeps vsync"
         );
     }
 
     #[test]
     fn surface_policy_declines_missing_required_capabilities() {
+        let pacing = SurfacePacing::FrameCallbacks;
         let no_color_format =
             capabilities(vec![wgpu::TextureFormat::Rgba16Float]);
         assert_eq!(
-            select_advertised_surface_policy(&no_color_format, false),
+            select_advertised_surface_policy(&no_color_format, false, pacing),
             None
         );
 
@@ -3580,7 +3694,7 @@ mod tests {
         ]);
         no_required_usage.usages = wgpu::TextureUsages::COPY_SRC;
         assert_eq!(
-            select_advertised_surface_policy(&no_required_usage, false),
+            select_advertised_surface_policy(&no_required_usage, false, pacing),
             None
         );
 
@@ -3590,7 +3704,11 @@ mod tests {
         ]);
         no_blit_destination.usages = wgpu::TextureUsages::RENDER_ATTACHMENT;
         assert_eq!(
-            select_advertised_surface_policy(&no_blit_destination, false),
+            select_advertised_surface_policy(
+                &no_blit_destination,
+                false,
+                pacing
+            ),
             None
         );
     }
