@@ -25,13 +25,25 @@ struct ChannelEditor: View {
     private var nowMS: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { editor }
+            .interactiveDismissDisabled(busy || model.uncertain)
+            .tint(GuideInk.accent)
+            .preferredColorScheme(.dark)
+    }
+
+    private var editor: some View {
+        let action = footer(model.issue ?? message, label: "Review lineup", enabled: model.issue == nil) { prepare() }
+        return ChannelActionLayout(actions: action) { inline in
             Form {
                 Section {
                     TextField("Channel name", text: $model.title)
                         .textInputAutocapitalization(.words).submitLabel(.done)
+                } header: {
+                    Text(model.replacing == nil ? model.kind.label : "Edit channel")
+                        .font(.title2.bold()).foregroundStyle(.primary)
+                        .textCase(nil).accessibilityAddTraits(.isHeader)
                 } footer: {
-                    Text(model.savedSource == nil ? model.kind.explanation :
+                    Text(model.savedSource == nil ? model.kind.explanation(collections: model.support.collections) :
                             "You can rename this lineup. Review runs the saved selection again before you save.")
                 }
                 if let saved = model.savedSource {
@@ -55,6 +67,7 @@ struct ChannelEditor: View {
                     }
                     sourceInputs
                 }
+                if let inline { inline.listRowInsets(EdgeInsets()) }
                 Section {
                     Button("Discard draft", role: .destructive) { discard = true }
                 }
@@ -66,10 +79,6 @@ struct ChannelEditor: View {
                 if !available { changingOrder = .inactive }
             }
             .disabled(busy)
-            .safeAreaInset(edge: .bottom) {
-                footer(model.issue ?? message, label: "Review lineup", enabled: model.issue == nil) { prepare() }
-            }
-            .navigationTitle(model.replacing == nil ? model.kind.label : "Edit channel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -107,9 +116,6 @@ struct ChannelEditor: View {
             }
             .task(id: refresh) { await model.load(features, in: directory.session) }
         }
-        .interactiveDismissDisabled(busy || model.uncertain)
-        .tint(GuideInk.accent)
-        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder private var sourceInputs: some View {
@@ -121,7 +127,7 @@ struct ChannelEditor: View {
                     Text("Pick titles").tag(false)
                     Text("Use filters").tag(true)
                 }
-                .pickerStyle(.segmented)
+                .modifier(ChannelChoiceStyle())
                 .onChange(of: model.useFilters) { _, _ in changingOrder = .inactive }
             }
             if model.useFilters { filterSettings } else { manual }
@@ -329,7 +335,7 @@ struct ChannelEditor: View {
             Button(action: action) {
                 Text(label).bold().frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(.borderedProminent).foregroundStyle(ShellPalette.canvas)
+            .buttonStyle(ChannelPrimaryAction())
             .disabled(busy || !enabled)
         }
         .padding().background(.ultraThinMaterial)
@@ -377,6 +383,12 @@ struct ChannelEditor: View {
     }
 
     private func reviewPage(_ confirmation: ChannelConfirmation) -> some View {
+        ChannelActionLayout(actions: reviewActions(confirmation)) { inline in
+            reviewList(confirmation, inline: inline)
+        }
+    }
+
+    private func reviewList<Actions: View>(_ confirmation: ChannelConfirmation, inline: Actions?) -> some View {
         let view = confirmation.view
         return List {
             Section {
@@ -437,6 +449,7 @@ struct ChannelEditor: View {
             if !model.uncertain && !expired && !previewChanged {
                 Button("Refresh preview") { prepare() }.disabled(busy)
             }
+            if let inline { inline.listRowInsets(EdgeInsets()) }
         }
         .scrollContentBackground(.hidden).background(ShellPalette.canvas)
         .navigationTitle("Review lineup").navigationBarTitleDisplayMode(.inline)
@@ -448,32 +461,31 @@ struct ChannelEditor: View {
                 prepare()
             }
         }
-        .safeAreaInset(edge: .bottom) {
-            if model.uncertain {
-                footer(message, label: "Return to guide", enabled: true) { dismiss() }
-            } else {
-                if expired || previewChanged {
-                    footer(message ?? (previewChanged ? "Check the new episode choices." : "This preview expired."),
-                           label: "Refresh preview", enabled: true) {
-                        guard review, preview?.definition === confirmation.definition, expired || previewChanged else { return }
-                        prepare()
-                    }
-                } else if view.needsChoice {
-                    footer("Choose a starting point for each new source.", label: "Edit sources", enabled: true) {
-                        review = false
-                    }
-                } else {
-                    footer(message, label: model.replacing == nil ? "Create channel" : "Save changes",
-                           enabled: true) { submit(confirmation) }
-                        .id(ObjectIdentifier(confirmation.definition))
-                }
-            }
-        }
         .task(id: view.expiresMs) {
             let wait = view.expiresMs > nowMS ? view.expiresMs - nowMS : 0
             expired = wait == 0
             do { try await Task.sleep(for: .milliseconds(min(wait, 86_400_000))) } catch { return }
             if !Task.isCancelled { expired = true }
+        }
+    }
+
+    @ViewBuilder private func reviewActions(_ confirmation: ChannelConfirmation) -> some View {
+        if model.uncertain {
+            footer(message, label: "Return to guide", enabled: true) { dismiss() }
+        } else if expired || previewChanged {
+            footer(message ?? (previewChanged ? "Check the new episode choices." : "This preview expired."),
+                   label: "Refresh preview", enabled: true) {
+                guard review, preview?.definition === confirmation.definition, expired || previewChanged else { return }
+                prepare()
+            }
+        } else if confirmation.view.needsChoice {
+            footer("Choose a starting point for each new source.", label: "Edit sources", enabled: true) {
+                review = false
+            }
+        } else {
+            footer(message, label: model.replacing == nil ? "Create channel" : "Save changes",
+                   enabled: true) { submit(confirmation) }
+                .id(ObjectIdentifier(confirmation.definition))
         }
     }
 

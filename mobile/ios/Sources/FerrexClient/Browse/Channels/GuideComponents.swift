@@ -14,6 +14,96 @@ enum GuideInk {
     }
 }
 
+/// Keep disabled labels readable over both the guide and sheet material.
+/// The system still owns focus, activation and disabled semantics.
+struct ChannelPrimaryAction: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(enabled ? ShellPalette.canvas : GuideInk.quiet)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 18).padding(.vertical, 8)
+            .frame(minHeight: 48)
+            .background(enabled ? GuideInk.accent : GuideInk.raised, in: Capsule())
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed && enabled ? 0.78 : 1)
+    }
+}
+
+/// Keep the primary action within reach on tall screens. In landscape,
+/// with the keyboard up, or at large text sizes, leave enough room for
+/// the form by moving the same action into its scrolling content.
+struct ChannelActionLayout<Actions: View, Page: View>: View {
+    @ScaledMetric(relativeTo: .footnote) private var minimumHeight: CGFloat = 280
+    private let actions: Actions
+    private let page: (Actions?) -> Page
+
+    init(actions: Actions, @ViewBuilder page: @escaping (Actions?) -> Page) {
+        self.actions = actions
+        self.page = page
+    }
+
+    var body: some View {
+        GeometryReader { space in
+            let inline = space.size.height < max(300, minimumHeight)
+            page(inline ? actions : nil)
+                .safeAreaInset(edge: .bottom) {
+                    if !inline { actions }
+                }
+        }
+    }
+}
+
+/// Segmented controls keep their small labels at accessibility sizes.
+/// Inside a Form or List the inline picker gives each choice its own row.
+struct ChannelChoiceStyle: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+
+    func body(content: Content) -> some View {
+        if type.isAccessibilitySize {
+            content.pickerStyle(.inline)
+        } else {
+            content.pickerStyle(.segmented)
+        }
+    }
+}
+
+/// Give the current filter and every alternative a visible tap target even
+/// when the four labels no longer fit in a single row.
+struct ChannelFilterLayout: Layout {
+    private func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var bottom: CGFloat = 0
+        return subviews.map { view in
+            let ideal = view.sizeThatFits(.unspecified)
+            let size = ideal.width <= width ? ideal : view.sizeThatFits(.init(width: width, height: nil))
+            if x > 0 && x + size.width > width {
+                x = 0
+                y = bottom + 8
+            }
+            let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+            x = frame.maxX + 8
+            bottom = max(bottom, frame.maxY)
+            return frame
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = frames(width: proposal.width ?? .infinity, subviews: subviews)
+        return CGSize(width: rows.map(\.maxX).max() ?? 0, height: rows.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(width: bounds.width, subviews: subviews)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                       anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
 /// A local mark for channels with no image. Never request a poster using
 /// an occurrence ID, which isn't a library identity.
 struct ChannelMark: View {

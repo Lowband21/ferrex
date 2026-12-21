@@ -25,9 +25,11 @@ enum ChannelCreation: Hashable {
         }
     }
 
-    var explanation: String {
+    func explanation(collections: Bool) -> String {
         switch self {
-        case .personal: "Take turns across series or collections. New episodes can join as you watch."
+        case .personal:
+            collections ? "Take turns across series or collections. New episodes can join as you watch."
+                        : "Take turns across series. New episodes can join as you watch."
         case .reruns: "Shuffle favorites one title at a time and repeat. Only this channel remembers your place."
         case .manual: "Pick titles or filter by genre, name and runtime. The lineup stops at the end."
         case .collection: "Start with an existing collection and review the play order."
@@ -37,7 +39,7 @@ enum ChannelCreation: Hashable {
     var symbol: String {
         switch self {
         case .personal: "repeat"
-        case .reruns: "arrow.triangle.2.circlepath"
+        case .reruns: "star"
         case .manual: "list.number"
         case .collection: "rectangle.stack"
         }
@@ -245,7 +247,7 @@ final class ChannelEditorModel {
         if savedSource != nil { return nil }
         switch kind {
         case .personal, .reruns:
-            if replacing == nil && sources.isEmpty { return "Add a series or collection." }
+            if replacing == nil && sources.isEmpty { return support.collections ? "Add a series or collection." : "Add a series." }
             if sources.count > Int(options.maxSources) { return "Remove a source to fit the server’s limit." }
             if sources.contains(where: { $0.progress == .retain && !retained.contains($0.sourceId) }) {
                 return "Choose where to start each new source with separate progress."

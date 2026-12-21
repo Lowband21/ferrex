@@ -58,7 +58,7 @@ struct ChannelPicker: View {
                 Picker("Search in", selection: $tab) {
                     Text("Movies").tag(MediaSearchTab.movies)
                     Text("Series & episodes").tag(MediaSearchTab.series)
-                }.pickerStyle(.segmented)
+                }.modifier(ChannelChoiceStyle())
             }
             if query.isEmpty {
                 ContentUnavailableView(allTitles ? "Find titles" : "Find a series",

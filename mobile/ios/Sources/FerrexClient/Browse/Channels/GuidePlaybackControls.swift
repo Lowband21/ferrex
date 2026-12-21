@@ -131,9 +131,7 @@ struct GuidePlaybackControls: View {
                         .fontWeight(.semibold)
                         .frame(maxWidth: .infinity, minHeight: 32)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(ShellPalette.accent)
-                .foregroundStyle(ShellPalette.canvas)
+                .buttonStyle(ChannelPrimaryAction())
                 .disabled(!player.canTune)
                 ForEach(skips, id: \.command) { skip in
                     Button(skip.label, systemImage: skip.command == .skipTitle ? "forward.end.fill" : "arrow.triangle.2.circlepath") {
@@ -234,7 +232,22 @@ private struct UpdatedLineupReview: View {
     @State private var failed = false
 
     var body: some View {
-        NavigationStack {
+        NavigationStack { updatedLineup }
+    }
+
+    @ViewBuilder private var startAction: some View {
+        if let rows, !rows.isEmpty, !failed, review.visit == directory.visit {
+            Button(action: start) {
+                Label(review.choice.label, systemImage: "play.fill")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(ChannelPrimaryAction())
+            .padding().background(.regularMaterial)
+        }
+    }
+
+    private var updatedLineup: some View {
+        ChannelActionLayout(actions: startAction) { inline in
             List {
                 if let message = review.choice.confirmation {
                     Text(message).foregroundStyle(GuideInk.quiet)
@@ -248,21 +261,12 @@ private struct UpdatedLineupReview: View {
                 } else {
                     ProgressView("Checking titles…")
                 }
+                if let inline { inline.listRowInsets(EdgeInsets()) }
             }
             .navigationTitle("Updated lineup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let rows, !rows.isEmpty, !failed, review.visit == directory.visit {
-                    Button(action: start) {
-                        Label(review.choice.label, systemImage: "play.fill")
-                            .frame(maxWidth: .infinity, minHeight: 32)
-                    }
-                    .buttonStyle(.borderedProminent).tint(ShellPalette.accent).foregroundStyle(ShellPalette.canvas)
-                    .padding().background(.regularMaterial)
-                }
             }
             .task(id: review.id) {
                 guard review.visit == directory.visit else { return }

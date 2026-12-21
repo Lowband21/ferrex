@@ -102,8 +102,9 @@ struct EditUpcoming: View {
                         Button("Refresh channel") { dismiss(); refresh() }
                     }
                 } else {
-                    editor
-                        .safeAreaInset(edge: .bottom) { primaryAction }
+                    ChannelActionLayout(actions: primaryAction) { inline in
+                        editor(inline: inline)
+                    }
                 }
             }
             .navigationTitle(reviewing ? "Review lineup" : "Edit upcoming")
@@ -133,7 +134,7 @@ struct EditUpcoming: View {
         .tint(GuideInk.accent)
     }
 
-    private var editor: some View {
+    private func editor<Actions: View>(inline: Actions?) -> some View {
         List {
             VStack(alignment: .leading, spacing: 8) {
                 Text(fresh ? "This order applies to this run. Your saved lineup stays the same." :
@@ -172,6 +173,7 @@ struct EditUpcoming: View {
                     }
                 }
             }
+            if let inline { inline.listRowInsets(EdgeInsets()) }
         }
         .environment(\.editMode, .constant(reviewing ? .inactive : .active))
         .id(reviewing)
@@ -216,7 +218,7 @@ struct EditUpcoming: View {
             Text(submitting ? "Applying…" : reviewing ? "Apply changes" : "Review changes")
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent).controlSize(.large).foregroundStyle(ShellPalette.canvas)
+        .buttonStyle(ChannelPrimaryAction())
         .disabled(submitting || !order.changed || (fresh && order.rows.isEmpty))
         .id(reviewing)
         .padding().background(.bar)

@@ -193,20 +193,28 @@ private struct ChannelList: View {
     }
 
     @ViewBuilder private func heading(_ directory: ChannelDirectory) -> some View {
-        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-        layout {
-            Text(directory.cards.isEmpty ? "Make your first channel" : "Your channels")
-                .font(.title2.bold()).accessibilityAddTraits(.isHeader).frame(maxWidth: .infinity, alignment: .leading)
-            if !directory.cards.isEmpty && draft == nil {
-                Button("New channel", systemImage: "plus") { creator = true }
-                    .buttonStyle(.borderedProminent).foregroundStyle(ShellPalette.canvas)
-                    .controlSize(.large).disabled(busy)
+        if !directory.cards.isEmpty && draft == nil {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    guideTitle(directory).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 12)
+                    newChannel.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    guideTitle(directory)
+                    newChannel
+                }
             }
+        } else {
+            guideTitle(directory)
         }
         if directory.cards.count >= 4 || !search.isEmpty {
             HStack {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                TextField("Find a channel or programme", text: $guideState.search).autocorrectionDisabled()
+                TextField("Find a channel or programme", text: $guideState.search,
+                          prompt: Text(type.isAccessibilitySize ? "Search" : "Find a channel or programme")
+                            .foregroundStyle(GuideInk.quiet))
+                    .autocorrectionDisabled()
                 if !search.isEmpty {
                     Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
@@ -215,21 +223,33 @@ private struct ChannelList: View {
                 .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
         }
         if directory.cards.count > 1 || directory.cards.contains(where: \.archived) || filter != .all {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(GuideFilter.allCases.filter { choice in
-                        choice == .all || choice == filter || directory.cards.contains { choice.includes($0, search: "") }
-                    }, id: \.self) { choice in
-                        Button(choice.rawValue) { filter = choice }
+            ChannelFilterLayout {
+                ForEach(GuideFilter.allCases.filter { choice in
+                    choice == .all || choice == filter || directory.cards.contains { choice.includes($0, search: "") }
+                }, id: \.self) { choice in
+                    Button { filter = choice } label: {
+                        Text(choice.rawValue)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(choice == filter ? ShellPalette.canvas : GuideInk.quiet)
                             .padding(.horizontal, 15).frame(minHeight: 44)
                             .background(choice == filter ? GuideInk.accent : GuideInk.raised, in: Capsule())
-                            .accessibilityAddTraits(choice == filter ? .isSelected : [])
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(choice == filter ? .isSelected : [])
                 }
             }
         }
+    }
+
+    private func guideTitle(_ directory: ChannelDirectory) -> some View {
+        Text(directory.cards.isEmpty ? "Make your first channel" : "Your channels")
+            .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+    }
+
+    private var newChannel: some View {
+        Button("New channel", systemImage: "plus") { creator = true }
+            .buttonStyle(ChannelPrimaryAction()).disabled(busy)
     }
 
     @ViewBuilder private func rows(_ directory: ChannelDirectory) -> some View {
@@ -261,6 +281,16 @@ private struct ChannelList: View {
     private enum Starter {
         case channel(ChannelCreation)
         case follow
+
+        var ink: Color {
+            switch self {
+            case .channel(.personal): Color(red: 0.45, green: 0.87, blue: 0.80)
+            case .channel(.reruns): Color(red: 0.95, green: 0.71, blue: 0.54)
+            case .channel(.manual): Color(red: 0.66, green: 0.73, blue: 1)
+            case .channel(.collection): Color(red: 0.80, green: 0.71, blue: 1)
+            case .follow: Color(red: 0.76, green: 0.86, blue: 0.57)
+            }
+        }
     }
 
     private var creationPanel: some View {
@@ -284,24 +314,27 @@ private struct ChannelList: View {
     }
 
     @ViewBuilder private func creationChoices(_ directory: ChannelDirectory) -> some View {
-        ForEach(ChannelCreation.options(directory.client.support(), reruns: directory.client.extras().reruns), id: \.self) { choice in
-            starterButton(title: choice.label, explanation: choice.explanation, symbol: choice.symbol) {
+        let support = directory.client.support()
+        ForEach(ChannelCreation.options(support, reruns: directory.client.extras().reruns), id: \.self) { choice in
+            starterButton(title: choice.label, explanation: choice.explanation(collections: support.collections),
+                          symbol: choice.symbol, ink: Starter.channel(choice).ink) {
                 selectStarter(.channel(choice), in: directory)
             }
         }
-        if directory.client.support().follow {
+        if support.follow {
             starterButton(title: "Follow a series",
                           explanation: "Keep new episodes together in Following, using your regular watch progress.",
-                          symbol: "plus.rectangle.on.rectangle") { selectStarter(.follow, in: directory) }
+                          symbol: "plus.rectangle.on.rectangle", ink: Starter.follow.ink) { selectStarter(.follow, in: directory) }
         }
     }
 
-    private func starterButton(title: String, explanation: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func starterButton(title: String, explanation: String, symbol: String, ink: Color,
+                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 if !type.isAccessibilitySize {
                     Image(systemName: symbol).font(.title2).frame(width: 44, height: 44)
-                        .background(GuideInk.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .background(ink.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 6) {
@@ -311,6 +344,7 @@ private struct ChannelList: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right").font(.caption).accessibilityHidden(true)
             }
+            .foregroundStyle(ink)
             .multilineTextAlignment(.leading).padding(16)
             .background(GuideInk.raised, in: RoundedRectangle(cornerRadius: 12))
         }.disabled(busy || draft != nil)

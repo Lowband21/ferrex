@@ -7,6 +7,7 @@ struct ChannelArtEditor: View {
     let selection: ChannelSelection
     let art: ChannelGuideArt
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @Environment(BrowseStore.self) private var browse: BrowseStore?
     @State private var editor: ChannelCoverSlot?
     @State private var problem: String?
@@ -73,7 +74,9 @@ struct ChannelArtEditor: View {
 
     private func option(_ slot: ChannelCoverSlot, detail: String, cover: ChannelCoverHandle) -> some View {
         Button { problem = nil; editor = slot } label: {
-            HStack(spacing: 16) {
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                : AnyLayout(HStackLayout(spacing: 16))
+            layout {
                 let width: CGFloat = slot == .poster ? 64 : 96
                 if let source = cover.display([slot]), let images = browse?.images {
                     HomeChannelArt(key: source.key, crop: source.image, images: images, title: card.title,
@@ -86,7 +89,7 @@ struct ChannelArtEditor: View {
                     Text(detail).font(.callout).foregroundStyle(GuideInk.quiet)
                     Text(cover.customized(slot: slot) ? "Custom" : "Automatic").font(.caption).foregroundStyle(GuideInk.accent)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").accessibilityHidden(true)
+                if !type.isAccessibilitySize { Image(systemName: "chevron.right").accessibilityHidden(true) }
             }
             .multilineTextAlignment(.leading)
             .padding(14)
