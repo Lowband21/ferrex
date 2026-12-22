@@ -246,18 +246,25 @@ fn daemon_boot(
             }
         };
 
-    let (main_id, open) = window::open(window::Settings {
-        size: if let Some(preview) = config.design_preview.as_ref() {
-            preview.viewport
+    let (size, _placement) =
+        if let Some(preview) = config.design_preview.as_ref() {
+            (preview.viewport, None)
         } else if tenfoot_enabled {
-            iced::Size::new(1920.0, 1080.0)
+            (iced::Size::new(1920.0, 1080.0), None)
         } else {
             fit_main_window(iced::Size::new(1620.0, 1080.0))
-        },
+        };
+    let (main_id, open) = window::open(window::Settings {
+        size,
         resizable: true,
         decorations: !tenfoot_enabled,
         transparent: true,
         exit_on_close_request: false,
+        // Windows places a new window down and to the right of the last one;
+        // centred in the work area, a fitted window stays wholly on screen.
+        #[cfg(target_os = "windows")]
+        position: _placement
+            .map_or(window::Position::Default, window::Position::Specific),
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
             application_id: application_id().to_string(),
@@ -283,13 +290,17 @@ fn daemon_boot(
 /// caption and the resize borders.
 const WINDOW_FRAME: iced::Size = iced::Size::new(16.0, 40.0);
 
-/// The main window's size, shrunk to fit the primary display's work area where
-/// the platform reports one, so a 1080-pixel screen, or a scaled one, shows
-/// the whole window.
-fn fit_main_window(size: iced::Size) -> iced::Size {
+/// The main window's size, shrunk to fit the primary display's work area
+/// where the platform reports one, and the outer position that centres it
+/// there, so a 1080-pixel screen, or a scaled one, shows the whole window
+/// above the taskbar.
+fn fit_main_window(size: iced::Size) -> (iced::Size, Option<iced::Point>) {
     match work_area() {
-        Some(area) => fit_within(size, area),
-        None => size,
+        Some(area) => {
+            let size = fit_within(size, area.size());
+            (size, Some(centred_in(size, area)))
+        }
+        None => (size, None),
     }
 }
 
@@ -301,10 +312,23 @@ fn fit_within(size: iced::Size, area: iced::Size) -> iced::Size {
     iced::Size::new(size.width.min(room.width), size.height.min(room.height))
 }
 
+/// The outer position that centres a window of content `size`, with its
+/// frame, in `area`.
+fn centred_in(size: iced::Size, area: iced::Rectangle) -> iced::Point {
+    iced::Point::new(
+        (area.x + (area.width - size.width - WINDOW_FRAME.width) / 2.0)
+            .max(area.x)
+            .round(),
+        (area.y + (area.height - size.height - WINDOW_FRAME.height) / 2.0)
+            .max(area.y)
+            .round(),
+    )
+}
+
 /// The primary display's work area in logical pixels. The event loop has made
 /// the process aware of per-monitor DPI by the time the first window opens.
 #[cfg(target_os = "windows")]
-fn work_area() -> Option<iced::Size> {
+fn work_area() -> Option<iced::Rectangle> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::HiDpi::GetDpiForSystem;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -325,16 +349,16 @@ fn work_area() -> Option<iced::Size> {
     .ok()?;
     // SAFETY: a plain query of the system's DPI.
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    (scale > 0.0).then(|| {
-        iced::Size::new(
-            (area.right - area.left) as f32 / scale,
-            (area.bottom - area.top) as f32 / scale,
-        )
+    (scale > 0.0).then(|| iced::Rectangle {
+        x: area.left as f32 / scale,
+        y: area.top as f32 / scale,
+        width: (area.right - area.left) as f32 / scale,
+        height: (area.bottom - area.top) as f32 / scale,
     })
 }
 
 #[cfg(not(target_os = "windows"))]
-fn work_area() -> Option<iced::Size> {
+fn work_area() -> Option<iced::Rectangle> {
     None
 }
 
@@ -498,8 +522,8 @@ pub fn application_with_presets(
 
 #[cfg(test)]
 mod window_fit_tests {
-    use super::fit_within;
-    use iced::Size;
+    use super::{centred_in, fit_within};
+    use iced::{Point, Rectangle, Size};
 
     #[test]
     fn the_main_window_shrinks_to_a_small_or_scaled_work_area() {
@@ -516,5 +540,26 @@ mod window_fit_tests {
         );
         // A large screen leaves it alone.
         assert_eq!(fit_within(wanted, Size::new(2560.0, 1400.0)), wanted);
+    }
+
+    #[test]
+    fn the_fitted_window_is_centred_above_the_taskbar() {
+        let area = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1032.0,
+        };
+        let size = fit_within(Size::new(1620.0, 1080.0), area.size());
+        let at = centred_in(size, area);
+        assert_eq!(at, Point::new(142.0, 0.0));
+        assert!(at.y + size.height + 40.0 <= area.height);
+        // A work area that does not start at the origin keeps the window in it.
+        let shifted = Rectangle {
+            x: 100.0,
+            y: 50.0,
+            ..area
+        };
+        assert_eq!(centred_in(size, shifted), Point::new(242.0, 50.0));
     }
 }

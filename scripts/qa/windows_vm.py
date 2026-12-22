@@ -588,17 +588,21 @@ def bar_colours(png, box):
     return tuple(colours)
 
 
-# The player draws its controls along the bottom of the video. A ("differs", A, B, ...) check compares
-# that band of the window between two shots: one with the controls shown, one without.
+# The player draws its controls in bands along the top and bottom of the video. A ("differs", A, B,
+# ...) check compares those bands of the window between two shots: one with the controls shown, one
+# without. The video between them keeps moving, so the middle is left out.
 BAND_DIFFERENCE = 6.0
 
 
 def lower_band(png, box):
-    """The bottom fifth of the box, as 64 by 12 grey levels."""
+    """The top eighth and bottom fifth of the box, each as 64 by 12 grey levels."""
     from PIL import Image
     left, top, right, bottom = box
-    image = Image.open(io.BytesIO(png)).convert("L").crop((left, bottom - (bottom - top) // 5, right, bottom))
-    return list(image.resize((64, 12)).getdata())
+    image = Image.open(io.BytesIO(png)).convert("L")
+    bands = []
+    for upper, lower in ((top, top + (bottom - top) // 8), (bottom - (bottom - top) // 5, bottom)):
+        bands += list(image.crop((left, upper, right, lower)).resize((64, 12)).getdata())
+    return bands
 
 
 def band_difference(band, other):
@@ -802,7 +806,7 @@ def judge(scene, shots, files):
             if band is None or other is None:
                 failures.append(f"{check[1]}: no window band to compare with {check[2]}")
             elif band_difference(band, other) < BAND_DIFFERENCE:
-                failures.append(f"{check[1]}'s lower band matches {check[2]}'s "
+                failures.append(f"{check[1]}'s control bands match {check[2]}'s "
                                 f"(difference {band_difference(band, other):.1f}): no {check[3]} drawn over the video")
         elif check[0] == "dpi":
             dpi = (shots.get(check[1]) or {}).get("dpi")
@@ -859,6 +863,9 @@ def run(args):
         if problems:
             failed[scene.name] = problems
         say(f"scene {scene.name}:", "FAILED: " + "; ".join(problems) if problems else "passed")
+    if args.shots:
+        wanted = set(args.shots.split(","))
+        shots = [shot for shot in shots if shot[0] in wanted or shot[0].endswith("-failed")]
     print_shots(shots)
     say(f"{len(scenes) - len(failed)} of {len(scenes)} scenes passed in {time.monotonic() - started:.0f} s")
     return 1 if failed else 0
@@ -955,6 +962,7 @@ def main(argv=None):
     go.add_argument("--cold", action="store_true",
                     help="boot the installed image instead of restoring its saved state (slower; for a state that "
                          "no longer restores)")
+    go.add_argument("--shots", help="only these screenshots in the log, comma-separated (failures always)")
     go.add_argument("--tail", type=int, default=40, help="lines of each fetched log to print (default 40)")
     sub.add_parser("scenes", help="list the scenes")
     out = sub.add_parser("unpack", help="write the SHOTs of a check's log on standard input to DIR")
