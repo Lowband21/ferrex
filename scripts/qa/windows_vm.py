@@ -91,7 +91,7 @@ class Scene:
     needs: tuple = ()                 # "player", "mpv", "media"
     vulkan: bool = False              # lavapipe registered with the Vulkan loader while it runs
     checks: tuple = ()                # ("shot", NAME) | ("log", FILE, REGEX) | ("bars", NAME, COLOURS)
-                                      # | ("differs", NAME, OTHER, "controls") | ("dpi", NAME, DPI)
+                                      # | ("differs"/"same", NAME, OTHER, "controls") | ("dpi", NAME, DPI)
     fetch: tuple = ()                 # files under the job's out folder whose tails the log shows
     helpers: bool = False             # dot-source COMPOSITED_HELPERS (window states, scale, harness mailbox)
 
@@ -175,6 +175,7 @@ public static class FerrexScene {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
     [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint pathCount, int[] paths, ref uint modeCount, int[] modes, IntPtr topology);
@@ -251,6 +252,18 @@ function Show-Controls($process) {
     Start-Sleep -Milliseconds 600
 }
 
+# Rest the pointer over the window for `seconds` as a real mouse rests: its sensor still reports a
+# pixel of jitter back and forth, which reaches the player as moves.
+function Hold-Pointer([int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    $step = 1
+    while ((Get-Date) -lt $deadline) {
+        [FerrexScene]::mouse_event(0x0001, $step, 0, 0, [UIntPtr]::Zero)   # MOUSEEVENTF_MOVE
+        $step = -$step
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 # Park the pointer off the window and wait for the controls to hide.
 function Hide-Controls {
     [FerrexScene]::SetCursorPos(1910, 1070) | Out-Null
@@ -314,7 +327,7 @@ def composited_scene(name, scale=100, about=""):
     while the scene changes the window, each state shot with the controls over the video."""
     log = f"{name}.stderr.log"
     shots = [f"{name}-{part}" for part in
-             ("play", "controls", "resized", "maximized", "fullscreen", "restored", "seeked", "tracks")]
+             ("play", "controls", "idle", "resized", "maximized", "fullscreen", "restored", "seeked", "tracks")]
     scale_on = f"Set-Scale {scale}\n" if scale != 100 else ""
     scale_off = "Set-Scale 100\n" if scale != 100 else ""
     script = f"""
@@ -332,22 +345,26 @@ Hide-Controls
 Checkpoint '{shots[0]}' $process | Out-Null
 Show-Controls $process
 Checkpoint '{shots[1]}' $process | Out-Null
+# The pointer rests over the video: the controls go after their timeout, as a viewer leaves them,
+# even while the mouse keeps reporting a pixel of jitter.
+Hold-Pointer 6
+Checkpoint '{shots[2]}' $process | Out-Null
 Hide-Controls
 
 $before = (Wait-PlayerState $control {{ param($s) $true }} 'steady' 10 2).surface.extent
 Resize-Window $window 1100 700
 Wait-PlayerState $control {{ param($s) ($s.surface.extent -join 'x') -ne ($before -join 'x') }} 'resized' | Out-Null
-Checkpoint '{shots[2]}' $process | Out-Null
+Checkpoint '{shots[3]}' $process | Out-Null
 
 Set-WindowState $window maximize
 Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -ge 1800 }} 'maximized' | Out-Null
-Checkpoint '{shots[3]}' $process | Out-Null
+Checkpoint '{shots[4]}' $process | Out-Null
 Set-WindowState $window restore
 Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -lt 1800 }} 'restored from maximized' | Out-Null
 
 Send-PlayerCommand $control toggle_fullscreen
 Wait-PlayerState $control {{ param($s) $s.fullscreen -and [int]$s.surface.extent[0] -ge 1900 }} 'fullscreen' | Out-Null
-Checkpoint '{shots[4]}' $process | Out-Null
+Checkpoint '{shots[5]}' $process | Out-Null
 Send-PlayerCommand $control toggle_fullscreen
 Wait-PlayerState $control {{ param($s) -not $s.fullscreen -and [int]$s.surface.extent[0] -lt 1900 }} 'windowed' | Out-Null
 
@@ -355,7 +372,7 @@ Set-WindowState $window minimize
 Start-Sleep -Seconds 2
 Set-WindowState $window restore
 Wait-PlayerState $control {{ param($s) $s.playing }} 'restored from minimized' 30 30 | Out-Null
-Checkpoint '{shots[5]}' $process | Out-Null
+Checkpoint '{shots[6]}' $process | Out-Null
 
 $position = (Read-PlayerState $control).position_seconds
 Send-PlayerCommand $control seek_forward
@@ -363,14 +380,14 @@ Wait-PlayerState $control {{ param($s) $s.position_seconds -ge $position + 3 }} 
 $position = (Read-PlayerState $control).position_seconds
 Send-PlayerCommand $control seek_backward
 Wait-PlayerState $control {{ param($s) $s.position_seconds -le $position - 2 }} 'seeked back' | Out-Null
-Checkpoint '{shots[6]}' $process | Out-Null
+Checkpoint '{shots[7]}' $process | Out-Null
 
 $tracks = Read-PlayerState $control
 Send-PlayerCommand $control cycle_audio
 Wait-PlayerState $control {{ param($s) $s.selected_audio -ne $tracks.selected_audio }} 'audio track changed' | Out-Null
 Send-PlayerCommand $control cycle_subtitle
 Wait-PlayerState $control {{ param($s) $s.selected_subtitle -ne $tracks.selected_subtitle }} 'subtitle track changed' 30 30 | Out-Null
-Checkpoint '{shots[7]}' $process | Out-Null
+Checkpoint '{shots[8]}' $process | Out-Null
 
 Send-PlayerCommand $control finish
 if (-not $process.WaitForExit(30000)) {{ throw 'the player did not exit after finish' }}
@@ -387,6 +404,7 @@ if ($process.ExitCode -ne 0) {{ throw "the player exited with $($process.ExitCod
     for shot in shots:
         checks += [("shot", shot), ("bars", shot, TESTSRC2_BARS)]
     checks.append(("differs", shots[1], shots[0], "controls"))
+    checks.append(("same", shots[2], shots[0], "controls"))
     if scale != 100:
         checks.append(("dpi", shots[0], scale * 96 // 100))
     return Scene(name=name, about=about, needs=("player", "media"), vulkan=True, helpers=True,
@@ -808,6 +826,13 @@ def judge(scene, shots, files):
             elif band_difference(band, other) < BAND_DIFFERENCE:
                 failures.append(f"{check[1]}'s control bands match {check[2]}'s "
                                 f"(difference {band_difference(band, other):.1f}): no {check[3]} drawn over the video")
+        elif check[0] == "same":
+            band, other = ((shots.get(name) or {}).get("band") for name in check[1:3])
+            if band is None or other is None:
+                failures.append(f"{check[1]}: no window band to compare with {check[2]}")
+            elif band_difference(band, other) >= BAND_DIFFERENCE:
+                failures.append(f"{check[1]}'s control bands differ from {check[2]}'s "
+                                f"(difference {band_difference(band, other):.1f}): the {check[3]} stayed over the video")
         elif check[0] == "dpi":
             dpi = (shots.get(check[1]) or {}).get("dpi")
             if dpi != check[2]:
@@ -874,7 +899,8 @@ def run(args):
 def _drive(args, scenes, argv, runtime, work, disc, shots, results, files, started):
     """Restores the VM, runs the job and collects what the scenes judge."""
     read_bars = {check[1] for scene in scenes for check in scene.checks if check[0] == "bars"}
-    read_bands = {name for scene in scenes for check in scene.checks if check[0] == "differs" for name in check[1:3]}
+    read_bands = {name for scene in scenes for check in scene.checks if check[0] in ("differs", "same")
+                  for name in check[1:3]}
     with one_at_a_time(), Vm(argv, runtime, work / "qemu.log") as vm:
         try:
             qmp = vm.qmp()

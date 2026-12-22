@@ -1839,8 +1839,10 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::MouseMoved(_) => {
-            state.update_controls(true);
+        PlayerMessage::MouseMoved(at) => {
+            if state.pointer_moved(at) {
+                state.update_controls(true);
+            }
             DomainUpdateResult::task(Task::none())
         }
 

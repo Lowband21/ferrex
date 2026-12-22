@@ -77,6 +77,10 @@ pub enum ChannelLineupAction {
     LastTitle,
 }
 
+/// Logical pixels the pointer must move from where it last counted to be user
+/// activity. A resting mouse can still report a pixel or two of sensor jitter.
+const POINTER_MOVE_THRESHOLD: f32 = 4.0;
+
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
     pub(crate) companion_worker_joins:
@@ -172,6 +176,10 @@ pub struct PlayerDomainState {
     // Controls visibility
     pub controls: bool,
     pub controls_time: Instant,
+    /// Where the pointer was when it last counted as activity over the player.
+    /// Pointer reports that stay near it, from a resting mouse or a window
+    /// system reporting the pointer again, must not hold up the controls.
+    pub last_pointer: Option<iced_core::Point>,
 
     // Player settings
     pub is_fullscreen: bool,
@@ -390,6 +398,7 @@ impl Default for PlayerDomainState {
             seek_started_time: None,
             controls: true,
             controls_time: Instant::now(),
+            last_pointer: None,
             is_fullscreen: false,
             volume: 1.0,
             is_muted: false,
@@ -724,6 +733,30 @@ impl PlayerDomainState {
             || self.show_quality_menu
     }
 
+    /// A pointer report over the player. Returns whether the pointer moved
+    /// far enough from where it last counted to be user activity.
+    pub fn pointer_moved(&mut self, at: iced_core::Point) -> bool {
+        let distance = self.last_pointer.map(|last| last.distance(at));
+        let moved = distance.is_none_or(|d| d >= POINTER_MOVE_THRESHOLD);
+        log::debug!(
+            "FERREX_CONTROLS event=pointer x={:.1} y={:.1} distance={:?} counted={moved} controls={}",
+            at.x,
+            at.y,
+            distance,
+            self.controls
+        );
+        if moved {
+            if !self.controls {
+                log::info!(
+                    "FERREX_CONTROLS event=shown reason=pointer distance={:?}",
+                    distance
+                );
+            }
+            self.last_pointer = Some(at);
+        }
+        moved
+    }
+
     pub fn update_controls(&mut self, in_use: bool) {
         if in_use || !self.has_video() || self.menu_is_open() {
             self.controls = true;
@@ -777,6 +810,21 @@ impl PlayerDomainState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_real_pointer_move_counts_as_activity() {
+        use iced_core::Point;
+
+        let mut state = PlayerDomainState::default();
+        assert!(state.pointer_moved(Point::new(400.0, 300.0)));
+        // A resting mouse's reports near the same place do not count.
+        assert!(!state.pointer_moved(Point::new(400.0, 300.0)));
+        assert!(!state.pointer_moved(Point::new(401.5, 299.0)));
+        assert!(!state.pointer_moved(Point::new(402.0, 302.0)));
+        // A deliberate move does, and becomes the new resting place.
+        assert!(state.pointer_moved(Point::new(420.0, 300.0)));
+        assert!(!state.pointer_moved(Point::new(421.0, 301.0)));
+    }
+
     use super::*;
 
     #[test]
