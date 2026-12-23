@@ -173,6 +173,7 @@ pub struct PlaybackSource {
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
     uri: Url,
     title: Option<String>,
+    audio_only: bool,
     start_paused: bool,
     headers: Vec<PlaybackHttpHeader>,
     cookies: Vec<PlaybackCookie>,
@@ -195,6 +196,7 @@ impl PlaybackSource {
             playback_defaults: None,
             track_intent: None,
             title: None,
+            audio_only: false,
             start_paused: false,
             headers: Vec::new(),
             cookies: Vec::new(),
@@ -235,6 +237,16 @@ impl PlaybackSource {
     ) -> Option<&ferrex_core::api::types::playback_defaults::PlaybackDefaults>
     {
         self.playback_defaults.as_ref()
+    }
+
+    /// Suppress video streams and attached pictures on a listening plan.
+    pub fn with_audio_only(mut self, audio_only: bool) -> Self {
+        self.audio_only = audio_only;
+        self
+    }
+
+    pub(crate) fn audio_only(&self) -> bool {
+        self.audio_only
     }
 
     pub fn with_start_paused(mut self, paused: bool) -> Self {

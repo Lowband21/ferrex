@@ -185,6 +185,12 @@ pub(crate) struct Controller {
     pub error: Option<PersonalChannelError>,
 }
 impl Controller {
+    /// A different kind of player must not reset this attempt while the
+    /// ordinary ticket is pending or waiting for its previous delivery.
+    pub(crate) fn starting(&self) -> bool {
+        self.begin.is_some() || self.deferred.is_some()
+    }
+
     pub fn retry_available(&self) -> bool {
         self.error.is_some()
             && (self.begin.is_some() || !self.writes.is_empty())

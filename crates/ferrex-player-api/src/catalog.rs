@@ -14,7 +14,14 @@ use ferrex_core::api::{
 use reqwest::Method;
 use uuid::Uuid;
 
-pub use ferrex_client_core::{catalog::*, feature::FeatureGrant};
+pub use ferrex_client_core::{
+    catalog::*, feature::FeatureGrant, references::ContentKind,
+};
+
+fn compatible(headers: &reqwest::header::HeaderMap) -> bool {
+    let mut values = headers.get_all(VERSION_HEADER).iter();
+    values.next().is_some_and(|v| v == VERSION) && values.next().is_none()
+}
 
 #[derive(Clone)]
 pub struct CatalogConnection {
@@ -91,9 +98,9 @@ impl CatalogConnection {
         } else {
             Delivery::Uncertain
         };
-        let bytes = self
+        let (status, headers, bytes) = self
             .client
-            .native_request_bytes_with_refresh(
+            .native_response_with_refresh(
                 &self.lineage,
                 method,
                 &request.path,
@@ -121,8 +128,14 @@ impl CatalogConnection {
         let grant = self
             .grant()
             .map_err(|e| HistoryError::new(e.failure, delivery))?;
+        if status != reqwest::StatusCode::OK || !compatible(&headers) {
+            return Err(HistoryError::new(
+                HistoryFailure::Unsupported,
+                delivery,
+            ));
+        }
         let answer = call
-            .decode(&grant, now().unix_ms, 200, None, &bytes)
+            .decode(&grant, now().unix_ms, status.as_u16(), None, &bytes)
             .map_err(|e| {
                 let reason = if matches!(
                     e,
@@ -145,5 +158,156 @@ impl CatalogConnection {
             ));
         }
         Ok(answer)
+    }
+}
+
+/// One bounded response from the opened resource. The player never obtains
+/// the account bearer, the remote URL or the lease.
+pub struct CatalogSlice {
+    pub bytes: Vec<u8>,
+    pub length: u64,
+    pub media_type: String,
+}
+impl std::fmt::Debug for CatalogSlice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogSlice")
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CatalogConnection {
+    /// Request only the versioned cover selected by the checked title.
+    pub async fn cover(
+        &self,
+        session: &CatalogSession,
+        title: &CatalogTitle,
+    ) -> Result<Vec<u8>, HistoryError> {
+        let grant = self.grant()?;
+        let path = session
+            .cover(title, &grant)
+            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
+        let invalid = || HistoryError::read(HistoryFailure::Protocol);
+        let mut response = self
+            .client
+            .catalog_get(&self.lineage, &path)
+            .await?
+            .header(VERSION_HEADER, VERSION)
+            .header("Accept", "image/jpeg")
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|_| HistoryError::read(HistoryFailure::Unavailable))?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(HistoryError::http(
+                response.status().as_u16(),
+                false,
+                &[],
+            ));
+        }
+        if !compatible(response.headers())
+            || response
+                .headers()
+                .get("Content-Type")
+                .is_none_or(|s| s != "image/jpeg")
+        {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| invalid())? {
+            if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if self.grant()? != grant || !bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            return Err(HistoryError::read(HistoryFailure::Protocol));
+        }
+        Ok(bytes)
+    }
+
+    /// Read a bounded interval. The 0..=0 read is also the periodic guard for
+    /// a paused or fully buffered player. Never replay a credential to a redirect.
+    pub async fn range(
+        &self,
+        plan: &OpenedCatalogItem,
+        part: &str,
+        first: u64,
+        last: u64,
+    ) -> Result<CatalogSlice, HistoryError> {
+        use ferrex_core::api::types::catalog::LEASE_HEADER;
+        let grant = self.grant()?;
+        let invalid = || HistoryError::read(HistoryFailure::Protocol);
+        let length = last
+            .checked_sub(first)
+            .filter(|n| *n < 1024 * 1024)
+            .ok_or_else(invalid)?
+            + 1;
+        let resource = plan
+            .resource(&grant, part, now().unix_ms)
+            .map_err(|_| HistoryError::local(HistoryFailure::AccessDenied))?;
+        let mut answer = self
+            .client
+            .catalog_get(&self.lineage, &resource.path)
+            .await?
+            .header(VERSION_HEADER, VERSION)
+            .header(LEASE_HEADER, resource.lease_value)
+            .header("Accept-Encoding", "identity")
+            .header("Range", format!("bytes={first}-{last}"))
+            .timeout(std::time::Duration::from_secs(if length == 1 {
+                5
+            } else {
+                20
+            }))
+            .send()
+            .await
+            .map_err(|_| HistoryError::read(HistoryFailure::Unavailable))?;
+        if answer.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(HistoryError::http(
+                answer.status().as_u16(),
+                false,
+                &[],
+            ));
+        }
+        if !compatible(answer.headers()) {
+            return Err(invalid());
+        }
+        let header = |name: &str| {
+            answer
+                .headers()
+                .get(name)
+                .and_then(|s| s.to_str().ok())
+                .ok_or_else(invalid)
+        };
+        let media_type = header("Content-Type")?;
+        let total = catalog_range(
+            first,
+            last,
+            answer.status().as_u16(),
+            VERSION,
+            header("Content-Range")?,
+            media_type,
+            answer.content_length().ok_or_else(invalid)?,
+        )
+        .map_err(|_| invalid())?;
+        let media_type = media_type.to_owned();
+        let mut bytes = Vec::with_capacity(length as usize);
+        while let Some(chunk) = answer.chunk().await.map_err(|_| invalid())? {
+            if bytes.len() + chunk.len() > length as usize {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() != length as usize
+            || self.grant()? != grant
+            || now().unix_ms >= resource.expires_ms
+        {
+            return Err(invalid());
+        }
+        Ok(CatalogSlice {
+            bytes,
+            length: total,
+            media_type,
+        })
     }
 }

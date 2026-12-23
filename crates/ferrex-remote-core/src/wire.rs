@@ -225,6 +225,10 @@ pub enum SubtitleMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Session {
+    /// The item ID identifies this rendering only. Controllers may play,
+    /// pause and seek but cannot move or load it as a library reference.
+    #[serde(default, skip_serializing_if = "control_only_off")]
+    pub control_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_intent: Option<TrackIntent>,
     pub id: SessionId,
@@ -629,4 +633,8 @@ mod foreign_types {
     bounded!(Members, Member);
     bounded!(Receipts, Remembered);
     bounded!(LinkRoles, LinkRole);
+}
+
+fn control_only_off(value: &bool) -> bool {
+    !*value
 }

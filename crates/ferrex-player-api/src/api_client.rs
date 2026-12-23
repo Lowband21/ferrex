@@ -748,7 +748,7 @@ impl ApiClient {
         content_type: &'static str,
         headers: &[(&'static str, String)],
     ) -> std::result::Result<Vec<u8>, crate::history::HistoryError> {
-        self.native_request_bytes_with_refresh(
+        self.native_response_with_refresh(
             lineage,
             method,
             path,
@@ -761,10 +761,33 @@ impl ApiClient {
             true,
         )
         .await
+        .map(|(_, _, bytes)| bytes)
+    }
+
+    /// Capture the token and its generation under one lock. The caller
+    /// supplies a path generated from a checked catalog plan only.
+    pub(crate) async fn catalog_get(
+        &self,
+        lineage: &NativeLineage,
+        path: &str,
+    ) -> std::result::Result<
+        reqwest::RequestBuilder,
+        crate::history::HistoryError,
+    > {
+        use crate::history::{Delivery, HistoryError, HistoryFailure};
+        let store = self.token_store.read().await;
+        self.check_native_lineage(lineage, Delivery::NotDispatched)?;
+        let token = store.as_ref().ok_or_else(|| {
+            HistoryError::local(HistoryFailure::Reauthentication)
+        })?;
+        Ok(lineage
+            .client
+            .get(self.build_url(path))
+            .bearer_auth(&token.access_token))
     }
 
     /// A protocol may prohibit automatic replay even on token rotation.
-    pub(crate) async fn native_request_bytes_with_refresh(
+    pub(crate) async fn native_response_with_refresh(
         &self,
         lineage: &NativeLineage,
         method: reqwest::Method,
@@ -776,7 +799,10 @@ impl ApiClient {
         content_type: &'static str,
         headers: &[(&'static str, String)],
         refresh: bool,
-    ) -> std::result::Result<Vec<u8>, crate::history::HistoryError> {
+    ) -> std::result::Result<
+        (StatusCode, reqwest::header::HeaderMap, Vec<u8>),
+        crate::history::HistoryError,
+    > {
         use crate::history::{Delivery, HistoryError, HistoryFailure};
         let after_dispatch = if mutation {
             Delivery::Uncertain
@@ -908,7 +934,7 @@ impl ApiClient {
                     &bytes,
                 ));
             }
-            return Ok(bytes);
+            return Ok((status, std::mem::take(response.headers_mut()), bytes));
         }
         unreachable!("second response is terminal")
     }
@@ -2768,12 +2794,35 @@ mod tests {
                 deadline_mono_us: now + 30_000_000,
             },
         );
-        let (url, server) = fake_server(3, |request| {
-            let lower = request.to_ascii_lowercase();
-            assert!(lower.contains("x-ferrex-catalog-version: 1\r\n"));
-            assert!(lower.contains("authorization: bearer scoped\r\n"));
-            let (status, body) =
-                if request.starts_with("GET /api/v1/catalog/libraries ") {
+        // A valid body alone cannot authorize a private catalog on an
+        // incompatible transport. Fail closed before exposing the directory.
+        for headers in [
+            "",
+            "x-ferrex-catalog-version: 2\r\n",
+            "x-ferrex-catalog-version: 1\r\nx-ferrex-catalog-version: 1\r\n",
+        ] {
+            let (url, server) = fake_server_with_headers(1, headers, |_| {
+                ("200 OK", "application/json", DIRECTORY)
+            });
+            let client = ApiClient::new(url);
+            client.set_token(Some(fake_token("scoped"))).await;
+            client.publish_content_access(Some(receipt.clone()));
+            let transport = client.catalog_connection(account).unwrap();
+            assert!(
+                matches!(transport.directory().await, Err(e) if e.failure == HistoryFailure::Unsupported)
+            );
+            server.join().unwrap();
+        }
+        let (url, server) = fake_server_with_headers(
+            3,
+            "x-ferrex-catalog-version: 1\r\n",
+            |request| {
+                let lower = request.to_ascii_lowercase();
+                assert!(lower.contains("x-ferrex-catalog-version: 1\r\n"));
+                assert!(lower.contains("authorization: bearer scoped\r\n"));
+                let (status, body) = if request
+                    .starts_with("GET /api/v1/catalog/libraries ")
+                {
                     ("200 OK", DIRECTORY)
                 } else if request.starts_with("POST /api/v1/catalog/page ") {
                     ("200 OK", PAGE)
@@ -2781,8 +2830,9 @@ mod tests {
                     assert!(request.starts_with("POST /api/v1/catalog/open "));
                     ("401 Unauthorized", "{}")
                 };
-            (status, "application/json", body)
-        });
+                (status, "application/json", body)
+            },
+        );
         let client = ApiClient::new(url);
         client.set_token(Some(fake_token("scoped"))).await;
         assert!(client.catalog_connection(account).is_err());
@@ -2845,6 +2895,17 @@ mod tests {
         + Sync
         + 'static,
     ) -> (String, std::thread::JoinHandle<()>) {
+        fake_server_with_headers(count, "", handler)
+    }
+
+    fn fake_server_with_headers(
+        count: usize,
+        headers: &'static str,
+        handler: impl Fn(String) -> (&'static str, &'static str, &'static str)
+        + Send
+        + Sync
+        + 'static,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2887,7 +2948,7 @@ mod tests {
                         }
                     }
                     let (status, content_type, body) = handler(String::from_utf8(bytes).unwrap());
-                    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    write!(stream, "HTTP/1.1 {status}\r\n{headers}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 }));
             }
             for worker in workers {

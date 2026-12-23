@@ -34,6 +34,9 @@ mod common;
 #[path = "fixtures/home_rows.rs"]
 mod fixture;
 use fixture::{Libraries, id};
+#[path = "fixtures/feature_library.rs"]
+mod feature_library;
+use feature_library::seed_feature_library;
 
 struct Answer {
     status: u16,
@@ -155,34 +158,6 @@ async fn send_edit(
         None,
         reply.as_bytes(),
     )
-}
-
-async fn seed_feature_library(pool: &PgPool) -> Result<Libraries> {
-    let libraries = Libraries::new();
-    fixture::seed(pool, libraries, 3, 1, false).await?;
-    // Home needs only the snapshot. Search and the episode reference loader
-    // also use normalized series, season and episode details.
-    for (kind, key) in [("series", id(1)), ("season", fixture::season(1))] {
-        let poster = Uuid::now_v7();
-        sqlx::query(
-            "INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt)
-             VALUES($1,'poster',$2,$3,$4::media_type,100,150,0,0)"
-        ).bind(poster).bind(format!("/fixture/{kind}.jpg")).bind(key).bind(kind).execute(pool).await?;
-        let statement = if kind == "series" {
-            "INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,1000001,'Alpha',$2)"
-        } else {
-            "INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) VALUES($1,2000001,'Season 1',$2)"
-        };
-        sqlx::query(statement)
-            .bind(key)
-            .bind(poster)
-            .execute(pool)
-            .await?;
-    }
-    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number) VALUES($1,3000001,'Opening',1,1)")
-        .bind(fixture::episode(1,1)).execute(pool).await?;
-    fixture::refresh(pool).await?;
-    Ok(libraries)
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

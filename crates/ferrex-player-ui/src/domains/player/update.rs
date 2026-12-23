@@ -209,6 +209,7 @@ pub fn update_player(
     state: &mut State,
     mut message: PlayerMessage,
 ) -> DomainUpdateResult {
+    crate::domains::ui::catalog::playback::observe(state, &message);
     // A follower may acknowledge its own observed seek without acquiring the
     // right to advance the queue. Keep those decisions in this order.
     crate::remote::observe_ended(state, &message);

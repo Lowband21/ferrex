@@ -131,7 +131,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             delay(2_000)
         }
     }
-    val baseQueueSnapshot = remember(session, root, channelState, refreshedChannelQueue) { session?.let {
+    val baseQueueSnapshot = remember(session, root, channelState, refreshedChannelQueue) { session?.takeUnless { it.controlOnly }?.let {
         if (it.channel != null) refreshedChannelQueue ?: com.ferrex.android.core.playback.unknownFollowedChannelQueue(it)
         else root?.followedQueue(it, null)
     } }
@@ -148,9 +148,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         val offset=queueOffset.coerceIn(0,lastPage)
         com.ferrex.presentation.ffi.queueWindow(it.facts,offset.toUInt(),it.items.drop(offset).take(256))
     } }
-    val display=session?.item?.let { root?.remoteMediaDisplay(it) }
+    val display=session?.takeUnless { it.controlOnly }?.item?.let { root?.remoteMediaDisplay(it) }
     val playingUi=if(remotePlaying) session?.let { current ->
-        RemotePlayingUi(display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.shownName,deviceIcon(leader.platform),
+        RemotePlayingUi(if (current.controlOnly) "Catalog playback" else display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.shownName,deviceIcon(leader.platform),
             current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,current.queue.isNotEmpty())
     } else null
     val ui = RemotePlayerUi(playingUi, transfer = notice, connected = roster != null,

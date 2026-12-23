@@ -5,6 +5,7 @@
 pub mod artwork;
 pub mod background_ui;
 pub mod bulk_watch;
+pub mod catalog;
 pub mod channels;
 pub mod collection_save;
 pub mod collections;

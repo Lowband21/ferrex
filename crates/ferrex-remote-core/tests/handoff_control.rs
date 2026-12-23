@@ -366,3 +366,48 @@ fn possibly_applied_control_is_never_rebound_to_another_owner() {
     assert_eq!(s.players[&executor].executions[&command.id], 1);
     assert!(!s.players[&link(4)].executions.contains_key(&command.id));
 }
+
+#[test]
+fn a_control_only_renderer_accepts_relative_transport_but_never_moves_its_item()
+{
+    let mut sim = Sim::new();
+    sim.add(1, idle());
+    let mut renderer = idle();
+    let mut playing = session(700, Rendering::Playing);
+    playing.control_only = true;
+    renderer.session = Some(playing);
+    sim.add(2, renderer);
+    sim.add(3, idle());
+    sim.traffic.clear();
+    for (id, intent) in [
+        (800, moving()),
+        (
+            801,
+            Intent::Control {
+                session: SessionId(uuid(700)),
+                action: Action::Next {
+                    from_item: uuid(500),
+                },
+            },
+        ),
+    ] {
+        sim.intent(1, id, intent);
+        assert_eq!(
+            sim.outcomes[&(link(1), uuid(id))],
+            Status::Failed {
+                reason: FailedReason::NotCapable
+            }
+        );
+        assert!(sim.traffic.is_empty());
+    }
+    let commands = seek_commands(&sim.intent(1, 802, seek()));
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].0, link(2));
+    assert!(matches!(
+        commands[0].1.body,
+        CommandBody::Control {
+            action: Action::Seek { us: 42_000_000, .. },
+            ..
+        }
+    ));
+}

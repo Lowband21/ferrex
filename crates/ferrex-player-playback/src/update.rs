@@ -745,7 +745,9 @@ where
         if !state.dragging {
             return DomainUpdateResult::task(Task::none());
         }
-        if state.video_opt.is_none() || state.current_media_id.is_none() {
+        if state.video_opt.is_none()
+            || (state.current_media_id.is_none() && !state.catalog_playback)
+        {
             cancel_seek_drag(state);
             return DomainUpdateResult::task(Task::none());
         }
@@ -1562,6 +1564,16 @@ where
         }
 
         PlayerMessage::EndOfStream => {
+            // A leased clip never accepts an EOF from the previous decoder.
+            if state.catalog_playback
+                && !state.playback_snapshot().is_some_and(|snapshot| {
+                    snapshot.generation == state.playback_generation
+                        && snapshot.state == PlaybackState::Ended
+                        && snapshot.end_reason == Some(EndReason::Eof)
+                })
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
             // Uncorrelated legacy EOF messages cannot close an identified viewing.
             if matches!(
                 state.identified_playback,
@@ -2166,6 +2178,7 @@ where
                 .pending_channel_ticket
                 .take()
                 .map_or(PlaybackContext::Ordinary, PlaybackContext::Channel);
+            state.catalog_playback = false;
             // Store current media and id
             state.current_media = Some(media.clone());
             state.current_media_id = Some(media_id);
@@ -2356,7 +2369,7 @@ where
 }
 
 fn has_current_playback_source(state: &PlayerDomainState) -> bool {
-    state.current_media_id.is_some()
+    (state.current_media_id.is_some() || state.catalog_playback)
         && (state.current_source.is_some() || state.current_url.is_some())
         && state.pending_source_attempt.is_none()
         && !state.is_resolving_stream_url
@@ -2648,6 +2661,7 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
 
 fn clear_stopped_selection(state: &mut PlayerDomainState) {
     state.pending_track_intent = None;
+    state.catalog_playback = false;
     // Keep the already-enqueued normal observation reporters and immutable
     // request bytes. A stopped native selection must not block creation of the
     // empty successor runtime while those independent writes are in flight.

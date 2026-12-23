@@ -314,6 +314,10 @@ pub struct Rendition {
     pub label: Option<String>,
     pub content: Content,
     pub available: bool,
+    /// A single complete asset without segment boundaries or shared-file
+    /// ambiguity. Older detail responses provide no evidence of direct play.
+    #[serde(default)]
+    pub whole_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

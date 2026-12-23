@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.edition_id AS \"edition!\",p.rendition_id AS \"rendition!\",\n                      p.content AS \"content!\",e.label AS \"label?\",bool_and(p.available) AS \"available!\",\n                      (count(*)=1 AND bool_and(p.start_ms IS NULL AND p.end_ms IS NULL\n                           AND p.shared_ordinal IS NULL)) AS \"whole_file!\"\n                 FROM ferrex.catalog_manifest_parts p LEFT JOIN ferrex.catalog_editions e\n                      ON e.library_id=p.library_id AND e.id=p.edition_id AND e.item_id=p.item_id\n                WHERE p.library_id=$1 AND p.item_id=$2\n                GROUP BY p.edition_id,p.rendition_id,p.preference,p.content,e.label\n                ORDER BY p.preference,p.edition_id,p.rendition_id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "edition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "rendition!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "content!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "label?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "whole_file!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "22b607d5207525102555a8062e5559eb1f53ce407e615b7c9eddd6587f449b5c"
+}

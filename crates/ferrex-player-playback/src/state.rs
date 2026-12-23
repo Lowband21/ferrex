@@ -121,6 +121,8 @@ pub struct PlayerDomainState {
     pub last_channel_checkpoint: Option<Instant>,
     pub last_channel_paused: bool,
     // Current media
+    /// A single leased resource with separate account and position authority.
+    pub catalog_playback: bool,
     pub current_media: Option<MediaFile>,
     pub current_media_id: Option<MediaID>,
     /// Catalog presentation metadata scoped to the requested media identity.
@@ -369,6 +371,7 @@ impl Default for PlayerDomainState {
             last_channel_observation: None,
             last_channel_checkpoint: None,
             last_channel_paused: false,
+            catalog_playback: false,
             current_media: None,
             current_media_id: None,
             presentation_title: None,
@@ -567,6 +570,7 @@ impl PlayerDomainState {
         self.ordinary_recovery_pending = false;
         self.pending_channel_ticket = None;
         self.channel_seek_after = None;
+        self.catalog_playback = false;
         self.current_media = None;
         self.current_media_id = None;
         self.presentation_title = None;

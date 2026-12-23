@@ -534,6 +534,7 @@ pub fn update(
     tasks.push(crate::domains::ui::shell_ui::tenfoot::synchronize_follow(
         state,
     ));
+    tasks.push(crate::domains::ui::catalog::synchronize(state));
     tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(
         state,
     ));

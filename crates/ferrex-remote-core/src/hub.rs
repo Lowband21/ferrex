@@ -777,6 +777,19 @@ impl HubCore {
             self.fail_direct(key, FailedReason::SessionGone, now);
             return;
         }
+        if source.as_ref().is_some_and(|s| s.session.control_only)
+            && matches!(
+                &intent,
+                Intent::Move { .. }
+                    | Intent::Control {
+                        action: Action::Next { .. },
+                        ..
+                    }
+            )
+        {
+            self.fail_direct(key, FailedReason::NotCapable, now);
+            return;
+        }
         if let Intent::Control {
             action: Action::Seek { item, .. } | Action::Next { from_item: item },
             ..

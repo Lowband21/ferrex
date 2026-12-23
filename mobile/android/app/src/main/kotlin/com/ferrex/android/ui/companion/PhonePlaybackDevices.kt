@@ -64,7 +64,7 @@ internal fun RosterSnapshot.localMoveSource(you: DeviceKey?, local: Session?, me
 }
 
 internal fun RosterSnapshot.canMoveTo(source: Session, key: DeviceKey): Boolean =
-    devices.any { it.key == key && it.state.session?.id != source.id && it.eligibleFor(source.item.kind) }
+    !source.controlOnly && devices.any { it.key == key && it.state.session?.id != source.id && it.eligibleFor(source.item.kind) }
 
 /** The active output is identified above the controls. It is never also a move target. */
 internal fun RosterSnapshot.playbackDevices(
@@ -80,7 +80,7 @@ internal fun RosterSnapshot.playbackDevices(
     val offline = device.presence == Presence.OFFLINE
     val enabled = when (action) {
         DeviceAction.Show -> session != null && device.presence == Presence.ONLINE
-        DeviceAction.Move -> source != null && device.eligibleFor(kind)
+        DeviceAction.Move -> source != null && !source.controlOnly && device.eligibleFor(kind)
         DeviceAction.Play -> device.eligibleFor(kind)
     }
     val status = when {
@@ -88,6 +88,8 @@ internal fun RosterSnapshot.playbackDevices(
         device.presence == Presence.RECONNECTING -> "Reconnecting…"
         action != DeviceAction.Show && !device.state.acceptsRemoteStart -> "Open Ferrex to enable playback"
         action != DeviceAction.Show && !device.eligibleFor(kind) -> "Can't play ${kind.name.lowercase()}"
+        action == DeviceAction.Move && source?.controlOnly == true -> "Plays only on its current device"
+        session?.controlOnly == true -> "Catalog playback"
         session != null -> listOfNotNull(session.rendering.label(), title(session.item)?.takeIf { it.isNotBlank() })
             .joinToString(" · ")
         action == DeviceAction.Show -> "Idle"

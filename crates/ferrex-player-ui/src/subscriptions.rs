@@ -22,6 +22,7 @@ pub fn subscription_with_controller(
     profiling::scope!("Application::Subscription::Total");
 
     let subscriptions = vec![
+        crate::domains::ui::catalog::subscription(state),
         crate::remote::subscription(state),
         crate::domains::ui::windows::focus_subscription(&state.windows),
         if state.playback_runtime.operations.is_some() {

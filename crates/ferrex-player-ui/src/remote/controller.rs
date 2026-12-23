@@ -127,6 +127,7 @@ pub(crate) fn scene(state: &State) -> &'static str {
 
 pub fn queue_is_open(state: &State) -> bool {
     state.remote.controller.queue_open
+        && !current(state).is_some_and(|(_, s)| s.control_only)
 }
 /// Header entries retain their native or couch focus when the modal closes.
 pub fn open_from_header(state: &mut State) -> Task<DomainMessage> {
@@ -357,6 +358,9 @@ pub(super) fn update(
             }
         }
         Message::OpenQueue => {
+            if current(state).is_some_and(|(_, s)| s.control_only) {
+                return Task::none();
+            }
             state.remote.controller.queue_open = true;
             state.remote.controller.queue_offset = None;
             return refresh_lineup(state, true);
@@ -368,6 +372,7 @@ pub(super) fn update(
         Message::QueueJump(key) => {
             if let Some((to, session)) =
                 current(state).map(|(d, s)| (d.key, s.clone()))
+                && !session.control_only
                 && session.channel.is_none()
             {
                 let queue = crate::domains::player::followed_queue::projection(
@@ -417,7 +422,9 @@ pub(super) fn update(
                         replace: false,
                     },
                 );
-            } else if let Some((_, session)) = current(state) {
+            } else if let Some((_, session)) =
+                current(state).filter(|(_, s)| !s.control_only)
+            {
                 submit(
                     state,
                     Intent::Move {
@@ -566,7 +573,13 @@ fn status_line(state: &State, device: &Device) -> String {
             .state
             .session
             .as_ref()
-            .map(|s| format!("Playing {}", title(state, &s.item)))
+            .map(|s| {
+                if s.control_only {
+                    "Catalog playback".into()
+                } else {
+                    format!("Playing {}", title(state, &s.item))
+                }
+            })
             .unwrap_or("Ready".into()),
     };
     format!("{} · {status}", platform(&device.platform))
@@ -591,7 +604,7 @@ pub fn wrap<'a>(
     if party::is_open(state) {
         return party::panel(state, content);
     }
-    if state.remote.controller.queue_open {
+    if queue_is_open(state) {
         if let Some((_, session)) = current(state) {
             let position = server_now(state)
                 .map(|at| session.timeline.position_at(at))
@@ -620,7 +633,9 @@ pub fn wrap<'a>(
         .align_y(Alignment::Center)
     ]
     .spacing(16);
-    if state.remote.controller.staged.is_none() {
+    if state.remote.controller.staged.is_none()
+        && !current(state).is_some_and(|(_, s)| s.control_only)
+    {
         panel = panel.push(action(
             if party::active(state) {
                 "Return to watch party"
@@ -635,7 +650,11 @@ pub fn wrap<'a>(
         panel = panel.push(
             text(format!(
                 "{} · {}",
-                title(state, &session.item),
+                if session.control_only {
+                    "Catalog playback".into()
+                } else {
+                    title(state, &session.item)
+                },
                 device_name(device)
             ))
             .size(20),
@@ -650,15 +669,19 @@ pub fn wrap<'a>(
             / 1_000_000;
         panel =
             panel.push(text(format!("{}:{:02}", position / 60, position % 60)));
-        panel = panel.push(action(
-            if session.channel.is_some() {
-                "Channel lineup"
-            } else {
-                "Up next"
-            },
-            Message::OpenQueue,
-            "remote-up-next",
-        ));
+        if !session.control_only {
+            panel = panel.push(action(
+                if session.channel.is_some() {
+                    "Channel lineup"
+                } else {
+                    "Up next"
+                },
+                Message::OpenQueue,
+                "remote-up-next",
+            ));
+        } else {
+            panel = panel.push(text("Playback stays on the current device."));
+        }
         panel = panel.push(
             row![
                 action(
@@ -824,7 +847,10 @@ pub fn wrap<'a>(
             .as_ref()
             .is_some_and(|s| Some(s.id) == followed)
             && state.remote.controller.staged.is_none();
-        let enabled = device.presence == Presence::Online
+        let can_transfer = state.remote.controller.staged.is_some()
+            || !current(state).is_some_and(|(_, s)| s.control_only);
+        let enabled = can_transfer
+            && device.presence == Presence::Online
             && device.state.accepts_remote_start
             && device.caps.video
             && !rendering
@@ -833,6 +859,8 @@ pub fn wrap<'a>(
             "Playing here"
         } else if state.remote.controller.staged.is_some() {
             "Play here"
+        } else if !can_transfer {
+            "Unavailable"
         } else if followed.is_some() {
             "Move here"
         } else {

@@ -30,7 +30,9 @@ impl PostgresCatalogRepository {
         .await?;
         let choices=sqlx::query!(
             r#"SELECT p.edition_id AS "edition!",p.rendition_id AS "rendition!",
-                      p.content AS "content!",e.label AS "label?",bool_and(p.available) AS "available!"
+                      p.content AS "content!",e.label AS "label?",bool_and(p.available) AS "available!",
+                      (count(*)=1 AND bool_and(p.start_ms IS NULL AND p.end_ms IS NULL
+                           AND p.shared_ordinal IS NULL)) AS "whole_file!"
                  FROM ferrex.catalog_manifest_parts p LEFT JOIN ferrex.catalog_editions e
                       ON e.library_id=p.library_id AND e.id=p.edition_id AND e.item_id=p.item_id
                 WHERE p.library_id=$1 AND p.item_id=$2
@@ -55,6 +57,7 @@ impl PostgresCatalogRepository {
                 label: choice.label,
                 content,
                 available: choice.available,
+                whole_file: choice.whole_file,
             });
         }
         let images = sqlx::query!(

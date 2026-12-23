@@ -276,6 +276,7 @@ pub(crate) fn stream_interrupted(state: &mut State) -> Task<DomainMessage> {
 }
 
 pub fn revoke(state: &mut State) -> Task<DomainMessage> {
+    state.remote.state.accepts_remote_start = true;
     let task = Task::batch([party::revoke(state), cancel_unpromoted(state)]);
     state.remote.party = party::Party::default();
     state.remote.run = Uuid::new_v4();
@@ -407,7 +408,7 @@ pub fn observe_ended(state: &mut State, input: &PlayerMessage) {
         // A seek aimed before this actual endpoint cannot borrow a later natural EOF.
         || Duration::from_micros(*us).saturating_add(Duration::from_millis(250))
             < snapshot.position
-        || player.current_media_id.as_ref().map(|id| id.as_uuid()) != Some(item)
+        || player.current_media_id.as_ref().map(|id| *id.as_uuid()).or_else(||crate::domains::ui::catalog::remote_item(state).map(|rendered|rendered.id)) != Some(*item)
         || !state.remote.template.as_ref().is_some_and(|current| {
             current.id == *session && current.item.id == *item
         })
@@ -689,6 +690,38 @@ pub fn begin_series_continuation(
     });
     true
 }
+/// Private output stays local. Retire its transient identity immediately on
+/// stop, including when a pending seek would otherwise retain the session.
+pub(crate) fn catalog_output(state: &mut State, playing: bool) {
+    let remote = &mut state.remote;
+    if remote.state.accepts_remote_start != playing {
+        return;
+    }
+    remote.state.accepts_remote_start = !playing;
+    remote.state.session = None;
+    remote.template = None;
+    remote.seek_observation = None;
+    if remote.linked && remote.you.is_some() {
+        remote.publish();
+        if let Some(p) = remote.pending.take() {
+            remote.finish(
+                p.command,
+                CommandResult::Err {
+                    detail: Text::new("Playback changed").unwrap(),
+                },
+            );
+        }
+        while let Some(command) = remote.queue.pop_front() {
+            remote.finish(
+                command,
+                CommandResult::Err {
+                    detail: Text::new("Playback changed").unwrap(),
+                },
+            );
+        }
+    }
+}
+
 /// Local source selection uses the ordinary cancellation path before its new start.
 pub fn local_start(state: &mut State) -> Task<DomainMessage> {
     let party = party::exit_player(state, false);
@@ -1087,6 +1120,7 @@ fn load_template(command: &Command, boot: Uuid) -> Option<Session> {
         From::At { us } => *us,
     };
     Some(Session {
+        control_only: false,
         track_intent: track_intent.clone(),
         id: *session,
         owner_rev: *owner_rev,
@@ -1139,6 +1173,25 @@ fn start_ordinary(state: &mut State, id: MediaID) -> Task<DomainMessage> {
     Task::batch([result.task])
 }
 fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
+    if state.domains.player.state.catalog_playback
+        && !matches!(
+            &command.body,
+            CommandBody::Control {
+                action: Action::Play | Action::Pause | Action::Seek { .. },
+                ..
+            } | CommandBody::Volume { .. }
+        )
+    {
+        state.remote.finish(
+            command,
+            CommandResult::Err {
+                detail: Text::new("End catalog playback on this device first.")
+                    .unwrap(),
+            },
+        );
+        return Task::none();
+    }
+
     match &command.body {
         CommandBody::ExitChannel { session, channel } => {
             let is_cleanup = command.intent.is_some_and(|key| {
@@ -2064,6 +2117,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 && let Some(id) = state.domains.player.state.current_media_id
             {
                 state.remote.template = Some(Session {
+                    control_only: false,
                     track_intent: track_intent.clone(),
                     id: *session,
                     owner_rev: *owner_rev,
@@ -2108,12 +2162,15 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
             state.remote.continuation = None;
         }
     }
-    let current_id = state
-        .domains
-        .player
-        .state
-        .current_media_id
-        .map(|id| *id.as_uuid());
+    let resource = crate::domains::ui::catalog::remote_item(state);
+    let current_id = resource.as_ref().map(|i| i.id).or_else(|| {
+        state
+            .domains
+            .player
+            .state
+            .current_media_id
+            .map(|id| *id.as_uuid())
+    });
     if let (Some(snapshot), Some(id)) = (snapshot, current_id) {
         if !state.remote.pending.as_ref().is_some_and(|p| {
             matches!(
@@ -2127,8 +2184,9 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 .as_ref()
                 .is_none_or(|s| s.item.id != id)
         {
-            let channel = channel_playback::descriptor(state).map(
-                |(channel_id, personal, title)| ChannelSession {
+            let channel = channel_playback::descriptor(state)
+                .filter(|_| resource.is_none())
+                .map(|(channel_id, personal, title)| ChannelSession {
                     channel_id,
                     kind: if personal {
                         ChannelKind::Personal
@@ -2137,8 +2195,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     },
                     title: Text::new(title)
                         .unwrap_or_else(|_| Text::new("Channel").unwrap()),
-                },
-            );
+                });
             let continuing = state
                 .remote
                 .template
@@ -2150,6 +2207,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                 })
                 .cloned();
             state.remote.template = Some(Session {
+                control_only: resource.is_some(),
                 track_intent: None,
                 id: continuing
                     .as_ref()
@@ -2159,10 +2217,10 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                     .as_ref()
                     .map(|s| s.owner_rev)
                     .unwrap_or(OwnerRev::LOCAL),
-                item: Item {
+                item: resource.unwrap_or(Item {
                     id,
                     kind: Kind::Video,
-                },
+                }),
                 rendering: Rendering::Loading,
                 role: Role::Leader,
                 timeline: PlaybackTimeline {
@@ -2219,8 +2277,10 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
                         rate_ppm
                     );
                 }
-                native.track_intent =
-                    outgoing_track_intent(state).or(native.track_intent);
+                if !native.control_only {
+                    native.track_intent =
+                        outgoing_track_intent(state).or(native.track_intent);
+                }
                 native.rendering = rendering;
                 native.duration_us =
                     snapshot.duration.map(|d| d.as_micros() as u64);
@@ -3187,4 +3247,33 @@ fn friendly_name() -> String {
     } else {
         format!("{os} desktop · {host}")
     }
+}
+
+#[cfg(all(test, feature = "mpv"))]
+pub(crate) fn test_renderer_link(state: &mut State, account_id: Uuid) {
+    // Supply a paired renderer and a clock with zero simulated network delay.
+    // The player, wire command, observations and acknowledgements run normally.
+    let host = &mut state.remote;
+    host.linked = true;
+    host.you = Some(DeviceKey {
+        account_id,
+        client_device_id: Uuid::new_v4(),
+    });
+    let now = host.us(Instant::now());
+    assert!(host.clock.observe(host.boot, now, now, now, now));
+}
+
+#[cfg(all(test, feature = "mpv"))]
+pub(crate) fn test_renderer_report(
+    state: &State,
+    command: Uuid,
+) -> (&DeviceState, Option<&CommandResult>) {
+    let host = &state.remote;
+    (
+        &host.state,
+        host.completed
+            .iter()
+            .find(|(c, _)| c.id == command)
+            .map(|(_, r)| r),
+    )
 }

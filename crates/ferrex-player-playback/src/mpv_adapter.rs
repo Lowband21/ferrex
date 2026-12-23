@@ -526,6 +526,16 @@ impl MpvPlaybackAdapter {
                 .with_option("idle", "yes")
                 .with_option("keep-open", "no")
                 .with_option("save-position-on-quit", "no");
+            // The opt-in end-to-end client trial uses a real decoder but has
+            // neither a display server nor an audio device in its build slot.
+            #[cfg(feature = "test-support")]
+            if std::env::var("FERREX_TEST_NULL_OUTPUT").as_deref() == Ok("1") {
+                return config
+                    .with_option("vo", "null")
+                    .with_option("ao", "null")
+                    .with_option("force-window", "no")
+                    .with_option("hwdec", "no");
+            }
             if native_controls {
                 config = config
                     .with_option("osc", "yes")
@@ -3115,6 +3125,10 @@ fn build_load_command_with_preferences(
         ));
     }
 
+    if source.audio_only() {
+        options.push(("vid".into(), MpvNode::String("no".into())));
+        options.push(("audio-display".into(), MpvNode::String("no".into())));
+    }
     if source.is_direct_bridge() {
         // The empty AVOption is significant: mpv's empty http-proxy option
         // alone leaves FFmpeg free to use the environment's http_proxy.
@@ -4403,6 +4417,19 @@ mod tests {
             panic!("per-file options must be a map")
         };
         assert_eq!(map_str(options, "start"), Some("2.5"));
+        assert_eq!(map_str(options, "vid"), None);
+        let MpvNode::Array(listening) = build_load_command(
+            &source.clone().with_audio_only(true),
+            Duration::ZERO,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        let MpvNode::Map(opts) = &listening[4] else {
+            panic!()
+        };
+        assert_eq!(map_str(opts, "vid"), Some("no"));
+        assert_eq!(map_str(opts, "audio-display"), Some("no"));
         let headers = map_str(options, "http-header-fields").unwrap();
         assert!(headers.contains("Authorization: Bearer header-secret"));
         assert!(headers.contains("X-Comma: one\\,two"));

@@ -36,15 +36,6 @@ async fn read(
         .data)
 }
 
-async fn history(
-    pool: &PgPool,
-    owner: Uuid,
-) -> Result<(serde_json::Value, serde_json::Value)> {
-    Ok(sqlx::query_as("SELECT (SELECT to_jsonb(m) FROM user_watch_progress m WHERE m.user_id=$1),
-                            (SELECT to_jsonb(e) FROM user_episode_state e WHERE e.user_id=$1)")
-        .bind(owner).fetch_one(pool).await?)
-}
-
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn ordinary_and_catalog_routes_agree_without_moving_the_watch_ledger(
     pool: PgPool,
@@ -92,7 +83,7 @@ async fn ordinary_and_catalog_routes_agree_without_moving_the_watch_ledger(
         fixture::episode(1, 1),
     )
     .await?;
-    let before = history(&pool, owner).await?;
+    let before = feature_library::history(&pool, owner).await?;
     let CatalogData::Directory(session) =
         read(&server, &auth, &grant, CatalogCall::directory(&grant)?).await?
     else {
@@ -271,6 +262,6 @@ async fn ordinary_and_catalog_routes_agree_without_moving_the_watch_ledger(
             .iter()
             .all(|v| v.route.is_none())
     );
-    assert_eq!(history(&pool, owner).await?, before);
+    assert_eq!(feature_library::history(&pool, owner).await?, before);
     Ok(())
 }

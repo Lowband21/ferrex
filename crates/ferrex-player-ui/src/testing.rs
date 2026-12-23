@@ -117,7 +117,7 @@ pub mod connection {
     /// answer them. The caller set the native signed-in state up itself, so
     /// the bind runs quietly; later changes (another verification, a
     /// sign-out) run as they always do.
-    fn install_session(
+    pub(crate) fn install_session(
         state: &mut State,
         user: User,
         permissions: UserPermissions,

@@ -378,6 +378,11 @@ impl HubCore {
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. } => {
                 if !self.devices[&key].caps.video
+                    || self.devices[&key]
+                        .state
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.control_only)
                     || self.parties.retired.contains(&intent)
                 {
                     self.refuse_party(link, id, unavailable, now);

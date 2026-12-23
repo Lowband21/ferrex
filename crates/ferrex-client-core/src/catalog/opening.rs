@@ -483,6 +483,7 @@ impl CatalogSession {
             .find(|candidate| {
                 rendition.is_none_or(|id| candidate.rendition == id)
                     && candidate.available
+                    && candidate.playable
                     && Content::from_code(&candidate.content).is_some_and(|c| {
                         outputs.select(kind, c, presentation).is_some()
                     })

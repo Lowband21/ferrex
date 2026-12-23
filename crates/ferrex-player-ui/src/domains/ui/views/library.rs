@@ -569,6 +569,19 @@ fn empty_browse_results<'a>(
                 .padding([sizes.spacing.sm, sizes.spacing.md])
                 .style(theme::Button::Primary.style()),
         );
+    } else if matches!(state.domains.ui.state.scope, Scope::BrowseAll)
+        && let Some(open) = crate::domains::ui::catalog::entry(state)
+    {
+        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+        body = body.push(keyboard_action_with_id(
+            button(text("Personal Videos and catalog").size(sizes.font.body))
+                .on_press(open.clone())
+                .padding([sizes.spacing.sm, sizes.spacing.md])
+                .style(theme::Button::Primary.style()),
+            open,
+            sizes.scale,
+            "empty-browse-catalog",
+        ));
     }
     container(body)
         .padding([sizes.spacing.lg, desktop_content_inset(state)])

@@ -207,6 +207,7 @@ pub struct CatalogChoice {
     pub label: Option<String>,
     pub content: String,
     pub available: bool,
+    pub playable: bool,
 }
 
 #[uniffi::remote(Record)]

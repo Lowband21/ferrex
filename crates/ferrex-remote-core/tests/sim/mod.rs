@@ -34,6 +34,7 @@ pub fn idle() -> DeviceState {
 }
 pub fn session(n: u128, rendering: Rendering) -> Session {
     Session {
+        control_only: false,
         track_intent: None,
         id: SessionId(uuid(n)),
         owner_rev: OwnerRev::LOCAL,
@@ -651,6 +652,7 @@ impl Sim {
                             };
                         }
                         p.state.session = Some(Session {
+                            control_only: false,
                             track_intent: track_intent.clone(),
                             id: *session,
                             owner_rev: *owner_rev,

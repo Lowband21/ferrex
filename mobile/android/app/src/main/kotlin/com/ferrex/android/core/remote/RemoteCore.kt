@@ -34,7 +34,7 @@ import com.ferrex.remote.core.*
 internal fun session(id: SessionId, ownerRev: OwnerRev, item: Item, rendering: Rendering, timeline: PlaybackTimeline,
     role: Role = Role.LEADER, queue: List<Item> = emptyList(), outputs: List<Output> = emptyList(),
     members: List<Member> = emptyList(), durationUs: ULong? = null, channel: ChannelSession? = null,
-    trackIntent: TrackIntent? = null) = Session(trackIntent, id, ownerRev, item, rendering, role, timeline, queue, outputs, members, durationUs, channel)
+    trackIntent: TrackIntent? = null) = Session(false, trackIntent, id, ownerRev, item, rendering, role, timeline, queue, outputs, members, durationUs, channel)
 
 internal fun deviceState(name: String, acceptsRemoteStart: Boolean, background: Boolean, volumePpm: UInt, session: Session?,
     lastIntents: List<Remembered> = emptyList()) = DeviceState(name, acceptsRemoteStart, background, volumePpm, session, lastIntents)

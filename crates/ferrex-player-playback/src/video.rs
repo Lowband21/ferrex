@@ -215,6 +215,24 @@ where
     }
 }
 
+/// Whether the compiled player has the presentation host required to open
+/// a new item. File compatibility is still decided by the decoder itself.
+pub fn embedded_playback_ready(
+    _state: &PlayerDomainState,
+    request: BackendRequest,
+) -> bool {
+    cfg!(feature = "mpv")
+        && request.resolve().is_ok_and(|target| {
+            mpv_vulkan_composited_host_unavailability(
+                target,
+                #[cfg(feature = "mpv-vulkan-composited")]
+                _state.mpv_vulkan_compositor.as_ref(),
+            )
+            .is_none()
+                && packaged_mpv_platform_unavailability().is_none()
+        })
+}
+
 /// Open the embedded player for an already resolved source.
 ///
 /// Callers must keep authentication in [`PlaybackSource`] headers or cookies.

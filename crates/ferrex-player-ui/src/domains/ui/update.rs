@@ -53,6 +53,25 @@ fn update_ui_inner(
     state: &mut State,
     message: UiMessage,
 ) -> DomainUpdateResult {
+    if matches!(
+        message,
+        UiMessage::Shell(super::shell_ui::UiShellMessage::NavigateBack)
+    ) {
+        if super::catalog::visible(state) {
+            return super::catalog::back(state);
+        }
+        if state.domains.player.state.catalog_playback
+            && matches!(
+                state.domains.ui.state.view,
+                super::types::ViewState::VideoError { .. }
+            )
+        {
+            return crate::domains::player::update::update_player(
+                state,
+                crate::domains::player::messages::PlayerMessage::NavigateBack,
+            );
+        }
+    }
     if let Some(selection) = super::bulk_watch::intercept(state, &message) {
         return super::bulk_watch::update(state, selection);
     }
@@ -129,6 +148,7 @@ fn update_ui_inner(
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
         UiMessage::Artwork(msg) => super::artwork::update(state, msg),
+        UiMessage::Catalog(msg) => super::catalog::update(state, msg),
         UiMessage::BulkWatch(msg) => super::bulk_watch::update(state, msg),
         UiMessage::Exploration(msg) => super::exploration::update(state, msg),
         UiMessage::SearchSession(msg) => {

@@ -168,6 +168,8 @@ pub struct CatalogChoice {
     pub content: String,
     /// The subject is available and its kind is understood by this client.
     pub available: bool,
+    /// A supported choice for the built-in player or the film and TV planner.
+    pub playable: bool,
 }
 
 /// An authorized artwork slot with its normalized dimensions.
@@ -209,7 +211,7 @@ pub struct CatalogDetail {
 impl From<Detail> for CatalogDetail {
     fn from(d: Detail) -> Self {
         let target = d.summary.target;
-        let known = d.summary.known_kind().is_some();
+        let kind = d.summary.known_kind();
         let choices = d
             .renditions
             .into_iter()
@@ -218,7 +220,21 @@ impl From<Detail> for CatalogDetail {
                 rendition: r.rendition.0.to_string(),
                 label: r.label,
                 content: r.content.code().into(),
-                available: r.available && known,
+                available: r.available && kind.is_some(),
+                playable: r.available
+                    && match kind {
+                        // The existing movie and TV planner owns shared episodes.
+                        Some(ItemKind::Movie | ItemKind::Episode) => true,
+                        Some(ItemKind::PersonalVideo | ItemKind::Upload) => {
+                            r.whole_file && r.content.video()
+                        }
+                        Some(
+                            ItemKind::Recording
+                            | ItemKind::PodcastEpisode
+                            | ItemKind::Audiobook,
+                        ) => r.whole_file && r.content == Content::Audio,
+                        _ => false,
+                    },
             })
             .collect();
         let artwork = d

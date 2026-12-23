@@ -15,6 +15,7 @@ use iroh::endpoint::{
 mod bridge;
 mod descriptor;
 pub mod discovery;
+pub mod local_resource;
 mod native;
 pub mod persistence;
 pub mod route;

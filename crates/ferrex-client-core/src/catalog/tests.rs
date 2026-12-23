@@ -519,3 +519,41 @@ fn ordered_rows_are_bound_to_the_placement_and_the_library() {
     batch["titles"][0]["target"]["library"] = json!(uid(8));
     assert!(decode(&batch).is_err());
 }
+
+#[test]
+fn direct_play_needs_a_whole_asset_and_an_implemented_output() {
+    let catalog = session("music");
+    let request = catalog
+        .detail(&CatalogTarget {
+            library: uid(3),
+            item: uid(4),
+        })
+        .unwrap();
+    let response = answer(json!({
+        "summary": title("music.recording"), "orderings":[], "credits":[], "more_credits":false,
+        "artwork":[], "renditions":[
+            {"edition":uid(12),"rendition":uid(13),"content":"audio","available":true},
+            {"edition":uid(5),"rendition":uid(6),"content":"audio","available":true,"whole_file":false},
+            {"edition":uid(7),"rendition":uid(8),"content":"audio_video","available":true,"whole_file":true},
+            {"edition":uid(9),"rendition":uid(10),"content":"audio","available":true,"whole_file":true}
+        ]
+    }));
+    let CatalogData::Detail(detail) = request
+        .decode(&grant(), 1, 200, None, &response)
+        .unwrap()
+        .data
+    else {
+        panic!()
+    };
+    assert!(detail.choices.iter().all(|c| c.available));
+    for c in &detail.choices[0..3] {
+        assert!(!c.playable);
+        assert!(catalog.play(&detail, Some(&c.rendition)).is_err());
+    }
+    let play = catalog.play(&detail, None).unwrap();
+    let bytes = play.request(&grant()).unwrap().body.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["rendition"],
+        uid(10)
+    );
+}
