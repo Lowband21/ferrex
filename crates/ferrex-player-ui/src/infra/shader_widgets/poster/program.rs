@@ -1,6 +1,6 @@
 use crate::{
     domains::ui::{
-        menu::{MenuButton, PosterMenuMessage},
+        menu::{MenuAppearance, MenuButton, PosterMenuMessage},
         messages::UiMessage,
     },
     infra::shader_widgets::poster::{
@@ -43,7 +43,7 @@ pub struct PosterProgram {
     pub on_options: Option<UiMessage>,
     pub on_click: Option<UiMessage>,
     pub face: PosterFace,
-    pub selected_menu_button: Option<MenuButton>,
+    pub(crate) menu: MenuAppearance,
     /// Title text to render below the poster
     pub title: Option<String>,
     /// Meta text (e.g., year) to render below the title
@@ -52,7 +52,7 @@ pub struct PosterProgram {
 
 /// Hit targets belong to the visible card, excluding reserved effects/text.
 /// Use the same base geometry as the GPU instance rather than widget layout.
-fn poster_hit_position(
+pub(super) fn poster_hit_position(
     bounds: Rectangle,
     animated_bounds: Option<&AnimatedPosterBounds>,
     cursor: Point,
@@ -121,7 +121,10 @@ impl Program<UiMessage> for PosterProgram {
             progress_color: self.progress_color,
             rotation_override: self.rotation_y,
             face: self.face,
-            selected_menu_button: self.selected_menu_button,
+            menu: MenuAppearance {
+                pressed: state.pressed_action,
+                ..self.menu
+            },
             title: self.title.clone(),
             meta: self.meta.clone(),
         }
@@ -187,19 +190,15 @@ impl Program<UiMessage> for PosterProgram {
                 mouse::Event::ButtonPressed(mouse::Button::Left) => {
                     // Effect padding and title/meta are not action targets.
                     state.pressed_inside = false;
-                    if let Some(cursor_pos) = cursor.position() {
-                        if poster_hit_position(
-                            bounds,
-                            self.bounds.as_ref(),
-                            cursor_pos,
-                        )
-                        .is_none()
-                        {
-                            return None;
-                        }
-                    } else {
-                        // No cursor position available, ignore press
-                        return None;
+                    state.pressed_action = None;
+                    let normalized = poster_hit_position(
+                        bounds,
+                        self.bounds.as_ref(),
+                        cursor.position()?,
+                    )?;
+                    if self.face == PosterFace::Back && !self.menu.controller {
+                        state.pressed_action =
+                            MenuButton::from_position(normalized.y);
                     }
 
                     // Verify state mouse position matches current cursor position
@@ -227,6 +226,9 @@ impl Program<UiMessage> for PosterProgram {
                     // Actual click actions are handled on ButtonReleased to avoid
                     // cross-view \"click-through\" behavior.
                     state.pressed_inside = true;
+                    if self.face == PosterFace::Back && !self.menu.controller {
+                        return Some(iced::widget::Action::request_redraw());
+                    }
                 }
                 mouse::Event::ButtonReleased(mouse::Button::Left) => {
                     // Only treat as a click if the press began inside this widget.
@@ -237,6 +239,7 @@ impl Program<UiMessage> for PosterProgram {
                     // Reset pressed flag regardless of cursor location.
                     state.pressed_inside = false;
 
+                    let pressed = state.pressed_action.take();
                     // Verify cursor position is available and still within bounds.
                     let cursor_pos = cursor.position()?;
 
@@ -253,6 +256,12 @@ impl Program<UiMessage> for PosterProgram {
                     );
                     state.mouse_position = Some(current_relative);
 
+                    let released = (self.face == PosterFace::Back)
+                        .then(|| MenuButton::from_position(normalized.y))
+                        .flatten();
+                    if !self.menu.controller && pressed != released {
+                        return Some(iced::widget::Action::request_redraw());
+                    }
                     // Handle click events based on mouse position
                     {
                         let norm_x = normalized.x;
@@ -389,6 +398,7 @@ impl Program<UiMessage> for PosterProgram {
                     state.mouse_position = None;
                     state.is_hovered = false;
                     state.pressed_inside = false;
+                    state.pressed_action = None;
                     if state.right_pressed_inside {
                         state.right_pressed_inside = false;
                         if let Some(ref target) = self.menu_target {
@@ -453,7 +463,7 @@ mod tests {
             on_options: None,
             on_click: None,
             face: PosterFace::Back,
-            selected_menu_button: None,
+            menu: Default::default(),
             title: Some("Reserved title".into()),
             meta: None,
         };
@@ -497,6 +507,25 @@ mod tests {
             assert!(matches!(click(&program, bounds, save, save),
                 Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(key, MenuButton::Save)))
                     if Some(&key) == program.menu_target.as_ref()));
+        }
+    }
+
+    #[test]
+    fn dragging_between_menu_rows_does_not_trigger_another_command() {
+        for scale in [1., 1.5] {
+            let (program, bounds, save) = fixture(scale);
+            let (origin, size) =
+                poster_position_and_size(&bounds, program.bounds.as_ref());
+            let play = Point::new(save.x, origin[1] + size[1] * 0.1);
+            assert!(matches!(
+                click(&program, bounds, play, play),
+                Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(
+                    _,
+                    MenuButton::Play
+                )))
+            ));
+            assert!(click(&program, bounds, save, play).is_none());
+            assert!(click(&program, bounds, play, save).is_none());
         }
     }
 

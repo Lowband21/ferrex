@@ -50,19 +50,40 @@ pub(crate) fn media_action<'a>(
     id: impl Into<iced::advanced::widget::Id>,
     ring: Option<iced::Color>,
 ) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
+    media_action_with_menu(content, message, scale, id, ring, None)
+}
+
+pub(crate) fn media_action_with_menu<'a>(
+    content: impl Into<iced::Element<'a, crate::domains::ui::messages::UiMessage>>,
+    message: crate::domains::ui::messages::UiMessage,
+    scale: f32,
+    id: impl Into<iced::advanced::widget::Id>,
+    ring: Option<iced::Color>,
+    menu: Option<crate::domains::ui::menu::DesktopMenu>,
+) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
     keyboard_action_inner(
         content,
         message,
         scale,
         Some(id.into()),
         ring,
-        Some(|id| {
-            crate::domains::ui::interaction_ui::InteractionMessage::MediaFocus(
-                id,
-            )
-            .into()
+        Some(MediaBinding {
+            remember: |id| {
+                crate::domains::ui::interaction_ui::InteractionMessage::MediaFocus(id).into()
+            },
+            shortcut: menu.map(|menu| {
+                Box::new(move |event: &iced::keyboard::Event| {
+                    menu.command(event)
+                }) as Shortcut<_>
+            }),
         }),
     )
+}
+
+type Shortcut<Message> = Box<dyn Fn(&iced::keyboard::Event) -> Option<Message>>;
+struct MediaBinding<Message> {
+    remember: fn(iced::advanced::widget::Id) -> Message,
+    shortcut: Option<Shortcut<Message>>,
 }
 
 fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
@@ -71,14 +92,14 @@ fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: Option<iced::advanced::widget::Id>,
     focus_ring: Option<iced::Color>,
-    remember: Option<fn(iced::advanced::widget::Id) -> Message>,
+    media: Option<MediaBinding<Message>>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
         id,
         content: content.into(),
         message,
         focus_ring,
-        remember,
+        media,
         scale: if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -92,7 +113,7 @@ struct KeyboardAction<'a, Message> {
     message: Message,
     scale: f32,
     focus_ring: Option<iced::Color>,
-    remember: Option<fn(iced::advanced::widget::Id) -> Message>,
+    media: Option<MediaBinding<Message>>,
 }
 /// Read-only admission snapshot for the existing measured native dispatcher.
 /// The widget retains the actual enabled action supplied by its owner.
@@ -198,17 +219,32 @@ impl<Message: Clone + 'static>
         viewport: &iced::Rectangle,
     ) {
         let remember = |shell: &mut iced::advanced::Shell<'_, Message>| {
-            if let (Some(target), Some(id)) = (self.remember, self.id.as_ref())
+            if let (Some(target), Some(id)) =
+                (self.media.as_ref(), self.id.as_ref())
             {
-                shell.publish(target(id.clone()));
+                shell.publish((target.remember)(id.clone()));
             }
         };
-        if matches!(
+        let shortcut = self
+            .media
+            .as_ref()
+            .and_then(|binding| binding.shortcut.as_ref());
+        let secondary = matches!(
             event,
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
-                iced::mouse::Button::Left
-            )) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
-        ) {
+                iced::mouse::Button::Right
+            ))
+        );
+        if secondary
+            || matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Left
+                )) | iced::Event::Touch(
+                    iced::touch::Event::FingerPressed { .. }
+                )
+            )
+        {
             // Native text inputs focus themselves on this same pointer event.
             // Release stale action focus even when an earlier sibling captured
             // the press, before a later Space/Enter can activate that action.
@@ -219,7 +255,8 @@ impl<Message: Clone + 'static>
                 }) => Some(*position),
                 _ => cursor.position(),
             };
-            let focused = !shell.is_event_captured()
+            let focused = (!secondary || shortcut.is_some())
+                && !shell.is_event_captured()
                 && position.is_some_and(|position| {
                     layout.bounds().contains(position)
                         && viewport.contains(position)
@@ -233,8 +270,30 @@ impl<Message: Clone + 'static>
                 shell.request_redraw();
             }
         }
-        if !shell.is_event_captured()
-            && tree.state.downcast_ref::<ActionFocus>().focused
+        let focused = !shell.is_event_captured()
+            && tree.state.downcast_ref::<ActionFocus>().focused;
+        if focused
+            && let Some(handle) = shortcut
+            && let iced::Event::Keyboard(key) = event
+            && let Some(message) = handle(key)
+        {
+            remember(shell);
+            shell.publish(message);
+            // Tab still belongs to window traversal after dismissing a menu.
+            if !matches!(
+                key,
+                iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(
+                        iced::keyboard::key::Named::Tab
+                    ),
+                    ..
+                }
+            ) {
+                shell.capture_event();
+            }
+            return;
+        }
+        if focused
             && matches!(
                 event,
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -291,7 +350,7 @@ impl<Message: Clone + 'static>
                         // The owner button retains fixed native padding even
                         // when its label scales. Keep the inset off the text.
                         layout.bounds().shrink(1.0)
-                    } else if self.remember.is_some() {
+                    } else if self.media.is_some() {
                         // Media captions sit flush with their artwork. Paint
                         // in the gutter without moving either hit target.
                         let bounds = layout.bounds();
@@ -308,7 +367,7 @@ impl<Message: Clone + 'static>
                     border: iced::Border {
                         color: self.focus_ring.unwrap_or_else(|| {
                             let accent = crate::infra::theme::accent::accent();
-                            if self.remember.is_some() {
+                            if self.media.is_some() {
                                 crate::infra::theme::accent::focus_on_slate(
                                     accent,
                                 )
@@ -317,7 +376,7 @@ impl<Message: Clone + 'static>
                             }
                         }),
                         width: 2.0 * self.scale,
-                        radius: ((if self.remember.is_some() {
+                        radius: ((if self.media.is_some() {
                             6.0
                         } else {
                             2.0

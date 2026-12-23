@@ -10,6 +10,8 @@ pub enum PosterMenuMessage {
     Start(PosterInstanceKey),
     /// User input release
     End(PosterInstanceKey),
+    /// Move the keyboard highlight without activating the command.
+    Select(PosterInstanceKey, MenuButton),
     /// Button clicked on backface menu
     ButtonClicked(PosterInstanceKey, MenuButton),
 }

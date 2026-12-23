@@ -23,7 +23,10 @@ pub use batch_state::set_text_scale;
 pub use state::{PosterFace, PosterInstanceKey};
 
 use crate::{
-    domains::ui::{menu::MenuButton, messages::UiMessage},
+    domains::ui::{
+        menu::{MenuAppearance, MenuButton},
+        messages::UiMessage,
+    },
     infra::shader_widgets::poster::animation::PosterAnimationType,
 };
 
@@ -64,7 +67,7 @@ pub struct Poster {
     progress_color: Color,       // Color for the progress bar
     rotation_y: Option<f32>,
     face: PosterFace,
-    selected_menu_button: Option<MenuButton>,
+    menu: MenuAppearance,
     /// Title text to render below the poster (max 24 chars)
     title: Option<String>,
     /// Meta text (e.g., year) to render below the title (max 16 chars)
@@ -101,7 +104,7 @@ impl std::fmt::Debug for Poster {
             .field("progress_color", &"<Color>")
             .field("rotation_y", &self.rotation_y)
             .field("face", &self.face)
-            .field("selected_menu_button", &self.selected_menu_button)
+            .field("menu", &self.menu)
             .field("title", &self.title)
             .field("meta", &self.meta)
             .finish()
@@ -143,7 +146,7 @@ impl Poster {
             progress_color: accent(), // Default to dynamic accent color
             rotation_y: None,
             face: PosterFace::Front,
-            selected_menu_button: None,
+            menu: Default::default(),
             title: None,
             meta: None,
         }
@@ -314,7 +317,16 @@ impl Poster {
 
     /// Sets the keyboard/controller-selected backface menu button.
     pub fn selected_menu_button(mut self, button: Option<MenuButton>) -> Self {
-        self.selected_menu_button = button;
+        self.menu = MenuAppearance {
+            controller: true,
+            selected: button,
+            ..Default::default()
+        };
+        self
+    }
+
+    pub(crate) fn menu_appearance(mut self, menu: MenuAppearance) -> Self {
+        self.menu = menu;
         self
     }
 
@@ -436,7 +448,7 @@ impl<'a> From<Poster> for Element<'a, UiMessage> {
             on_click: image.on_click,
             rotation_y: image.rotation_y,
             face: image.face,
-            selected_menu_button: image.selected_menu_button,
+            menu: image.menu,
             title: image.title,
             meta: image.meta,
         })

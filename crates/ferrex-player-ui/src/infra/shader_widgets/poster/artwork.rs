@@ -67,7 +67,7 @@ impl Program<UiMessage> for ReflectedArtwork {
             progress_color: Color::TRANSPARENT,
             rotation_override: None,
             face: PosterFace::Front,
-            selected_menu_button: None,
+            menu: Default::default(),
             title: None,
             meta: None,
         }

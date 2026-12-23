@@ -51,6 +51,8 @@ pub struct PosterState {
     pub is_hovered: bool,
     /// Whether the primary button was pressed inside this widget
     pub pressed_inside: bool,
+    /// A drag across two menu rows must not trigger the release target.
+    pub(crate) pressed_action: Option<crate::domains::ui::menu::MenuButton>,
     /// Whether the right button was pressed inside this widget
     pub right_pressed_inside: bool,
 }

@@ -18,8 +18,7 @@ use crate::{
             virtual_carousel,
         },
         widgets::{
-            image_for,
-            keyboard_action::{keyboard_action_with_id, media_action},
+            image_for, keyboard_action::keyboard_action_with_id,
             min_thumb_scrollable,
         },
     },
@@ -463,6 +462,8 @@ fn source_media_card<'a>(
             occurrence.presentation_id()
         ))
     };
+    let menu =
+        || crate::domains::ui::menu::DesktopMenu::new(state, poster.clone());
     let portrait = |width, height| {
         let mut image = image_for(*item.media_id.as_uuid())
             .iid(item.poster_iid)
@@ -487,6 +488,7 @@ fn source_media_card<'a>(
             })
             .priority(Priority::Visible)
             .is_hovered(hovered)
+            .desktop_menu(menu().selected)
             .reduce_motion(state.domains.settings.display.reduce_poster_motion)
             .carousel_key(runtime::row_key(&occurrence.row_key))
             .item_identity(
@@ -518,7 +520,14 @@ fn source_media_card<'a>(
             .on_exit(InteractionMessage::MediaUnhovered(poster.clone()).into())
             .into();
         if wide && let Some(message) = &details {
-            media_action(card, message.clone(), layout.scale, target(), None)
+            crate::domains::ui::widgets::keyboard_action::media_action_with_menu(
+                card,
+                message.clone(),
+                layout.scale,
+                target(),
+                None,
+                Some(menu()),
+            )
         } else {
             card
         }
@@ -540,7 +549,7 @@ fn source_media_card<'a>(
             caption,
             layout.poster_width,
             layout.scale,
-            details.clone().map(|message| (target(), message)),
+            details.clone().map(|message| (target(), message, menu())),
         ))
         .padding(sizes.scale(4.))
         .center_x(geometry.card_width)

@@ -746,6 +746,9 @@ fn poster_card<'a>(
     if state.interface_mode.is_tenfoot() {
         return image_with_hover(image.title(title).meta(metadata)).into();
     }
+    let menu =
+        crate::domains::ui::menu::DesktopMenu::new(state, instance.clone());
+    let image = image.desktop_menu(menu.selected);
     let grid = layout.geometry;
     let art =
         image_with_hover(image.tight_bounds().reduce_motion(
@@ -770,7 +773,7 @@ fn poster_card<'a>(
         label,
         grid.poster_width,
         grid.scale,
-        Some((target, open)),
+        Some((target, open, menu)),
     ))
     .padding(iced::Padding::ZERO.top(top))
     .center_x(grid.container_width)

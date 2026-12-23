@@ -1,0 +1,145 @@
+//! Keyboard commands for a focused desktop poster. Selection belongs to
+//! the occurrence on screen, including duplicates in different Home rails.
+use super::{MenuButton, PosterMenuMessage};
+use crate::{
+    domains::ui::messages::UiMessage,
+    infra::shader_widgets::poster::PosterInstanceKey, state::State,
+};
+use iced::keyboard::{Event, Key, Modifiers, key::Named};
+
+pub(crate) struct DesktopMenu {
+    key: PosterInstanceKey,
+    open: bool,
+    pub(crate) selected: Option<MenuButton>,
+}
+
+impl DesktopMenu {
+    pub(crate) fn new(state: &State, key: PosterInstanceKey) -> Self {
+        let ui = &state.domains.ui.state;
+        let open = ui.poster_menu_open.as_ref() == Some(&key);
+        let selected = ui
+            .poster_menu_states
+            .get(&key)
+            .filter(|_| open)
+            .and_then(|m| m.selection);
+        Self {
+            key,
+            open,
+            selected,
+        }
+    }
+
+    pub(crate) fn command(&self, event: &Event) -> Option<UiMessage> {
+        let Event::KeyPressed {
+            key: Key::Named(key),
+            modifiers,
+            repeat,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        self.on_key(key, modifiers, *repeat)
+    }
+
+    fn on_key(
+        &self,
+        key: &Named,
+        modifiers: &Modifiers,
+        repeat: bool,
+    ) -> Option<UiMessage> {
+        let toggle = (*key == Named::ContextMenu && modifiers.is_empty())
+            || (*key == Named::F10 && *modifiers == Modifiers::SHIFT);
+        let message = if toggle && !repeat {
+            if self.open {
+                PosterMenuMessage::Close(self.key.clone())
+            } else {
+                PosterMenuMessage::Open(self.key.clone())
+            }
+        } else if !self.open
+            || (!modifiers.is_empty()
+                && !(*key == Named::Tab && *modifiers == Modifiers::SHIFT))
+        {
+            return None;
+        } else {
+            use MenuButton::{Details, Play, Save, Watched};
+            let choices = [Play, Details, Watched, Save];
+            let index = choices
+                .iter()
+                .position(|button| Some(*button) == self.selected);
+            match key {
+                Named::ArrowDown | Named::ArrowUp => {
+                    let next = if *key == Named::ArrowDown {
+                        index.map_or(0, |i| (i + 1) % choices.len())
+                    } else {
+                        index
+                            .unwrap_or(0)
+                            .checked_sub(1)
+                            .unwrap_or(choices.len() - 1)
+                    };
+                    PosterMenuMessage::Select(self.key.clone(), choices[next])
+                }
+                Named::Escape | Named::Tab => {
+                    PosterMenuMessage::Close(self.key.clone())
+                }
+                Named::Enter | Named::Space if !repeat => {
+                    PosterMenuMessage::ButtonClicked(
+                        self.key.clone(),
+                        self.selected.unwrap_or(Details),
+                    )
+                }
+                _ => return None,
+            }
+        };
+        Some(UiMessage::PosterMenu(message))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::menu::poster_menu_update;
+
+    #[tokio::test]
+    async fn keyboard_menu_tracks_the_poster_occurrence_and_skips_disabled_actions()
+     {
+        let mut state = State::default();
+        state.domains.settings.display.reduce_poster_motion = true;
+        let key = PosterInstanceKey::standalone(uuid::Uuid::from_u128(9));
+        let other = key.clone().with_item_identity(Some("second row".into()));
+        let press = |state: &State, id: &PosterInstanceKey, key, mods| {
+            match DesktopMenu::new(state, id.clone()).on_key(&key, &mods, false)
+            {
+                Some(UiMessage::PosterMenu(cmd)) => Some(cmd),
+                None => None,
+                _ => panic!("unexpected non-menu action"),
+            }
+        };
+        let none = Modifiers::empty();
+        assert!(press(&state, &key, Named::F10, none).is_none());
+        for (keycode, mods, selection) in [
+            (Named::F10, Modifiers::SHIFT, MenuButton::Play),
+            (Named::ArrowUp, none, MenuButton::Save),
+            (Named::ArrowDown, none, MenuButton::Play),
+            (Named::ArrowDown, none, MenuButton::Details),
+        ] {
+            let command = press(&state, &key, keycode, mods).unwrap();
+            drop(poster_menu_update(&mut state, command));
+            assert_eq!(
+                DesktopMenu::new(&state, key.clone()).selected,
+                Some(selection)
+            );
+            assert!(press(&state, &other, Named::ArrowDown, none).is_none());
+        }
+        assert!(matches!(press(&state,&key,Named::Enter,none),
+            Some(PosterMenuMessage::ButtonClicked(target,MenuButton::Details)) if target==key));
+        assert!(
+            DesktopMenu::new(&state, key.clone())
+                .on_key(&Named::Enter, &none, true)
+                .is_none()
+        );
+        let close = press(&state, &key, Named::Tab, Modifiers::SHIFT).unwrap();
+        drop(poster_menu_update(&mut state, close));
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
+    }
+}

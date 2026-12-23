@@ -13,6 +13,7 @@ use std::{
 /// Per-poster flip state that drives the right-click menu animation.
 #[derive(Debug, Clone)]
 pub struct PosterMenuState {
+    pub(crate) selection: Option<super::MenuButton>,
     /// Current rotation in radians (0 = front, PI = back).
     /// Can exceed 2I during multi-rotation spin.
     pub angle: f32,
@@ -36,6 +37,7 @@ pub struct PosterMenuState {
 impl PosterMenuState {
     pub fn new(now: Instant) -> Self {
         Self {
+            selection: None,
             angle: 0.0,
             target_face: PosterFace::Front,
             velocity: 0.0,

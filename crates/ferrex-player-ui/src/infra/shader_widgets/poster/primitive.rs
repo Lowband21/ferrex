@@ -1,5 +1,5 @@
 use crate::{
-    domains::ui::menu::MenuButton,
+    domains::ui::menu::MenuAppearance,
     infra::shader_widgets::poster::{
         PosterFace,
         animation::{AnimatedPosterBounds, PosterAnimationType},
@@ -41,7 +41,7 @@ pub struct PosterPrimitive {
     pub progress_color: Color,
     pub rotation_override: Option<f32>,
     pub face: PosterFace,
-    pub selected_menu_button: Option<MenuButton>,
+    pub(crate) menu: MenuAppearance,
     /// Title text to render below the poster
     pub title: Option<String>,
     /// Meta text (e.g., year) to render below the title
@@ -117,7 +117,7 @@ impl BatchPrimitive for PosterPrimitive {
             progress_color: self.progress_color,
             rotation_override: self.rotation_override,
             face: self.face,
-            selected_menu_button: self.selected_menu_button,
+            menu: self.menu,
             title: self.title.clone(),
             meta: self.meta.clone(),
         });

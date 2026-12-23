@@ -43,7 +43,7 @@ pub(crate) struct Instance {
     pub(crate) scale_shadow_glow_type: [f32; 4],
     // vec4: is_hovered, show_overlay, show_border, progress
     pub(crate) hover_overlay_border_progress: [f32; 4],
-    // vec4: mouse_position.xy, unused, unused
+    // vec4: mouse_position.xy, selected row, desktop menu interaction
     pub(crate) mouse_pos_and_padding: [f32; 4],
     // vec4: progress_color.rgb, unused
     pub(crate) progress_color_and_padding: [f32; 4],

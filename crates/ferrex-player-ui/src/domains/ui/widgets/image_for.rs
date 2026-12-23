@@ -7,7 +7,8 @@ use crate::{
     domains::{
         metadata::image_service::{FirstDisplayHint, UnifiedImageService},
         ui::{
-            menu::MenuButton, messages::UiMessage,
+            menu::{MenuAppearance, MenuButton},
+            messages::UiMessage,
             views::virtual_carousel::types::CarouselKey,
         },
     },
@@ -124,7 +125,7 @@ pub struct ImageFor {
     progress_color: Option<Color>,
     rotation_y: Option<f32>,
     face: Option<PosterFace>,
-    selected_menu_button: Option<MenuButton>,
+    menu: MenuAppearance,
     // Optimization: Cache to avoid repeated lookups
     cached_data: Option<CachedImageData>,
     // If true, do not enqueue a network request on cache miss.
@@ -181,7 +182,7 @@ impl ImageFor {
             progress_color: None,
             rotation_y: None,
             face: None,
-            selected_menu_button: None,
+            menu: Default::default(),
             cached_data: None,
             skip_request: false,
             title: None,
@@ -400,9 +401,18 @@ impl ImageFor {
         self
     }
 
+    pub(crate) fn desktop_menu(mut self, selected: Option<MenuButton>) -> Self {
+        self.menu.selected = selected;
+        self
+    }
+
     /// Set the keyboard/controller-selected backface menu button.
     pub fn selected_menu_button(mut self, button: Option<MenuButton>) -> Self {
-        self.selected_menu_button = button;
+        self.menu = MenuAppearance {
+            controller: true,
+            selected: button,
+            ..Default::default()
+        };
         self
     }
 
@@ -555,7 +565,7 @@ mod tests {
                 None,
                 PosterFace::Front,
                 None,
-                None,
+                Default::default(),
                 PosterLayoutBounds::ReserveEffectsAndText,
                 30.0,
                 Some("Title"),
@@ -757,7 +767,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     image.context_menu.then_some(instance_key),
                     image.face.unwrap_or(PosterFace::Front),
                     image.rotation_y,
-                    image.selected_menu_button,
+                    image.menu,
                     image.layout_bounds,
                     text_zone_height,
                     image.title.as_deref(),
@@ -815,7 +825,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     .is_hovered(image.is_hovered)
                     .hover_scale_enabled(image.hover_scale_enabled)
                     .face(image.face.unwrap_or(PosterFace::Front))
-                    .selected_menu_button(image.selected_menu_button);
+                    .menu_appearance(image.menu);
 
                     if image.context_menu {
                         shader = shader.menu_target(instance_key);
@@ -934,7 +944,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         image.context_menu.then_some(instance_key),
                         image.face.unwrap_or(PosterFace::Front),
                         image.rotation_y,
-                        image.selected_menu_button,
+                        image.menu,
                         image.layout_bounds,
                         text_zone_height,
                         image.title.as_deref(),
@@ -956,7 +966,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                 image.context_menu.then_some(instance_key),
                 image.face.unwrap_or(PosterFace::Front),
                 image.rotation_y,
-                image.selected_menu_button,
+                image.menu,
                 image.layout_bounds,
                 text_zone_height,
                 image.title.as_deref(),
@@ -1017,7 +1027,7 @@ fn create_shader_from_cached<'a>(
     .is_hovered(image.is_hovered)
     .hover_scale_enabled(image.hover_scale_enabled)
     .face(image.face.unwrap_or(PosterFace::Front))
-    .selected_menu_button(image.selected_menu_button);
+    .menu_appearance(image.menu);
 
     if image.context_menu {
         shader = shader.menu_target(instance_key);
@@ -1087,7 +1097,7 @@ fn create_loading_placeholder<'a>(
     instance_key: Option<PosterInstanceKey>,
     face: PosterFace,
     rotation_override: Option<f32>,
-    selected_menu_button: Option<MenuButton>,
+    menu: MenuAppearance,
     layout_bounds: PosterLayoutBounds,
     text_zone_height: f32,
     title: Option<&str>,
@@ -1104,7 +1114,7 @@ fn create_loading_placeholder<'a>(
         instance_key,
         face,
         rotation_override,
-        selected_menu_button,
+        menu,
         layout_bounds,
         text_zone_height,
         title,
@@ -1127,7 +1137,7 @@ fn loading_placeholder_poster(
     instance_key: Option<PosterInstanceKey>,
     face: PosterFace,
     rotation_override: Option<f32>,
-    selected_menu_button: Option<MenuButton>,
+    menu: MenuAppearance,
     layout_bounds: PosterLayoutBounds,
     text_zone_height: f32,
     title: Option<&str>,
@@ -1160,7 +1170,7 @@ fn loading_placeholder_poster(
     .with_animation(PosterAnimationType::PlaceholderSunken)
     .is_hovered(false) // Placeholders are never hovered
     .face(face)
-    .selected_menu_button(selected_menu_button);
+    .menu_appearance(menu);
 
     if let Some(instance_key) = instance_key {
         poster = poster.menu_target(instance_key);

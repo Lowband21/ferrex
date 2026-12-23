@@ -6,7 +6,7 @@
 //! frame budget and texture cache state are known.
 
 use crate::{
-    domains::ui::menu::MenuButton,
+    domains::ui::menu::MenuAppearance,
     infra::{
         render::upload_budget::{TimingBasedBudget, UploadBudgetConfig},
         shader_widgets::poster::{
@@ -183,7 +183,7 @@ pub struct PendingPrimitive {
     pub progress_color: Color,
     pub rotation_override: Option<f32>,
     pub face: PosterFace,
-    pub selected_menu_button: Option<MenuButton>,
+    pub(crate) menu: MenuAppearance,
     /// Title text to render below the poster
     pub title: Option<String>,
     /// Meta text (e.g., year) to render below the title
@@ -599,19 +599,45 @@ impl PosterBatchState {
             pending.progress,
             pending.progress_color,
             pending.face,
-            pending.selected_menu_button,
+            pending.menu.selected,
             pending.title.as_deref(),
             pending.meta.as_deref(),
         );
 
-        Self::apply_artwork(&mut instance, pending);
+        Self::finish_instance(&mut instance, pending);
         self.push_pending_instance(pending.face, instance);
     }
 
-    fn apply_artwork(
+    fn finish_instance(
         instance: &mut PosterInstance,
         pending: &PendingPrimitive,
     ) {
+        // Keep the GPU instance layout unchanged. The last component of
+        // the mouse vector encodes controller, desktop and pressed desktop.
+        if pending.face == PosterFace::Back && !pending.menu.controller {
+            // A pending upload has no texture coordinates and used to leave
+            // (0, 0) as its cursor, incorrectly highlighting the first row.
+            // Use the same local bounds as the click test on every back face.
+            let hit = pending.mouse_position.and_then(|point| {
+                super::program::poster_hit_position(
+                    pending.bounds,
+                    pending.animated_bounds.as_ref(),
+                    Point::new(
+                        point.x + pending.bounds.x,
+                        point.y + pending.bounds.y,
+                    ),
+                )
+            });
+            let pressed = pending.menu.pressed.is_some_and(|start| {
+                hit.and_then(|point| {
+                    crate::domains::ui::menu::MenuButton::from_position(point.y)
+                }) == Some(start)
+            });
+            let [_, _, selected, _] = instance.mouse_pos_and_padding;
+            let cursor = hit.unwrap_or(Point::new(-1., -1.));
+            instance.mouse_pos_and_padding =
+                [cursor.x, cursor.y, selected, if pressed { 2. } else { 1. }];
+        }
         instance.artwork = pending.artwork;
         if pending.artwork[0] > 0.0 {
             instance.position_and_size = [
@@ -1144,11 +1170,11 @@ impl PrimitiveBatchState for PosterBatchState {
                             pending.progress,
                             pending.progress_color,
                             pending.face,
-                            pending.selected_menu_button,
+                            pending.menu.selected,
                             pending.title.as_deref(),
                             pending.meta.as_deref(),
                         );
-                        Self::apply_artwork(&mut instance, &pending);
+                        Self::finish_instance(&mut instance, &pending);
                         self.push_pending_instance(pending.face, instance);
 
                         let group_arc = match &last_group {
@@ -1199,11 +1225,11 @@ impl PrimitiveBatchState for PosterBatchState {
                         pending.progress,
                         pending.progress_color,
                         pending.face,
-                        pending.selected_menu_button,
+                        pending.menu.selected,
                         pending.title.as_deref(),
                         pending.meta.as_deref(),
                     );
-                    Self::apply_artwork(&mut instance, &pending);
+                    Self::finish_instance(&mut instance, &pending);
                     self.push_pending_instance(pending.face, instance);
 
                     let group_arc = match &last_group {
@@ -1318,12 +1344,12 @@ impl PrimitiveBatchState for PosterBatchState {
                     pending.progress_color,
                     pending.rotation_override,
                     pending.face,
-                    pending.selected_menu_button,
+                    pending.menu.selected,
                     pending.title.as_deref(),
                     pending.meta.as_deref(),
                 );
 
-                Self::apply_artwork(&mut instance, &pending);
+                Self::finish_instance(&mut instance, &pending);
 
                 // Track groups by atlas bind group. If none obtained yet, try to
                 // fallback to the main atlas bind group by triggering an upload_raster

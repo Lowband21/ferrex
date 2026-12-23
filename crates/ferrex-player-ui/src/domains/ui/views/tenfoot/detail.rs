@@ -5239,7 +5239,8 @@ fn view_detail_image<'a>(
                 .placeholder(*placeholder)
                 .tight_bounds()
                 .animation_behavior(AnimationBehavior::flip_then_fade())
-                .face(face);
+                .face(face)
+                .selected_menu_button(None);
 
             if let Some(rotation_y) = rotation_y {
                 poster = poster.rotation_y(rotation_y);

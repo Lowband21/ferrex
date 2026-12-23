@@ -727,8 +727,17 @@ fn collection_member_poster<'a>(
     // This is the production shader/image-service component used by library
     // and detail views. Native captions keep collection title overrides and
     // long/unknown titles intact, independently of shader atlas limits.
+    // Only a playable movie or series has an actionable flip menu.
+    // Keep the same identity on both faces, even for a duplicate title.
+    let menu = (member.action.is_some()
+        && matches!(member.media_id, MediaID::Movie(_) | MediaID::Series(_)))
+    .then(|| {
+        crate::domains::ui::menu::DesktopMenu::new(state, instance.clone())
+    });
     let mut poster = image_for(uuid)
         .iid(iid)
+        .context_menu(menu.is_some())
+        .desktop_menu(menu.as_ref().and_then(|m| m.selected))
         .skip_request(iid.is_none())
         .request_size(ImageSize::Poster(
             state.domains.settings.display.library_poster_quality,
@@ -810,28 +819,25 @@ fn collection_member_poster<'a>(
             .size(sizes.font.caption)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
     );
-    let card: Element<'a, UiMessage> = if member.action.is_some() && front {
-        // Wrapping the shader also keeps missing/loading artwork and captions
-        // inspectable and supplies the ordinary native keyboard button target.
-        container(collections::view::keyboard_action(
-            button(body)
-                .padding(0)
-                .on_press(
-                    CollectionsMessage::MemberAction {
-                        collection_id,
-                        item_key: member.item_key.clone(),
-                        play: false,
-                    }
-                    .into(),
-                )
-                .style(theme::Button::MediaCard.style()),
-            CollectionsMessage::MemberAction {
-                collection_id,
-                item_key: member.item_key.clone(),
-                play: false,
-            }
-            .into(),
-            state.domains.ui.state.size_provider.scale,
+    let card: Element<'a, UiMessage> = if member.action.is_some() {
+        let details: UiMessage = CollectionsMessage::MemberAction {
+            collection_id,
+            item_key: member.item_key.clone(),
+            play: false,
+        }
+        .into();
+        // Keep keyboard focus when the artwork turns over. On the back
+        // only the shader's own commands should accept a pointer press.
+        let button = button(body)
+            .padding(0)
+            .on_press_maybe(front.then(|| details.clone()))
+            .style(theme::Button::MediaCard.style());
+        let target = collections::collection_occurrence_focus_id(
+            collection_id,
+            &member.item_key,
+        );
+        container(crate::domains::ui::widgets::keyboard_action::media_action_with_menu(
+            button,details,sizes.scale,target,None,menu
         ))
         .id(collections::collection_action_focus_id(
             collection_id,

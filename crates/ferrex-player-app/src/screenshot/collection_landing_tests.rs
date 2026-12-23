@@ -317,6 +317,56 @@ fn native_collection_shared_library_read_and_return() {
             .view,
         Default::default()
     );
+    let movie_member = original
+        .members
+        .iter()
+        .find(|member| member.media_id == MediaID::Movie(movie))
+        .unwrap();
+    // Mix pointer and keyboard on the *turned* third member. The back
+    // must keep focus, and so must the front after returning from Details.
+    let position = click_control(
+        &state,
+        size,
+        collections::collection_action_focus_id(
+            collection,
+            &movie_member.item_key,
+            false,
+        ),
+    )
+    .replacen("click", "move", 1);
+    state = stage(
+        state,
+        &[
+            I(&position),
+            I("click right"),
+            Step::Frames(30),
+            I("type enter"),
+        ],
+        &evidence.join("03b-poster-menu-details.png"),
+        size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::MovieDetail{movie_id} if movie_id==movie)
+    );
+    assert!(state.domains.ui.state.poster_menu_open.is_none());
+    let back = || {
+        Step::Message(DomainMessage::Ui(UiShellMessage::NavigateBack.into()))
+    };
+    state = stage(
+        state,
+        &[back(), I("type enter")],
+        &evidence.join("03c-reopened-member.png"),
+        size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::MovieDetail{movie_id} if movie_id==movie)
+    );
+    state = stage(
+        state,
+        &[back()],
+        &evidence.join("03d-poster-return.png"),
+        size,
+    );
     state = stage(
         state,
         &[I("click \"Wide\"")],
@@ -325,11 +375,6 @@ fn native_collection_shared_library_read_and_return() {
     );
     // Return to the three-column view before locating the third member.
     state = stage(state, &[], &evidence.join("04-wide.png"), size);
-    let movie_member = original
-        .members
-        .iter()
-        .find(|member| member.media_id == MediaID::Movie(movie))
-        .unwrap();
     let details = click_control(
         &state,
         size,

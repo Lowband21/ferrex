@@ -245,6 +245,8 @@ pub fn poster_menu_update(
                 .or_insert_with(|| PosterMenuState::new(now));
             entry.mark_begin(now);
             entry.mark_end(now);
+            entry.selection = (!state.interface_mode.is_tenfoot())
+                .then_some(MenuButton::Play);
 
             ui_state.poster_menu_open = Some(instance_key);
             ui_state.tenfoot_home.reset_poster_menu_selection();
@@ -268,6 +270,8 @@ pub fn poster_menu_update(
                 .or_insert_with(|| PosterMenuState::new(now));
             entry.mark_begin(now);
 
+            entry.selection = None;
+
             // A press on an open poster flips it back, which releases the menu.
             let opening = entry.target_face == PosterFace::Back;
             ui_state.poster_menu_open = opening.then_some(instance_key);
@@ -279,6 +283,16 @@ pub fn poster_menu_update(
             {
                 entry.mark_end(now);
             }
+        }
+        PosterMenuMessage::Select(key, button) => {
+            if !state.interface_mode.is_tenfoot()
+                && !button.is_disabled()
+                && ui_state.poster_menu_open.as_ref() == Some(&key)
+                && let Some(entry) = ui_state.poster_menu_states.get_mut(&key)
+            {
+                entry.selection = Some(button);
+            }
+            return DomainUpdateResult::task(Task::none());
         }
         PosterMenuMessage::ButtonClicked(instance_key, button) => {
             return handle_button_click(state, instance_key, button, now);

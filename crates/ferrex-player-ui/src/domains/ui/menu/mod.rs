@@ -1,3 +1,5 @@
+mod desktop;
+pub(crate) use desktop::DesktopMenu;
 pub mod messages;
 pub mod state;
 pub mod update;
@@ -17,6 +19,15 @@ pub(crate) fn needs_animation_frame<'a>(
 ) -> bool {
     keepalive_until.is_some_and(|until| until >= now)
         || menus.into_iter().any(|menu| !menu.is_settled())
+}
+
+/// The same hit regions serve pointer, keyboard and couch input. Keep the
+/// couch selection and typography independent from desktop interaction.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct MenuAppearance {
+    pub(crate) controller: bool,
+    pub(crate) selected: Option<MenuButton>,
+    pub(crate) pressed: Option<MenuButton>,
 }
 
 /// Menu button identifiers matching shader constants

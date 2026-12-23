@@ -35,6 +35,7 @@ struct VertexOutput {
     @location(7) aspect_ratio: f32,
     @location(8) progress_color: vec3<f32>,
     @location(9) selected_button: f32,
+    @location(10) @interpolate(flat) desktop: f32,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -58,11 +59,6 @@ const FONT_GLYPHS_PER_ROW: i32 = 12; // floor(1024 / 80) = 12
 // Character set: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .-:!?'&,"
 // Index mapping (see font_atlas.rs for authoritative mapping):
 // A-Z: 0-25, a-z: 26-51, 0-9: 52-61, space: 62, punctuation: 63-70
-// NOTE: Menu labels only use A-Z (0-25), so direct indices work
-fn char_to_glyph_index(c: i32) -> i32 {
-    return c;
-}
-
 // Get UV coordinates for a glyph from the font atlas
 fn get_glyph_uv(glyph_index: i32) -> vec4<f32> {
     let col = glyph_index % FONT_GLYPHS_PER_ROW;
@@ -86,7 +82,7 @@ fn sample_font_sdf(uv: vec2<f32>) -> f32 {
 // Render a single character from the font atlas
 // Returns coverage (0-1)
 // aspect: poster width/height ratio (used to correct for non-square coordinates)
-fn render_char(pos: vec2<f32>, char_pos: vec2<f32>, glyph_index: i32, char_scale: f32, aspect: f32) -> f32 {
+fn render_char(pos: vec2<f32>, char_pos: vec2<f32>, glyph_index: i32, char_scale: f32, aspect: f32, desktop: bool) -> f32 {
     let glyph_uv = get_glyph_uv(glyph_index);
 
     // Calculate local position within the character cell
@@ -109,6 +105,12 @@ fn render_char(pos: vec2<f32>, char_pos: vec2<f32>, glyph_index: i32, char_scale
 
     // Sample SDF
     let sdf = sample_font_sdf(uv);
+    if desktop {
+        // Use a screen-pixel edge even as the card turns. Preserve thin
+        // lowercase strokes at small poster sizes.
+        let aa = clamp(fwidth(sdf) * 0.6, 0.025, 0.38);
+        return smoothstep(0.46 - aa, 0.46 + aa, sdf);
+    }
 
     // Scale-aware anti-aliasing
     // char_scale relates to screen size; calculate proper edge softness
@@ -121,9 +123,9 @@ fn render_char(pos: vec2<f32>, char_pos: vec2<f32>, glyph_index: i32, char_scale
 
 // Render a string label using the font atlas
 // aspect: poster width/height ratio (used to correct for non-square coordinates)
-fn render_atlas_label(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
+fn render_atlas_label(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32, desktop: bool) -> f32 {
     let btn_y_center = BUTTON_Y_START + (f32(btn_index) + 0.5) * BUTTON_HEIGHT;
-    let label_right = 0.9; // 0.85; // Right edge anchor for text alignment
+    let label_right = 0.9;
 
     let char_scale = size * 1.5;
     let advance_scale = char_scale / (FONT_CELL_SIZE / 64.0) / aspect;
@@ -140,14 +142,22 @@ fn render_atlas_label(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) ->
     } else if btn_index == BTN_EDIT {
         label = array<i32, 7>(4, 3, 8, 19, 62, 62, 62);
     }
-    var width = 0.0;
-    for (var i = 0; i < length; i += 1) {
-        width += glyph_metrics[label[i]].x * advance_scale;
+    var pen_x = label_right;
+    if desktop {
+        // Latin action names use the same atlas as their uppercase forms.
+        // Keep a common left edge beside the icons.
+        pen_x = 0.29;
+        for (var i = 1; i < length; i += 1) {
+            label[i] += 26;
+        }
+    } else {
+        for (var i = 0; i < length; i += 1) {
+            pen_x -= glyph_metrics[label[i]].x * advance_scale;
+        }
     }
-    var pen_x = label_right - width;
     var coverage = 0.0;
     for (var i = 0; i < length; i += 1) {
-        coverage = max(coverage, render_char(pos, vec2<f32>(pen_x, btn_y_center), label[i], char_scale, aspect));
+        coverage = max(coverage, render_char(pos, vec2<f32>(pen_x, btn_y_center), label[i], char_scale, aspect, desktop));
         pen_x += glyph_metrics[label[i]].x * advance_scale;
     }
 
@@ -227,6 +237,7 @@ fn vs_main_back(input: VertexInput) -> VertexOutput {
     output.aspect_ratio = size.x / size.y;
     output.progress_color = input.progress_color_and_padding.xyz;
     output.selected_button = input.mouse_pos_and_padding.z;
+    output.desktop = input.mouse_pos_and_padding.w;
     return output;
 }
 
@@ -355,191 +366,9 @@ fn icon_edit_sdf(p: vec2<f32>, size: f32) -> f32 {
     return min(body, tip);
 }
 
-// ============================================================================
-// Simple SDF Text Rendering
-// ============================================================================
-
-// Individual letter SDFs (simplified block letters)
-fn letter_sdf(p: vec2<f32>, char_code: i32, size: f32) -> f32 {
-    let t = size * 0.08; // stroke thickness
-    let w = size * 0.3;  // letter width
-    let h = size * 0.5;  // letter height
-
-    // P
-    if char_code == 0 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.3, 0.0), vec2<f32>(t, h), 0.0);
-        let top_curve = icon_box_sdf(p + vec2<f32>(0.0, h * 0.35), vec2<f32>(w * 0.25, t), 0.0);
-        let mid_curve = icon_box_sdf(p + vec2<f32>(0.0, h * 0.0), vec2<f32>(w * 0.25, t), 0.0);
-        let right = icon_box_sdf(p + vec2<f32>(-w * 0.25, h * 0.175), vec2<f32>(t, h * 0.22), 0.0);
-        return min(min(stem, top_curve), min(mid_curve, right));
-    }
-    // L
-    if char_code == 1 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.2, 0.0), vec2<f32>(t, h), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.85), vec2<f32>(w * 0.3, t), 0.0);
-        return min(stem, bottom);
-    }
-    // A
-    if char_code == 2 {
-        let left = icon_box_sdf(p + vec2<f32>(w * 0.22, 0.0), vec2<f32>(t, h), 0.0);
-        let right = icon_box_sdf(p + vec2<f32>(-w * 0.22, 0.0), vec2<f32>(t, h), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.3, t), 0.0);
-        let mid = icon_box_sdf(p + vec2<f32>(0.0, h * 0.1), vec2<f32>(w * 0.2, t * 0.8), 0.0);
-        return min(min(left, right), min(top, mid));
-    }
-    // Y
-    if char_code == 3 {
-        let stem = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.4), vec2<f32>(t, h * 0.5), 0.0);
-        let left_arm = icon_box_sdf(p + vec2<f32>(w * 0.2, h * 0.4), vec2<f32>(t, h * 0.35), 0.0);
-        let right_arm = icon_box_sdf(p + vec2<f32>(-w * 0.2, h * 0.4), vec2<f32>(t, h * 0.35), 0.0);
-        return min(stem, min(left_arm, right_arm));
-    }
-    // D
-    if char_code == 4 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.05, h * 0.85), vec2<f32>(w * 0.25, t), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.05, -h * 0.85), vec2<f32>(w * 0.25, t), 0.0);
-        let curve = icon_box_sdf(p + vec2<f32>(-w * 0.2, 0.0), vec2<f32>(t, h * 0.7), 0.0);
-        return min(min(stem, curve), min(top, bottom));
-    }
-    // E
-    if char_code == 5 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.35, t), 0.0);
-        let mid = icon_box_sdf(p + vec2<f32>(0.05, 0.0), vec2<f32>(w * 0.25, t), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.85), vec2<f32>(w * 0.35, t), 0.0);
-        return min(min(stem, top), min(mid, bottom));
-    }
-    // T
-    if char_code == 6 {
-        let stem = icon_box_sdf(p, vec2<f32>(t, h), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.35, t), 0.0);
-        return min(stem, top);
-    }
-    // I
-    if char_code == 7 {
-        return icon_box_sdf(p, vec2<f32>(t, h), 0.0);
-    }
-    // S
-    if char_code == 8 {
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.7), vec2<f32>(w * 0.3, t), 0.0);
-        let mid = icon_box_sdf(p, vec2<f32>(w * 0.25, t), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.7), vec2<f32>(w * 0.3, t), 0.0);
-        let top_left = icon_box_sdf(p + vec2<f32>(w * 0.22, h * 0.35), vec2<f32>(t, h * 0.3), 0.0);
-        let bot_right = icon_box_sdf(p + vec2<f32>(-w * 0.22, -h * 0.35), vec2<f32>(t, h * 0.3), 0.0);
-        return min(min(min(top, mid), min(bottom, top_left)), bot_right);
-    }
-    // W
-    if char_code == 9 {
-        let left = icon_box_sdf(p + vec2<f32>(w * 0.35, 0.0), vec2<f32>(t, h), 0.0);
-        let right = icon_box_sdf(p + vec2<f32>(-w * 0.35, 0.0), vec2<f32>(t, h), 0.0);
-        let mid = icon_box_sdf(p, vec2<f32>(t, h * 0.7), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.85), vec2<f32>(w * 0.4, t), 0.0);
-        return min(min(left, right), min(mid, bottom));
-    }
-    // C
-    if char_code == 10 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h * 0.7), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.35, t), 0.0);
-        let bottom = icon_box_sdf(p + vec2<f32>(0.0, -h * 0.85), vec2<f32>(w * 0.35, t), 0.0);
-        return min(stem, min(top, bottom));
-    }
-    // H
-    if char_code == 11 {
-        let left = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let right = icon_box_sdf(p + vec2<f32>(-w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let mid = icon_box_sdf(p, vec2<f32>(w * 0.25, t), 0.0);
-        return min(min(left, right), mid);
-    }
-    // N
-    if char_code == 12 {
-        let left = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let right = icon_box_sdf(p + vec2<f32>(-w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let diag = icon_box_sdf(p, vec2<f32>(t * 0.8, h * 0.6), 0.0);
-        return min(min(left, right), diag);
-    }
-    // O
-    if char_code == 13 {
-        let outer = icon_circle_sdf(p, h * 0.5);
-        let inner = icon_circle_sdf(p, h * 0.3);
-        return max(outer, -inner);
-    }
-    // R
-    if char_code == 14 {
-        let stem = icon_box_sdf(p + vec2<f32>(w * 0.25, 0.0), vec2<f32>(t, h), 0.0);
-        let top = icon_box_sdf(p + vec2<f32>(0.0, h * 0.7), vec2<f32>(w * 0.25, t), 0.0);
-        let mid = icon_box_sdf(p + vec2<f32>(0.05, h * 0.15), vec2<f32>(w * 0.2, t), 0.0);
-        let curve = icon_box_sdf(p + vec2<f32>(-w * 0.15, h * 0.42), vec2<f32>(t, h * 0.25), 0.0);
-        let leg = icon_box_sdf(p + vec2<f32>(-w * 0.15, -h * 0.45), vec2<f32>(t, h * 0.35), 0.0);
-        return min(min(min(stem, top), min(mid, curve)), leg);
-    }
-    // V
-    if char_code == 15 {
-        let left = sd_segment(p, vec2<f32>(-w * 0.3, -h * 0.85), vec2<f32>(0.0, h * 0.85));
-        let right = sd_segment(p, vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.3, -h * 0.85));
-        return min(left, right) - t;
-    }
-    return 1000.0; // Unknown character
-}
-
-// Render a text label - returns coverage (0-1)
-fn render_label(pos: vec2<f32>, btn_index: i32, size: f32) -> f32 {
-    let btn_y_center = BUTTON_Y_START + (f32(btn_index) + 0.5) * BUTTON_HEIGHT;
-    let label_x = 0.5; // Centered horizontally
-    let local_p = vec2<f32>(pos.x - label_x, pos.y - btn_y_center);
-
-    var d = 1000.0;
-    let char_spacing = size * 0.7;
-
-    // PLAY = P(0) L(1) A(2) Y(3)
-    if btn_index == BTN_PLAY {
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.5, 0.0), 0, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 0.5, 0.0), 1, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 0.5, 0.0), 2, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.5, 0.0), 3, size));
-    }
-    // DETAILS = D(4) E(5) T(6) A(2) I(7) L(1) S(8)
-    else if btn_index == BTN_DETAILS {
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 3.0, 0.0), 4, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 2.0, 0.0), 5, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.0, 0.0), 6, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(0.0, 0.0), 2, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.0, 0.0), 7, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 2.0, 0.0), 1, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 3.0, 0.0), 8, size));
-    }
-    // WATCHED = W(9) A(2) T(6) C(10) H(11) E(5) D(4)
-    else if btn_index == BTN_WATCHED {
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 3.0, 0.0), 9, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 2.0, 0.0), 2, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.0, 0.0), 6, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(0.0, 0.0), 10, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.0, 0.0), 11, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 2.0, 0.0), 5, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 3.0, 0.0), 4, size));
-    }
-    // SAVE = S(8) A(2) V(15) E(5)
-    else if btn_index == BTN_SAVE {
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.5, 0.0), 8, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 0.5, 0.0), 2, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 0.5, 0.0), 15, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.5, 0.0), 5, size));
-    }
-    // EDIT = E(5) D(4) I(7) T(6)
-    else if btn_index == BTN_EDIT {
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.5, 0.0), 5, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 0.5, 0.0), 4, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 0.5, 0.0), 7, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.5, 0.0), 6, size));
-    }
-
-    let aa = max(0.001, fwidth(d));
-    return 1.0 - smoothstep(0.0, aa * 1.5, d);
-}
-
 // Render button icon - returns coverage (0-1)
 // aspect: poster width/height ratio (used to correct for non-square coordinates)
-fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
+fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32, desktop: bool) -> f32 {
     let btn_y_center = BUTTON_Y_START + (f32(btn_index) + 0.5) * BUTTON_HEIGHT;
     let icon_x = 0.15; // Left side with padding
     // Apply aspect ratio to X for proper proportions, flip Y for SDF math convention (Y-up)
@@ -555,19 +384,89 @@ fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
     } else if btn_index == BTN_DETAILS {
         // Info icon: circle with dot and line
         let circle = abs(icon_circle_sdf(local_p, icon_size)) - icon_size * 0.15;
-        let dot = icon_circle_sdf(local_p + vec2<f32>(0.0, icon_size * 0.5), icon_size * 0.12);
-        let stem = icon_box_sdf(local_p + vec2<f32>(0.0, -icon_size * 0.15), vec2<f32>(icon_size * 0.1, icon_size * 0.35), 0.0);
+        let info = select(local_p, vec2<f32>(local_p.x, -local_p.y), desktop);
+        let dot = icon_circle_sdf(info + vec2<f32>(0.0, icon_size * 0.5), icon_size * 0.12);
+        let stem = icon_box_sdf(info + vec2<f32>(0.0, -icon_size * 0.15), vec2<f32>(icon_size * 0.1, icon_size * 0.35), 0.0);
         d = min(circle, min(dot, stem));
     } else if btn_index == BTN_WATCHED {
-        d = icon_check_sdf(local_p, icon_size);
+        if desktop {
+            let p = local_p / icon_size;
+            let joint = vec2<f32>(-0.20, -0.53);
+            let left = sd_segment(p, vec2<f32>(-0.80, 0.07), joint);
+            let right = sd_segment(p, joint, vec2<f32>(0.83, 0.55));
+            d = (min(left, right) - 0.13) * icon_size;
+        } else {
+            d = icon_check_sdf(local_p, icon_size);
+        }
     } else if btn_index == BTN_SAVE {
-        d = icon_list_sdf(local_p, icon_size);
+        if desktop {
+            // Use a bookmark silhouette for Save. Mirror the two sides.
+            let p = vec2<f32>(abs(local_p.x), local_p.y) / icon_size;
+            let a = vec2<f32>(0.0, 0.86);
+            let b = vec2<f32>(0.64, 0.86);
+            let c = vec2<f32>(0.64, -0.86);
+            let tip = vec2<f32>(0.0, -0.48);
+            let line = min(sd_segment(p, a, b), min(sd_segment(p, b, c), sd_segment(p, c, tip)));
+            d = (line - 0.11) * icon_size;
+        } else {
+            d = icon_list_sdf(local_p, icon_size);
+        }
     } else if btn_index == BTN_EDIT {
-        d = icon_edit_sdf(local_p, icon_size);
+        if desktop {
+            // Draw half of the diagonal pencil and mirror it across the barrel.
+            let p = vec2<f32>(local_p.x + local_p.y, abs(local_p.x - local_p.y)) * (0.70710678 / icon_size);
+            let nib = vec2<f32>(-0.61, 0.245);
+            let cap = vec2<f32>(0.97, 0.245);
+            let tip = sd_segment(p, vec2<f32>(-1.10, 0.0), nib);
+            let body = sd_segment(p, nib, cap);
+            let end = sd_segment(p, cap, vec2<f32>(cap.x, 0.0));
+            let band = sd_segment(p, vec2<f32>(0.61, 0.245), vec2<f32>(0.61, 0.0));
+            d = (min(min(tip, body), min(end, band)) - 0.10) * icon_size;
+        } else {
+            d = icon_edit_sdf(local_p, icon_size);
+        }
     }
 
     let aa = max(0.001, fwidth(d));
+    if desktop {
+        return 1.0 - smoothstep(-0.45 * aa, 0.65 * aa, d);
+    }
     return 1.0 - smoothstep(0.0, aa * 1.5, d);
+}
+
+// Pointer and keyboard share the actual button boundaries during the
+// flip. The matte limits the effect of the underlying artwork on contrast.
+fn desktop_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
+    let pos = input.local_pos;
+    let aspect = input.aspect_ratio;
+    let row = get_button_index(pos);
+    let enabled = row >= 0 && row != BTN_EDIT;
+    let hovered = enabled && row == get_button_index(input.mouse_pos);
+    let selected = enabled && row == i32(round(input.selected_button));
+    let pressed = hovered && input.desktop > 1.5;
+    let focus = vec3<f32>(0.37, 0.76, 0.72);
+    let warm = vec3<f32>(0.91, 0.50, 0.27);
+    let white = vec3<f32>(0.89, 0.90, 0.84);
+    let quiet = vec3<f32>(0.30, 0.36, 0.38);
+    let px = max(fwidth(pos.y), 0.0001);
+    let local = vec2<f32>((pos.x - 0.5) * aspect, pos.y - (f32(row) + 0.5) * BUTTON_HEIGHT);
+    let edge = icon_box_sdf(local, vec2<f32>(0.465 * aspect, 0.085), 0.023);
+    let fill = 1.0 - smoothstep(-px * 0.5, px * 0.5, edge);
+    var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.035);
+    if selected || hovered {
+        let lift = select(0.065, 0.028, pressed);
+        color = mix(color, color + vec3<f32>(lift), fill);
+    }
+    if selected {
+        let outline = 1.0 - smoothstep(0.6 * px, 1.6 * px, abs(edge));
+        color = mix(color, focus, outline);
+    }
+    let label_color = select(quiet, white, enabled);
+    let icon_color = select(label_color, warm, row == BTN_PLAY);
+    let symbol = render_icon(pos, row, 0.032, aspect, true);
+    let label = render_atlas_label(pos, row, 0.048, aspect, true);
+    color = mix(color, icon_color, symbol);
+    return mix(color, label_color, label);
 }
 
 @fragment
@@ -604,110 +503,115 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
     // Menu controls stay opaque even when the front artwork is transparent.
     let final_alpha = 1.0;
 
-    // Get hovered and keyboard/controller-selected buttons.
-    let hovered_btn = get_button_index(mouse);
-    let selected_btn = i32(round(input.selected_button));
+    if input.desktop > 0.5 {
+        final_rgb = desktop_menu(input, desaturated);
+    } else {
+        // Get hovered and keyboard/controller-selected buttons.
+        let hovered_btn = get_button_index(mouse);
+        let selected_btn = i32(round(input.selected_button));
 
-    // Render each button
-    for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
-        let btn_dist = menu_button_sdf(pos, i, aspect);
-        let btn_aa = max(1e-3, fwidth(btn_dist));
-        let btn_coverage = 1.0 - smoothstep(0.0, btn_aa, btn_dist);
+        // Render each button
+        for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
+            let btn_dist = menu_button_sdf(pos, i, aspect);
+            let btn_aa = max(1e-3, fwidth(btn_dist));
+            let btn_coverage = 1.0 - smoothstep(0.0, btn_aa, btn_dist);
 
-        if btn_coverage > 0.0 {
-            // Edit remains unavailable. Watched opens the confirmed bulk action.
+            if btn_coverage > 0.0 {
+                // Edit remains unavailable. Watched opens the confirmed bulk action.
+                let is_grayed = i == BTN_EDIT;
+                let is_selected = (i == selected_btn) && !is_grayed;
+                let is_hovered = (i == hovered_btn) && !is_grayed;
+                let is_active = is_selected || is_hovered;
+
+                // Dark tinted glass button colors
+                var btn_base: vec3<f32>;
+                if is_grayed {
+                    // Grayed out: very dark, muted
+                    btn_base = vec3<f32>(0.08, 0.08, 0.10);
+                } else if is_selected {
+                    // Keyboard/controller selection: visibly accented even without a cursor.
+                    let selected_tint = mix(vec3<f32>(0.20, 0.12, 0.24), input.progress_color * 0.55, 0.45);
+                    btn_base = selected_tint;
+                } else if is_hovered {
+                    // Hovered: slightly lighter dark glass with subtle theme tint
+                    let dark_tint = mix(vec3<f32>(0.15, 0.16, 0.18), input.theme_color * 0.3, 0.3);
+                    btn_base = dark_tint;
+                } else {
+                    // Normal: dark tinted glass
+                    btn_base = vec3<f32>(0.06, 0.06, 0.08);
+                }
+
+                // Glass transparency (higher alpha for active states)
+                let glass_alpha = select(0.85, 0.94, is_active);
+                let grayed_alpha = 0.75;
+                let btn_alpha = select(glass_alpha, grayed_alpha, is_grayed);
+
+                // Blend button over background
+                final_rgb = mix(final_rgb, btn_base, btn_coverage * btn_alpha);
+
+                if is_selected {
+                    let selected_edge = 1.0 - smoothstep(0.0, max(0.002, btn_aa * 2.0), abs(btn_dist));
+                    let selection_rail = 1.0 - smoothstep(0.0, 0.018, abs(pos.x - 0.025));
+                    let selected_mark = max(selected_edge * 0.75, selection_rail * btn_coverage);
+                    final_rgb = mix(final_rgb, input.progress_color, selected_mark * 0.75);
+                }
+            }
+        }
+
+        // Render icons and labels on top of buttons
+        for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
             let is_grayed = i == BTN_EDIT;
             let is_selected = (i == selected_btn) && !is_grayed;
             let is_hovered = (i == hovered_btn) && !is_grayed;
-            let is_active = is_selected || is_hovered;
 
-            // Dark tinted glass button colors
-            var btn_base: vec3<f32>;
-            if is_grayed {
-                // Grayed out: very dark, muted
-                btn_base = vec3<f32>(0.08, 0.08, 0.10);
-            } else if is_selected {
-                // Keyboard/controller selection: visibly accented even without a cursor.
-                let selected_tint = mix(vec3<f32>(0.20, 0.12, 0.24), input.progress_color * 0.55, 0.45);
-                btn_base = selected_tint;
-            } else if is_hovered {
-                // Hovered: slightly lighter dark glass with subtle theme tint
-                let dark_tint = mix(vec3<f32>(0.15, 0.16, 0.18), input.theme_color * 0.3, 0.3);
-                btn_base = dark_tint;
-            } else {
-                // Normal: dark tinted glass
-                btn_base = vec3<f32>(0.06, 0.06, 0.08);
+            // Darkened accent color for hovered icons/text
+            let accent_darkened = input.progress_color * 0.7;
+
+            // Icon (on left side) - pass aspect ratio for proper proportions
+            let icon_coverage = render_icon(pos, i, 0.04, aspect, false);
+            if icon_coverage > 0.0 {
+                var icon_color: vec3<f32>;
+                if is_grayed {
+                    icon_color = vec3<f32>(0.35, 0.35, 0.38);
+                } else if is_selected {
+                    icon_color = input.progress_color;
+                } else if is_hovered {
+                    icon_color = accent_darkened;
+                } else {
+                    icon_color = vec3<f32>(0.85, 0.87, 0.92);
+                }
+                final_rgb = mix(final_rgb, icon_color, icon_coverage);
             }
 
-            // Glass transparency (higher alpha for active states)
-            let glass_alpha = select(0.85, 0.94, is_active);
-            let grayed_alpha = 0.75;
-            let btn_alpha = select(glass_alpha, grayed_alpha, is_grayed);
-
-            // Blend button over background
-            final_rgb = mix(final_rgb, btn_base, btn_coverage * btn_alpha);
-
-            if is_selected {
-                let selected_edge = 1.0 - smoothstep(0.0, max(0.002, btn_aa * 2.0), abs(btn_dist));
-                let selection_rail = 1.0 - smoothstep(0.0, 0.018, abs(pos.x - 0.025));
-                let selected_mark = max(selected_edge * 0.75, selection_rail * btn_coverage);
-                final_rgb = mix(final_rgb, input.progress_color, selected_mark * 0.75);
+            // Label text (centered) - using font atlas SDF, pass aspect ratio
+            let label_coverage = render_atlas_label(pos, i, 0.06, aspect, false);
+            if label_coverage > 0.0 {
+                var label_color: vec3<f32>;
+                if is_grayed {
+                    label_color = vec3<f32>(0.35, 0.35, 0.38);
+                } else if is_selected {
+                    label_color = vec3<f32>(0.98, 0.96, 1.0);
+                } else if is_hovered {
+                    label_color = accent_darkened;
+                } else {
+                    label_color = vec3<f32>(0.8, 0.82, 0.88);
+                }
+                final_rgb = mix(final_rgb, label_color, label_coverage);
             }
         }
-    }
 
-    // Render icons and labels on top of buttons
-    for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
-        let is_grayed = i == BTN_EDIT;
-        let is_selected = (i == selected_btn) && !is_grayed;
-        let is_hovered = (i == hovered_btn) && !is_grayed;
-
-        // Darkened accent color for hovered icons/text
-        let accent_darkened = input.progress_color * 0.7;
-
-        // Icon (on left side) - pass aspect ratio for proper proportions
-        let icon_coverage = render_icon(pos, i, 0.04, aspect);
-        if icon_coverage > 0.0 {
-            var icon_color: vec3<f32>;
-            if is_grayed {
-                icon_color = vec3<f32>(0.35, 0.35, 0.38);
-            } else if is_selected {
-                icon_color = input.progress_color;
-            } else if is_hovered {
-                icon_color = accent_darkened;
-            } else {
-                icon_color = vec3<f32>(0.85, 0.87, 0.92);
+        // Render separator lines between buttons (subtle dark lines)
+        for (var i: i32 = 1; i < NUM_BUTTONS; i = i + 1) {
+            let sep_y = f32(i) * BUTTON_HEIGHT;
+            let sep_dist = abs(pos.y - sep_y);
+            let sep_width = 0.002; // Thin separator line
+            let sep_coverage = 1.0 - smoothstep(0.0, sep_width, sep_dist);
+            if sep_coverage > 0.0 {
+                let sep_color = vec3<f32>(0.02, 0.02, 0.03);
+                final_rgb = mix(final_rgb, sep_color, sep_coverage * 0.9);
             }
-            final_rgb = mix(final_rgb, icon_color, icon_coverage);
         }
 
-        // Label text (centered) - using font atlas SDF, pass aspect ratio
-        let label_coverage = render_atlas_label(pos, i, 0.06, aspect);
-        if label_coverage > 0.0 {
-            var label_color: vec3<f32>;
-            if is_grayed {
-                label_color = vec3<f32>(0.35, 0.35, 0.38);
-            } else if is_selected {
-                label_color = vec3<f32>(0.98, 0.96, 1.0);
-            } else if is_hovered {
-                label_color = accent_darkened;
-            } else {
-                label_color = vec3<f32>(0.8, 0.82, 0.88);
-            }
-            final_rgb = mix(final_rgb, label_color, label_coverage);
-        }
-    }
-
-    // Render separator lines between buttons (subtle dark lines)
-    for (var i: i32 = 1; i < NUM_BUTTONS; i = i + 1) {
-        let sep_y = f32(i) * BUTTON_HEIGHT;
-        let sep_dist = abs(pos.y - sep_y);
-        let sep_width = 0.002; // Thin separator line
-        let sep_coverage = 1.0 - smoothstep(0.0, sep_width, sep_dist);
-        if sep_coverage > 0.0 {
-            let sep_color = vec3<f32>(0.02, 0.02, 0.03);
-            final_rgb = mix(final_rgb, sep_color, sep_coverage * 0.9);
-        }
     }
 
     // Apply card coverage and opacity
@@ -719,7 +623,7 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
     // Border is centered on the edge (dist = 0), extending slightly in and out
     let border_alpha = smoothstep(border_thickness, 0.0, abs(card_dist)) * card_coverage;
     if border_alpha > 0.01 {
-        let border_rgb = input.progress_color;
+        let border_rgb = select(input.progress_color, vec3<f32>(0.11, 0.16, 0.18), input.desktop > 0.5);
         let border_pm = vec4<f32>(border_rgb * border_alpha, border_alpha);
         final_color = over(border_pm, final_color);
     }

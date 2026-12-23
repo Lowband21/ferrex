@@ -2,7 +2,7 @@
 //! paragraph when a poster changes texture, hover or watch progress.
 use crate::domains::ui::{
     messages::UiMessage, theme::MediaServerTheme,
-    widgets::keyboard_action::media_action,
+    widgets::keyboard_action::media_action_with_menu,
 };
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
@@ -133,14 +133,18 @@ pub(crate) fn poster<'a>(
     caption: Element<'a, UiMessage>,
     width: f32,
     scale: f32,
-    details: Option<(iced::widget::Id, UiMessage)>,
+    details: Option<(
+        iced::widget::Id,
+        UiMessage,
+        crate::domains::ui::menu::DesktopMenu,
+    )>,
 ) -> Element<'a, UiMessage> {
     use iced::widget::button;
     let image: Element<'a, UiMessage> = image.into();
     let card = |caption: Element<'a, UiMessage>| {
         column![image, caption].width(width).spacing(8. * scale)
     };
-    let Some((id, open)) = details else {
+    let Some((id, open, menu)) = details else {
         return card(caption).into();
     };
     let caption = button(caption)
@@ -160,7 +164,14 @@ pub(crate) fn poster<'a>(
             border: iced::border::rounded(4. * scale),
             ..Default::default()
         });
-    media_action(card(caption.into()), open, scale, id, None)
+    media_action_with_menu(
+        card(caption.into()),
+        open,
+        scale,
+        id,
+        None,
+        Some(menu),
+    )
 }
 
 /// Visible lines never exceed the caller's budget. The outer card reserves
