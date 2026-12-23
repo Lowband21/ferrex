@@ -186,7 +186,8 @@ fn field<'a>(
     let input = text_input(label, d.text(&key))
         .id(workspace::field_id(&key))
         .size(state.domains.ui.state.size_provider.font.body)
-        .padding(state.domains.ui.state.size_provider.scale(10.));
+        .padding(state.domains.ui.state.size_provider.scale(10.))
+        .style(theme::TextInput::form(state.interface_mode.is_tenfoot()));
     let input = if state.domains.settings.workspace.busy {
         input
     } else {
@@ -232,7 +233,8 @@ fn secret<'a>(
         }))
         .secure(true)
         .size(state.domains.ui.state.size_provider.font.body)
-        .padding(state.domains.ui.state.size_provider.scale(10.));
+        .padding(state.domains.ui.state.size_provider.scale(10.))
+        .style(theme::TextInput::form(state.interface_mode.is_tenfoot()));
     let input = if state.domains.settings.workspace.busy {
         input
     } else {
@@ -432,7 +434,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 text_input("Search accounts", &w.search)
                     .id(workspace::field_id("search"))
                     .size(fonts.body)
-                    .padding(10)
+                    .padding(sizes.scale(10.))
+                    .style(theme::TextInput::form(
+                        state.interface_mode.is_tenfoot(),
+                    ))
                     .on_input(|s| msg(Message::Search(s))),
             );
             if w.loaded.users.is_empty() && !w.busy {

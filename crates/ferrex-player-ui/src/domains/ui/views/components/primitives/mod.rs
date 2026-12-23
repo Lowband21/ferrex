@@ -9,7 +9,7 @@ pub use control::{ControlRole, ControlState, ControlStyle};
 pub use panel::PinnedPanel;
 
 mod action;
-pub(crate) use action::text_action;
+pub(crate) use action::{labelled_action, text_action};
 mod material;
 pub use action::{action_row, icon_action};
 pub use material::material_surface;
@@ -21,6 +21,7 @@ mod source_controls;
 pub use source_controls::{SourceCardAction, SourceControlPaint};
 
 mod form;
+pub(crate) use form::form_scrollbar;
 pub use form::form_surface;
 
 mod tooltip;

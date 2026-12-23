@@ -39,6 +39,101 @@ pub fn login_card<'a>(
     auth_card(content, sizes)
 }
 
+/// Native focus must follow the visible editor when a short window scrolls.
+pub(super) fn entry_card<'a>(
+    content: impl Into<Element<'a, DomainMessage>>,
+    state: &crate::state::State,
+) -> Container<'a, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    if state.interface_mode.is_tenfoot() {
+        return auth_card(content, sizes);
+    }
+    use super::super::components::primitives::{form_scrollbar, form_surface};
+    let body = iced::widget::scrollable(content)
+        .id("auth-form-body")
+        .direction(form_scrollbar(sizes))
+        .height(Length::Shrink);
+    form_surface(
+        super::setup_wizard::native_body::observe(body.into(), None),
+        sizes,
+    )
+}
+
+/// Desktop authentication and guided setup share full-width keyboard
+/// actions. The TV access overlay keeps its separate input and button style.
+pub(super) fn form_action<'a>(
+    state: &crate::state::State,
+    label: &'static str,
+    action: Option<crate::domains::auth::messages::AuthMessage>,
+    role: super::super::components::primitives::ControlRole,
+    id: &'static str,
+) -> Element<'a, DomainMessage> {
+    use super::super::components::primitives::{ControlRole, labelled_action};
+    let sizes = &state.domains.ui.state.size_provider;
+    let message = action.map(DomainMessage::Auth);
+    if state.interface_mode.is_tenfoot() {
+        let control = if matches!(role, ControlRole::Primary) {
+            primary_button(label, sizes.font.body)
+        } else {
+            secondary_button(label, sizes.font.body)
+        };
+        return control.on_press_maybe(message).into();
+    }
+    if matches!(role, ControlRole::Quiet) {
+        return iced::widget::container(
+            super::super::components::primitives::text_action(
+                sizes, label, id, message, role,
+            ),
+        )
+        .center_x(Length::Fill)
+        .into();
+    }
+    labelled_action(sizes, label, id, message, role, Length::Fill)
+}
+
+pub(super) fn form_option(
+    state: &crate::state::State,
+    label: &'static str,
+    id: &'static str,
+    checked: bool,
+    action: crate::domains::auth::messages::AuthMessage,
+) -> Element<'static, DomainMessage> {
+    use crate::domains::ui::{
+        theme, widgets::keyboard_action::keyboard_action_with_id,
+    };
+    use iced::widget::checkbox;
+    let sizes = &state.domains.ui.state.size_provider;
+    let message = DomainMessage::Auth(action);
+    let pointer = message.clone();
+    let option = checkbox(checked)
+        .label(label)
+        .on_toggle(move |_| pointer.clone())
+        .text_size(sizes.font.caption);
+    if state.interface_mode.is_tenfoot() {
+        return option.style(theme::Checkbox::style()).size(16).into();
+    }
+    let option = option
+        .size(sizes.scale(18.))
+        .spacing(sizes.spacing.sm)
+        .style(|theme, status| {
+            let mut style = theme::Checkbox::style()(theme, status);
+            if let iced::Background::Color(fill) = style.background {
+                style.icon_color = theme::accent_foreground(fill);
+            }
+            if matches!(status, checkbox::Status::Active { is_checked: false })
+            {
+                style.border.color = iced::Color::from_rgb8(120, 146, 150);
+            }
+            style
+        });
+    keyboard_action_with_id(
+        container(option).padding(sizes.spacing.xs),
+        message,
+        sizes.scale,
+        id,
+    )
+}
+
 /// Creates a primary button with consistent styling
 pub fn primary_button<'a>(
     label: &'a str,
@@ -188,6 +283,12 @@ pub fn title<'a>(
 ) -> Element<'a, DomainMessage> {
     text(text_content)
         .size(font_size)
+        .font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::with_name("Inter")
+        })
+        .width(Length::Fill)
+        .shaping(text::Shaping::Advanced)
         .align_x(iced::alignment::Horizontal::Center)
         .into()
 }
@@ -210,3 +311,5 @@ pub fn subtitle<'a>(
 pub fn spacing() -> Space {
     Space::new().height(Length::Fixed(20.0))
 }
+
+pub(crate) const CLEAR_SIGN_IN: &str = "Clear sign-in data on this device";

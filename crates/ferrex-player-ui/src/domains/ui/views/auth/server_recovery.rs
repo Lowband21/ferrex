@@ -97,8 +97,12 @@ pub(super) fn login_server(
     let change = message(ServerRecoveryMessage::Open {
         epoch: state.connection.epoch(),
     });
-    let change_button = button(text("Change server").size(sizes.font.body))
-        .style(button::text)
+    let change_button = button(text("Change server").size(sizes.font.caption))
+        .padding([sizes.spacing.sm, sizes.spacing.sm])
+        .style(crate::domains::ui::views::components::primitives::ControlStyle::desktop(sizes).button(
+            crate::domains::ui::views::components::primitives::ControlRole::Quiet,
+            Default::default()
+        ))
         .on_press_maybe((!loading).then_some(change.clone()));
     let change: Element<'_, DomainMessage> = if loading {
         change_button.into()
@@ -110,12 +114,14 @@ pub(super) fn login_server(
             ids::auth_server_change(),
         )
     };
-    column![
+    row![
         text(format!("Server: {}", state.connection_label()))
             .size(sizes.font.caption)
+            .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph),
         change,
     ]
+    .align_y(iced::Alignment::Center)
     .spacing(sizes.spacing.sm)
     .width(Length::Fill)
     .into()

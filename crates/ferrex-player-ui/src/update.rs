@@ -329,7 +329,26 @@ pub fn update(
                     Task::none()
                 }
                 FocusMessage::Traverse { backwards } => {
-                    if !state.focus.allow_traversal() {
+                    use crate::domains::auth::{
+                        self, AuthenticationFlow as Flow,
+                    };
+                    // Tab follows the visible fields and enabled form actions.
+                    // The editor and recovery surfaces own separate focus groups.
+                    if !state.interface_mode.is_tenfoot()
+                        && !state.is_authenticated
+                        && auth::server_recovery::current(state).is_none()
+                        && !auth::update::lifecycle_screen(state)
+                        && matches!(
+                            &state.domains.auth.state.auth_flow,
+                            Flow::FirstRunSetup { .. }
+                                | Flow::PreAuthLogin { .. }
+                                | Flow::SelectingUser { .. }
+                                | Flow::EnteringCredentials { .. }
+                                | Flow::SettingUpPin { .. }
+                        )
+                    {
+                        crate::domains::ui::views::browse_controls::traverse_task(state,backwards)
+                    } else if !state.focus.allow_traversal() {
                         use crate::domains::ui::{
                             channels, types::ViewState, views::browse_controls,
                         };

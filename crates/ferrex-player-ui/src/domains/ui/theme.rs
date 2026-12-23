@@ -216,6 +216,26 @@ mod tests {
     use crate::domains::ui::windows::WindowKind;
 
     #[test]
+    fn form_selection_preserves_text_and_highlight_contrast() {
+        for accent in [
+            MediaServerTheme::ACCENT,
+            Color::WHITE,
+            Color::BLACK,
+            Color::from_rgb8(0, 0, 255),
+            Color::from_rgb8(255, 240, 0),
+        ] {
+            let selection = TextInput::form_selection(accent);
+            assert!(
+                selection.relative_contrast(MediaServerTheme::CARD_BG) >= 3.
+            );
+            assert!(
+                selection.relative_contrast(MediaServerTheme::TEXT_PRIMARY)
+                    >= 4.5
+            );
+        }
+    }
+
+    #[test]
     fn filled_action_text_has_contrast_for_light_and_dark_user_accents() {
         for background in [
             MediaServerTheme::ACCENT,
@@ -1135,6 +1155,18 @@ impl Default for TextInput {
 }
 
 impl TextInput {
+    /// Iced keeps the same text colour inside a selection. Tint the
+    /// highlight to a luminance between the dark field and light text.
+    fn form_selection(accent: Color) -> Color {
+        let tint = crate::infra::theme::accent::focus_on_slate(accent);
+        let [r, g, b, _] = tint.into_linear();
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        // At 0.14 the highlight clears 3:1 against CARD_BG while the
+        // text clears 4.5:1 against the highlight, even for a white accent.
+        let scale = 0.14 / luminance.max(0.14);
+        Color::from_linear_rgba(scale * r, scale * g, scale * b, 1.0)
+    }
+
     /// Entry fields sit between the dark input fill and a lighter form panel.
     /// Delineate both edges, including with a dark saved focus colour.
     pub(crate) fn form(
@@ -1143,6 +1175,7 @@ impl TextInput {
         move |theme, status| {
             let mut field = Self::style()(theme, status);
             if !tenfoot {
+                field.selection = Self::form_selection(field.selection);
                 field.border.color = match status {
                     text_input::Status::Active => {
                         Color::from_rgb8(92, 122, 130)

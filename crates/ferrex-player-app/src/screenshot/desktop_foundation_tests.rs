@@ -177,3 +177,127 @@ fn native_display_motion_from_keyboard_and_pointer() {
     );
     assert!(!state.domains.settings.display.reduce_poster_motion);
 }
+
+#[test]
+#[ignore = "requires the native desktop renderer and isolated XDG directories"]
+fn native_desktop_setup_and_sign_in_traversal() {
+    use super::collection_save_tests::stage_live;
+    use ferrex_player_ui::{
+        common::{
+            focus::{FocusMessage, ids},
+            input_focus::{Action, Placement},
+        },
+        domains::ui::windows::WindowKind,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_path_buf());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let tab = |backwards| {
+        Step::Message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards,
+        }))
+    };
+    let size = Size::new(960., 540.);
+    let account = stage_live(
+        PlayerScenario::FirstRunAuth.build(&config),
+        &[tab(false), Step::Input("type enter")],
+        &output.join("form-keyboard.png"),
+        size,
+    );
+    assert!(matches!(
+        account.domains.auth.state.auth_flow,
+        AuthenticationFlow::FirstRunSetup {
+            current_step: SetupStep::Account,
+            ..
+        }
+    ));
+    // At this height the second profile and recovery commands share
+    // the scrolling form. Enter must address the focused account.
+    let profiles = PlayerScenario::UserSelection.build(&config);
+    let AuthenticationFlow::SelectingUser { users, .. } =
+        &profiles.domains.auth.state.auth_flow
+    else {
+        panic!("profile picker")
+    };
+    let second = users[1].id;
+    let chosen = stage_live(
+        profiles,
+        &[tab(false), tab(false), Step::Input("type enter")],
+        &output.join("form-picked-profile.png"),
+        Size::new(480., 270.),
+    );
+    assert!(
+        matches!(chosen.domains.auth.state.auth_flow,AuthenticationFlow::EnteringCredentials{ref user,..} if user.id==second)
+    );
+    let mut login = PlayerScenario::FirstRunAuth.build(&config);
+    login.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: String::new(),
+        password: "".into(),
+        show_password: false,
+        remember_device: false,
+        error: None,
+        loading: false,
+    };
+    let login = stage_live(
+        login,
+        &[
+            Step::Message(DomainMessage::Focus(FocusMessage::Request {
+                window: WindowKind::Main,
+                action: Action::Focus {
+                    target: ids::auth_pre_auth_username(),
+                    placement: Placement::Preserve,
+                },
+            })),
+            Step::Input("type \"A\""),
+            tab(false),
+            Step::Input("type \"B\""),
+            tab(true),
+            Step::Input("type \"C\""),
+        ],
+        &output.join("form-login.png"),
+        size,
+    );
+    // Navigate through the device field and change a checkbox below the fold.
+    let login = stage_live(
+        login,
+        &[
+            scale(1.25),
+            Step::Message(DomainMessage::Focus(FocusMessage::Request {
+                window: WindowKind::Main,
+                action: Action::Focus {
+                    target: ids::auth_pre_auth_username(),
+                    placement: Placement::Preserve,
+                },
+            })),
+            tab(false),
+            tab(false),
+            tab(false),
+            Step::Input("type enter"),
+            tab(false),
+            Step::Input("type enter"),
+        ],
+        &output.join("form-checkbox.png"),
+        Size::new(800., 420.),
+    );
+    assert!(matches!(
+        login.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin {
+            show_password: true,
+            remember_device: true,
+            ..
+        }
+    ));
+    let AuthenticationFlow::PreAuthLogin {
+        username, password, ..
+    } = login.domains.auth.state.auth_flow
+    else {
+        panic!("login must stay on this page");
+    };
+    assert_eq!(username, "AC");
+    assert_eq!(password.as_str(), "B");
+}

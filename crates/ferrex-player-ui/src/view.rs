@@ -164,15 +164,14 @@ fn view_content(
             .map(DomainMessage::from)
         };
 
-        // Extend the background shader to auth views with a simple gradient
-        let mut bg_shader = state
-            .domains
-            .ui
-            .state
-            .background_shader_state
-            .build_shader(&state.domains.ui.state.view);
-
-        bg_shader = bg_shader.effect(BackgroundEffect::Gradient);
+        let ui = &state.domains.ui.state;
+        let bg_shader = if state.interface_mode.is_tenfoot() {
+            ui.background_shader_state
+                .build_shader(&ui.view)
+                .effect(BackgroundEffect::Gradient)
+        } else {
+            ui.background_shader_state.gradient()
+        };
 
         let bg_shader_element: Element<ui::messages::UiMessage> =
             bg_shader.into();

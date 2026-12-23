@@ -14,9 +14,7 @@ use crate::{
         },
         ui::{
             theme,
-            views::auth::components::{
-                error_message, primary_button, secondary_button,
-            },
+            views::auth::components::{error_message, form_action},
         },
     },
     infra::design_tokens::FontTokens,
@@ -25,8 +23,31 @@ use crate::{
 
 use iced::{
     Alignment, Element, Length, Theme,
-    widget::{Space, checkbox, column, container, text, text_input},
+    widget::{Space, column, container, text, text_input},
 };
+
+pub(super) fn desktop_welcome<'a>(
+    fonts: &FontTokens,
+) -> Element<'a, DomainMessage> {
+    column![
+        text("Welcome to Ferrex")
+            .size(fonts.title_lg)
+            .font(iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..iced::Font::with_name("Inter")
+            })
+            .center(),
+        text("Create an admin account to set up your server.")
+            .size(fonts.body)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY)
+            .center(),
+    ]
+    .spacing(fonts.body * 0.75)
+    .padding([fonts.body * 0.5, 0.])
+    .align_x(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
 
 /// Welcome step - brief introduction
 pub fn view_welcome_step<'a>(fonts: &FontTokens) -> Element<'a, DomainMessage> {
@@ -62,8 +83,9 @@ pub fn view_account_step<'a>(
     confirm_password: &'a SecureCredential,
     show_password: bool,
     error: Option<&'a str>,
-    fonts: &FontTokens,
+    state: &crate::state::State,
 ) -> Element<'a, DomainMessage> {
+    let fonts = &state.domains.ui.state.size_provider.font;
     let mut content = column![
         text("Create Your Account")
             .size(fonts.title)
@@ -81,7 +103,7 @@ pub fn view_account_step<'a>(
             .id(ids::auth_first_run_username())
             .padding(12)
             .size(fonts.body)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
         Space::new().height(16),
         // Display name field
         text("Display Name").size(fonts.caption),
@@ -95,7 +117,7 @@ pub fn view_account_step<'a>(
             .id(ids::auth_first_run_display_name())
             .padding(12)
             .size(fonts.body)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
         Space::new().height(16),
         // Password field
         text("Password").size(fonts.caption),
@@ -110,7 +132,7 @@ pub fn view_account_step<'a>(
             .id(ids::auth_first_run_password())
             .padding(12)
             .size(fonts.body)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
         Space::new().height(12),
         // Confirm password field
         text("Confirm Password").size(fonts.caption),
@@ -125,19 +147,15 @@ pub fn view_account_step<'a>(
             .id(ids::auth_first_run_confirm_password())
             .padding(12)
             .size(fonts.body)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
         Space::new().height(8),
-        // Show password checkbox
-        checkbox(show_password)
-            .label("Show password")
-            .on_toggle(|_| {
-                DomainMessage::Auth(
-                    auth::AuthMessage::ToggleSetupPasswordVisibility,
-                )
-            })
-            .style(theme::Checkbox::style())
-            .size(16)
-            .text_size(fonts.caption),
+        super::super::components::form_option(
+            state,
+            "Show password",
+            "setup-show-password",
+            show_password,
+            auth::AuthMessage::ToggleSetupPasswordVisibility
+        ),
     ]
     .width(Length::Fill);
 
@@ -155,8 +173,9 @@ pub fn view_account_step<'a>(
 pub fn view_setup_token_step<'a>(
     setup_token: &'a str,
     error: Option<&'a str>,
-    fonts: &FontTokens,
+    state: &State,
 ) -> Element<'a, DomainMessage> {
+    let fonts = &state.domains.ui.state.size_provider.font;
     let mut content = column![
         text("Server Setup Token")
             .size(fonts.title)
@@ -180,7 +199,7 @@ pub fn view_setup_token_step<'a>(
             .id(ids::auth_first_run_setup_token())
             .padding(12)
             .size(fonts.body)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
         Space::new().height(12),
         container(
             text(
@@ -207,6 +226,7 @@ pub fn view_setup_token_step<'a>(
 
 /// Device claim step - verify this device can set up the server
 pub fn view_device_claim_step<'a>(
+    state: &State,
     claim_code: Option<&'a str>,
     claim_status: &SetupClaimStatus,
     claim_loading: bool,
@@ -318,26 +338,31 @@ pub fn view_device_claim_step<'a>(
             } else {
                 "Bind This Device"
             };
-            let mut bind_btn = primary_button(button_label, fonts.body)
-                .width(Length::Fixed(200.0));
-            if !claim_loading {
-                bind_btn = bind_btn.on_press(DomainMessage::Auth(
-                    auth::AuthMessage::ConfirmSetupClaim,
-                ));
-            }
+            use crate::domains::ui::views::components::primitives::ControlRole;
+            let bind = form_action(
+                state,
+                button_label,
+                (!claim_loading)
+                    .then_some(auth::AuthMessage::ConfirmSetupClaim),
+                ControlRole::Primary,
+                "setup-bind",
+            );
+            let width = if state.interface_mode.is_tenfoot() {
+                200.
+            } else {
+                240. * state.domains.ui.state.size_provider.scale
+            };
             content = content.push(
-                container(bind_btn)
-                    .width(Length::Fill)
-                    .align_x(Alignment::Center),
+                container(container(bind).max_width(width))
+                    .center_x(Length::Fill),
             );
         }
     }
 
     if !claim_loading {
         content = content.push(Space::new().height(16)).push(
-            secondary_button("Restart verification", fonts.body).on_press(
-                DomainMessage::Auth(auth::AuthMessage::StartSetupClaim),
-            ),
+            form_action(state,"Restart verification",Some(auth::AuthMessage::StartSetupClaim),
+                crate::domains::ui::views::components::primitives::ControlRole::Secondary,"setup-restart"),
         );
     }
 
@@ -421,7 +446,7 @@ pub fn view_pin_step<'a>(
             .padding(12)
             .size(fonts.body)
             .width(Length::Fill)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
     );
 
     content = content.push(Space::new().height(16));
@@ -449,7 +474,7 @@ pub fn view_pin_step<'a>(
             .padding(12)
             .size(fonts.body)
             .width(Length::Fill)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
     );
 
     content.into()

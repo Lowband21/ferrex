@@ -149,6 +149,10 @@ pub fn view_user_selection_with_carousel<'a>(
 ) -> Element<'a, DomainMessage> {
     let fonts = &app_state.domains.ui.state.size_provider.font;
 
+    if !app_state.interface_mode.is_tenfoot() {
+        return desktop_profiles(app_state, users, error, user_permissions);
+    }
+
     // Create a static carousel state that will persist between renders
     static CAROUSEL_STATE: std::sync::OnceLock<
         std::sync::Mutex<CarouselState>,
@@ -599,4 +603,126 @@ fn create_add_user_button<'a>(
             }
         })
         .into()
+}
+
+/// Use the same scroll and focus surface as the credential form. A profile
+/// must remain reachable when it is below the fold or has a long name.
+fn desktop_profiles<'a>(
+    state: &'a State,
+    users: &'a [UserListItemDto],
+    error: Option<&'a str>,
+    permissions: Option<&UserPermissions>,
+) -> Element<'a, DomainMessage> {
+    use super::components::{CLEAR_SIGN_IN, entry_card, form_action};
+    use crate::domains::ui::{
+        theme::MediaServerTheme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
+        widgets::keyboard_action::keyboard_action_with_id,
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
+    let mut body = column![title("Choose a profile", fonts.title_lg)]
+        .width(Length::Fill)
+        .spacing(sizes.spacing.sm);
+    if let Some(error) = error {
+        body = body.push(error_message(error, fonts.caption));
+    }
+    if users.is_empty() {
+        body = body.push(
+            text("No profiles found")
+                .size(fonts.body)
+                .width(Length::Fill)
+                .center(),
+        );
+    }
+    for user in users {
+        let name = if user.display_name.trim().is_empty() {
+            &user.username
+        } else {
+            &user.display_name
+        };
+        let initial = name.trim().chars().next().unwrap_or('?');
+        let extent = sizes.scale(44.);
+        let avatar = container(
+            text(initial)
+                .size(fonts.title)
+                .shaping(text::Shaping::Advanced),
+        )
+        .center_x(extent)
+        .center_y(extent)
+        .style(move |theme: &Theme| {
+            let pair = theme.extended_palette().primary.weak;
+            container::Style {
+                background: Some(pair.color.into()),
+                text_color: Some(pair.text),
+                border: iced::border::rounded(extent / 2.),
+                ..Default::default()
+            }
+        });
+        let labels = column![
+            text(name.as_str())
+                .size(fonts.body)
+                .shaping(text::Shaping::Advanced)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+            text(if user.has_pin {
+                "PIN ready"
+            } else {
+                "Password"
+            })
+            .size(fonts.caption)
+            .color(MediaServerTheme::TEXT_SECONDARY),
+        ]
+        .width(Length::Fill)
+        .spacing(sizes.spacing.xs);
+        let choose =
+            DomainMessage::Auth(auth::AuthMessage::SelectUser(user.id));
+        let profile = button(
+            row![
+                avatar,
+                labels,
+                crate::common::ui_utils::icon_text_with_size(
+                    Icon::ChevronRight,
+                    fonts.body
+                )
+            ]
+            .spacing(sizes.spacing.md)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([sizes.spacing.sm, sizes.spacing.md])
+        .style(
+            ControlStyle::desktop(sizes)
+                .button(ControlRole::Secondary, ControlState::default()),
+        )
+        .on_press(choose.clone());
+        body = body.push(keyboard_action_with_id(
+            profile,
+            choose,
+            sizes.scale,
+            format!("auth-profile-{}", user.id),
+        ));
+    }
+    if !users.is_empty()
+        && permissions.is_some_and(|p| {
+            p.has_role("admin") || p.has_permission("users:create")
+        })
+    {
+        body = body.push(form_action(
+            state,
+            "Add user",
+            Some(auth::AuthMessage::ShowCreateUser),
+            ControlRole::Secondary,
+            "profiles-add",
+        ));
+    }
+    body=body.push(form_action(state,"Refresh profiles",Some(auth::AuthMessage::Retry),
+        ControlRole::Secondary,"profiles-refresh"))
+        .push(text("Saved profiles can be out of date when offline. If you clear sign-in data, you’ll need your password to sign in again.")
+            .size(fonts.caption).line_height(iced::advanced::text::LineHeight::Relative(1.4))
+            .width(Length::Fill).center().color(MediaServerTheme::TEXT_SECONDARY))
+        .push(form_action(state,CLEAR_SIGN_IN,Some(auth::AuthMessage::ResetLocalAuthState),ControlRole::Quiet,"profiles-reset"));
+    auth_container(entry_card(body, state), sizes).into()
 }

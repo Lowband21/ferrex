@@ -3,9 +3,7 @@
 use crate::common::messages::DomainMessage;
 use crate::domains::auth::messages as auth;
 use crate::domains::auth::types::SetupStep;
-use crate::domains::ui::views::auth::components::{
-    primary_button, secondary_button,
-};
+use crate::domains::ui::views::auth::components::form_action;
 use crate::infra::design_tokens::FontTokens;
 use iced::widget::{Space, container, row};
 use iced::{Alignment, Element, Length, Theme};
@@ -14,10 +12,53 @@ use iced::{Alignment, Element, Length, Theme};
 pub fn view_progress_indicator<'a>(
     current_step: &SetupStep,
     setup_token_required: bool,
-    _fonts: &FontTokens,
+    fonts: &FontTokens,
+    desktop: bool,
 ) -> Element<'a, DomainMessage> {
     let total = SetupStep::total_steps(setup_token_required);
     let current_idx = current_step.index(setup_token_required);
+
+    if desktop {
+        let scale = fonts.body / FontTokens::BASE.body;
+        let mut marks = row![].spacing(6. * scale).align_y(Alignment::Center);
+        for i in 0..total {
+            let active = i == current_idx;
+            let mark = container(
+                Space::new()
+                    .width(if active { 24. * scale } else { 7. * scale })
+                    .height(7. * scale),
+            )
+            .style(move |theme: &Theme| {
+                let color = theme.palette().primary;
+                let track = if i < current_idx {
+                    color.scale_alpha(0.75)
+                } else if active {
+                    color
+                } else {
+                    theme.palette().text.scale_alpha(0.28)
+                };
+                container::Style {
+                    background: Some(track.into()),
+                    border: iced::border::rounded(4. * scale),
+                    ..Default::default()
+                }
+            });
+            marks = marks.push(mark);
+        }
+        let label =
+            iced::widget::text(format!("Step {} of {total}", current_idx + 1))
+                .size(fonts.caption)
+                .color(
+                    crate::domains::ui::theme::MediaServerTheme::TEXT_SECONDARY,
+                );
+        return container(
+            row![label, marks]
+                .align_y(Alignment::Center)
+                .spacing(14. * scale),
+        )
+        .center_x(Length::Fill)
+        .into();
+    }
 
     let mut dots = row![].spacing(12).align_y(Alignment::Center);
 
@@ -86,91 +127,81 @@ pub fn view_navigation_buttons<'a>(
     setup_token_required: bool,
     loading: bool,
     pin_can_submit: bool,
-    fonts: &FontTokens,
+    state: &crate::state::State,
 ) -> Element<'a, DomainMessage> {
-    let mut nav = row![].spacing(16).width(Length::Fill);
-
-    // Final review still precedes account creation and must allow correction.
+    use crate::domains::ui::views::components::primitives::ControlRole::{
+        Primary, Secondary,
+    };
+    use auth::AuthMessage;
+    let tv = state.interface_mode.is_tenfoot();
+    let scale = state.domains.ui.state.size_provider.scale;
+    let action = |label, command: AuthMessage, role, enabled: bool, id| {
+        form_action(state, label, enabled.then_some(command), role, id)
+    };
+    let mut nav = row![]
+        .spacing(if tv { 16. } else { 12. * scale })
+        .width(Length::Fill);
     if current_step.previous(setup_token_required).is_some() {
-        let mut back =
-            secondary_button("Back", fonts.body).width(Length::FillPortion(1));
-        if !loading {
-            back = back.on_press(DomainMessage::Auth(
-                auth::AuthMessage::SetupPreviousStep,
-            ));
-        }
-        nav = nav.push(back);
-    } else {
-        nav = nav.push(Space::new().width(Length::FillPortion(1)));
+        nav = nav.push(action(
+            "Back",
+            AuthMessage::SetupPreviousStep,
+            Secondary,
+            !loading,
+            "setup-back",
+        ));
+    } else if tv {
+        nav = nav.push(Space::new().width(Length::Fill));
     }
-
-    // Primary action button
-    match current_step {
+    let next = match current_step {
         SetupStep::Welcome => {
-            nav = nav.push(
-                primary_button("Get Started", fonts.body)
-                    .on_press(DomainMessage::Auth(
-                        auth::AuthMessage::SetupNextStep,
-                    ))
-                    .width(Length::FillPortion(1)),
+            let start = action(
+                "Get Started",
+                AuthMessage::SetupNextStep,
+                Primary,
+                tv || !loading,
+                "setup-start",
             );
-        }
-        SetupStep::Account | SetupStep::SetupToken => {
-            nav = nav.push(
-                primary_button("Continue", fonts.body)
-                    .on_press(DomainMessage::Auth(
-                        auth::AuthMessage::SetupNextStep,
-                    ))
-                    .width(Length::FillPortion(1)),
-            );
-        }
-        SetupStep::DeviceClaim => {
-            // Continue button - validation happens in update handler
-            nav = nav.push(
-                primary_button("Continue", fonts.body)
-                    .on_press(DomainMessage::Auth(
-                        auth::AuthMessage::SetupNextStep,
-                    ))
-                    .width(Length::FillPortion(1)),
-            );
+            if !tv {
+                return container(container(start).max_width(280. * scale))
+                    .center_x(Length::Fill)
+                    .into();
+            }
+            start
         }
         SetupStep::Pin => {
-            // Two buttons: Skip and Set PIN
-            nav = nav.push(
-                secondary_button("Skip", fonts.body)
-                    .on_press(DomainMessage::Auth(
-                        auth::AuthMessage::SkipPinSetup,
-                    ))
-                    .width(Length::FillPortion(1)),
-            );
-            let mut set_pin_button = primary_button("Set PIN", fonts.body)
-                .width(Length::FillPortion(1));
-            if pin_can_submit {
-                set_pin_button = set_pin_button.on_press(DomainMessage::Auth(
-                    auth::AuthMessage::SetupNextStep,
-                ));
-            }
-            nav = nav.push(set_pin_button);
+            nav = nav.push(action(
+                "Skip",
+                AuthMessage::SkipPinSetup,
+                Secondary,
+                tv || !loading,
+                "setup-skip-pin",
+            ));
+            action(
+                "Set PIN",
+                AuthMessage::SetupNextStep,
+                Primary,
+                (tv || !loading) && pin_can_submit,
+                "setup-pin",
+            )
         }
-        SetupStep::Complete => {
-            let label = if loading {
+        SetupStep::Complete => action(
+            if loading {
                 "Creating..."
             } else {
                 "Get Started"
-            };
-            let mut btn =
-                primary_button(label, fonts.body).width(Length::FillPortion(1));
-            if !loading {
-                btn = btn.on_press(DomainMessage::Auth(
-                    auth::AuthMessage::SubmitSetup,
-                ));
-            }
-            nav = nav.push(btn);
-        }
-    }
-
-    container(nav)
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .into()
+            },
+            AuthMessage::SubmitSetup,
+            Primary,
+            !loading,
+            "setup-submit",
+        ),
+        _ => action(
+            "Continue",
+            AuthMessage::SetupNextStep,
+            Primary,
+            tv || !loading,
+            "setup-next",
+        ),
+    };
+    nav.push(next).into()
 }

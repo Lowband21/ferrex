@@ -123,17 +123,23 @@ impl BackgroundShaderState {
         self.scroll_offset = offset.y;
     }
 
+    /// Desktop sign-in has no library header, rails or scroll position.
+    pub(crate) fn gradient(&self) -> BackgroundShader {
+        background_shader()
+            .program_id(self.program_id)
+            .start_time(self.start_time)
+            .colors(self.primary_color, self.secondary_color)
+            .gradient_center(self.gradient_center)
+    }
+
     /// Build a configured background shader instance for the provided view state.
     /// All shared properties (color, offsets, depth layout) are sourced from this persistent state
     /// so call sites do not need to manually wire them each frame.
     pub fn build_shader(&self, view: &ViewState) -> BackgroundShader {
-        let mut shader = background_shader()
-            .program_id(self.program_id)
-            .start_time(self.start_time)
-            .colors(self.primary_color, self.secondary_color)
+        let mut shader = self
+            .gradient()
             .scroll_offset(self.scroll_offset)
             .content_offset_px(self.content_offset_px)
-            .gradient_center(self.gradient_center)
             .backdrop_aspect_mode(self.backdrop_aspect_mode)
             .backdrop_aspect_ratio(self.backdrop_aspect_ratio)
             .effect(self.effect.clone());

@@ -1,8 +1,7 @@
 //! PIN setup view
 
 use super::components::{
-    auth_card, auth_container, error_message, primary_button, secondary_button,
-    spacing, title,
+    auth_container, entry_card, error_message, form_action, spacing, title,
 };
 use crate::common::focus::{FocusMessage, ids};
 use crate::common::messages::DomainMessage;
@@ -41,7 +40,8 @@ pub fn view_pin_setup<'a>(
 
     let mut content = column![
         title("Set Up PIN", fonts.title_lg),
-        text(format!("Create a secure PIN for {}", user.display_name))
+        text(format!("Create a PIN for {}", user.display_name))
+            .shaping(text::Shaping::Advanced)
             .size(fonts.body)
             .style(|theme: &Theme| {
                 text::Style {
@@ -80,11 +80,18 @@ pub fn view_pin_setup<'a>(
     }));
 
     // PIN entry
-    content = content.push(text("Enter PIN").size(fonts.caption).style(
-        |theme: &Theme| text::Style {
-            color: Some(theme.extended_palette().background.strong.text),
-        },
-    ));
+    content = content.push(
+        text("Enter PIN")
+            .width(if state.interface_mode.is_tenfoot() {
+                Length::Shrink
+            } else {
+                Length::Fill
+            })
+            .size(fonts.caption)
+            .style(|theme: &Theme| text::Style {
+                color: Some(theme.extended_palette().background.strong.text),
+            }),
+    );
 
     content = content.push(Space::new().height(Length::Fixed(8.0)));
 
@@ -101,17 +108,24 @@ pub fn view_pin_setup<'a>(
             .padding(12)
             .size(fonts.body)
             .width(Length::Fill)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
     );
 
     content = content.push(spacing());
 
     // Confirm PIN entry
-    content = content.push(text("Confirm PIN").size(fonts.caption).style(
-        |theme: &Theme| text::Style {
-            color: Some(theme.extended_palette().background.strong.text),
-        },
-    ));
+    content = content.push(
+        text("Confirm PIN")
+            .width(if state.interface_mode.is_tenfoot() {
+                Length::Shrink
+            } else {
+                Length::Fill
+            })
+            .size(fonts.caption)
+            .style(|theme: &Theme| text::Style {
+                color: Some(theme.extended_palette().background.strong.text),
+            }),
+    );
 
     content = content.push(Space::new().height(Length::Fixed(8.0)));
 
@@ -126,7 +140,7 @@ pub fn view_pin_setup<'a>(
             .padding(12)
             .size(fonts.body)
             .width(Length::Fill)
-            .style(theme::TextInput::style()),
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot())),
     );
 
     content = content.push(spacing());
@@ -134,26 +148,27 @@ pub fn view_pin_setup<'a>(
     // Submit button
     let can_submit =
         pin_pair_satisfies_policy(pin.as_str(), confirm_pin.as_str(), policy);
-    let submit_button = if can_submit {
-        primary_button("Set PIN", fonts.body)
-            .on_press(DomainMessage::Auth(auth::AuthMessage::SubmitPin))
-    } else {
-        primary_button("Set PIN", fonts.body)
-    };
+    use crate::domains::ui::views::components::primitives::ControlRole;
+    content = content
+        .push(form_action(
+            state,
+            "Set PIN",
+            can_submit.then_some(auth::AuthMessage::SubmitPin),
+            ControlRole::Primary,
+            "pin-submit",
+        ))
+        .push(
+            Space::new()
+                .height(state.domains.ui.state.size_provider.spacing.sm),
+        )
+        .push(form_action(
+            state,
+            "Skip for now",
+            Some(auth::AuthMessage::Back),
+            ControlRole::Quiet,
+            "pin-skip",
+        ));
 
-    content = content.push(submit_button);
-
-    content = content.push(Space::new().height(Length::Fixed(12.0)));
-
-    // Skip button
-    content = content.push(
-        secondary_button("Skip for now", fonts.body)
-            .on_press(DomainMessage::Auth(auth::AuthMessage::Back)),
-    );
-
-    let card = auth_card(
-        content.align_x(Alignment::Center),
-        &state.domains.ui.state.size_provider,
-    );
+    let card = entry_card(content.align_x(Alignment::Center), state);
     auth_container(card, &state.domains.ui.state.size_provider).into()
 }

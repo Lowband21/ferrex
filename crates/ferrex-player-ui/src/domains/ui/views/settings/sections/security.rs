@@ -133,14 +133,16 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .size(16)
                     .text_size(fonts.caption)
                     .spacing(8),
-                text("Turning this off clears the remembered auth cache for this device; password sign-in remains available.")
+                text("Turn this off to stop signing in automatically on this device. You can still sign in with your password.")
                     .size(fonts.small)
                     .color(MediaServerTheme::TEXT_SUBDUED),
-                button(text("Reset local auth state").size(fonts.caption))
+                button(text(if state.interface_mode.is_tenfoot() {"Reset local auth state"}else{
+                    crate::domains::ui::views::auth::CLEAR_SIGN_IN
+                }).size(fonts.caption))
                     .padding([10, 20])
                     .style(theme::Button::Destructive.style())
                     .on_press(SettingsUiMessage::ResetLocalAuthState.into()),
-                text("Use reset when this device was revoked, trust expired, key material is missing, cached profiles are stale, or the server was reset.")
+                text("This signs you out and clears saved profiles and device credentials. You’ll need your password to sign in again.")
                     .size(fonts.small)
                     .color(MediaServerTheme::TEXT_SUBDUED),
             ]
@@ -173,7 +175,10 @@ fn pin_change_form<'a>(
             field_label("Current PIN", fonts),
             text_input("Current PIN", security.pin_current.as_str())
                 .secure(true)
-                .padding(10)
+                .style(theme::TextInput::form(
+                    state.interface_mode.is_tenfoot()
+                ))
+                .padding(state.domains.ui.state.size_provider.scale(10.))
                 .size(fonts.caption)
                 .on_input(|value| {
                     SettingsUiMessage::UpdatePinCurrent(value).into()
@@ -192,7 +197,8 @@ fn pin_change_form<'a>(
         text_input("New PIN", security.pin_new.as_str())
             .id("settings.security.pin.new")
             .secure(true)
-            .padding(10)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(state.domains.ui.state.size_provider.scale(10.))
             .size(fonts.caption)
             .on_input(|value| SettingsUiMessage::UpdatePinNew(value).into()),
     );
@@ -201,7 +207,8 @@ fn pin_change_form<'a>(
     form = form.push(
         text_input("Confirm PIN", security.pin_confirm.as_str())
             .secure(true)
-            .padding(10)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(state.domains.ui.state.size_provider.scale(10.))
             .size(fonts.caption)
             .on_input(|value| {
                 SettingsUiMessage::UpdatePinConfirm(value).into()
@@ -267,7 +274,8 @@ fn password_change_form<'a>(
     form = form.push(
         text_input("Current password", security.password_current.as_str())
             .secure(!security.password_show)
-            .padding(10)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(state.domains.ui.state.size_provider.scale(10.))
             .size(fonts.caption)
             .on_input(|value| {
                 SettingsUiMessage::UpdatePasswordCurrent(value).into()
@@ -278,7 +286,8 @@ fn password_change_form<'a>(
     form = form.push(
         text_input("New password", security.password_new.as_str())
             .secure(!security.password_show)
-            .padding(10)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(state.domains.ui.state.size_provider.scale(10.))
             .size(fonts.caption)
             .on_input(|value| {
                 SettingsUiMessage::UpdatePasswordNew(value).into()
@@ -289,7 +298,8 @@ fn password_change_form<'a>(
     form = form.push(
         text_input("Confirm password", security.password_confirm.as_str())
             .secure(!security.password_show)
-            .padding(10)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(state.domains.ui.state.size_provider.scale(10.))
             .size(fonts.caption)
             .on_input(|value| {
                 SettingsUiMessage::UpdatePasswordConfirm(value).into()

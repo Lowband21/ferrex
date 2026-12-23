@@ -307,12 +307,12 @@ async fn server_selection_short_login_scroll_reaches_every_control_without_submi
         view_auth(&state, &state.domains.auth.state.auth_flow, None),
     );
     let labels = [
-        "Sign in",
+        "Sign in to Ferrex",
         "Change server",
         "Show password",
         "Remember this device",
-        "Sign In",
-        "Reset local auth state",
+        "Sign in",
+        "Clear sign-in data on this device",
     ];
     let mut seen = [false; 6];
     let mut username_seen = false;
@@ -350,7 +350,7 @@ async fn server_selection_short_login_scroll_reaches_every_control_without_submi
         username_seen && password_seen,
         "both complete inputs remain reachable"
     );
-    ui.click("Reset local auth state")
+    ui.click("Clear sign-in data on this device")
         .expect("bottom action is reachable after scrolling");
     assert!(matches!(
         ui.into_messages().collect::<Vec<_>>().as_slice(),

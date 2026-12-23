@@ -1,4 +1,4 @@
-//! The setup body owns Tab before Access captures it, and reveals the actual
+//! The entry form owns Tab before Access captures it, and reveals the actual
 //! native editor after a focus transfer or reflow. No draft or caret is stored.
 use crate::{
     common::{focus, messages::DomainMessage},
@@ -12,22 +12,23 @@ use iced::{
     },
 };
 
-const SCROLL: &str = "auth-setup-step-body";
+const SETUP: &str = "auth-setup-step-body";
+const ENTRY: &str = "auth-form-body";
 
-pub(super) fn observe<'a>(
+pub(in super::super) fn observe<'a>(
     content: Element<'a, DomainMessage>,
-    step: SetupStep,
+    step: Option<SetupStep>,
 ) -> Element<'a, DomainMessage> {
     Element::new(Body { content, step })
 }
 
 struct Body<'a> {
     content: Element<'a, DomainMessage>,
-    step: SetupStep,
+    step: Option<SetupStep>,
 }
 
 struct Local {
-    step: SetupStep,
+    step: Option<SetupStep>,
     reset: bool,
     viewport: Option<Size>,
     focused: Option<Id>,
@@ -61,7 +62,7 @@ impl Operation for Measure {
         translation: Vector,
         _: &mut dyn operation::Scrollable,
     ) {
-        if id == Some(&Id::from(SCROLL)) {
+        if id == Some(&Id::from(SETUP)) || id == Some(&Id::from(ENTRY)) {
             self.region = Some((bounds, content, translation));
         }
     }
@@ -122,7 +123,7 @@ impl Body<'_> {
             layout,
             renderer,
             &mut operation::scrollable::scroll_to::<()>(
-                Id::from(SCROLL),
+                Id::from(if self.step.is_some() { SETUP } else { ENTRY }),
                 operation::scrollable::AbsoluteOffset {
                     x: None,
                     y: Some(y),
@@ -206,7 +207,10 @@ impl Widget<DomainMessage, Theme, Renderer> for Body<'_> {
                 iced::advanced::input_method::Event::Preedit(text, _) if !text.is_empty());
         }
         if !shell.is_event_captured()
-            && matches!(self.step, SetupStep::Account | SetupStep::Pin)
+            && matches!(
+                self.step,
+                None | Some(SetupStep::Account | SetupStep::Pin)
+            )
             && let Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key,
                 modifiers,

@@ -2,7 +2,7 @@
 //!
 //! A card carousel-style wizard with horizontal sliding transitions.
 
-mod native_body;
+pub(super) mod native_body;
 mod navigation;
 mod steps;
 
@@ -67,10 +67,12 @@ pub fn view_setup_wizard<'a>(
             &current_step,
             setup_token_required,
             fonts,
+            !state.interface_mode.is_tenfoot(),
         );
 
         // Build step content
         let step_content: Element<'a, DomainMessage> = match current_step {
+            SetupStep::Welcome if !state.interface_mode.is_tenfoot()=>steps::desktop_welcome(fonts),
             SetupStep::Welcome => steps::view_welcome_step(fonts),
             SetupStep::Account => steps::view_account_step(
                 username,
@@ -79,12 +81,13 @@ pub fn view_setup_wizard<'a>(
                 confirm_password,
                 show_password,
                 error,
-                fonts,
+                state,
             ),
             SetupStep::SetupToken => {
-                steps::view_setup_token_step(setup_token, error, fonts)
+                steps::view_setup_token_step(setup_token, error, state)
             }
             SetupStep::DeviceClaim => steps::view_device_claim_step(
+                state,
                 claim_code,
                 claim_status,
                 claim_loading,
@@ -102,12 +105,17 @@ pub fn view_setup_wizard<'a>(
         };
 
         // Make step content scrollable for overflow handling
-        let scrollable_content = scrollable(step_content)
+        let scrollable_content=scrollable(step_content);
+        let scrollable_content=if state.interface_mode.is_tenfoot(){
+            scrollable_content
+        }else{
+            scrollable_content.direction(crate::domains::ui::views::components::primitives::form_scrollbar(&state.domains.ui.state.size_provider))
+        }
             .width(Length::Fill)
             .id("auth-setup-step-body")
             .height(Length::Shrink);
         let scrollable_content =
-            native_body::observe(scrollable_content.into(), current_step);
+            native_body::observe(scrollable_content.into(),Some(current_step));
 
         // Build navigation buttons
         let pin_policy = (&state.domains.auth.state.pin_policy).into();
@@ -122,7 +130,7 @@ pub fn view_setup_wizard<'a>(
             setup_token_required,
             loading,
             pin_can_submit,
-            fonts,
+            state,
         );
 
         // Measure navigation before the scrolling body, so large text and short

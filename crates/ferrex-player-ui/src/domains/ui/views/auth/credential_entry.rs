@@ -1,7 +1,7 @@
 //! Credential entry view for both password and PIN
 
 use super::components::{
-    auth_card, auth_container, error_message, primary_button, secondary_button,
+    auth_container, entry_card, error_message, form_action, form_option,
     spacing, title,
 };
 use crate::common::focus::FocusMessage;
@@ -14,11 +14,13 @@ use crate::domains::auth::pin_policy::{
 use crate::domains::auth::security::secure_credential::SecureCredential;
 use crate::domains::auth::types::CredentialType;
 use crate::domains::ui::theme;
-use crate::domains::ui::views::auth::login_card;
+use crate::domains::ui::views::components::primitives::ControlRole::{
+    Primary, Quiet, Secondary,
+};
 use ferrex_core::player_prelude::User;
 use iced::{
     Alignment, Element, Length, Theme,
-    widget::{Space, checkbox, column, container, text, text_input},
+    widget::{Space, column, container, text, text_input},
 };
 
 /// Shows the credential entry screen (password or PIN)
@@ -41,7 +43,10 @@ pub fn view_credential_entry<'a>(
     attempts_remaining: Option<u8>,
     loading: bool,
 ) -> Element<'a, DomainMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
+    let field_padding = sizes.scale(12.);
+    let desktop = !state.interface_mode.is_tenfoot();
     let mut content = column![
         // User info
         container(
@@ -56,6 +61,7 @@ pub fn view_credential_entry<'a>(
             let palette = theme.extended_palette();
             container::Style {
                 background: Some(palette.primary.weak.color.into()),
+                text_color: Some(palette.primary.weak.text),
                 border: iced::Border {
                     radius: 40.0.into(),
                     ..Default::default()
@@ -69,7 +75,7 @@ pub fn view_credential_entry<'a>(
         spacing(),
         title(&user.display_name, fonts.title_lg),
         text(format!("@{}", user.username))
-            .size(16)
+            .size(fonts.body)
             .style(|theme: &Theme| {
                 text::Style {
                     color: Some(
@@ -99,11 +105,10 @@ pub fn view_credential_entry<'a>(
         attempts_remaining
         && attempts < 3
     {
-        text(format!("{} attempts remaining", attempts))
-            .size(14)
-            .style(|theme: &Theme| text::Style {
-                color: Some(theme.extended_palette().danger.base.color),
-            })
+        let noun = if attempts == 1 { "attempt" } else { "attempts" };
+        text(format!("{attempts} {noun} remaining"))
+            .size(fonts.caption)
+            .color(theme::MediaServerTheme::WARNING)
             .into()
     } else {
         Space::new().into()
@@ -117,23 +122,49 @@ pub fn view_credential_entry<'a>(
 
     if matches!(input_type, CredentialType::Password) {
         content = content
-            .push(text("Name this device"))
+            .push(
+                text("Name this device")
+                    .width(if desktop {
+                        Length::Fill
+                    } else {
+                        Length::Shrink
+                    })
+                    .size(fonts.caption),
+            )
+            .push(Space::new().height(sizes.spacing.xs))
             .push(
                 text_input("Device name", state.remote.proposed_name())
+                    .id("auth-device-name")
+                    .style(theme::TextInput::form(
+                        state.interface_mode.is_tenfoot(),
+                    ))
+                    .size(fonts.body)
                     .on_input(|name| {
                         DomainMessage::Remote(
                             crate::remote::Message::ProposedName(name),
                         )
                     })
-                    .padding(12),
+                    .padding(field_padding),
             )
             .push(spacing());
     }
-    // Input field
+    // Keep the field identifiable when the placeholder becomes obscured.
+    if desktop {
+        let label = match input_type {
+            CredentialType::Password => "Password",
+            CredentialType::Pin { .. } => "PIN",
+        };
+        content = content
+            .push(text(label).size(fonts.caption).width(Length::Fill))
+            .push(Space::new().height(sizes.spacing.xs));
+    }
     match input_type {
         CredentialType::Password => {
             content = content.push(
                 text_input("Password", input.as_str())
+                    .style(theme::TextInput::form(
+                        state.interface_mode.is_tenfoot(),
+                    ))
                     .on_input(|s| {
                         DomainMessage::Auth(
                             auth::AuthMessage::UpdateCredential(s),
@@ -144,44 +175,37 @@ pub fn view_credential_entry<'a>(
                     ))
                     .secure(!show_password)
                     .id(ids::auth_password_entry())
-                    .padding(12)
-                    .size(16)
+                    .padding(field_padding)
+                    .size(fonts.body)
                     .width(Length::Fill),
             );
 
             content = content.push(Space::new().height(Length::Fixed(8.0)));
 
-            // Password visibility toggle
-            content = content.push(
-                checkbox(show_password)
-                    .label("Show password")
-                    .on_toggle(|_| {
-                        DomainMessage::Auth(
-                            auth::AuthMessage::TogglePasswordVisibility,
-                        )
-                    })
-                    .style(theme::Checkbox::style())
-                    .size(16)
-                    .text_size(fonts.caption)
-                    .spacing(8),
+            let show = form_option(
+                state,
+                "Show password",
+                "credential-show-password",
+                show_password,
+                auth::AuthMessage::TogglePasswordVisibility,
             );
-
-            content = content.push(Space::new().height(Length::Fixed(8.0)));
-
-            // Remember device checkbox
-            content = content.push(
-                checkbox(remember_device)
-                    .label("Remember this device")
-                    .on_toggle(|_| {
-                        DomainMessage::Auth(
-                            auth::AuthMessage::ToggleRememberDevice,
-                        )
-                    })
-                    .style(theme::Checkbox::style())
-                    .size(16)
-                    .text_size(fonts.caption)
-                    .spacing(8),
+            let remember = form_option(
+                state,
+                "Remember this device",
+                "credential-remember-device",
+                remember_device,
+                auth::AuthMessage::ToggleRememberDevice,
             );
+            content = if desktop {
+                content.push(
+                    iced::widget::row![show, remember]
+                        .spacing(sizes.spacing.md)
+                        .width(Length::Fill)
+                        .wrap(),
+                )
+            } else {
+                content.push(show).push(remember)
+            };
         }
         CredentialType::Pin { .. } => {
             content = content.push(
@@ -196,10 +220,12 @@ pub fn view_credential_entry<'a>(
                     ))
                     .secure(true)
                     .id(ids::auth_pin_entry())
-                    .padding(12)
-                    .size(16)
+                    .padding(field_padding)
+                    .size(fonts.body)
                     .width(Length::Fill)
-                    .style(theme::TextInput::style()),
+                    .style(theme::TextInput::form(
+                        state.interface_mode.is_tenfoot(),
+                    )),
             );
         }
     }
@@ -211,7 +237,7 @@ pub fn view_credential_entry<'a>(
         "Signing in..."
     } else {
         match input_type {
-            CredentialType::Password => "Sign In",
+            CredentialType::Password => "Sign in",
             CredentialType::Pin { .. } => "Enter",
         }
     };
@@ -232,52 +258,58 @@ pub fn view_credential_entry<'a>(
             validate_pin_with_policy(input.as_str(), pin_policy).is_ok()
         }
     };
-    let submit_button = if loading || !pin_can_submit {
-        primary_button(submit_label, fonts.body)
-    } else {
-        primary_button(submit_label, fonts.body)
-            .on_press(DomainMessage::Auth(auth::AuthMessage::SubmitCredential))
+    content = content.push(form_action(
+        state,
+        submit_label,
+        (!loading && pin_can_submit)
+            .then_some(auth::AuthMessage::SubmitCredential),
+        Primary,
+        "auth-submit-credential",
+    ));
+
+    let action = |label, message, role, id| {
+        form_action(state, label, Some(message), role, id)
     };
-
-    content = content.push(submit_button);
-
-    content = content.push(Space::new().height(Length::Fixed(12.0)));
-
+    let gap = state.domains.ui.state.size_provider.spacing.sm;
     if matches!(input_type, CredentialType::Pin { .. }) {
-        content = content.push(
-            secondary_button("Use password instead", fonts.body).on_press(
-                DomainMessage::Auth(auth::AuthMessage::UsePasswordLogin),
-            ),
-        );
-        content = content.push(Space::new().height(Length::Fixed(8.0)));
+        content = content.push(Space::new().height(gap)).push(action(
+            "Use password instead",
+            auth::AuthMessage::UsePasswordLogin,
+            Secondary,
+            "auth-use-password",
+        ));
     }
 
     if error.is_some() {
-        content = content.push(
-            secondary_button("Retry", fonts.body)
-                .on_press(DomainMessage::Auth(auth::AuthMessage::Retry)),
-        );
-        content = content.push(Space::new().height(Length::Fixed(8.0)));
+        content = content.push(Space::new().height(gap)).push(action(
+            "Retry",
+            auth::AuthMessage::Retry,
+            Secondary,
+            "auth-retry",
+        ));
     }
 
-    content = content.push(
-        secondary_button("Reset local auth state", fonts.body).on_press(
-            DomainMessage::Auth(auth::AuthMessage::ResetLocalAuthState),
-        ),
-    );
+    content = content
+        .push(Space::new().height(gap))
+        .push(action(
+            if state.interface_mode.is_tenfoot() {
+                "Reset local auth state"
+            } else {
+                super::components::CLEAR_SIGN_IN
+            },
+            auth::AuthMessage::ResetLocalAuthState,
+            Quiet,
+            "auth-reset-local",
+        ))
+        .push(Space::new().height(gap))
+        .push(action(
+            "Back",
+            auth::AuthMessage::Back,
+            Secondary,
+            "auth-back",
+        ));
 
-    content = content.push(Space::new().height(Length::Fixed(8.0)));
-
-    // Back button
-    content = content.push(
-        secondary_button("Back", fonts.body)
-            .on_press(DomainMessage::Auth(auth::AuthMessage::Back)),
-    );
-
-    let card = auth_card(
-        content.align_x(Alignment::Center),
-        &state.domains.ui.state.size_provider,
-    );
+    let card = entry_card(content.align_x(Alignment::Center), state);
     auth_container(card, &state.domains.ui.state.size_provider).into()
 }
 
@@ -299,8 +331,20 @@ pub fn view_pre_auth_login<'a>(
     error: Option<&'a str>,
     loading: bool,
 ) -> Element<'a, DomainMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let mut content = column![title("Sign in", fonts.title_lg), spacing(),];
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
+    let field_padding = sizes.scale(12.);
+    let mut content = column![
+        title(
+            if state.interface_mode.is_tenfoot() {
+                "Sign in"
+            } else {
+                "Sign in to Ferrex"
+            },
+            fonts.title_lg
+        ),
+        Space::new().height(sizes.spacing.sm)
+    ];
     content =
         content.push(super::server_recovery::login_server(state, loading));
 
@@ -316,9 +360,11 @@ pub fn view_pre_auth_login<'a>(
         Length::Shrink
     }));
 
-    // Username input
+    content = content
+        .push(text("Username").size(fonts.caption))
+        .push(Space::new().height(sizes.spacing.xs));
     content = content.push(
-        text_input("Username", username)
+        text_input("Enter username", username)
             .on_input(|s| {
                 DomainMessage::Auth(auth::AuthMessage::PreAuthUpdateUsername(s))
             })
@@ -326,92 +372,106 @@ pub fn view_pre_auth_login<'a>(
                 backwards: false,
             }))
             .id(ids::auth_pre_auth_username())
-            .padding(12)
-            .size(16)
-            .width(Length::Fill),
-    );
-
-    content = content.push(Space::new().height(Length::Fixed(8.0)));
-
-    // Password input
-    content = content.push(
-        text_input("Password", password.as_str())
-            .on_input(|s| {
-                DomainMessage::Auth(auth::AuthMessage::UpdateCredential(s))
-            })
-            .on_submit(DomainMessage::Auth(auth::AuthMessage::PreAuthSubmit))
-            .secure(!show_password)
-            .id(ids::auth_pre_auth_password())
-            .padding(12)
-            .size(16)
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(field_padding)
+            .size(fonts.body)
             .width(Length::Fill),
     );
 
     content = content.push(Space::new().height(Length::Fixed(8.0)));
 
     content = content
-        .push(text("Name this device"))
+        .push(text("Password").size(fonts.caption))
+        .push(Space::new().height(sizes.spacing.xs));
+    content = content.push(
+        text_input("Enter password", password.as_str())
+            .on_input(|s| {
+                DomainMessage::Auth(auth::AuthMessage::UpdateCredential(s))
+            })
+            .on_submit(DomainMessage::Auth(auth::AuthMessage::PreAuthSubmit))
+            .secure(!show_password)
+            .id(ids::auth_pre_auth_password())
+            .style(theme::TextInput::form(state.interface_mode.is_tenfoot()))
+            .padding(field_padding)
+            .size(fonts.body)
+            .width(Length::Fill),
+    );
+
+    content = content.push(Space::new().height(Length::Fixed(8.0)));
+
+    content = content
+        .push(text("Name this device").size(fonts.caption))
+        .push(Space::new().height(sizes.spacing.xs))
         .push(
             text_input("Device name", state.remote.proposed_name())
+                .id("auth-device-name")
+                .style(theme::TextInput::form(
+                    state.interface_mode.is_tenfoot(),
+                ))
+                .size(fonts.body)
                 .on_input(|name| {
                     DomainMessage::Remote(crate::remote::Message::ProposedName(
                         name,
                     ))
                 })
-                .padding(12),
+                .padding(field_padding),
         )
         .push(spacing());
 
-    // Toggles
-    content = content.push(
-        column![
-            checkbox(show_password)
-                .label("Show password")
-                .on_toggle(|_| DomainMessage::Auth(
-                    auth::AuthMessage::PreAuthTogglePasswordVisibility
-                ))
-                .style(theme::Checkbox::style())
-                .size(16)
-                .text_size(fonts.caption)
-                .spacing(8),
-            checkbox(remember_device)
-                .label("Remember this device")
-                .on_toggle(|_| DomainMessage::Auth(
-                    auth::AuthMessage::PreAuthToggleRememberDevice
-                ))
-                .style(theme::Checkbox::style())
-                .size(16)
-                .text_size(fonts.caption)
-                .spacing(8),
-        ]
-        .spacing(8),
-    );
-
-    content = content.push(spacing());
+    let options = iced::widget::row![
+        form_option(
+            state,
+            "Show password",
+            "login-show-password",
+            show_password,
+            auth::AuthMessage::PreAuthTogglePasswordVisibility
+        ),
+        form_option(
+            state,
+            "Remember this device",
+            "login-remember-device",
+            remember_device,
+            auth::AuthMessage::PreAuthToggleRememberDevice
+        ),
+    ]
+    .spacing(sizes.spacing.md)
+    .wrap();
+    content = content
+        .push(options)
+        .push(Space::new().height(sizes.spacing.sm));
 
     // Submit button
-    let submit_label = if loading { "Signing in..." } else { "Sign In" };
-    let submit_button = if loading {
-        primary_button(submit_label, fonts.body)
-    } else {
-        primary_button(submit_label, fonts.body)
-            .on_press(DomainMessage::Auth(auth::AuthMessage::PreAuthSubmit))
-    };
-
-    content = content.push(submit_button);
-    content = content.push(Space::new().height(Length::Fixed(12.0)));
-    content = content.push(
-        secondary_button("Reset local auth state", fonts.body).on_press(
-            DomainMessage::Auth(auth::AuthMessage::ResetLocalAuthState),
-        ),
-    );
+    let submit_label = if loading { "Signing in…" } else { "Sign in" };
+    content = content
+        .push(form_action(
+            state,
+            submit_label,
+            (!loading).then_some(auth::AuthMessage::PreAuthSubmit),
+            Primary,
+            "login-submit",
+        ))
+        .push(
+            Space::new()
+                .height(state.domains.ui.state.size_provider.spacing.sm),
+        )
+        .push(form_action(
+            state,
+            if state.interface_mode.is_tenfoot() {
+                "Reset local auth state"
+            } else {
+                super::components::CLEAR_SIGN_IN
+            },
+            Some(auth::AuthMessage::ResetLocalAuthState),
+            Quiet,
+            "login-reset-local",
+        ));
 
     // Wrap in auth container (centered on screen)
-    let card = login_card(
+    let card = entry_card(
         container(content)
             .width(Length::Fill)
             .height(Length::Shrink),
-        &state.domains.ui.state.size_provider,
+        state,
     );
 
     auth_container(card, &state.domains.ui.state.size_provider).into()
