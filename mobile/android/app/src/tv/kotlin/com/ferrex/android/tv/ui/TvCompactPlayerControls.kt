@@ -35,7 +35,8 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
     modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
     onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
-    onWatchParty: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false) {
+    onWatchParty: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
+    onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null) {
 
     ModernBrowseTypography {
         Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
@@ -61,6 +62,8 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerDivider()
                 PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
+                if (onQuality != null) PlayerIconControl("quality", "Quality", onQuality)
+                if (onDetails != null) PlayerIconControl("status", "About this playback", onDetails)
                 if (onWatchParty != null) {
                     val requester = remember { FocusRequester() }
                     var restore by remember { mutableStateOf(false) }
@@ -170,8 +173,8 @@ private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
 
 @Composable
 private fun PlayerGlyph(kind: String, enabled: Boolean) {
-    if (kind == "party") {
-        com.ferrex.android.ui.components.BrowseIcon("party", size = 24.dp)
+    if (kind in listOf("party", "quality", "status")) {
+        com.ferrex.android.ui.components.BrowseIcon(kind, size = 24.dp)
         return
     }
     Canvas(Modifier.size(24.dp)) {

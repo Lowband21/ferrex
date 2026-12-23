@@ -70,6 +70,16 @@ class TvPlaybackOverlayReducerTest {
     }
 
     @Test
+    fun theQualityLineAndTheDetailsHoldTheControlsUntilTheyClose() {
+        val playing = TvPlaybackOverlayUiState(controlsVisible = true, isPlaying = true)
+        for (open in listOf(TvPlaybackOverlayEvent.OpenQuality, TvPlaybackOverlayEvent.OpenDetails)) {
+            val (opened, _) = TvPlaybackOverlayReducer.reduce(playing, open)
+            assertEquals(opened to TvPlaybackOverlayEffect.None, TvPlaybackOverlayReducer.reduce(opened, TvPlaybackOverlayEvent.AutoHideTimeout))
+            assertEquals(playing to TvPlaybackOverlayEffect.RestoreSafeFocus, TvPlaybackOverlayReducer.reduce(opened, TvPlaybackOverlayEvent.Back))
+        }
+    }
+
+    @Test
     fun playbackStoppedKeepsControlsVisibleAndClosesPickerForRecovery() {
         val pickerOpen = TvPlaybackOverlayUiState(
             controlsVisible = true,

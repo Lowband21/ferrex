@@ -24,7 +24,7 @@ import com.ferrex.presentation.ffi.selectPlaybackTracks
 /** Runs before renderers start. Native explicit overrides are applied by Media3 after this policy. */
 internal class FerrexTrackSelector(context: Context,
     private val outputFit: ((Format) -> AudioOutputFit)? = null,
-) : DefaultTrackSelector(context) {
+) : DefaultTrackSelector(context, FilmQualities) {
     private val output = AndroidAudioOutput(context.applicationContext)
     @Volatile private var defaults: PlaybackDefaults? = null
     @Volatile private var transferred: PlaybackTrackPreferences? = null

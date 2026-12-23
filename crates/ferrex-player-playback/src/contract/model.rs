@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+pub use ferrex_client_core::playback::FilmQuality;
 use serde::Serialize;
 use url::Url;
 use zeroize::Zeroize;
@@ -475,6 +476,8 @@ pub enum PlaybackCommand {
     SetOutputGain(f64),
     SelectAudio(TrackId),
     SelectSubtitle(Option<TrackId>),
+    /// How much of a film the server is to send.
+    ChooseQuality(FilmQuality),
     /// Add a local sidecar subtitle to the current media generation.
     AddExternalSubtitle {
         source: PlaybackFilePath,

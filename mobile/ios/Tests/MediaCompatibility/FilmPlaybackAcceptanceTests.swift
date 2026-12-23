@@ -49,13 +49,40 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         XCTAssertEqual(server.connection.tickets, 1)
 
         let sentence = "This device cannot play AC-4 sound"
-        server.answers = [NativeResponse(status: 422, body: Data(#"{"status":"error","error":"\#(sentence)"}"#.utf8))]
+        server.answers = [server.refuses(sentence)]
         do {
             try await server.play()
             XCTFail("A refused film played")
         } catch PlaybackTransportError.unsupported(let message) { XCTAssertEqual(message, sentence) }
-        XCTAssertEqual(server.owner.playbackStop, .refused(sentence))
+        XCTAssertEqual(server.owner.playbackStop, .refused(sentence, again: false))
         XCTAssertEqual(server.connection.tickets, 1)
+    }
+
+    /// The phone leaves its Wi-Fi while the film is on its way, or in the middle of it.
+    func testAFilmThatTakesMoreThanTheViewerAllowsStopsWithTheServersWords() async throws {
+        let film = try await MatchedAudioFixture.load().mkv
+        let sentence = "This film takes more than your data limit"
+        for loading in [true, false] {
+            let server = try await FilmServer(film, pace: loading ? film.count / 400 : nil)
+            defer { server.stop() }
+            let owner = server.owner
+            owner.mobileDataLimit = { 1_500_000 }
+            server.answers = [server.plays("vlckit"), server.refuses(sentence)]
+            if loading {
+                server.meanwhile = { owner.network.isExpensive = true }
+                do {
+                    try await server.play()
+                    XCTFail("A film that may not play did")
+                } catch PlaybackTransportError.unsupported(let message) { XCTAssertEqual(message, sentence) }
+            } else {
+                try await server.play()
+                try await picture(of: owner)
+                owner.network.isExpensive = true
+                try await eventually("the film stops") { owner.playbackStop != nil }
+            }
+            XCTAssertEqual(owner.playbackStop, .refused(sentence, again: !loading))
+            XCTAssertEqual(server.questions.map { $0["limit"] as? Int }, [nil, 1_500_000])
+        }
     }
 
     func testAPlayerThatRefusesTheFileIsLeftOutOfTheNextAnswer() async throws {
@@ -144,6 +171,55 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         try await server.play()
         try await picture(of: server.owner, after: 6)
         XCTAssertEqual(server.questions.count, 1)
+    }
+
+    /// The original comes half as fast as it plays, until the server is asked for less.
+    func testAFilmComesInAStreamUntilTheConnectionCarriesItAgain() async throws {
+        let film = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 60)
+        let second = film.count / 60
+        // Its pictures are simple. An empty box makes it large enough to measure a connection by.
+        let empty = Data(count: 4 << 20)
+        let box = withUnsafeBytes(of: UInt32(empty.count + 8).bigEndian) { Data($0) } + Data("free".utf8)
+        let server = try await FilmServer(film + box + empty, pace: second / 20)
+        defer { server.stop() }
+        let original = server.plays("avplayer", bitRate: second * 8)
+        let pieces = try await AuthenticatedPlaybackFixture.pieces(durationSeconds: 60)
+        let stream = server.plays("avplayer", stream: server.origin.addStream(pieces), bitRate: second * 8)
+        server.answers = [original, stream, original]
+        server.meanwhile = { server.meanwhile = { server.origin.pace(nil) } }
+        try await server.play()
+        let owner = server.owner
+        try await eventually("less of the film", seconds: 20) { server.questions.count == 2 }
+        let speed = try XCTUnwrap(server.questions[1]["connection"] as? Int)
+        XCTAssertLessThan(speed, second * 8)
+        XCTAssertGreaterThan(speed, second * 2)
+        XCTAssertNil(server.questions[0]["connection"])
+        try await picture(of: owner, after: 1)
+        XCTAssertNotNil(owner.filmView())
+
+        // It takes a while before the original is worth another try.
+        try await eventually("the original again", seconds: 30) { server.questions.count == 3 }
+        XCTAssertNil(server.questions[2]["connection"])
+        let place = try XCTUnwrap(server.questions[2]["position"] as? Double)
+        XCTAssertGreaterThan(place, 5)
+        try await picture(of: owner, after: place + 1)
+        XCTAssertNil(owner.playbackStop)
+    }
+
+    /// The server has another form of it before the first one is there.
+    func testAFileThatOpensTooSlowlyComesInAStream() async throws {
+        let film = try await MatchedAudioFixture.load().mkv
+        let server = try await FilmServer(film, pace: film.count / 400)
+        defer { server.stop() }
+        server.answers = [server.plays("vlckit", bitRate: film.count),
+                          server.plays("avplayer", stream: server.origin.addStream(try await pieces()))]
+        server.meanwhile = { server.meanwhile = { server.origin.pace(nil) } }
+        try await server.play(from: 5)
+        try await eventually("less of the film", seconds: 20) { server.questions.count == 2 }
+        XCTAssertNotNil(server.questions[1]["connection"])
+        try await picture(of: server.owner, after: 5)
+        XCTAssertEqual(server.owner.playback.engine, .primary)
+        XCTAssertNil(server.owner.playbackStop)
     }
 
     /// AVPlayer does not list the last piece among those it has. The picture does not stand still for that.
@@ -237,6 +313,61 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         try await picture(of: owner)
         tracks = try await owner.playbackTracks()
         XCTAssertEqual(tracks.subtitles.map(\.selected), [true])
+    }
+
+    func testAnotherQualityReplacesTheStreamOrTheViewerHearsThatThereIsNone() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let large = server.origin.addStream(try await pieces()), small = server.origin.addStream(try await pieces())
+        let sentence = "This server does not convert videos"
+        server.answers = [server.plays("avplayer", stream: large), NativeResponse(status: 503), server.refuses(sentence)]
+        try await server.play(from: 5)
+        let owner = server.owner
+        try await picture(of: owner, after: 5)
+        let item = owner.player.currentItem
+        do {
+            try await owner.chooseQuality(.p720)
+            XCTFail("A busy server made a smaller picture")
+        } catch LocalMediaError.unavailableTrack {}
+        do {
+            try await owner.chooseQuality(.p720)
+            XCTFail("A server that converts nothing made a smaller picture")
+        } catch LocalMediaError.refused(let message) { XCTAssertEqual(message, sentence) }
+        XCTAssertTrue(owner.player.currentItem === item, "The film did not play on")
+
+        server.answers = [server.plays("avplayer", stream: small)]
+        try await owner.chooseQuality(.p720)
+        XCTAssertFalse(owner.player.currentItem === item)
+        try await picture(of: owner, after: 5)
+        try await owner.chooseQuality(.p720) // It has that already.
+        XCTAssertEqual(server.questions.dropFirst().map { $0["quality"] as? String }, ["720p", "720p", "720p"])
+    }
+
+    func testAQualityChosenWhileTheServerLooksForSubtitlesComesWithThem() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let subtitles: [[String: Any]] = [["choice": ["track": 3], "language": "en", "delivery": ["from": "server"]]]
+        let without = server.origin.addStream(try await pieces()), late = server.origin.addStream(try await pieces())
+        let both = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: without, subtitles: subtitles)]
+            + [late, both].map { server.plays("avplayer", stream: $0, subtitles: subtitles, drawn: ["track": 3]) }
+        try await server.play()
+        let owner = server.owner
+        try await picture(of: owner)
+        let tracks = try await owner.playbackTracks()
+        var quality: Task<Void, any Error>?
+        server.meanwhile = { quality = Task { try await owner.chooseQuality(.p720) } }
+        do {
+            try await owner.selectTrack(.subtitle(tracks.subtitles[0].id), generation: tracks.generation)
+            XCTFail("An answer from before the last choice counted")
+        } catch PlaybackTransportError.staleAuthority {}
+        try await XCTUnwrap(quality).value
+        XCTAssertEqual(server.questions.count, 3)
+        XCTAssertEqual(server.questions.last?["quality"] as? String, "720p")
+        XCTAssertEqual(server.questions.last?["subtitle"] as? [String: Int], ["track": 3])
+        try await picture(of: owner)
+        let shown = try await owner.playbackTracks().subtitles
+        XCTAssertEqual(shown.map(\.selected), [true])
     }
 
     func testASubtitleFileFromBesideTheFilmShowsInTheLocalPlayer() async throws {
@@ -433,18 +564,23 @@ private final class FilmServer {
                                localEngine: true, primaryRefused: false)))
     }
 
+    func refuses(_ sentence: String) -> NativeResponse {
+        NativeResponse(status: 422, body: try! JSONSerialization.data(withJSONObject: ["status": "error", "error": sentence]))
+    }
+
     /// English subtitles that the stream or the file brings.
     func inside(_ name: String, track: Int) -> [String: Any] {
         ["choice": ["track": track], "language": "en", "title": name, "delivery": ["from": "player", "name": name]]
     }
 
-    /// The film in `player`: a stream made of it, or without one the file as it is.
+    /// The film in `player`: a stream made of it, or without one the file as it is, which takes so many bits a second.
     func plays(_ player: String, stream: (session: String, address: String)? = nil, subtitles: [[String: Any]] = [],
-               drawn: [String: Any]? = nil) -> NativeResponse {
+               drawn: [String: Any]? = nil, bitRate: Int? = nil) -> NativeResponse {
         var answer: [String: Any] = ["session": stream?.session ?? UUID().uuidString.lowercased(), "player": player,
                                      "method": stream == nil ? "original" : "video_converted", "subtitles": subtitles, "qualities": ["original"]]
         answer["stream"] = stream?.address
         answer["subtitle"] = drawn
+        answer["source"] = bitRate.map { ["bit_rate": $0] }
         return NativeResponse(status: 200, body: try! JSONSerialization.data(withJSONObject: ["status": "success", "data": answer]))
     }
 }

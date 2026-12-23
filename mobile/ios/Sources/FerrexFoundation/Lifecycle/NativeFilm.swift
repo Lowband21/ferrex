@@ -4,6 +4,18 @@ import FerrexConnectFfi
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
+/// What a viewer can know of how a film plays, and choose.
+public struct NativeFilmView: Equatable, Sendable {
+    public let details: [FilmDetail]
+    /// Nil where there is nothing to choose from.
+    public let scale: FilmScale?
+
+    public init(details: [FilmDetail], scale: FilmScale?) {
+        self.details = details
+        self.scale = scale
+    }
+}
+
 /// One film or episode from its launch to its end, through every form the server gives it. Which form that is, and
 /// whether another one is worth a try, are ferrex-client-core's rules. This keeps what the owner needs between loads.
 @MainActor
@@ -15,18 +27,26 @@ final class NativeFilm {
     /// Chosen by hand: the soundtrack by its index in the file, and the subtitles once the player shows them.
     private var soundtrack: UInt32?
     private(set) var subtitle: FilmSubtitleChoice?
+    /// The subtitles that the viewer wants. What plays may not have them yet.
+    private var wanted: FilmSubtitleChoice?
     /// The player's own tracks for the subtitle files it was given, by their identity here.
     var files: [String: String] = [:]
     /// The viewer has seen or heard some of it.
     var played = false
-    /// The question whose answer counts. Another one, or a choice of the viewer, makes it void.
+    /// The question that waits for its answer. The next one makes it void.
     var question: UUID?
     /// Counts the viewer's choices of subtitles: a file fetched for one shows only until the next.
     private(set) var turn = 0
+    /// The server has named something else while the film was still being loaded. That is what to load.
+    var replaced = false
+    /// It has refused the film instead, in these words.
+    var refusal: String?
 
-    init(file: UUID) throws {
+    /// `last` was opened before this one from the same server. What it showed about the connection still holds.
+    init(file: UUID, after last: NativeFilm? = nil) throws {
         self.file = file
-        playback = try FilmPlaybackHandle(mediaId: file.uuidString.lowercased())
+        let media = file.uuidString.lowercased()
+        playback = if let last { try last.playback.next(nowMs: Self.now, mediaId: media) } else { try FilmPlaybackHandle(mediaId: media) }
     }
 
     func request(_ languages: FilmLanguages, at positionMS: UInt64) throws -> NativeRequest {
@@ -38,7 +58,10 @@ final class NativeFilm {
         let answer = response.map {
             playback.answered(status: UInt16(clamping: $0.status), retryAfter: $0.header("Retry-After"), body: $0.body)
         } ?? playback.unanswered()
-        if case .play(let start) = answer { self.start = start }
+        if case .play(let start, let same) = answer {
+            self.start = start
+            if !same { chose() }
+        }
         return answer
     }
 
@@ -56,16 +79,65 @@ final class NativeFilm {
         }
     }
 
-    /// Whether only another stream has these subtitles. Nil for some that the server did not name.
+    /// Whether to ask the server for these subtitles. Nil for some that it did not name.
     func choose(_ choice: FilmSubtitleChoice?) -> Bool {
         turn += 1
-        question = nil
-        return playback.chooseSubtitle(choice: choice)
+        wanted = choice
+        // An answer that is on its way does not know of them.
+        return playback.chooseSubtitle(choice: choice) || question != nil
     }
-    /// The player shows them, or is about to.
-    func chose(_ choice: FilmSubtitleChoice?) { subtitle = choice }
+    /// The player shows the subtitles that the viewer wants, or is about to.
+    func chose() { subtitle = wanted }
     /// It does not, and what it showed before goes on.
-    func kept() { _ = playback.chooseSubtitle(choice: subtitle) }
+    func kept() {
+        wanted = subtitle
+        _ = playback.chooseSubtitle(choice: subtitle)
+    }
+
+    /// How much of the film the viewer wants. Whether to ask the server for it.
+    func choose(_ quality: FilmQuality) -> Bool { playback.chooseQuality(quality: quality) }
+
+    /// What the viewer should know about how the film plays, in a few words. Nil for the original.
+    var note: String? { playback.note() }
+    /// The connection carries less than the least that the server makes of a film.
+    var tooSlow: Bool { playback.tooSlow() }
+
+    /// `own` are the player's soundtracks, and `size` is that of its picture.
+    func view(_ own: [NativePlaybackTrack], size: CGSize) -> NativeFilmView {
+        let heard = zip(own, indices(own)).first { $0.0.selected }?.1
+        let shown = size.width >= 1 && size.height >= 1
+        let scale = playback.scale(width: shown ? UInt32(size.width) : nil, height: shown ? UInt32(size.height) : nil, speed: fastest)
+        return NativeFilmView(details: playback.details(soundtrack: heard), scale: scale.steps.count > 1 ? scale : nil)
+    }
+
+    // MARK: The connection
+
+    /// The most bits a second in which the original came. The connection carries at least that.
+    private var fastest: UInt64?
+    private var last: (ms: UInt64, bytes: UInt64)?
+
+    /// How the film loads, once a second while it should play, and what to do about it.
+    func loads(_ loading: FilmLoading) -> FilmAdvice {
+        let now = Self.now
+        // A stream comes no faster than the server makes it.
+        let came = start.stream == nil ? loading.received : nil
+        if let came, let last, came > last.bytes, now > last.ms {
+            fastest = max(fastest ?? 0, (came - last.bytes) * 8000 / (now - last.ms))
+        }
+        last = came.map { (now, $0) }
+        return playback.loading(nowMs: now, loading: loading)
+    }
+    /// What came of the original in this time. Whether the server is to be asked.
+    func measured(bytes: UInt64, ms: UInt64) -> Bool { playback.measured(nowMs: Self.now, bytes: bytes, ms: ms) }
+    /// The most bits a second that the viewer allows on this connection. `loads` says when the server is to be asked.
+    func allow(_ bitsPerSecond: UInt64?) { playback.allow(limit: bitsPerSecond) }
+    /// The phone is on another network now. What the last one carried says nothing about it.
+    func moved() {
+        fastest = nil
+        last = nil
+        playback.moved()
+    }
+    private static var now: UInt64 { HostClock.sample().continuousUS / 1000 }
 
     /// Tells the server that the viewer has left. It would notice by itself, only later.
     func closing() -> NativeRequest? {

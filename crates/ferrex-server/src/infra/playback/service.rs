@@ -184,11 +184,18 @@ impl Playbacks {
             defaults: &viewing.defaults,
             request: &request,
         };
-        self.pause(&viewing, &request);
-        self.end_unplayed(&viewing).await?;
+        let old = self.pause(&viewing, &request);
+        self.end_unplayed(&viewing, request.replaces).await?;
         let now = self.routes.now(&viewing.path).await;
         let plan = plan(&situation, &now)
             .map_err(|refused| OpenError::Unplayable(refused.reasons))?;
+        if let (Some(stream), Some((id, old))) = (&plan.stream, old)
+            && request.still_playing
+            && old.media == viewing.media
+            && old.session.is(stream)
+        {
+            return Ok(answer(id, &situation, &plan, &now, &Relative(id)));
+        }
         let saved = match &plan.stream {
             Some(stream) => {
                 let start = request.position.unwrap_or(0.0).max(0.0) * 1000.0;
@@ -227,9 +234,14 @@ impl Playbacks {
         saved
     }
 
-    /// Ends what this device asked for and never began to play. Its viewer
-    /// chose something else before the answer was there.
-    async fn end_unplayed(&self, viewing: &Viewing) -> Result<(), MediaError> {
+    /// Ends what this device asked for and never began to play, except what is
+    /// about to be `replaced`. Its viewer chose something else before the answer
+    /// was there.
+    async fn end_unplayed(
+        &self,
+        viewing: &Viewing,
+        replaced: Option<Uuid>,
+    ) -> Result<(), MediaError> {
         let left = |one: &Live| {
             (one.user, one.media) == (viewing.user, viewing.media)
                 && viewing.device.is_some()
@@ -237,7 +249,7 @@ impl Playbacks {
         };
         let left: Vec<Uuid> = lock(&self.live)
             .iter()
-            .filter(|(_, one)| left(one))
+            .filter(|(id, one)| Some(**id) != replaced && left(one))
             .map(|(id, _)| *id)
             .collect();
         for id in left {
@@ -248,16 +260,16 @@ impl Playbacks {
 
     /// Stops converting what is about to be replaced, so that the new stream
     /// can use the whole machine. It goes on if it is not replaced after all.
-    fn pause(&self, viewing: &Viewing, request: &PlaybackRequest) {
-        let old = request.replaces.and_then(|old| {
-            let live = lock(&self.live);
-            live.get(&old)
-                .filter(|one| one.user == viewing.user)
-                .cloned()
-        });
-        if let Some(old) = old {
-            old.session.rest(Duration::ZERO, FORGET_AFTER);
-        }
+    fn pause(
+        &self,
+        viewing: &Viewing,
+        request: &PlaybackRequest,
+    ) -> Option<(Uuid, Arc<Live>)> {
+        let id = request.replaces?;
+        let old = lock(&self.live).get(&id).cloned();
+        let old = old.filter(|one| one.user == viewing.user)?;
+        old.session.rest(Duration::ZERO, FORGET_AFTER);
+        Some((id, old))
     }
 
     fn keep(
@@ -570,6 +582,7 @@ fn original(session: Uuid, player: String) -> Playback {
         method: Method::Original,
         stream: None,
         note: None,
+        details: Vec::new(),
         reasons: Vec::new(),
         source: None,
         video: None,
@@ -577,6 +590,7 @@ fn original(session: Uuid, player: String) -> Playback {
         subtitles: Vec::new(),
         subtitle: None,
         qualities: vec![Quality::Original],
+        original: None,
     }
 }
 

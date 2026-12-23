@@ -4,6 +4,7 @@
 //! can be compared with what a client reports and passed back to FFmpeg as is.
 //! An absent value means the file does not say; it is never a guess.
 
+use super::names;
 use serde::{Deserialize, Serialize};
 
 /// Everything the playback planner knows about one video file.
@@ -165,6 +166,12 @@ impl VideoTrack {
 
     pub fn is_hdr(&self) -> bool {
         self.transfer != Transfer::Sdr || self.needs_dolby_vision()
+    }
+
+    /// What the picture is called in short: `4K HDR`.
+    pub fn name(&self) -> String {
+        let size = names::size(names::lines(self.display_size()));
+        if self.is_hdr() { size + " HDR" } else { size }
     }
 
     /// Size on screen once pixel shape and rotation are applied.

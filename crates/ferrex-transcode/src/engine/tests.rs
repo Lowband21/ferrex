@@ -313,6 +313,7 @@ fn small(codec: VideoCodec) -> VideoForm {
         bit_depth: 8,
         frame_rate: None,
         bit_rate: 1_000_000,
+        steady: false,
         burn: None,
     })
 }
@@ -481,6 +482,68 @@ fn dying(directory: &Path, after: usize) -> Tools {
         .status();
     assert!(written.unwrap().success());
     Tools::new(path, "ffprobe")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_at_the_beginning_costs_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, picture, form) in [
+        ("copied", OPEN_H264, VideoForm::Copy),
+        ("converted", HEVC, small(VideoCodec::Hevc)),
+    ] {
+        let path = directory.path().join(format!("{name}.mkv"));
+        film(&path, picture, AAC);
+        let found = inspect(&tools(), &path, Effort::Thorough).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("ffmpeg.log");
+        let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        let routes = Routes::new(dying(directory.path(), usize::MAX));
+        let stream = Stream {
+            video: vec![form],
+            first: 0,
+            audio: vec![AudioForm {
+                track: found.facts.main_audio().unwrap().index,
+                encode: Some(STEREO),
+            }],
+            subtitles: Vec::new(),
+            subtitle: None,
+            one_variant: true,
+        };
+        let now = routes.now(&path).await;
+        let session = Session::new(source(&path, &found), stream, &now);
+        let session = session.unwrap();
+        session.prepare(20_000);
+        let near = session.grid().piece_at(20_000);
+        let mut looks = Vec::new();
+        for (track, samples) in [("v0", 6), ("a0", 24)] {
+            let look = piece(&session, track, 0).await;
+            let head = head(&session, track).await.to_vec();
+            let file = format!("{track}.mp4");
+            let file = write(directory.path(), &file, &[head, look.clone()]);
+            let times = packets(&file);
+            assert_eq!(times.len(), samples, "{name}: {times:?}");
+            assert!((times[0].0 - 10.0).abs() < 0.03, "{name}: {times:?}");
+            assert_eq!(decoded(&file, &[]).len(), times.len());
+            looks.push(look);
+        }
+        assert_eq!(runs(), 2, "{name}");
+        for track in ["v0", "a0"] {
+            assert!(!piece(&session, track, near).await.is_empty());
+        }
+        assert_eq!(runs(), 2, "{name}");
+        // From now on it is the film's own.
+        for (track, look) in ["v0", "a0"].into_iter().zip(looks) {
+            assert!(piece(&session, track, 0).await != look, "{name}");
+        }
+        assert_eq!(runs(), 4, "{name}");
+        // So it is for a viewer who goes there before anything plays.
+        session.prepare(20_000);
+        for track in ["v0", "a0"] {
+            let look = piece(&session, track, 0).await;
+            let shown = piece(&session, track, 0).await;
+            assert!(look.len() < shown.len(), "{name}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1138,6 +1201,7 @@ async fn drawing(
             bit_depth: if codec == VideoCodec::Hevc { 10 } else { 8 },
             frame_rate: None,
             bit_rate: 3_000_000,
+            steady: false,
             burn: Some(choice),
         })],
         first: 0,

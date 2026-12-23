@@ -35,7 +35,14 @@ internal object PlaybackServiceConnection {
             },
             serviceReady = false,
             clock = android.os.SystemClock::elapsedRealtime,
-            openFilm = { route -> runCatching { FilmPlaybackHandle(route.targetMediaId) }.getOrNull()?.let { FilmOpening(it, device::describe) } },
+            openFilm = { route, before ->
+                runCatching {
+                    before?.next(route.targetMediaId)
+                        ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId), android.os.SystemClock::elapsedRealtime, device::describe)
+                }.getOrNull()
+            },
+            allowed = MobileDataLimit(app).allowed,
+            networks = networks(app),
             requestService = {
                 try {
                     app.startService(Intent(app, FerrexPlaybackService::class.java)) != null

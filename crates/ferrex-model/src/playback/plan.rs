@@ -27,16 +27,22 @@ pub struct PlaybackRequest {
     pub position: Option<f64>,
     #[serde(default)]
     pub quality: Quality,
-    /// Bits per second the connection carried when it proved too slow, or the
-    /// limit the viewer set for it. Absent while nothing is wrong.
+    /// Bits per second the connection carried when it proved too slow. Absent
+    /// while nothing is wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<u64>,
+    /// The most bits per second the viewer allows on this connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
     /// What this device already tried for this file, in vain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<Attempt>,
     /// The session this answer replaces. The server ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Uuid>,
+    /// That one still plays, and can go on if there is nothing better.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still_playing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +56,7 @@ pub enum SubtitleChoice {
 }
 
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
 )]
 pub enum Quality {
     /// The original, however slow the connection.
@@ -92,6 +98,10 @@ impl Quality {
         })
     }
 }
+
+/// The least that is made of a film, in bits a second for picture and sound.
+/// Nobody wants to watch what a slower connection could carry.
+pub const LEAST_BIT_RATE: u64 = 400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -167,6 +177,9 @@ pub enum ReasonKind {
     Subtitles,
     /// The connection is too slow for more.
     Connection,
+    /// The viewer allows no more on this connection. The detail is what the
+    /// original takes: `25 Mb/s`.
+    DataLimit,
     /// The viewer asked for less.
     Quality,
     /// The device tried the original and could not play it.
@@ -191,9 +204,14 @@ pub struct Playback<F = MediaFacts> {
     /// Absent for the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<String>,
-    /// One line for the viewer. Absent for the original.
+    /// A few words for the viewer: `Converted to 1080p`. Absent for the
+    /// original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The rest, for a viewer who asks. What is said about a soundtrack is in
+    /// `audio`, because players change those by themselves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<Detail>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<Reason>,
     /// Absent when the server could not read the file. The original is then
@@ -216,6 +234,16 @@ pub struct Playback<F = MediaFacts> {
     /// What the viewer can choose, the original first. An `Auto` here is one
     /// this app does not know.
     pub qualities: Vec<Quality>,
+    /// The original beside the other qualities: `4K HDR`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<String>,
+}
+
+/// One line about what plays: `Picture`, and `1080p HDR · HEVC · 10 Mb/s`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Detail {
+    pub label: String,
+    pub value: String,
 }
 
 /// The picture a converted stream carries at its best.
@@ -243,6 +271,9 @@ pub struct AudioOutput {
     pub codec: String,
     pub channels: u16,
     pub original: bool,
+    /// For a viewer who asks: `Dolby Digital Plus 5.1, from DTS-HD MA 7.1`.
+    #[serde(default)]
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

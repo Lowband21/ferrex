@@ -12,7 +12,7 @@ pub(crate) fn accent() -> iced::Color {
     iced::Color::from_rgb8(133, 198, 200)
 }
 
-fn accent_hover() -> iced::Color {
+pub(crate) fn accent_hover() -> iced::Color {
     brighten(accent(), 0.08)
 }
 
@@ -101,6 +101,18 @@ pub fn container_notification(_theme: &iced::Theme) -> container::Style {
             width: 1.0,
             radius: 8.0.into(),
         },
+        ..Default::default()
+    }
+}
+
+/// Dark enough at the top for a line of text over any picture.
+pub fn container_film_note(_theme: &iced::Theme) -> container::Style {
+    let down = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI));
+    let shade = down
+        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.7))
+        .add_stop(1.0, Color::TRANSPARENT);
+    container::Style {
+        background: Some(Background::Gradient(shade.into())),
         ..Default::default()
     }
 }

@@ -1737,6 +1737,16 @@ impl ApiService for ApiClientAdapter {
         answer.await.ok()?.ok()
     }
 
+    async fn measure_film(
+        &self,
+        url: reqwest::Url,
+        headers: Vec<(String, String)>,
+        most: u64,
+        within: Duration,
+    ) -> Option<(u64, u64)> {
+        self.client.measure(url, headers, most, within).await.ok()
+    }
+
     async fn create_library(
         &self,
         request: CreateLibraryRequest,

@@ -13,10 +13,10 @@ use crate::contract::embedded_playback_unavailable;
 use crate::native_presentation::NativePresentation;
 use crate::{
     contract::{
-        BackendRequest, ChapterId, EditionId, PlaybackCommand, PlaybackError,
-        PlaybackEventSignal, PlaybackFilePath, PlaybackScreenshotMode,
-        PlaybackSnapshot, PlaybackTarget, TrackCatalog, TrackId,
-        VideoProfileName,
+        BackendRequest, ChapterId, EditionId, FilmQuality, PlaybackCommand,
+        PlaybackError, PlaybackEventSignal, PlaybackFilePath,
+        PlaybackScreenshotMode, PlaybackSnapshot, PlaybackTarget, TrackCatalog,
+        TrackId, VideoProfileName,
     },
     diagnostics::PlaybackDiagnosticSnapshot,
     mpv_adapter::MpvPlaybackAdapter,
@@ -553,6 +553,13 @@ impl PlaybackSession {
         track_id: Option<&TrackId>,
     ) -> Result<(), PlaybackError> {
         self.apply_command(PlaybackCommand::SelectSubtitle(track_id.cloned()))
+    }
+
+    pub fn choose_quality(
+        &mut self,
+        quality: FilmQuality,
+    ) -> Result<(), PlaybackError> {
+        self.apply_command(PlaybackCommand::ChooseQuality(quality))
     }
 
     /// Add a local sidecar subtitle to the current playback generation.

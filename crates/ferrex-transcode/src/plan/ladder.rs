@@ -4,7 +4,7 @@ use super::VideoCodec;
 use ferrex_model::playback::{
     device::Screen,
     facts::{Transfer, VideoTrack},
-    plan::{Limits, Quality},
+    plan::{LEAST_BIT_RATE, Limits, Quality},
 };
 
 /// The largest size inside `width`×`height` with the picture's own shape,
@@ -96,7 +96,7 @@ pub(super) fn full_rate(
 
 /// Steps between which a stream moves while a connection is slow. The rates
 /// include sound.
-const STEPS: [Limits; 7] = {
+const STEPS: [Limits; 8] = {
     const fn step(width: u32, height: u32, bit_rate: u64) -> Limits {
         Limits {
             width,
@@ -112,8 +112,30 @@ const STEPS: [Limits; 7] = {
         step(1280, 720, 2_500_000),
         step(854, 480, 1_500_000),
         step(854, 480, 800_000),
+        step(640, 360, LEAST_BIT_RATE),
     ]
 };
+
+/// What stereo sound gets when picture and sound together are limited.
+pub(super) fn stereo(total: Option<u64>) -> u32 {
+    match total {
+        Some(..1_000_000) => 64_000,
+        Some(..3_000_000) => 128_000,
+        _ => 256_000,
+    }
+}
+
+/// What is left for the picture.
+pub(super) fn picture(total: u64) -> u64 {
+    // More than two channels, once there is room for them.
+    let sound = if total < 3_000_000 {
+        stereo(Some(total)).into()
+    } else {
+        384_000
+    };
+    // Packing takes a little as well.
+    (total - sound) / 100 * 97
+}
 
 /// The steps below a picture of this size and rate, the best first.
 pub(super) fn steps(

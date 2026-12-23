@@ -1,17 +1,19 @@
 //! What an app is told about a plan.
 
 use crate::{
-    engine::names,
+    engine::names as unique,
     plan::{
-        AudioForm, Converter, Plan, Situation, VideoForm, Way, qualities,
+        AudioForm, Converter, Plan, ShownBy, Situation, VideoForm, Way,
+        codec_label, container_label, hdr_label, qualities, sound_label,
         subtitle_ways,
     },
 };
 use ferrex_model::playback::{
     device::SubtitleFormat,
-    facts::Transfer,
+    facts::{AudioTrack, MediaFacts, Transfer, VideoTrack},
+    names,
     plan::{
-        AudioOutput, Method, Playback, Quality, Reason, ReasonKind,
+        AudioOutput, Detail, Method, Playback, Quality, Reason, ReasonKind,
         SubtitleChoice, SubtitleDelivery, SubtitleOutput, VideoOutput,
     },
 };
@@ -77,7 +79,7 @@ pub fn answer(
         Some((form, track?))
     });
     let tracks = tracks.collect::<Vec<_>>();
-    let named = names(tracks.iter().map(|(_, track)| &track.label));
+    let named = unique(tracks.iter().map(|(_, track)| &track.label));
     let audio = tracks.into_iter().zip(named).map(|((form, track), name)| {
         AudioOutput {
             track: form.track,
@@ -92,6 +94,7 @@ pub fn answer(
             },
             channels: form.encode.map_or(track.channels, |one| one.channels),
             original: form.encode.is_none(),
+            about: about_sound(form, track),
         }
     });
     let audio = audio.collect::<Vec<_>>();
@@ -101,7 +104,8 @@ pub fn answer(
         player: plan.player.clone(),
         method: plan.method,
         stream: plan.stream.as_ref().map(|_| addresses.asset("main.m3u8")),
-        note: note(plan, video.as_ref(), audio.first()),
+        note: note(plan.method, video.as_ref()),
+        details: details(facts, plan, video.as_ref()),
         reasons: plan.reasons.clone(),
         source: Some(facts.clone()),
         video,
@@ -109,6 +113,7 @@ pub fn answer(
         subtitles: subtitles(situation, plan, server, addresses),
         subtitle: plan.subtitle.as_ref().map(|shown| shown.choice.clone()),
         qualities: [vec![Quality::Original], reduced].concat(),
+        original: source.map(VideoTrack::name),
     }
 }
 
@@ -120,7 +125,7 @@ fn subtitles(
 ) -> Vec<SubtitleOutput> {
     let ways = subtitle_ways(situation, plan, server);
     let inside = ways.iter().filter(|(.., way)| *way == Way::Player);
-    let named = names(inside.map(|(_, label, _)| *label));
+    let named = unique(inside.map(|(_, label, _)| *label));
     let mut named = named.into_iter();
     let outputs = ways.iter().map(|(choice, label, way)| SubtitleOutput {
         choice: choice.clone(),
@@ -141,75 +146,138 @@ fn subtitles(
     outputs.collect()
 }
 
-/// One line for the viewer: what they get, and why it is not the original.
-fn note(
-    plan: &Plan,
-    video: Option<&VideoOutput>,
-    sound: Option<&AudioOutput>,
-) -> Option<String> {
-    let what = match plan.method {
+/// What the viewer gets in place of the original.
+fn note(method: Method, video: Option<&VideoOutput>) -> Option<String> {
+    Some(match method {
         Method::Original => return None,
-        Method::Repackaged => "Original picture and sound".to_owned(),
-        Method::AudioConverted => {
-            let sound = sound.map(sound_label).unwrap_or_default();
-            format!("Original picture, {sound} sound")
-        }
+        Method::Repackaged => "Original picture and sound".into(),
+        Method::AudioConverted => "Sound converted".into(),
         Method::VideoConverted => {
             let video = video?;
-            let lines = video.height.min(video.width);
+            let size = names::size(names::lines((video.width, video.height)));
             let range = if video.hdr { " HDR" } else { "" };
-            format!("Converted to {lines}p{range}")
+            format!("Converted to {size}{range}")
         }
-    };
-    // What is wrong with the sound or the file explains no new picture.
-    let explains = |reason: &&Reason| {
-        let sound = matches!(
-            reason.kind,
-            ReasonKind::AudioCodec | ReasonKind::AudioChannels
-        );
-        match plan.method {
-            Method::Original | Method::Repackaged => true,
-            Method::AudioConverted => sound,
-            Method::VideoConverted => {
-                !sound && reason.kind != ReasonKind::Container
-            }
-        }
-    };
-    let why = plan.reasons.iter().find(explains);
-    Some(match why.or(plan.reasons.first()).and_then(because) {
-        Some(why) => format!("{what} · {why}"),
-        None => what,
     })
 }
 
-fn sound_label(sound: &AudioOutput) -> String {
-    let codec = match sound.codec.as_str() {
-        "eac3" => "Dolby Digital Plus",
-        "ac3" => "Dolby Digital",
-        "aac" => "AAC",
+/// What plays, what it was made from, and why. The sound is left out, which
+/// can change while the film plays.
+fn details(
+    facts: &MediaFacts,
+    plan: &Plan,
+    video: Option<&VideoOutput>,
+) -> Vec<Detail> {
+    let source = facts.main_video();
+    let original = source.map(|source| {
+        let range = match &source.dolby_vision {
+            Some(_) => Some("Dolby Vision"),
+            None if source.hdr10_plus => Some("HDR10+"),
+            None => hdr_label(source),
+        };
+        let rate = facts.bit_rate.map(names::rate);
+        let container = container_label(&facts.container).to_owned();
+        let size = source.display_size();
+        picture(size, range, &source.codec, [rate, Some(container)])
+    });
+    let made = video.map(|made| {
+        if made.original {
+            return "As in the file".to_owned();
+        }
+        let range = match (made.hdr, source.is_some_and(VideoTrack::is_hdr)) {
+            (true, _) => Some("HDR"),
+            (false, true) => Some("SDR"),
+            (false, false) => None,
+        };
+        let size = (made.width, made.height);
+        picture(size, range, &made.codec, [made.bit_rate.map(names::rate)])
+    });
+    let subtitles = plan.subtitle.as_ref();
+    let subtitles = subtitles.and_then(|shown| match shown.by {
+        ShownBy::Player | ShownBy::File => None,
+        ShownBy::Picture => Some("Drawn into the picture".to_owned()),
+        ShownBy::Nobody => Some("Cannot be shown here".to_owned()),
+    });
+    let why = plan.reasons.iter().filter_map(because);
+    let why = why.map(|why| capital(&why)).collect::<Vec<_>>();
+    let player = match plan.player.as_str() {
+        "avplayer" => "AVPlayer",
+        "vlc" => "VLC",
+        "media3" => "Media3",
         other => other,
     };
-    let channels = match sound.channels {
-        1 => "mono",
-        2 => "stereo",
-        6 => "5.1",
-        8 => "7.1",
-        _ => return codec.to_owned(),
+    let lines = [
+        ("Original", original),
+        ("Picture", made),
+        ("Subtitles", subtitles),
+        ("Why", (!why.is_empty()).then(|| why.join("\n"))),
+        ("Player", Some(player.to_owned())),
+    ];
+    let lines = lines.into_iter().filter_map(|(label, value)| {
+        Some(Detail {
+            label: label.into(),
+            value: value?,
+        })
+    });
+    lines.collect()
+}
+
+/// `4K Dolby Vision · HEVC · 62 Mb/s`.
+fn picture(
+    size: (u32, u32),
+    range: Option<&str>,
+    codec: &str,
+    more: impl IntoIterator<Item = Option<String>>,
+) -> String {
+    let mut size = names::size(names::lines(size));
+    if let Some(range) = range {
+        size = format!("{size} {range}");
+    }
+    let parts = [size, codec_label(codec).to_owned()].into_iter();
+    let parts = parts.chain(more.into_iter().flatten());
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
+/// `Dolby Digital Plus 5.1, from Dolby TrueHD 7.1`.
+fn about_sound(form: &AudioForm, track: &AudioTrack) -> String {
+    let profile = track.profile.as_deref();
+    let source = sound_label(&track.codec, profile, track.channels);
+    let source = if track.atmos {
+        source + " Atmos"
+    } else {
+        source
     };
-    format!("{codec} {channels}")
+    match form.encode {
+        Some(target) => {
+            let codec = target.codec.name();
+            let made = sound_label(codec, None, target.channels);
+            format!("{made}, from {source}")
+        }
+        None => source,
+    }
 }
 
 /// Why nothing plays this file here, in words for the viewer.
 pub fn refusal(reasons: &[Reason]) -> String {
+    let find = |kind| reasons.iter().find(|one| one.kind == kind);
+    let about_the_file = |one: &&Reason| {
+        !matches!(one.kind, ReasonKind::DataLimit | ReasonKind::ServerSpeed)
+    };
+    let why = reasons.iter().filter(about_the_file).filter_map(because);
+    let why = why.collect::<Vec<_>>();
+    if let (Some(cost), []) = (find(ReasonKind::DataLimit), &why[..]) {
+        let rate = cost.detail.as_deref().unwrap_or("too much");
+        return format!(
+            "This video takes {rate}. That is more than your data limit, and \
+             the server cannot make it smaller"
+        );
+    }
     let mut text = String::from("This device cannot play this video");
-    let slow = |one: &&Reason| one.kind == ReasonKind::ServerSpeed;
-    let why = reasons.iter().filter(|one| !slow(one));
-    let why = why.filter_map(because).collect::<Vec<_>>();
     if !why.is_empty() {
         text += ": ";
         text += &why.join(", ");
     }
-    if reasons.iter().any(|one| slow(&one)) {
+    if find(ReasonKind::ServerSpeed).is_some() {
         text += ", and the server cannot convert it in time";
     }
     text
@@ -240,10 +308,18 @@ fn because(reason: &Reason) -> Option<String> {
                 detail.unwrap_or("surround")
             ));
         }
-        ReasonKind::KeepsHdr => "keeps the HDR picture",
-        ReasonKind::Interlaced => "without interlacing lines",
-        ReasonKind::Subtitles => "with subtitles in the picture",
-        ReasonKind::Connection => "slow connection",
+        ReasonKind::KeepsHdr => "this keeps the HDR picture",
+        ReasonKind::Interlaced => "the original is interlaced",
+        ReasonKind::Subtitles => {
+            "these subtitles have to be drawn into the picture"
+        }
+        ReasonKind::Connection => "the connection is too slow for the original",
+        ReasonKind::DataLimit => {
+            return Some(format!(
+                "the original takes {}, more than your data limit",
+                detail.unwrap_or("too much")
+            ));
+        }
         // The viewer knows.
         ReasonKind::Quality | ReasonKind::Unknown => return None,
         ReasonKind::Failed => "the original did not play",
@@ -252,11 +328,18 @@ fn because(reason: &Reason) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// The same as a line of its own.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plan::{
-        AudioCodec, AudioTarget, Stream, VideoCodec, VideoTarget,
+        AudioCodec, AudioTarget, Shown, Stream, VideoCodec, VideoTarget,
     };
     use ferrex_model::playback::{
         defaults::PlaybackDefaults,
@@ -420,9 +503,30 @@ mod tests {
         let tell =
             |plan: &Plan| answer(Uuid::nil(), &situation, plan, &Server, &Here);
         let told = tell(&plan);
+        assert_eq!(told.note.unwrap(), "Sound converted");
+        let lines = |told: Vec<Detail>| {
+            let lines = told.into_iter().map(|one| (one.label, one.value));
+            lines.collect::<Vec<_>>()
+        };
+        let line =
+            |label: &str, value: &str| (label.to_owned(), value.to_owned());
+        let original = line("Original", "4K HDR10 · AV1 · 30 Mb/s · MKV");
         assert_eq!(
-            told.note.unwrap(),
-            "Original picture, Dolby Digital Plus 5.1 sound · DTS-HD MA cannot be played here"
+            lines(told.details),
+            [
+                original.clone(),
+                line("Picture", "As in the file"),
+                line(
+                    "Why",
+                    "MKV cannot be played here\nDTS-HD MA cannot be played here"
+                ),
+                line("Player", "tv"),
+            ]
+        );
+        assert_eq!(told.original.as_deref(), Some("4K HDR"));
+        assert_eq!(
+            told.audio[0].about,
+            "Dolby Digital Plus 5.1, from DTS-HD MA 7.1"
         );
         assert_eq!(told.stream.unwrap(), "?main.m3u8");
         assert!(told.video.unwrap().original);
@@ -441,19 +545,38 @@ mod tests {
                 bit_depth: 10,
                 frame_rate: None,
                 bit_rate: 9_000_000,
+                steady: false,
                 burn: None,
             })];
+        plan.subtitle = Some(Shown {
+            choice: SubtitleChoice::Track(3),
+            by: ShownBy::Picture,
+        });
+        let told = tell(&plan);
+        assert_eq!(told.note.unwrap(), "Converted to 1080p HDR");
+        let limits = "MKV cannot be played here\nAV1 cannot be played here";
         assert_eq!(
-            tell(&plan).note.unwrap(),
-            "Converted to 1080p HDR · AV1 cannot be played here"
+            lines(told.details),
+            [
+                original,
+                line("Picture", "1080p HDR · HEVC · 9 Mb/s"),
+                line("Subtitles", "Drawn into the picture"),
+                line("Why", limits),
+                line("Player", "tv"),
+            ]
         );
         let said =
             "This device cannot play this video: AV1 cannot be played here";
         assert_eq!(refusal(&plan.reasons[1..]), said);
+        let slow = format!("{said}, and the server cannot convert it in time");
         plan.reasons.push(reason(ReasonKind::ServerSpeed, ""));
+        assert_eq!(refusal(&plan.reasons[1..]), slow);
+        plan.reasons.push(reason(ReasonKind::DataLimit, "30 Mb/s"));
+        assert_eq!(refusal(&plan.reasons[1..]), slow);
         assert_eq!(
-            refusal(&plan.reasons[1..]),
-            format!("{said}, and the server cannot convert it in time")
+            refusal(&plan.reasons[2..]),
+            "This video takes 30 Mb/s. That is more than your data limit, \
+             and the server cannot make it smaller"
         );
     }
 }

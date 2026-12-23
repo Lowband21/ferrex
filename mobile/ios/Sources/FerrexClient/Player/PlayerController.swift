@@ -248,6 +248,12 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
         activate(next, paused: false, queue: queue)
     }
 
+    /// How much of the film to get from here on. Everyone in a party chooses for themselves.
+    func chooseQuality(_ quality: FilmQuality, generation: Int) async throws {
+        guard generation == self.generation, owner.engine != nil else { return }
+        try await owner.chooseQuality(quality)
+    }
+
     func setRate(_ value: Float, generation: Int) {
         guard generation == self.generation, canChangePlayback, (0.5...2).contains(value) else { return }
         owner.setRate(value)

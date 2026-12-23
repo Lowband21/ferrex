@@ -18,13 +18,14 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
-    /// `playback/original.json`: A film the device plays as it is, with subtitles in and beside it. (3791 bytes)
+    /// `playback/original.json`: A film the device plays as it is, with subtitles in and beside it. (4053 bytes)
     static let playbackOriginal = Answer(path: "playback/original.json", status: 200, retryAfter: nil,
-        sha256: "3e1a246762560c562a1458ac7450af142f75af6ffa7f807e30fefb508ad3c379", text: #"""
+        sha256: "7dfb5e175862e84e0268f96f73e38b8ed1a04582c93ca60eaa27ca77f250c6de", text: #"""
         {
           "data": {
             "audio": [
               {
+                "about": "Dolby TrueHD 7.1 Atmos",
                 "channels": 8,
                 "codec": "truehd",
                 "name": "",
@@ -32,7 +33,18 @@ enum ClientCoreCorpus {
                 "track": 1
               }
             ],
+            "details": [
+              {
+                "label": "Original",
+                "value": "4K HDR10 \#u{b7} HEVC \#u{b7} 62 Mb/s \#u{b7} MKV"
+              },
+              {
+                "label": "Player",
+                "value": "Media3"
+              }
+            ],
             "method": "original",
+            "original": "4K HDR",
             "player": "media3",
             "qualities": [
               "original",
@@ -194,13 +206,14 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `playback/converted.json`: The same film converted, with subtitles drawn into the picture. (4265 bytes)
+    /// `playback/converted.json`: The same film converted, with subtitles drawn into the picture. (4809 bytes)
     static let playbackConverted = Answer(path: "playback/converted.json", status: 200, retryAfter: nil,
-        sha256: "20dc6406dad6a9bb53ddecc0a0cedb51c8a0ac58b41727ea2da9b552e0e4bf47", text: #"""
+        sha256: "fa72a5a5a3dd0eec34b6ef65efb6ffc5bd1383f8427d8533a57ad6c03c872b92", text: #"""
         {
           "data": {
             "audio": [
               {
+                "about": "Dolby Digital Plus 5.1, from Dolby TrueHD 7.1 Atmos",
                 "channels": 6,
                 "codec": "eac3",
                 "name": "English",
@@ -208,8 +221,31 @@ enum ClientCoreCorpus {
                 "track": 1
               }
             ],
+            "details": [
+              {
+                "label": "Original",
+                "value": "4K HDR10 \#u{b7} HEVC \#u{b7} 62 Mb/s \#u{b7} MKV"
+              },
+              {
+                "label": "Picture",
+                "value": "4K HDR \#u{b7} HEVC \#u{b7} 25 Mb/s"
+              },
+              {
+                "label": "Subtitles",
+                "value": "Drawn into the picture"
+              },
+              {
+                "label": "Why",
+                "value": "These subtitles have to be drawn into the picture"
+              },
+              {
+                "label": "Player",
+                "value": "Media3"
+              }
+            ],
             "method": "video_converted",
-            "note": "Converted to 2160p HDR \#u{b7} with subtitles in the picture",
+            "note": "Converted to 4K HDR",
+            "original": "4K HDR",
             "player": "media3",
             "qualities": [
               "original",

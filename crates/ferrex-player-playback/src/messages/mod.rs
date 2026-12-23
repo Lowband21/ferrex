@@ -6,7 +6,9 @@
 /// Playback subscription DTOs.
 pub mod subscriptions;
 
-use crate::contract::{ChapterId, EditionId, PlaybackSource, TrackId};
+use crate::contract::{
+    ChapterId, EditionId, FilmQuality, PlaybackSource, TrackId,
+};
 use ferrex_core::player_prelude::{MediaFile, MediaID};
 use iced_core::ContentFit;
 use std::fmt;
@@ -148,7 +150,7 @@ pub enum PlayerMessage {
     // Settings
     SetPlaybackSpeed(f64),
     SetContentFit(ContentFit),
-    QualityProfileSelected(String),
+    QualitySelected(FilmQuality),
 
     // Track selection
     AudioTrackSelected(TrackId),
@@ -157,7 +159,8 @@ pub enum PlayerMessage {
     EditionSelected(EditionId),
     ToggleSubtitles,
     ToggleSubtitleMenu,
-    ToggleQualityMenu,
+    ToggleQualityScale,
+    ToggleFilmDetails,
     CycleAudioTrack,
     CycleSubtitleTrack,
     CycleSubtitleSimple, // Simple subtitle cycling for left-click
@@ -319,8 +322,8 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::SetContentFit(fit) => {
                 write!(f, "SetContentFit({:?})", fit)
             }
-            PlayerMessage::QualityProfileSelected(profile) => {
-                write!(f, "QualityProfileSelected({profile})")
+            PlayerMessage::QualitySelected(quality) => {
+                write!(f, "QualitySelected({quality:?})")
             }
 
             // Track selection
@@ -341,7 +344,10 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::ToggleSubtitleMenu => {
                 write!(f, "ToggleSubtitleMenu")
             }
-            PlayerMessage::ToggleQualityMenu => write!(f, "ToggleQualityMenu"),
+            PlayerMessage::ToggleQualityScale => {
+                write!(f, "ToggleQualityScale")
+            }
+            PlayerMessage::ToggleFilmDetails => write!(f, "ToggleFilmDetails"),
             PlayerMessage::CycleAudioTrack => write!(f, "CycleAudioTrack"),
             PlayerMessage::CycleSubtitleTrack => {
                 write!(f, "CycleSubtitleTrack")

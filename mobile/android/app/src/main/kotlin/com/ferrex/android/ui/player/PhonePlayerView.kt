@@ -19,12 +19,15 @@ import android.widget.TextView
 import android.widget.ImageButton
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.R as Media3R
+import com.ferrex.android.ui.components.browseIconPath
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Phone-only additions to Media3's ordinary controls, including its overflow and hide timer. */
 internal class PhonePlayerView(context: Context) : PlayerView(context) {
@@ -35,6 +38,9 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private val picture = action(PhonePlayerGlyph.PictureInPicture).apply { visibility = View.GONE }
     // Media3 moves earlier actions into overflow first. Keep the output switcher within reach.
     private val nowPlaying = action(PhonePlayerGlyph.NowPlaying)
+    // With the subtitles, before the gear.
+    private val quality = action(PhonePlayerGlyph.Quality, findViewById(Media3R.id.exo_settings)).apply { visibility = View.GONE }
+    private val details = action(PhonePlayerGlyph.Details, findViewById(Media3R.id.exo_settings)).apply { visibility = View.GONE }
     private val controls = findViewById<PlayerControlView>(Media3R.id.exo_controller)
     private val footer = findViewById<FrameLayout>(Media3R.id.exo_bottom_bar)
     private val footerLayout = footer.layoutParams as FrameLayout.LayoutParams
@@ -54,7 +60,11 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     private var compact = false
     private var safeBottom = 0
 
+    /** Hears how far the time bar and what is below it reach up from the bottom. */
+    var onBarHeight: (Int) -> Unit = {}
+
     init {
+        progress.addOnLayoutChangeListener { _, _, top, _, _, _, _, _, _ -> onBarHeight(controls.height - top) }
         // Media3 nests this indicator below the controller, whose center button
         // hides it during a stalled seek. Keep the same native indicator and
         // visibility policy, but draw it above the still-usable controls.
@@ -167,7 +177,19 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         queue: com.ferrex.presentation.core.Queue? = null,
         onOpenQueue: (() -> Unit)? = null,
         onPictureInPicture: (() -> Unit)? = null,
+        onQuality: (() -> Unit)? = null,
+        onDetails: (() -> Unit)? = null,
+        open: FilmPanel? = null,
     ) {
+        quality.visibility = if (onQuality != null) View.VISIBLE else View.GONE
+        quality.describe("Quality")
+        quality.onAction { onQuality?.invoke() }
+        details.visibility = if (onDetails != null) View.VISIBLE else View.GONE
+        details.describe("About this playback")
+        details.onAction { onDetails?.invoke() }
+        for ((button, panel) in listOf(quality to FilmPanel.Quality, details to FilmPanel.Details)) {
+            if (panel == open) button.setColorFilter(ModernBrowseTheme.Teal.toArgb()) else button.clearColorFilter()
+        }
         queueAction.describe(if (queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL)
             "Open channel lineup" else "Open play queue")
         queueAction.isEnabled = queue != null && onOpenQueue != null
@@ -189,7 +211,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         picture.onAction { onPictureInPicture?.invoke() }
     }
 
-    private fun action(glyph: PhonePlayerGlyph): ImageButton = ImageButton(context).apply {
+    private fun action(glyph: PhonePlayerGlyph, before: View? = null): ImageButton = ImageButton(context).apply {
         val target = (48 * resources.displayMetrics.density).toInt()
         val inset = (12 * resources.displayMetrics.density).toInt()
         layoutParams = LinearLayout.LayoutParams(target, target)
@@ -200,7 +222,7 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
         setImageDrawable(PhonePlayerIcon(glyph))
         // Media3 keeps its overflow button last and moves earlier actions into the scrollable
         // overflow when the time label and controls no longer fit (portrait or large text).
-        actions.addView(this, actions.childCount - 1)
+        actions.addView(this, before?.let(actions::indexOfChild) ?: (actions.childCount - 1))
     }
 
     private fun ImageButton.onAction(action: () -> Unit) {
@@ -217,13 +239,18 @@ internal class PhonePlayerView(context: Context) : PlayerView(context) {
     }
 }
 
-private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture }
+private enum class PhonePlayerGlyph { NowPlaying, Orientation, Display, Queue, PictureInPicture, Quality, Details }
 
 /** Small monochrome glyphs match the existing Media3 action row without new resources/theme. */
 private class PhonePlayerIcon(
     private val glyph: PhonePlayerGlyph,
     private val locked: Boolean = false,
 ) : Drawable() {
+    private val shared = when (glyph) {
+        PhonePlayerGlyph.Quality -> browseIconPath("quality")
+        PhonePlayerGlyph.Details -> browseIconPath("status")
+        else -> null
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
@@ -276,6 +303,7 @@ private class PhonePlayerIcon(
                 canvas.drawRoundRect(2f, 5f, 22f, 19f, 2f, 2f, paint)
                 canvas.drawRect(12f, 11f, 19f, 16f, paint)
             }
+            PhonePlayerGlyph.Quality, PhonePlayerGlyph.Details -> canvas.drawPath(shared!!, paint)
             PhonePlayerGlyph.Display -> {
                 canvas.drawRoundRect(2f, 4f, 22f, 20f, 1f, 1f, paint)
                 canvas.drawRect(6f, 8f, 18f, 16f, paint)

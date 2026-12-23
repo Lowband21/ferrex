@@ -10,6 +10,7 @@ mod fit;
 mod ladder;
 mod tracks;
 
+pub(crate) use fit::{codec_label, container_label, hdr_label, sound_label};
 pub(crate) use ladder::inside;
 
 use crate::{
@@ -156,6 +157,10 @@ pub struct VideoTarget {
     pub frame_rate: Option<Ratio>,
     /// Average bits per second.
     pub bit_rate: u64,
+    /// Whether a connection carries hardly more than that, so that no moment
+    /// may take much more either.
+    #[serde(default)]
+    pub steady: bool,
     /// Subtitles to draw into the picture.
     pub burn: Option<SubtitleChoice>,
 }
@@ -185,14 +190,17 @@ impl VideoTarget {
 
     /// The most bits a second an encoder may use for a moment.
     pub fn peak_rate(&self) -> u64 {
-        (self.bit_rate / 2 * 3).min(self.limits().bit_rate)
+        let percent = if self.steady { 115 } else { 150 };
+        (self.bit_rate * percent / 100).min(self.limits().bit_rate)
     }
 
-    /// The most bits a decoder has to hold. No level promises less than one
-    /// second at its highest rate, and NVIDIA's encoder refuses more than the
-    /// level promises.
+    /// The most bits a decoder has to hold. An encoder may spend them all on
+    /// the first pictures. No level promises less than one second at its
+    /// highest rate, and NVIDIA's encoder refuses more than the level
+    /// promises.
     pub fn buffer(&self) -> u64 {
-        (self.peak_rate() * 2).min(self.limits().bit_rate)
+        let seconds = if self.steady { 1 } else { 2 };
+        (self.peak_rate() * seconds).min(self.limits().bit_rate)
     }
 
     fn limits(&self) -> &'static Level {
@@ -487,8 +495,10 @@ pub(crate) fn subtitle_ways<'a>(
 /// The largest picture and rate this request allows.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
-    /// Nothing above this rate can be sent.
-    bit_rate: Option<u64>,
+    /// Anything above this rate would stop to load.
+    sendable: Option<u64>,
+    /// The viewer pays for anything above this rate.
+    allowed: Option<u64>,
     /// The viewer asked for exactly this.
     quality: Option<Quality>,
 }
@@ -499,22 +509,35 @@ impl Limits {
         // A quality kept from another film may be more than this one has.
         let less = ladder::choices(video.display_size(), facts.bit_rate);
         let quality = Some(request.quality).filter(|one| less.contains(one));
-        let unlimited =
-            quality.is_some() || request.quality == Quality::Original;
+        // Whoever chooses a quality by hand knows what it takes.
+        let automatic =
+            quality.is_none() && request.quality != Quality::Original;
         Self {
-            bit_rate: request.connection.filter(|_| !unlimited),
+            sendable: request
+                .connection
+                .filter(|_| automatic)
+                .map(|carried| carried / 100 * 85),
+            allowed: request.limit.filter(|_| automatic),
             quality,
         }
     }
 
-    /// Whether a stream of this rate would stop to load.
-    fn exceeded_by(self, rate: Option<u64>) -> bool {
-        match (self.bit_rate, rate) {
-            (Some(limit), Some(rate)) => rate > limit / 100 * 85,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
+    /// The most bits a second that can be used.
+    fn bit_rate(self) -> Option<u64> {
+        self.sendable.into_iter().chain(self.allowed).min()
     }
+
+    fn exceeded_by(self, rate: Option<u64>) -> bool {
+        self.bit_rate().is_some_and(|most| above(rate, most))
+    }
+
+    fn forbids(self, rate: Option<u64>) -> bool {
+        self.allowed.is_some_and(|most| above(rate, most))
+    }
+}
+
+fn above(rate: Option<u64>, most: u64) -> bool {
+    rate.is_none_or(|rate| rate > most)
 }
 
 struct Context<'a> {

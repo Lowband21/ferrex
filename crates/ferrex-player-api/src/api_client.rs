@@ -1788,6 +1788,55 @@ impl ApiClient {
         let response = builder.send().await;
         film_reply(response.map_err(reqwest::Error::without_url)?, 0).await
     }
+
+    /// Read an address that carries its own credentials for a moment. How many
+    /// bytes came in how many milliseconds. The first ones do not count:
+    /// buffers on the way hand them over faster than the connection could.
+    pub(crate) async fn measure(
+        &self,
+        url: reqwest::Url,
+        headers: Vec<(String, String)>,
+        most: u64,
+        within: Duration,
+    ) -> Result<(u64, u64)> {
+        use tokio::time::Instant;
+        /// So many bytes are the first, or as many as come in so little time.
+        const FIRST: u64 = 1 << 20;
+        let mut end = Instant::now() + within;
+        let mut builder = self.client.get(url).timeout(within * 2);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let range = format!("bytes=0-{}", most.saturating_sub(1));
+        let builder = builder.header(reqwest::header::RANGE, range);
+        let response = builder.send().await;
+        let mut response = response.map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            response.status() == StatusCode::PARTIAL_CONTENT,
+            "The film cannot be read in parts"
+        );
+        // A disk may have to start before anything comes.
+        let (mut began, mut first_until) = (None, end);
+        let (mut first, mut bytes) = (0, 0);
+        while let Ok(chunk) =
+            tokio::time::timeout_at(end, response.chunk()).await
+        {
+            let chunk = chunk.map_err(reqwest::Error::without_url)?;
+            let Some(chunk) = chunk else { break };
+            let now = Instant::now();
+            if began.is_none() {
+                (end, first_until) = (now + within, now + within / 5);
+            }
+            if first < FIRST && now < first_until {
+                first += chunk.len() as u64;
+                began = Some(now);
+            } else {
+                bytes += chunk.len() as u64;
+            }
+        }
+        let took = began.map_or(Duration::ZERO, |began| began.elapsed());
+        Ok((bytes, took.as_millis() as u64))
+    }
 }
 
 /// The answer, with a body of at most `most` bytes. Without a limit above zero
@@ -3342,6 +3391,38 @@ mod tests {
             signals.try_recv(),
             Ok(ConnectionSignal::Unreachable { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_connection_too_slow_for_the_first_megabyte_is_measured() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/film", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            let head = "HTTP/1.1 206 Partial Content\r\n\
+                        content-length: 8388608\r\n\r\n";
+            socket.write_all(head.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            // Half a megabyte a second.
+            let mut pace = tokio::time::interval(Duration::from_millis(62));
+            loop {
+                pace.tick().await;
+                if socket.write_all(&[0; 1 << 15]).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let client = ApiClient::new("http://127.0.0.1".into());
+        let url = url.parse().unwrap();
+        let second = Duration::from_secs(1);
+        let measured = client.measure(url, Vec::new(), 8 << 20, second);
+        let (bytes, ms) = measured.await.unwrap();
+        server.abort();
+        let speed = bytes * 8000 / ms.max(1);
+        assert!((2_000_000..6_000_000).contains(&speed), "{speed} b/s");
     }
 
     #[tokio::test]

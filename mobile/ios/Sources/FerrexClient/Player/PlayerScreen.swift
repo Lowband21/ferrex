@@ -12,6 +12,8 @@ struct PlayerScreen: View {
     @State private var scrubbing = false
     @State private var choosingRoute = false
     @State private var sheet: PlayerSheet?
+    @State private var panel: FilmPanel?
+    @State private var film: NativeFilmView?
     @State private var interaction = 0
     @State private var endingLineup: Int?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -24,6 +26,7 @@ struct PlayerScreen: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             content
+            about
             if controller.channel == nil, let party = controller.party { WatchPartyStatus(party: party) }
         }
         .tint(.ferrex(.accent))
@@ -41,6 +44,7 @@ struct PlayerScreen: View {
         .onChange(of: controller.playbackGeneration) { _, _ in
             endingLineup = nil
             sheet = nil
+            panel = nil
             scrubbing = false
             choosingRoute = false
             show()
@@ -48,6 +52,7 @@ struct PlayerScreen: View {
         .onChange(of: controller.status) { _, status in
             if status != .playing && status != .buffering { show() }
             if case .failed = status { sheet = nil }
+            if controller.engine == nil || status == .loading { panel = nil }
         }
         .onChange(of: voiceOver) { _, enabled in if enabled { show() } }
         .task(id: hideAfter) {
@@ -55,13 +60,20 @@ struct PlayerScreen: View {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             if ticket == hideAfter { visible = false }
         }
+        .task(id: visible) {
+            while visible, !Task.isCancelled {
+                let now = controller.owner.filmView()
+                if film != now { film = now }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
     }
 
     /// Only user activity or playback state affects this task. Position
     /// updates are isolated to PlayerTimeline.
     private var hideAfter: Int? {
         guard visible, controller.status == .playing, !scrubbing, !voiceOver,
-              sheet == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
+              sheet == nil, panel == nil, endingLineup == nil, !choosingRoute, controller.party?.showing != true,
               display.message == nil else { return nil }
         return interaction
     }
@@ -69,6 +81,44 @@ struct PlayerScreen: View {
     private func show() {
         interaction &+= 1
         visible = true
+    }
+
+    private func open(_ other: FilmPanel) { panel = panel == other ? nil : other }
+
+    private func choose(_ quality: FilmQuality) {
+        panel = nil
+        show()
+        let generation = controller.playbackGeneration
+        Task {
+            do { try await controller.chooseQuality(quality, generation: generation) }
+            catch LocalMediaError.refused(let message) where generation == controller.playbackGeneration {
+                display.message = message
+            } catch LocalMediaError.unavailableTrack where generation == controller.playbackGeneration {
+                display.message = "This quality is not available right now."
+            } catch {} // The player shows why it stopped, or something else plays.
+        }
+    }
+
+    /// Below the header, whether it is there or not.
+    private var about: some View {
+        ZStack(alignment: .top) {
+            if panel == .details, let film {
+                FilmDetails(details: film.details) {
+                    panel = nil
+                    sheet = .details
+                }
+                .accessibilityAction(.escape) { panel = nil }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                FilmNote(note: controller.owner.note, controls: visible)
+                    .id(controller.playbackGeneration)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.top, 58)
+        .padding(.horizontal, 10)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     @ViewBuilder
@@ -91,7 +141,8 @@ struct PlayerScreen: View {
                 .ignoresSafeArea()
                 .onTapGesture {
                     guard !scrubbing, !voiceOver else { return }
-                    if visible && !needsAudioRetry { visible = false } else { show() }
+                    if panel != nil { panel = nil; show() }
+                    else if visible && !needsAudioRetry { visible = false } else { show() }
                 }
                 .accessibilityHidden(true)
             if visible || needsAudioRetry {
@@ -124,6 +175,7 @@ struct PlayerScreen: View {
             Spacer(minLength: 0)
             if controller.engine != nil {
                 VStack(spacing: 0) {
+                    if panel == .quality, let scale = film?.scale { QualityScale(film: scale, choose: choose) }
                     PlayerTimeline(controller: controller, scrubbing: $scrubbing, interacted: show)
                         .id(controller.playbackGeneration)
                         .allowsHitTesting(controller.channel?.changing != true)
@@ -174,7 +226,10 @@ struct PlayerScreen: View {
                     .accessibilityIdentifier("watch-party-open")
             }
             if controller.engine != nil {
-                button("waveform.circle", "Playback details") { sheet = .details }
+                button("info.circle", "About this playback", on: panel == .details) {
+                    // Without an answer from the server there is only what the player says.
+                    if film?.details.isEmpty == false { open(.details) } else { sheet = .details }
+                }
             }
         }
         .foregroundStyle(.white)
@@ -263,6 +318,11 @@ struct PlayerScreen: View {
         HStack(spacing: 0) {
             button("captions.bubble", "Audio and subtitles") { sheet = .tracks }
                 .accessibilityIdentifier("player-tracks")
+            if film?.scale != nil {
+                Spacer(minLength: 0)
+                button("gauge.with.dots.needle.67percent", "Quality", on: panel == .quality) { open(.quality) }
+                    .accessibilityIdentifier("player-quality")
+            }
             if controller.canChangePlayback {
                 Spacer(minLength: 0)
                 Button { show(); sheet = .speed } label: {
@@ -310,7 +370,7 @@ struct PlayerScreen: View {
         .frame(maxWidth: 540)
     }
 
-    private func button(_ image: String, _ label: String, size: CGFloat = 44,
+    private func button(_ image: String, _ label: String, size: CGFloat = 44, on: Bool = false,
                         action: @escaping @MainActor () -> Void) -> some View {
         Button {
             show()
@@ -318,11 +378,13 @@ struct PlayerScreen: View {
         } label: {
             Image(systemName: image)
                 .font(.system(size: size >= 60 ? 32 : (size >= 54 ? 27 : 19), weight: .semibold))
+                .foregroundStyle(on ? .ferrex(.accent) : .white)
                 .frame(width: size, height: size)
                 .background(.black.opacity(size > 44 ? 0.62 : 0), in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

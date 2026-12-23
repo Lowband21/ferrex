@@ -423,6 +423,15 @@ public final class AccountSettingsModel {
         preferences.set(playerOrientation.choosing(choice), for: SettingsPreferenceKeys.playerOrientation)
     }
 
+    // MARK: Mobile data (this device)
+
+    /// The most bits a second that playback may take of it.
+    public var mobileDataLimit: UInt64? { preferences.value(SettingsPreferenceKeys.mobileDataLimit) }
+
+    public func chooseMobileDataLimit(_ bitsPerSecond: UInt64?) {
+        preferences.set(bitsPerSecond, for: SettingsPreferenceKeys.mobileDataLimit)
+    }
+
     // MARK: Connection (the shared lifecycle's recovery actions)
 
     /// The lifecycle's actions in its order, except Sign out (on the hub) and

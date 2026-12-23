@@ -14,14 +14,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 
 import com.ferrex.android.ui.player.PlaybackReturnSurface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.companion.ReceivedSessionPlayback
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
+import com.ferrex.connectivity.FilmQuality
 
 /** Allow the last decoded frame to trail the container end slightly. */
 private const val CHANNEL_END_TOLERANCE_MS = 2_000L
@@ -41,9 +47,17 @@ internal class PlaybackSessionHost(
     private val requestService: () -> Boolean = { true },
     serviceReady: Boolean = true,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** Asks the server how to play a launch's film. Without it every launch plays the original file. */
-    private val openFilm: (PlaybackRouteContract) -> FilmOpening? = { null },
+    /** Asks the server how to play a launch's film, the second one here if any. Without it every launch plays the original file. */
+    private val openFilm: (PlaybackRouteContract, FilmOpening?) -> FilmOpening? = { _, _ -> null },
+    /** The most bits a second the viewer allows on the connection in use. */
+    allowed: Flow<Long?> = flowOf(null),
+    /** The network that this device uses, and each one after it. */
+    networks: Flow<*> = emptyFlow<Any>(),
 ) {
+    private val allowed = allowed.stateIn(ownerScope, SharingStarted.Eagerly, null)
+
+    /** The one opened last, and the session it was opened in. The next one there knows what it showed about the connection. */
+    private var lastFilm: Pair<String, FilmOpening>? = null
     private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
     var onLocalPlayerChanged: (Player?) -> Unit = {}
     var onPlaybackChanged: () -> Unit = {}
@@ -197,6 +211,9 @@ internal class PlaybackSessionHost(
     val state = _state.asStateFlow()
     private val _audioWarning = MutableStateFlow<String?>(null)
     val audioWarning = _audioWarning.asStateFlow()
+    private val _note = MutableStateFlow<String?>(null)
+    /** What a viewer should know about how the film plays, in a few words. */
+    internal val note = _note.asStateFlow()
     private val _updates = MutableStateFlow(0L)
     val updates = _updates.asStateFlow()
     private var live: Live? = null
@@ -293,6 +310,7 @@ internal class PlaybackSessionHost(
         val allocatedGeneration: Long? = null,
         val initialPreparationAuthorized: () -> Boolean = { true },
         val startState: PlaybackStartState? = null,
+        val film: FilmOpening? = null,
     ) {
         var screenPlayer: Player? = null
         var sourceEpoch = 0L
@@ -302,6 +320,15 @@ internal class PlaybackSessionHost(
 
         /** Null before anything has played: only the launch knows where it is to begin. */
         val positionMs get() = (context as? ChannelExecutionContext)?.interruptedEnd?.positionMs ?: player?.positionMs?.takeIf { preparation >= 0 }
+    }
+
+    init {
+        ownerScope.launch {
+            networks.drop(1).collect {
+                lastFilm?.second?.moved()
+                live?.player?.moved()
+            }
+        }
     }
 
     fun launch(
@@ -390,10 +417,12 @@ internal class PlaybackSessionHost(
         val id = ++launchId
         if (reserved == null) rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
-        val film = openFilm(route)?.apply {
+        val film = openFilm(route, lastFilm?.takeIf { it.first == dependencies.sessionKey }?.second)?.apply {
             calls = dependencies.filmCalls
             tracks = { live?.takeIf { it.id == id }?.player?.trackIntent ?: startState?.tracks }
+            allow(allowed.value)
         }
+        lastFilm = film?.let { dependencies.sessionKey to it }
         val controller = PlaybackController(
             route = route,
             ticketTransport = dependencies.ticket,
@@ -413,9 +442,10 @@ internal class PlaybackSessionHost(
             isCurrent = { live?.id == id && dependencies.isCurrent() },
             film = film,
             position = { live?.takeIf { it.id == id }?.positionMs },
+            halt = { live?.takeIf { it.id == id }?.player?.media3?.stop() },
             clock = clock,
         )
-        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
+        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState, film)
         live = session
         presentationVisit = visit
         transition?.let { it.installed = context; it.installedLaunch = id }
@@ -427,6 +457,7 @@ internal class PlaybackSessionHost(
         returnSurface = caller
         _state.value = PlaybackPlayerState.Loading()
         _audioWarning.value = null
+        _note.value = null
         // Every authority publication emits a change, a lapse included: no deadline is slept on (D6). A
         // current session's check stays pending until the next change, as the lease wait it replaces did.
         scope.launch {
@@ -553,16 +584,14 @@ internal class PlaybackSessionHost(
                 override fun audioWarning(warning: String?) {
                     if (accepts(id)) _audioWarning.value = warning
                 }
+                override fun loading(loading: com.ferrex.connectivity.FilmLoading) {
+                    if (accepts(id) && !transferSuspended && !audioDecoderRecoveryPending) controller.onLoading(loading, player::measure)
+                }
                 override fun subtitlesShown(choice: com.ferrex.connectivity.FilmSubtitleChoice?): Boolean {
                     val opening = film?.takeIf { accepts(id) } ?: return true
                     when (opening.choose(choice)) {
-                        true -> controller.change {
-                            player.restoreSubtitles()
-                            val problem = "These subtitles are not available right now."
-                            _controlProblem.value = problem
-                            scope.launch { delay(6_000); _controlProblem.compareAndSet(problem, null) }
-                        }
-                        false -> controller.stay()
+                        true -> controller.changeSubtitles { said -> refused(session, said ?: "These subtitles are not available right now.") }
+                        false -> controller.keepSubtitles()
                         null -> Unit
                     }
                     return opening.settled == choice
@@ -623,6 +652,7 @@ internal class PlaybackSessionHost(
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
+                    if (state is PlaybackPlayerState.Ready) _note.value = session.film?.note()
                     if (step.reconnect && accepts(id)) session.controller.prepare()
                     step.fail?.let { failure ->
                         if (accepts(id)) {
@@ -634,9 +664,31 @@ internal class PlaybackSessionHost(
                     delay(250)
                 }
             }
+            launch { allowed.collect { limit -> if (accepts(id)) film?.allow(limit) } }
             controller.prepare()
         }
         return PlaybackAdmission.Ready(Unit)
+    }
+
+    /** How the film here plays. Null while it does not, or when the server did not say. */
+    internal fun film(): FilmView? {
+        val session = live?.takeIf { accepts(it.id) && !remoteSelected } ?: return null
+        (_state.value as? PlaybackPlayerState.Ready)?.prepared?.film ?: return null
+        val player = session.player ?: return null
+        return session.film?.view(player.pictureSize, player.connectionSpeed, player.soundtrack)
+    }
+
+    /** The viewer chose how much of the film to get. */
+    internal fun chooseQuality(quality: FilmQuality) {
+        val session = live?.takeIf { accepts(it.id) && !remoteSelected && !transferSuspended } ?: return
+        session.controller.choose(quality) { said -> refused(session, said ?: "This quality is not available right now.") }
+    }
+
+    /** The film goes on without what the viewer chose. */
+    private fun refused(session: Live, problem: String) {
+        session.player?.restoreSubtitles()
+        _controlProblem.value = problem
+        session.scope.launch { delay(6_000); _controlProblem.compareAndSet(problem, null) }
     }
 
     private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true

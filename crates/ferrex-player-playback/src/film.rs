@@ -10,20 +10,22 @@ use crate::{
     diagnostics::redact_playback_url,
 };
 use ferrex_client_core::playback::{
-    FilmAnswer, FilmAudioSupport, FilmChroma, FilmDevice, FilmHdr,
-    FilmLanguages, FilmPlayback, FilmPlayer, FilmRecovery, FilmScreen,
-    FilmStart, FilmStreamSupport, FilmSubtitleChoice, FilmSubtitleFormat,
+    FilmAdvice, FilmAnswer, FilmAudioSupport, FilmChroma, FilmDetail,
+    FilmDevice, FilmHdr, FilmLanguages, FilmLoading, FilmPlayback, FilmPlayer,
+    FilmQuality, FilmRecovery, FilmScale, FilmScreen, FilmStart,
+    FilmStreamSupport, FilmSubtitleChoice, FilmSubtitleFormat,
     FilmSubtitleSource, FilmTrouble, FilmVideoSupport,
 };
 use ferrex_player_api::services::api::{ApiService, FilmReply, PlaybackTicket};
 use log::{info, warn};
 use std::{
+    collections::HashMap,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::AbortHandle, time::sleep};
 use url::Url;
@@ -54,6 +56,14 @@ static LARGEST: AtomicUsize = AtomicUsize::new(0);
 const EXPIRED: &str =
     "Playback authorization expired. Sign in again, then retry playback.";
 
+/// The film opened last from each server. What it showed about the connection
+/// holds for the next one.
+static LAST: LazyLock<Mutex<HashMap<String, Known>>> =
+    LazyLock::new(Mutex::default);
+
+/// What is known, and when the milliseconds began that it counts in.
+type Known = (Instant, Arc<Mutex<FilmPlayback>>);
+
 /// One film or episode, until the last source made for it is gone.
 struct Film {
     api: Arc<dyn ApiService>,
@@ -61,9 +71,14 @@ struct Film {
     media: String,
     /// Of the original. Streams and subtitle files are parts of it.
     address: Url,
-    playback: Mutex<FilmPlayback>,
+    since: Instant,
+    playback: Arc<Mutex<FilmPlayback>>,
     /// Where it was over before its time.
     ended_at: Mutex<Option<Duration>>,
+    /// The number in the file of the soundtrack that plays.
+    heard: Mutex<Option<u32>>,
+    /// The most bits that have come in a second.
+    fastest: AtomicU64,
 }
 
 /// A film the way the server last said to play it.
@@ -71,8 +86,14 @@ struct Film {
 pub(crate) struct OpenFilm {
     film: Arc<Film>,
     start: FilmStart,
-    /// The subtitles that the server was asked for.
-    asked: Option<FilmSubtitleChoice>,
+    asked: Wanted,
+}
+
+/// What the viewer had chosen when the server was asked.
+#[derive(Clone, Default)]
+struct Wanted {
+    subtitles: Option<FilmSubtitleChoice>,
+    quality: FilmQuality,
 }
 
 /// Why playback may not go on.
@@ -92,6 +113,13 @@ pub(crate) enum Doubt {
     Slow(u32, u32),
     /// The viewer chose what only the server can draw, or take away.
     Subtitles,
+    /// The viewer chose how much of the film to get.
+    Quality,
+    /// The connection is too slow for it.
+    Connection,
+    /// What the connection carries now is unknown. So many bytes of the
+    /// original, read for no longer than this, show it.
+    Unmeasured { bytes: u64, within: Duration },
 }
 
 /// What is to be done about it.
@@ -110,9 +138,19 @@ pub(crate) struct Settling {
     task: AbortHandle,
 }
 
+/// What came back from the server, and what the viewer had chosen by then.
+struct Reply {
+    reply: Option<FilmReply>,
+    asked: Wanted,
+}
+
 /// What the server's answer to a request comes to.
 enum Asked {
-    Play(OpenFilm),
+    Play {
+        open: OpenFilm,
+        /// That is what plays already.
+        same: bool,
+    },
     Unplayable(String),
     /// It did not come, or was of no use this time.
     Nothing,
@@ -132,7 +170,8 @@ pub(crate) async fn open(
     let media = file.to_string();
     let server = server_url.trim_end_matches('/');
     let address = Url::parse(&format!("{server}/api/v1/stream/{media}"));
-    let (Ok(address), Ok(playback)) = (address, FilmPlayback::new(&media))
+    let (Ok(address), Some((since, playback))) =
+        (address, follow(server, &media))
     else {
         warn!("Could not construct a valid protected playback URL");
         return Err("Could not prepare playback. Check the configured \
@@ -144,22 +183,41 @@ pub(crate) async fn open(
         runtime: Handle::current(),
         media,
         address,
-        playback: Mutex::new(playback),
+        since,
+        playback,
         ended_at: Mutex::new(None),
+        heard: Mutex::new(None),
+        fastest: AtomicU64::new(0),
     });
-    let answer = async { Ok(film.ask(position, &languages).await) };
-    let (ticket, answer) = tokio::try_join!(film.ticket(), answer)?;
-    let open = match answer {
-        Asked::Play(open) => open,
+    let reply = async { Ok(film.ask(position, &languages).await) };
+    let (ticket, reply) = tokio::try_join!(film.ticket(), reply)?;
+    let open = match film.read(reply, true) {
+        Asked::Play { open, .. } => open,
         Asked::Unplayable(message) => return Err(message),
         // The original is there without the server's advice.
         Asked::Nothing | Asked::Refused => OpenFilm {
             film,
             start: FilmStart::default(),
-            asked: None,
+            asked: Wanted::default(),
         },
     };
     open.source(ticket)
+}
+
+/// A film that is opened after the last one from the same server.
+fn follow(server: &str, media: &str) -> Option<Known> {
+    let now = Instant::now();
+    let mut last = lock(&LAST);
+    let (since, playback) = match last.get(server) {
+        Some((since, before)) => {
+            let time = milliseconds(now.saturating_duration_since(*since));
+            (*since, lock(before).next(time, media))
+        }
+        None => (now, FilmPlayback::new(media)),
+    };
+    let known = (since, Arc::new(Mutex::new(playback.ok()?)));
+    last.insert(server.to_owned(), known.clone());
+    Some(known)
 }
 
 /// What the viewer chose by hand, for the server's own choice of tracks.
@@ -206,17 +264,58 @@ impl OpenFilm {
         (playback.soundtrack(), playback.subtitle().cloned())
     }
 
-    /// Whether the viewer chose other subtitles while this form of the film
-    /// was on its way, and has to wait for the next one to see them.
-    pub(crate) fn is_outdated(&self) -> bool {
-        let (_, choice) = self.chosen();
-        choice != self.asked && self.choose(choice)
+    /// Takes note of how much of the film the viewer wants. True if that is a
+    /// [`Doubt::Quality`].
+    pub(crate) fn choose_quality(&self, quality: FilmQuality) -> bool {
+        lock(&self.film.playback).choose_quality(quality)
+    }
+
+    /// What the viewer chose while this form of the film was on its way, if
+    /// they have to wait for the next one to get it.
+    pub(crate) fn outdated(&self) -> Option<Doubt> {
+        let (_, subtitles) = self.chosen();
+        if subtitles != self.asked.subtitles && self.choose(subtitles) {
+            return Some(Doubt::Subtitles);
+        }
+        let quality = lock(&self.film.playback).quality();
+        (quality != self.asked.quality).then_some(Doubt::Quality)
+    }
+
+    /// A few words about how the film plays, unless it is the original.
+    pub(crate) fn note(&self) -> Option<String> {
+        lock(&self.film.playback).note()
+    }
+
+    /// The qualities that the viewer can choose from.
+    pub(crate) fn scale(&self) -> FilmScale {
+        let fastest = self.film.fastest.load(Ordering::Relaxed);
+        let speed = Some(fastest).filter(|speed| *speed > 0);
+        lock(&self.film.playback).scale(None, speed)
+    }
+
+    /// All there is to know about what plays.
+    pub(crate) fn details(&self) -> Vec<FilmDetail> {
+        let heard = *lock(&self.film.heard);
+        lock(&self.film.playback).details(heard)
+    }
+
+    /// The soundtrack that plays, by its number in the file.
+    pub(crate) fn hears(&self, number: Option<u32>) {
+        *lock(&self.film.heard) = number;
+    }
+
+    /// So many bits have come in a second. A stream comes no faster than the
+    /// server makes it, which says little about the connection.
+    pub(crate) fn carries(&self, bits: u64) {
+        if self.start.stream.is_none() {
+            self.film.fastest.fetch_max(bits, Ordering::Relaxed);
+        }
     }
 
     /// Whether the server was asked for subtitles that are not to be had in
     /// this form of the film. mpv finds all of them in the original.
     pub(crate) fn lacks_subtitles(&self) -> bool {
-        let Some(asked) = &self.asked else {
+        let Some(asked) = &self.asked.subtitles else {
             return false;
         };
         let mut offered = self.start.subtitles.iter();
@@ -226,6 +325,29 @@ impl OpenFilm {
             && !offered.any(|one| {
                 one.choice == *asked && one.source != FilmSubtitleSource::Server
             })
+    }
+
+    /// mpv got on by itself while it was still in doubt.
+    pub(crate) fn went_on(&self) {
+        lock(&self.film.playback).went_on();
+    }
+
+    /// How the film loads, about once a second while it should play. What is
+    /// to be found out about the connection, if anything.
+    pub(crate) fn loads(
+        &self,
+        now: Instant,
+        loading: FilmLoading,
+    ) -> Option<Doubt> {
+        let time = self.film.clock(now);
+        match lock(&self.film.playback).loading(time, loading) {
+            FilmAdvice::GoOn => None,
+            FilmAdvice::Ask => Some(Doubt::Connection),
+            FilmAdvice::Measure { bytes, within_ms } => {
+                let within = Duration::from_millis(within_ms);
+                Some(Doubt::Unmeasured { bytes, within })
+            }
+        }
     }
 
     /// Finds out what to do about `source`, which mpv plays at `position`,
@@ -319,6 +441,11 @@ impl Drop for Settling {
 }
 
 impl Film {
+    /// The same moment for [`FilmPlayback`].
+    fn clock(&self, at: Instant) -> u64 {
+        milliseconds(at.saturating_duration_since(self.since))
+    }
+
     async fn ticket(&self) -> Result<PlaybackTicket, String> {
         let ticket = self.api.fetch_playback_ticket(&self.media).await;
         ticket.map_err(|error| {
@@ -332,31 +459,38 @@ impl Film {
     }
 
     async fn ask(
-        self: &Arc<Self>,
+        &self,
         position: Duration,
         languages: &FilmLanguages,
-    ) -> Asked {
+    ) -> Reply {
         let size = LARGEST.load(Ordering::Relaxed);
-        let answer = self.ask_as(report(SIZES[size]), position, languages);
-        let answer = answer.await;
-        if size > 0 && matches!(answer, Asked::Unplayable(_)) {
+        let reply = self.ask_as(report(SIZES[size]), position, languages);
+        let reply = reply.await;
+        let refused = reply
+            .reply
+            .as_ref()
+            .is_some_and(|reply| reply.status == 422);
+        if size > 0 && refused {
             // Nobody makes it smaller. Slow is better than not at all.
             let device = report(SIZES[0]);
             return self.ask_as(device, position, languages).await;
         }
-        answer
+        reply
     }
 
     async fn ask_as(
-        self: &Arc<Self>,
+        &self,
         device: FilmDevice,
         position: Duration,
         languages: &FilmLanguages,
-    ) -> Asked {
+    ) -> Reply {
         let position = milliseconds(position);
         let (request, asked) = {
             let mut playback = lock(&self.playback);
-            let asked = playback.subtitle().cloned();
+            let asked = Wanted {
+                subtitles: playback.subtitle().cloned(),
+                quality: playback.quality(),
+            };
             (playback.request(device, languages.clone(), position), asked)
         };
         let reply = match request {
@@ -366,6 +500,14 @@ impl Film {
                 None
             }
         };
+        Reply { reply, asked }
+    }
+
+    /// What the server has said. If mpv is not `admitted` to what it is to
+    /// play now, it goes on with what it has, as if nothing had come.
+    fn read(self: &Arc<Self>, reply: Reply, admitted: bool) -> Asked {
+        let Reply { reply, asked } = reply;
+        let reply = reply.filter(|reply| admitted || reply.status >= 400);
         let mut playback = lock(&self.playback);
         let answer = match &reply {
             Some(reply) => playback.answered(
@@ -381,12 +523,17 @@ impl Film {
                 && !matches!(reply.status, 408 | 429)
         });
         match answer {
-            FilmAnswer::Play { start } => Asked::Play(OpenFilm {
-                film: Arc::clone(self),
-                start,
-                asked,
-            }),
-            FilmAnswer::Unplayable { message } => Asked::Unplayable(message),
+            FilmAnswer::Play { start, same } => Asked::Play {
+                open: OpenFilm {
+                    film: Arc::clone(self),
+                    start,
+                    asked,
+                },
+                same,
+            },
+            FilmAnswer::Unplayable { message, .. } => {
+                Asked::Unplayable(message)
+            }
             FilmAnswer::NoAnswer { .. } if refused => Asked::Refused,
             FilmAnswer::NoAnswer { .. } => Asked::Nothing,
         }
@@ -414,7 +561,21 @@ impl Film {
                 optional = true;
                 None
             }
-            Doubt::Subtitles => {
+            Doubt::Subtitles | Doubt::Quality | Doubt::Connection => {
+                optional = true;
+                None
+            }
+            Doubt::Unmeasured { bytes, within } => {
+                let (original, headers) =
+                    (self.address.clone(), headers(source));
+                let measured =
+                    self.api.measure_film(original, headers, bytes, within);
+                let (bytes, took) = measured.await.unwrap_or_default();
+                info!("The connection carried {bytes} bytes in {took} ms");
+                let now = self.clock(Instant::now());
+                if !lock(&self.playback).measured(now, bytes, took) {
+                    return Verdict::Stands;
+                }
                 optional = true;
                 None
             }
@@ -442,20 +603,22 @@ impl Film {
                 };
                 sleep(Duration::from_secs(after_seconds)).await;
             }
-            let (ticket, answer) =
+            let (ticket, reply) =
                 tokio::join!(self.ticket(), self.ask(position, languages));
+            let answer = self.read(reply, ticket.is_ok());
             match (ticket, answer) {
                 (_, Asked::Unplayable(message))
                 | (Err(message), Asked::Refused) => {
                     return Verdict::GiveUp(Some(message));
                 }
                 (_, Asked::Refused) => return Verdict::GiveUp(said),
-                (Ok(_), Asked::Play(open))
-                    if optional && !stream && open.start.stream.is_none() =>
+                (Ok(_), Asked::Play { open, same })
+                    if optional
+                        && (same || !stream && open.start.stream.is_none()) =>
                 {
                     return Verdict::Stands;
                 }
-                (Ok(ticket), Asked::Play(open)) => {
+                (Ok(ticket), Asked::Play { open, .. }) => {
                     return match open.source(ticket) {
                         Ok(source) => Verdict::Play(Box::new(source)),
                         Err(message) => Verdict::GiveUp(Some(message)),
@@ -472,12 +635,8 @@ impl Film {
 
     /// What the server has against giving out what mpv asked it for.
     async fn look(&self, source: &PlaybackSource) -> Option<FilmTrouble> {
-        let headers = source.headers().iter().map(|header| {
-            let value = header.value.expose_secret().to_owned();
-            (header.name.clone(), value)
-        });
         let address = source.uri().clone();
-        let reply = self.api.look_at_film(address, headers.collect()).await;
+        let reply = self.api.look_at_film(address, headers(source)).await;
         match reply {
             None => Some(FilmTrouble::Network),
             // The access has run out. The next answer comes with a new one.
@@ -517,11 +676,20 @@ impl Drop for Film {
     }
 }
 
+/// What mpv sends along with every request for the film.
+fn headers(source: &PlaybackSource) -> Vec<(String, String)> {
+    let headers = source.headers().iter().map(|header| {
+        let value = header.value.expose_secret().to_owned();
+        (header.name.clone(), value)
+    });
+    headers.collect()
+}
+
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn milliseconds(position: Duration) -> u64 {
+pub(crate) fn milliseconds(position: Duration) -> u64 {
     u64::try_from(position.as_millis()).unwrap_or(u64::MAX)
 }
 

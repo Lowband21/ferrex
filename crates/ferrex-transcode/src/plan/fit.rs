@@ -145,8 +145,11 @@ fn problem(support: &VideoSupport, picture: Picture<'_>) -> Option<Reason> {
         picture.width.max(picture.height),
         picture.width.min(picture.height),
     );
-    if long > support.max_width.max(support.max_height)
-        || short > support.max_width.min(support.max_height)
+    // Decoders work in blocks. Many films come with the whole 1088 lines that
+    // every decoder for 1080 takes.
+    let whole = |most: u32| most.checked_next_multiple_of(16).unwrap_or(most);
+    if long > whole(support.max_width.max(support.max_height))
+        || short > whole(support.max_width.min(support.max_height))
     {
         return because(
             ReasonKind::VideoSize,
@@ -286,7 +289,11 @@ pub(super) fn shows_hdr(player: &Player, transfer: Transfer) -> bool {
 pub(super) fn sound(player: &Player, track: &AudioTrack) -> Result<(), Reason> {
     let mut lacking = Reason {
         kind: ReasonKind::AudioCodec,
-        detail: Some(audio_label(track)),
+        detail: Some(sound_label(
+            &track.codec,
+            track.profile.as_deref(),
+            track.channels,
+        )),
     };
     let same_codec =
         |support: &&AudioSupport| names(&support.codec, &track.codec);
@@ -299,7 +306,7 @@ pub(super) fn sound(player: &Player, track: &AudioTrack) -> Result<(), Reason> {
     Err(lacking)
 }
 
-pub(super) fn codec_label(codec: &str) -> &str {
+pub(crate) fn codec_label(codec: &str) -> &str {
     match codec {
         "h264" => "H.264",
         "hevc" => "HEVC",
@@ -322,13 +329,18 @@ pub(super) fn codec_label(codec: &str) -> &str {
     }
 }
 
-pub(super) fn audio_label(track: &AudioTrack) -> String {
-    let codec = match track.codec.as_str() {
+/// The name of a sound, `DTS-HD MA 5.1`. Stereo goes without saying.
+pub(crate) fn sound_label(
+    codec: &str,
+    profile: Option<&str>,
+    channels: u16,
+) -> String {
+    let codec = match codec {
         "aac" => "AAC",
         "ac3" => "Dolby Digital",
         "eac3" => "Dolby Digital Plus",
         "truehd" => "Dolby TrueHD",
-        "dts" => match track.profile.as_deref() {
+        "dts" => match profile {
             Some(profile) if profile.starts_with("DTS") => profile,
             _ => "DTS",
         },
@@ -343,7 +355,7 @@ pub(super) fn audio_label(track: &AudioTrack) -> String {
         other if other.starts_with("pcm_") => "PCM",
         other => other,
     };
-    let channels = match track.channels {
+    let channels = match channels {
         1 => " mono",
         2 => "",
         6 => " 5.1",
@@ -364,7 +376,7 @@ fn chroma_label(chroma: Chroma) -> String {
     .into()
 }
 
-fn hdr_label(track: &VideoTrack) -> Option<&'static str> {
+pub(crate) fn hdr_label(track: &VideoTrack) -> Option<&'static str> {
     if track.needs_dolby_vision() {
         return Some("Dolby Vision");
     }
@@ -376,7 +388,7 @@ fn hdr_label(track: &VideoTrack) -> Option<&'static str> {
 }
 
 /// What a container is called on a screen.
-pub(super) fn container_label(container: &str) -> &str {
+pub(crate) fn container_label(container: &str) -> &str {
     match container {
         "matroska" => "MKV",
         "mp4" => "MP4",

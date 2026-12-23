@@ -55,6 +55,9 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
     }
     deinit { session.invalidateAndCancel() }
 
+    /// Everything that has come so far, whether the decoder has read it or not.
+    var received: UInt64 { delegate.received }
+
     public func renew(lease: PlaybackCookieLease, validUntil: ContinuousClock.Instant) throws {
         try lock.withLock {
             guard !revoked, authorization(), clock.now < deadline else { throw LocalMediaError.revoked }
@@ -245,6 +248,8 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
 private final class MediaRangeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var reads: [Int: MediaRangeRequest] = [:]
+    private var total: UInt64 = 0
+    var received: UInt64 { lock.withLock { total } }
 
     func register(_ read: MediaRangeRequest, for task: URLSessionTask) {
         lock.withLock { reads[task.taskIdentifier] = read }
@@ -261,7 +266,10 @@ private final class MediaRangeDelegate: NSObject, URLSessionDataDelegate, @unche
         completionHandler(read?.accept(response) == true ? .allow : .cancel)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let read = lock.withLock { reads[dataTask.taskIdentifier] }
+        let read = lock.withLock {
+            total += UInt64(data.count)
+            return reads[dataTask.taskIdentifier]
+        }
         read?.append(data)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

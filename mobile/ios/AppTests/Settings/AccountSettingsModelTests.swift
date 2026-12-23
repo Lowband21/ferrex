@@ -331,6 +331,19 @@ final class AccountSettingsModelTests: XCTestCase {
         XCTAssertEqual(store.value(SettingsPreferenceKeys.playerOrientation).choice, .portrait)
     }
 
+    /// So is the limit for mobile data, which begins without one and can be taken back.
+    @MainActor
+    func testTheMobileDataLimitIsStoredForTheDevice() {
+        let (store, suite) = makeSettingsStore()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let model = makeModel(session: nil, store: store)
+        XCTAssertNil(model.mobileDataLimit)
+        model.chooseMobileDataLimit(4_000_000)
+        XCTAssertEqual(makeModel(session: nil, store: UserDefaultsPreferenceStore(suiteName: suite)).mobileDataLimit, 4_000_000)
+        model.chooseMobileDataLimit(nil)
+        XCTAssertNil(makeModel(session: nil, store: UserDefaultsPreferenceStore(suiteName: suite)).mobileDataLimit)
+    }
+
     /// Library data follows Android's copy; clearing asks first and refresh
     /// goes to the data layer.
     @MainActor

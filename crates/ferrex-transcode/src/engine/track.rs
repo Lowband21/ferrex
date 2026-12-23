@@ -19,11 +19,12 @@ use crate::{
 };
 use bytes::Bytes;
 use ferrex_model::playback::facts::MediaFacts;
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt, stream};
 use std::{
     collections::BTreeMap,
     io,
     path::PathBuf,
+    pin::pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -73,6 +74,11 @@ const KEPT_BEHIND: usize = 2;
 /// skips a keyframe that is decoded any earlier. None is while the first
 /// picture is this much too early.
 const EARLY_MS: u64 = 500;
+/// FFmpeg wants to see this many pictures before it plays a stream, and then
+/// some, if it need not find out how often they come.
+const PICTURES_SEEN: usize = 6;
+/// The sound that goes with them, however short its blocks.
+const SOUNDS_HEARD: usize = 24;
 /// The speed of a conversion is judged over this much time.
 const JUDGED_OVER: Duration = Duration::from_secs(10);
 /// A run that made this much film could have made the rest too. Something
@@ -118,6 +124,8 @@ pub(crate) struct Track {
 #[derive(Debug)]
 struct State {
     pieces: BTreeMap<usize, Arc<Piece>>,
+    /// The piece a player begins with that has yet to begin.
+    begins: Option<usize>,
     run: Option<Run>,
     runs: u64,
     failure: Option<TrackError>,
@@ -192,6 +200,7 @@ impl Track {
             head: watch::Sender::new(None),
             state: Mutex::new(State {
                 pieces: BTreeMap::new(),
+                begins: None,
                 run: None,
                 runs: 0,
                 failure: None,
@@ -301,6 +310,54 @@ impl Track {
         let piece = Arc::new(Piece::default());
         state.pieces.insert(n, Arc::clone(&piece));
         Ok(piece)
+    }
+
+    /// Expects a player that reads streams with FFmpeg to begin with piece `n`.
+    pub(crate) fn begins_at(&self, n: usize) {
+        self.state().begins = Some(n).filter(|n| *n > 0);
+    }
+
+    /// What such a player gets for piece `n` if it is only there to see what the
+    /// stream holds. FFmpeg reads the beginning of a stream for that, wherever
+    /// the viewer begins, and shows nothing of it. The start of the piece they
+    /// begin with does as well, and is being made anyway.
+    pub(crate) async fn look(
+        self: &Arc<Self>,
+        n: usize,
+    ) -> Result<Option<Arc<Piece>>, TrackError> {
+        let begins = {
+            let mut state = self.state();
+            state.begins = state.begins.filter(|_| n == 0);
+            state.begins
+        };
+        let Some(begins) = begins else {
+            return Ok(None);
+        };
+        let mut chunks = pin!(self.piece(begins)?.read());
+        let enough = match self.kind() {
+            Kind::Picture => PICTURES_SEEN,
+            Kind::Sound => SOUNDS_HEARD,
+        };
+        let mut samples = Vec::new();
+        while samples.len() < enough
+            && let Some(chunk) = chunks.next().await
+        {
+            let chunk = chunk?;
+            let mut reader = Reader::new(&chunk[..]);
+            while let Ok(Some(Part::Samples(more))) = reader.next().await {
+                samples.extend(more);
+            }
+        }
+        samples.truncate(enough);
+        let Some(bytes) = self.cutter(None, 0).beginning(samples) else {
+            return Ok(None);
+        };
+        let look = Arc::new(Piece::default());
+        look.push(bytes);
+        look.finish(Ok(()));
+        // Whoever asks for it once more wants to see it.
+        self.state().begins = None;
+        Ok(Some(look))
     }
 
     fn start_run(self: &Arc<Self>, state: &mut State, first: usize) {

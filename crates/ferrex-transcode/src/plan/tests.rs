@@ -187,8 +187,10 @@ fn asks(device: Device) -> PlaybackRequest {
         position: None,
         quality: Quality::Auto,
         connection: None,
+        limit: None,
         failed: vec![],
         replaces: None,
+        still_playing: false,
     }
 }
 
@@ -250,6 +252,7 @@ fn encoded(plan: &Plan) -> &VideoTarget {
 fn whatever_a_device_plays_without_loss_stays_original() {
     let plain = film(|_| {});
     let mp4 = film(|facts| facts.container = "mp4".into());
+    let blocks = film(|facts| facts.video[0].height = 1088);
     let hdr = film(|facts| {
         uhd(facts);
         dts(facts);
@@ -269,6 +272,7 @@ fn whatever_a_device_plays_without_loss_stays_original() {
         (&mp4, iphone(), "apple"),
         (&old, iphone(), "vlc"),
         (&plain, basic(), "media3"),
+        (&blocks, basic(), "media3"),
         (&plain, desktop(), "mpv"),
         (&hdr, desktop(), "mpv"),
         (&old, desktop(), "mpv"),
@@ -788,12 +792,14 @@ fn a_slow_connection_steps_down_and_can_climb_back() {
         .collect::<Vec<_>>();
     assert_eq!(stream.video[0], VideoForm::Copy);
     assert!(
-        rates.len() == 8 && rates.is_sorted_by(|a, b| a > b),
+        rates.len() == 9 && rates.is_sorted_by(|a, b| a > b),
         "{rates:?}"
     );
     let first = encoded(&plan);
     assert_eq!((first.height, first.transfer), (720, Transfer::Pq));
     assert!(first.bit_rate < 2_500_000);
+    // Even the most demanding pictures come faster than they play.
+    assert!(first.peak_rate() * 4 + first.buffer() < 4_000_000 * 4);
 
     // A player that cannot switch gets the one stream that fits.
     let mut request = asks(desktop());
@@ -804,9 +810,16 @@ fn a_slow_connection_steps_down_and_can_climb_back() {
     // A fast enough connection changes nothing.
     request.connection = Some(80_000_000);
     assert_eq!(answer(&facts, &request).method, Method::Original);
+    // Sound leaves room for a picture.
+    request.connection = Some(500_000);
+    let plan = answer(&facts, &request);
+    let sound = plan.stream.as_ref().unwrap().audio[0].encode;
+    let sound = u64::from(sound.unwrap().bit_rate);
+    assert!(encoded(&plan).bit_rate + sound < 400_000);
+    assert_eq!(encoded(&plan).height, 360);
     // Even one slower than every step gets something.
     request.connection = Some(100_000);
-    assert_eq!(encoded(&answer(&facts, &request)).height, 480);
+    assert_eq!(encoded(&answer(&facts, &request)).height, 360);
     // The original with pauses is better than nothing.
     let plan = answer_from(&Server::Idle, &facts, &request).unwrap();
     assert_eq!(plan.method, Method::Original);
@@ -820,7 +833,64 @@ fn a_slow_connection_steps_down_and_can_climb_back() {
         VideoForm::Copy => 2160,
         VideoForm::Encode(target) => target.height,
     });
-    assert_eq!(lines.collect::<Vec<_>>(), [2160, 720, 720, 480, 480]);
+    assert_eq!(lines.collect::<Vec<_>>(), [2160, 720, 720, 480, 480, 360]);
+}
+
+#[test]
+fn nothing_goes_over_a_data_limit() {
+    let facts = film(uhd);
+    let mut request = asks(iphone());
+    request.limit = Some(4_000_000);
+    for connection in [None, Some(20_000_000)] {
+        request.connection = connection;
+        let plan = answer(&facts, &request);
+        assert_eq!(encoded(&plan).height, 720);
+        assert!(kinds(&plan).contains(&ReasonKind::DataLimit));
+        let forms = plan.stream.unwrap().video;
+        assert!(forms.len() > 1);
+        assert!(forms.iter().all(|form| match form {
+            VideoForm::Copy => false,
+            VideoForm::Encode(target) => target.bit_rate < 4_000_000,
+        }));
+    }
+    // A server that cannot convert must not cost the viewer money.
+    let refused = answer_from(&Server::Idle, &facts, &request).unwrap_err();
+    let [cost, slow] = &refused.reasons[..] else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(cost.kind, ReasonKind::DataLimit);
+    assert_eq!(cost.detail.as_deref(), Some("60 Mb/s"));
+    assert_eq!(slow.kind, ReasonKind::ServerSpeed);
+    // Unless they want it so.
+    request.quality = Quality::Original;
+    assert_eq!(answer(&facts, &request).method, Method::Repackaged);
+    // A small picture that takes more than it has to.
+    let small = film(|facts| {
+        (facts.video[0].width, facts.video[0].height) = (640, 360);
+        facts.bit_rate = Some(6_000_000);
+    });
+    let mut request = asks(desktop());
+    request.limit = Some(1_500_000);
+    let target = answer(&small, &request);
+    assert_eq!(encoded(&target).size(), (640, 360));
+    assert!(encoded(&target).bit_rate < 1_500_000);
+
+    // An old codec needs more for a picture that a new one keeps so small.
+    let modern = film(|facts| {
+        facts.video[0].codec = "av1".into();
+        facts.bit_rate = Some(3_500_000);
+    });
+    let mut request = asks(basic());
+    let rate = |plan: &Plan| encoded(plan).bit_rate;
+    assert!(rate(&answer(&modern, &request)) > 5_000_000);
+    for (limit, connection) in
+        [(Some(4_000_000), None), (None, Some(5_000_000))]
+    {
+        (request.limit, request.connection) = (limit, connection);
+        let plan = answer(&modern, &request);
+        assert_eq!(encoded(&plan).size(), (1920, 1080));
+        assert!(encoded(&plan).steady && rate(&plan) < 4_000_000);
+    }
 }
 
 #[test]

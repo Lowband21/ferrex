@@ -48,6 +48,31 @@ pub(crate) fn draws(
     replies(200, &json!({"status": "success", "data": answer}))
 }
 
+/// The same with bits per second: those of the film, and those of what plays.
+pub(crate) fn weighs(
+    stream: Option<&str>,
+    film: u64,
+    playing: u64,
+) -> FilmReply {
+    let mut reply = plays(stream, json!([]));
+    let mut body = serde_json::from_slice::<Value>(&reply.body).unwrap();
+    body["data"]["source"] = json!({
+        "container": "matroska",
+        "bit_rate": film,
+        "video": [],
+    });
+    body["data"]["video"] = json!({
+        "codec": "h264",
+        "width": 1920,
+        "height": 1080,
+        "original": stream.is_none(),
+        "hdr": false,
+        "bit_rate": playing,
+    });
+    reply.body = body.to_string().into_bytes();
+    reply
+}
+
 pub(crate) fn refuses(sentence: &str) -> FilmReply {
     replies(422, &json!({"status": "error", "error": sentence}))
 }
@@ -72,11 +97,19 @@ pub(crate) async fn opened(
     api: &TestApiService,
     answer: FilmReply,
 ) -> Result<PlaybackSource, String> {
+    opened_from("https://ferrex.example/", api, answer).await
+}
+
+/// What is known about the connection holds for one server.
+pub(crate) async fn opened_from(
+    server: &str,
+    api: &TestApiService,
+    answer: FilmReply,
+) -> Result<PlaybackSource, String> {
     api.set_playback_ticket("ticket");
     api.answer_film_requests([answer]);
     let film = Uuid::parse_str(FILM).unwrap();
     let languages = FilmLanguages::default();
-    let server = "https://ferrex.example/";
     open(Arc::new(api.clone()), server, film, HERE, languages).await
 }
 
@@ -298,6 +331,21 @@ async fn playback_stays_as_it_is_when_nothing_is_better() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_mpv_is_not_admitted_to_does_not_play() {
+    let api = api();
+    let source = opened(&api, plays(None, json!([]))).await.unwrap();
+    let film = source.film().unwrap();
+    assert!(film.choose_quality(FilmQuality::P480));
+    api.set_playback_ticket_error("The server is busy");
+    api.answer_film_requests([plays(Some("a"), json!([]))]);
+    let verdict = settled(&source, Doubt::Quality).await;
+    assert_eq!(verdict, Verdict::GiveUp(None));
+    let playback = lock(&film.film.playback);
+    assert_eq!(playback.plays().unwrap().stream, None);
+    assert_eq!(playback.quality(), FilmQuality::Auto);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_server_is_not_called_silent_when_it_says_what_is_wrong() {
     let api = api();
     let source = opened(&api, plays(Some("a"), json!([]))).await.unwrap();
@@ -319,6 +367,69 @@ async fn the_server_is_not_called_silent_when_it_says_what_is_wrong() {
     api.show_film([None]);
     let said = gives_up(settled(&source, Doubt::Waiting).await);
     assert_eq!(said.as_deref(), Some(EXPIRED));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_connection_gets_less_of_the_film_until_it_recovers() {
+    let api = api();
+    let server = "https://slow.example/";
+    let (film, less) = (12_000_000, 2_500_000);
+    let opened = |answer| opened_from(server, &api, answer);
+    let source = opened(weighs(None, film, film)).await.unwrap();
+    let start = Instant::now();
+    let loads = |source: &PlaybackSource, second: u64, loading| {
+        let now = start + Duration::from_secs(second);
+        source.film().unwrap().loads(now, loading)
+    };
+    // Four million bits a second come in while it waits.
+    let waits = |second: u64| FilmLoading {
+        waiting: true,
+        position_ms: 600_000,
+        loaded_ms: Some(600_000),
+        received: Some(second * 500_000),
+        pace: None,
+    };
+    let said = (0..5).filter_map(|second| {
+        loads(&source, second, waits(second)).map(|doubt| (second, doubt))
+    });
+    assert_eq!(said.collect::<Vec<_>>(), [(4, Doubt::Connection)]);
+    api.answer_film_requests([weighs(Some("a"), film, less)]);
+    let source = next(settled(&source, Doubt::Connection).await);
+    assert_eq!(source.uri().path(), format!("/api/v1/stream/{FILM}"));
+    assert_eq!(asked(&api)["connection"], 4_000_000);
+    assert_eq!(asked(&api)["still_playing"], true);
+
+    // The next film begins with what the last one learned.
+    let source = opened(weighs(Some("b"), film, less)).await.unwrap();
+    assert_eq!(asked(&api)["connection"], 4_000_000);
+
+    let plays = FilmLoading {
+        waiting: false,
+        position_ms: 610_000,
+        loaded_ms: Some(640_000),
+        received: Some(0),
+        pace: None,
+    };
+    let mut seconds = 5..1000;
+    let mut measure = || {
+        let doubt = seconds.find_map(|second| loads(&source, second, plays));
+        assert!(matches!(doubt, Some(Doubt::Unmeasured { .. })), "{doubt:?}");
+        doubt.unwrap()
+    };
+    // It is still too slow, or gone.
+    api.carry_film(1_000_000, 2_000);
+    let count = api.film_requests().len();
+    for _ in 0..2 {
+        let verdict = settled(&source, measure()).await;
+        assert_eq!(verdict, Verdict::Stands);
+    }
+    assert_eq!(api.film_requests().len(), count);
+    // What it carries now is no reason for anything else.
+    api.carry_film(7_000_000, 500);
+    api.answer_film_requests([weighs(Some("b"), film, less)]);
+    let verdict = settled(&source, measure()).await;
+    assert_eq!(verdict, Verdict::Stands, "that plays already");
+    assert_eq!(asked(&api).get("connection"), None);
 }
 
 #[tokio::test(start_paused = true)]

@@ -22,6 +22,9 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
     /// answer, a timeout, or an answer that was not the requested range).
     /// Nothing about the file was decided; asking again may succeed.
     case ticketUnavailable
+    /// The connection does not even carry the least that the server makes of a
+    /// film.
+    case tooSlow
     /// Nothing on this device shows the file, in whatever form. The server's
     /// sentence for the viewer, which names formats only.
     case unsupported(String)
@@ -167,6 +170,29 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
         return (body, answer)
     }
 
+    /// How fast the original comes, by its first `most` bytes at the most and for no longer than `limit`. Nil when it
+    /// does not come. The very first ones do not count: buffers on the way hand them over faster than the connection
+    /// could. Nor does the time until something comes: a disk may have to start for it.
+    @MainActor
+    func measure(_ most: UInt64, within limit: Duration) async -> (bytes: UInt64, ms: UInt64)? {
+        guard Date() < expiresAt, most > 0, var address = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        address.query = nil
+        guard let original = address.url else { return nil }
+        var request = URLRequest(url: original, timeoutInterval: 10)
+        request.setValue("bytes=0-\(most - 1)", forHTTPHeaderField: "Range")
+        for (name, value) in HTTPCookie.requestHeaderFields(with: [cookie]) { request.setValue(value, forHTTPHeaderField: name) }
+        let scale = Scale(first: limit / 5, limit: limit)
+        let session = URLSession(configuration: Self.isolated, delegate: scale, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.dataTask(with: request)
+        let end = Task {
+            try await Task.sleep(for: limit * 2)
+            task.cancel()
+        }
+        defer { end.cancel() }
+        return await scale.weigh(task)
+    }
+
     /// No shared cookies, credentials, cache or proxy for a request that carries the cookie itself.
     static var isolated: URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -192,9 +218,65 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
 }
 
 /// The cookie goes nowhere but to the address it was made for.
-private final class StayingRequests: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private class StayingRequests: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// Counts what comes of one part of a file, and in what time.
+private final class Scale: StayingRequests, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Weight = (bytes: UInt64, ms: UInt64)
+    /// So many bytes are the first ones, or as many as come in so little time.
+    private static let first = 1 << 20
+    private let firstTime: Duration
+    private let limit: Duration
+    private let lock = NSLock()
+    private var answer: CheckedContinuation<Weight?, Never>?
+    private var began: ContinuousClock.Instant?
+    private var skipped = 0
+    private var bytes: UInt64 = 0
+    private var since: ContinuousClock.Instant?
+
+    init(first: Duration, limit: Duration) {
+        firstTime = first
+        self.limit = limit
+    }
+
+    func weigh(_ task: URLSessionDataTask) async -> Weight? {
+        await withCheckedContinuation { answer in
+            lock.withLock { self.answer = answer }
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        completionHandler((response as? HTTPURLResponse)?.statusCode == 206 ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let enough = lock.withLock {
+            let now = ContinuousClock.now
+            let start = began ?? now
+            began = start
+            if skipped < Self.first, now < start + firstTime {
+                skipped += data.count
+                since = now
+            } else { bytes += UInt64(data.count) }
+            return now >= start + limit
+        }
+        if enough { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let (answer, weight) = lock.withLock { () -> (CheckedContinuation<Weight?, Never>?, Weight?) in
+            defer { self.answer = nil }
+            guard let since else { return (self.answer, nil) }
+            let took = since.duration(to: .now).components
+            return (self.answer, (bytes, UInt64(took.seconds) * 1000 + UInt64(took.attoseconds / 1_000_000_000_000_000)))
+        }
+        answer?.resume(returning: weight)
     }
 }

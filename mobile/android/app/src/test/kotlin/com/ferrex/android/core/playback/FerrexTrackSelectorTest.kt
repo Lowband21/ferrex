@@ -7,9 +7,11 @@ import androidx.media3.common.Format
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
+import com.ferrex.connectivity.FilmSoundtrack
 import com.ferrex.connectivity.FilmStart
 import com.ferrex.connectivity.FilmSubtitleChoice
 import com.ferrex.presentation.core.AudioOutputFit
@@ -64,6 +66,21 @@ class FerrexTrackSelectorTest {
         val manual = inherited.buildUpon().setOverrideForType(TrackSelectionOverride(audio("ja", "ja", 2), 0))
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
         assertEquals(PlaybackTrackPreferences("ja", null, true, "off"), captureTrackIntent(manual, null, null))
+    }
+    @Test fun theSoundtrackThatPlaysIsTheOneWithItsPlaceInTheFile() {
+        val named = { track: Int, name: String? -> FilmSoundtrack(track.toUInt(), name, false, "sound $track") }
+        fun playing(film: FilmStart, vararg groups: TrackGroup, at: Int) = film.soundtrackOf(Tracks(groups.mapIndexed { index, group ->
+            Tracks.Group(group, false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(index == at)) }))
+        val original = FilmStart("media3", null, null, listOf(named(1, null), named(2, null), named(5, null)), emptyList(), null)
+        // The second one has another decoder, and Media3 lists it last.
+        val tracks = arrayOf(audio("0:2", "en", 6), audio("0:11", "de", 2), audio("0:3", "en", 2))
+        assertEquals(1u, playing(original, *tracks, at = 0))
+        assertEquals(5u, playing(original, *tracks, at = 1))
+        assertEquals(2u, playing(original, *tracks, at = 2))
+        assertNull("Not the soundtracks that the server knows", playing(original, tracks[0], tracks[1], at = 0))
+
+        val stream = original.copy(stream = "?stream", soundtracks = listOf(named(1, "English"), named(2, "English 2")))
+        assertEquals(2u, playing(stream, audio("a:English", "en", 2, "English"), audio("a:English 2", "en", 2, "English 2"), at = 1))
     }
     @Test fun languagePrecedesSurroundAndStereoFitsTheRouteBeforeOutput() {
         val selector = selector()

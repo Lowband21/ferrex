@@ -2,6 +2,7 @@
   "data": {
     "audio": [
       {
+        "about": "Dolby TrueHD 7.1 Atmos",
         "channels": 8,
         "codec": "truehd",
         "name": "",
@@ -9,7 +10,18 @@
         "track": 1
       }
     ],
+    "details": [
+      {
+        "label": "Original",
+        "value": "4K HDR10 · HEVC · 62 Mb/s · MKV"
+      },
+      {
+        "label": "Player",
+        "value": "Media3"
+      }
+    ],
     "method": "original",
+    "original": "4K HDR",
     "player": "media3",
     "qualities": [
       "original",

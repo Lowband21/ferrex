@@ -6,14 +6,18 @@ import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.clientcore.ClientCoreCorpus
 import com.ferrex.connectivity.FilmDevice
+import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmPlaybackHandle
+import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmScreen
 import com.ferrex.connectivity.FilmSubtitleChoice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -57,10 +61,13 @@ class FilmOpeningTest {
     private val answers = ArrayDeque<Pair<Int, String>>()
     private var tickets = 0
     private var online = true
+    /** The server gives tickets, though it may take a while to refuse one. */
+    private var admitted = true
     /** Connections open, and then nothing comes. */
     private var silent = false
     /** What the player says. */
     private var place: Long? = null
+    private var nowMs = 0L
     private val media = "a0000000-0000-4000-8000-000000000001"
 
     private fun fixture(name: String) = ClientCoreCorpus.fixture("playback", name).bytes.decodeToString()
@@ -77,7 +84,7 @@ class FilmOpeningTest {
     }.build()
 
     private fun film(device: suspend () -> FilmDevice = { FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }) =
-        FilmOpening(FilmPlaybackHandle(media), device).also { film ->
+        FilmOpening(FilmPlaybackHandle(media), { nowMs }, device).also { film ->
             film.calls = { client.newCall(it.toHttp("https://ferrex.example/".toHttpUrl())) }
         }
 
@@ -86,12 +93,14 @@ class FilmOpeningTest {
     private val transport = object : PlaybackTicketTransport {
         override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
             if (silent) delay(60_000)
+            if (!admitted) { delay(100); return ApiResult.HttpError(503, "busy") }
             return if (online) ApiResult.Success(PlaybackTicket("ticket-${++tickets}", 60)) else ApiResult.NetworkError("offline")
         }
     }
-    private fun TestScope.controller(film: FilmOpening) = PlaybackController(route = route, ticketTransport = transport,
-        streamUrlFactory = addresses, progressReporter = null, scope = this, retryPolicy = PlaybackRetryPolicy(maxAutoRetries = 0),
-        onSessionInvalidated = { error("No sign-in was refused") }, film = film, position = { place }, clock = { testScheduler.currentTime })
+    private fun TestScope.controller(film: FilmOpening, halt: () -> Unit = { error("What plays is all right") }) = PlaybackController(
+        route = route, ticketTransport = transport, streamUrlFactory = addresses, progressReporter = null, scope = this,
+        retryPolicy = PlaybackRetryPolicy(maxAutoRetries = 0), onSessionInvalidated = { error("No sign-in was refused") }, film = film,
+        position = { place }, halt = halt, clock = { testScheduler.currentTime })
 
     private val PlaybackController.prepared get() = (state.value as PlaybackPlayerState.Ready).prepared
     private val PlaybackController.failure get() = (state.value as PlaybackPlayerState.Error).failure
@@ -271,24 +280,189 @@ class FilmOpeningTest {
         val before = controller.state.value
         assertEquals("Drawn already", false, film.choose(FilmSubtitleChoice.Track(4u)))
 
-        val refusals = mutableListOf<PlaybackFailure>()
+        val refusals = mutableListOf<String?>()
         assertEquals(true, film.choose(FilmSubtitleChoice.Track(3u)))
         answers.clear(); answer(503, """{"status":"error","error":"busy"}""")
         place = 90_000
-        controller.change(refusals::add)
+        controller.changeSubtitles(refusals::add)
         advanceUntilIdle()
         assertEquals("What plays goes on", before, controller.state.value)
-        assertEquals(1, refusals.size)
+        assertEquals("Told that they do not come", listOf(null), refusals)
         assertNull("The refused choice is forgotten", film.choose(FilmSubtitleChoice.Track(4u)))
 
         assertEquals(true, film.choose(FilmSubtitleChoice.Track(3u)))
-        answers.clear(); answer(200, fixture("converted"))
+        answers.clear(); answer(200, fixture("converted").replace("00000512", "00000513"))
         place = 95_000
-        controller.change(refusals::add)
+        controller.changeSubtitles(refusals::add)
         advanceUntilIdle()
         assertEquals(95_000L, controller.prepared.startPositionMs)
         assertEquals(3, body(requests.size - 1).getValue("subtitle").jsonObject.getValue("track").jsonPrimitive.content.toInt())
         assertEquals(1, refusals.size)
+
+        // Another request takes the place of theirs, and nothing comes of it either.
+        answers.clear(); answer(503, """{"status":"error","error":"busy"}""")
+        assertEquals(true, film.choose(FilmSubtitleChoice.Off))
+        controller.changeSubtitles(refusals::add)
+        controller.choose(FilmQuality.P720) { error("One sentence is enough") }
+        advanceUntilIdle()
+        assertEquals(listOf(null, null), refusals)
+    }
+
+    @Test fun anotherQualityReplacesTheStreamOrTheViewerHearsThatItDoesNotCome() = runTest {
+        answer(200, fixture("original"))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        val refusals = mutableListOf<String?>()
+        controller.choose(FilmQuality.AUTO, refusals::add)
+        advanceUntilIdle()
+        assertEquals("Chosen already", 1, requests.size)
+
+        controller.choose(FilmQuality.ORIGINAL, refusals::add)
+        advanceUntilIdle()
+        assertEquals("original", body(1).getValue("quality").jsonPrimitive.content)
+        assertEquals("It plays already", emptyList<String?>(), refusals)
+
+        for ((status, said) in listOf(503 to null, 422 to "This server does not convert videos")) {
+            answers.clear(); answer(status, """{"status":"error","error":"${said ?: "busy"}"}""")
+            controller.choose(FilmQuality.P720, refusals::add)
+            advanceUntilIdle()
+            assertEquals("What plays goes on", before, controller.state.value)
+            assertEquals("Told that it does not come", said, refusals.removeAt(0))
+        }
+
+        answers.clear(); answer(200, fixture("converted"))
+        place = 95_000
+        controller.choose(FilmQuality.P720, refusals::add)
+        // These are in the original as well.
+        controller.keepSubtitles()
+        advanceUntilIdle()
+        assertEquals("720p", body(requests.size - 1).getValue("quality").jsonPrimitive.content)
+        assertEquals(95_000L, controller.prepared.startPositionMs)
+        assertTrue(controller.prepared.film!!.stream != null)
+        assertEquals(emptyList<String?>(), refusals)
+    }
+
+    @Test fun anAnswerThatThePlayerNeverGetsChangesNothing() = runTest {
+        answer(200, fixture("original")); answer(200, fixture("converted"))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        val refusals = mutableListOf<String?>()
+        admitted = false
+        controller.choose(FilmQuality.P720, refusals::add)
+        advanceUntilIdle()
+        assertEquals("The server has answered, but gave no ticket for it", 2, requests.size)
+        assertEquals(before to 1, controller.state.value to refusals.size)
+
+        admitted = true
+        controller.choose(FilmQuality.P720, refusals::add)
+        advanceUntilIdle()
+        assertEquals("What plays is still the original", "00000000-0000-4000-8000-000000000511", body(2).getValue("replaces").jsonPrimitive.content)
+        assertTrue(controller.prepared.film!!.stream != null)
+    }
+
+    /** Says for [seconds] that the film does not come fast enough, or that it plays. */
+    private fun TestScope.load(seconds: Int, waiting: Boolean, bytesASecond: Long = 1_000_000, say: (FilmLoading) -> Unit) = repeat(seconds) {
+        nowMs += 1_000
+        val received = (nowMs / 1_000 * bytesASecond).toULong()
+        say(FilmLoading(waiting, if (waiting) 60_000u else nowMs.toULong(), (nowMs + 60_000).toULong(), received))
+        runCurrent()
+    }
+
+    private fun TestScope.load(controller: PlaybackController, seconds: Int, waiting: Boolean, measured: Pair<Long, Long> = 0L to 0L) =
+        load(seconds, waiting) { loading ->
+            place = 60_000
+            controller.onLoading(loading) { _, done -> done(measured.first, measured.second) }
+        }
+
+    @Test fun aConnectionThatIsTooSlowGetsLessAndTheOriginalComesBack() = runTest {
+        answer(200, fixture("original"))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        load(controller, 60, waiting = false)
+        assertEquals("Nothing is wrong", 1, requests.size)
+
+        answers.clear(); answer(200, fixture("converted"))
+        load(controller, 5, waiting = true)
+        assertEquals("8000000", body(1).getValue("connection").jsonPrimitive.content)
+        assertEquals("true", body(1).getValue("still_playing").jsonPrimitive.content)
+        assertEquals(60_000L, controller.prepared.startPositionMs)
+        assertTrue(controller.prepared.film!!.stream != null)
+        assertEquals(8_000_000uL, controller.prepared.film!!.connection)
+
+        answers.clear(); answer(200, fixture("original"))
+        load(controller, 60, waiting = false, measured = 8_000_000L to 500L)
+        assertEquals("Measured, and asked for more", 3, requests.size)
+        assertNull(body(2)["connection"])
+        assertNull(controller.prepared.film!!.stream)
+    }
+
+    @Test fun whenTheServerHasNothingBetterTheFilmPlaysOnUndisturbed() = runTest {
+        answer(200, fixture("original"))
+        val controller = controller(film())
+        controller.prepare()
+        advanceUntilIdle()
+        val before = controller.state.value
+        load(controller, 30, waiting = true)
+        assertEquals(2, requests.size)
+        assertEquals(before, controller.state.value)
+        // A viewer who asks for another try gets one.
+        controller.retry()
+        advanceUntilIdle()
+        assertTrue(before != controller.state.value)
+    }
+
+    @Test fun aLimitForMobileDataAppliesAtOnceAndToTheNextFilm() = runTest {
+        answer(200, fixture("original"))
+        val film = film()
+        val controller = controller(film)
+        film.allow(4_000_000)
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals("4000000", body(0).getValue("limit").jsonPrimitive.content)
+        film.allow(4_000_000)
+        load(controller, 5, waiting = false)
+        assertEquals(1, requests.size)
+        film.allow(null)
+        load(controller, 1, waiting = false)
+        assertEquals(2, requests.size)
+        assertNull(body(1)["limit"])
+
+        // As the phone leaves its Wi-Fi, the first request can get lost.
+        answers.clear(); answer(0, ""); answer(200, fixture("original"))
+        film.allow(1_500_000)
+        load(controller, 10, waiting = false)
+        assertEquals(4, requests.size)
+        assertEquals("1500000", body(3).getValue("limit").jsonPrimitive.content)
+
+        val next = film.next(media).apply { calls = film.calls }
+        controller(next).prepare()
+        advanceUntilIdle()
+        assertEquals("1500000", body(4).getValue("limit").jsonPrimitive.content)
+    }
+
+    @Test fun aFilmThatCannotKeepToTheLimitStops() = runTest {
+        answer(200, fixture("original"))
+        val film = film()
+        var halted = 0
+        val controller = controller(film, halt = { halted++ })
+        controller.prepare()
+        advanceUntilIdle()
+        answers.clear(); answer(422, """{"status":"error","error":"This video takes more than your data limit"}""")
+        film.allow(1_500_000)
+        load(controller, 1, waiting = false)
+        assertEquals("This video takes more than your data limit" to 1, controller.failure.message to halted)
+        assertTrue("There may be Wi-Fi by then", controller.failure.userRetryable)
+
+        answers.clear(); answer(200, fixture("original"))
+        film.allow(null)
+        controller.retry()
+        advanceUntilIdle()
+        assertEquals(60_000L, controller.prepared.startPositionMs)
     }
 
     @Test fun leavingEndsTheServersWork() = runTest {
@@ -323,6 +497,7 @@ class FilmOpeningTest {
         lateinit var events: SessionPlayer.Events
         var preparations = 0
         var restored = 0
+        var moves = 0
         var playWhenReady = false
         override val media3 = java.lang.reflect.Proxy.newProxyInstance(Player::class.java.classLoader,
             arrayOf(androidx.media3.common.Player::class.java)) { _, method, arguments ->
@@ -342,13 +517,51 @@ class FilmOpeningTest {
         override val playing = true
         override fun prepare(playback: PreparedPlayback) { preparations++; playWhenReady = playback.playWhenReady }
         override fun restoreSubtitles() { restored++ }
+        override fun moved() { moves++ }
         override fun listen(events: SessionPlayer.Events) { this.events = events }
         override fun release() = Unit
     }
 
-    private fun TestScope.host(player: Player, film: FilmOpening) = PlaybackSessionHost(
-        { BoundPlaybackSession(transport, addresses, null, null, { true }, {}, {}, { _, _ -> }, filmCalls = film.calls) },
-        MutableStateFlow(0), { player }, ownerScope = backgroundScope, openFilm = { film })
+    private fun TestScope.host(player: Player, film: FilmOpening, networks: Flow<*> = emptyFlow<Any>(), viewer: () -> String = { "" },
+        openFilm: (PlaybackRouteContract, FilmOpening?) -> FilmOpening = { _, _ -> film }) = PlaybackSessionHost(
+        { BoundPlaybackSession(transport, addresses, null, null, { true }, {}, {}, { _, _ -> }, sessionKey = viewer(), filmCalls = film.calls) },
+        MutableStateFlow(0), { player }, ownerScope = backgroundScope, openFilm = openFilm, networks = networks)
+
+    @Test fun anotherNetworkGetsTheOriginalFirst() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, fixture("original")); answer(200, fixture("converted"))
+        val player = Player()
+        val networks = MutableStateFlow("mobile")
+        val host = host(player, film(), networks)
+        try {
+            assertTrue(host.launch(route)); runCurrent()
+            load(5, waiting = true) { player.events.loading(it) }
+            assertEquals("8000000", body(1).getValue("connection").jsonPrimitive.content)
+            networks.value = "home"
+            runCurrent()
+            load(1, waiting = false) { player.events.loading(it) }
+            assertEquals(3 to 1, requests.size to player.moves)
+            assertNull(body(2)["connection"])
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun whatAFilmShowedIsForTheNextOneOfTheSameViewer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        answer(200, fixture("original"))
+        val opened = mutableListOf<FilmOpening>()
+        val before = mutableListOf<FilmOpening?>()
+        var viewer = "one"
+        val host = host(Player(), film(), viewer = { viewer }) { _, last ->
+            before += last
+            film().also(opened::add)
+        }
+        try {
+            repeat(2) { assertTrue(host.launch(route)); runCurrent() }
+            viewer = "two"
+            assertTrue(host.launch(route)); runCurrent()
+            assertEquals(listOf(null, opened[0], null), before)
+        } finally { host.close(); Dispatchers.resetMain() }
+    }
 
     @Test fun subtitlesChosenWhileOthersAreOnTheirWayAreTheOnesShown() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -417,7 +630,7 @@ class FilmOpeningTest {
             advanceTimeBy(6_001)
             assertNull(host.controlProblem.value)
 
-            answers.clear(); answer(200, fixture("converted"))
+            answers.clear(); answer(200, fixture("converted").replace("00000512", "00000513"))
             assertFalse(player.events.subtitlesShown(FilmSubtitleChoice.Track(3u))); runCurrent()
             assertEquals(2 to 1, player.preparations to player.restored)
         } finally { host.close(); Dispatchers.resetMain() }

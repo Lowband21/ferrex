@@ -89,12 +89,43 @@ final class NativeFilmTests: XCTestCase {
         XCTAssertNil(film.preferences(account, nothing, audio: [track("a")], own: []).manualAudioId)
     }
 
+    func testAFilmTellsWhatPlaysAndWhatTheConnectionCarries() throws {
+        let film = try NativeFilm(file: UUID())
+        let choice: [String: Any] = ["qualities": ["original", "1080p", "720p"], "original": "4K HDR"]
+        try answer(film, stream: false, choice.merging(["source": ["bit_rate": 62_000_000, "audio": [["index": 1]]]]) { $1 })
+        XCTAssertNil(film.view([], size: .zero).scale?.connection)
+        let loads = { (received: UInt64) in
+            film.loads(FilmLoading(waiting: false, positionMs: 0, loadedMs: nil, received: received))
+        }
+        _ = loads(0)
+        Thread.sleep(forTimeInterval: 0.1)
+        _ = loads(1_000_000)
+        XCTAssertNotNil(film.view([], size: .zero).scale?.connection)
+
+        try answer(film, stream: true, choice.merging([
+            "note": "Converted to 1080p", "details": [["label": "Picture", "value": "H.264 1080p"]],
+            "video": ["codec": "h264", "width": 1920, "height": 804, "original": false, "hdr": false],
+            "audio": [["track": 1, "name": "English", "codec": "aac", "channels": 6, "original": false, "about": "AAC 5.1"],
+                      ["track": 2, "name": "German", "codec": "ac3", "channels": 2, "original": true, "about": "AC-3 stereo"]],
+        ]) { $1 })
+        let own = [track("1", title: "English"), track("2", title: "German", selected: true)]
+        let view = film.view(own, size: CGSize(width: 1280, height: 536))
+        XCTAssertEqual(film.start.note, "Converted to 1080p")
+        XCTAssertEqual(view.details.map(\.value), ["H.264 1080p", "AC-3 stereo"])
+        XCTAssertEqual(view.scale?.steps.map(\.name), ["720p", "1080p", "Original"])
+        XCTAssertEqual(view.scale?.steps.map(\.plays), [true, false, false], "AVPlayer moves between them by itself")
+        XCTAssertNotNil(view.scale?.connection, "The connection is still the same")
+        film.moved()
+        XCTAssertNil(film.view(own, size: .zero).scale?.connection)
+    }
+
     func testCommentaryIsNeverChosenForTheViewer() throws {
         let commentary = FilmSubtitleChoice.track(2)
         let film = try film(subtitles: [["choice": ["track": 2], "language": "en", "commentary": true, "delivery": ["from": "player"]]])
         let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "on")
         XCTAssertEqual(film.preferences(account, nothing, audio: [], own: [track("1")]).subtitles.map(\.playable), [false])
-        film.chose(commentary)
+        XCTAssertFalse(film.choose(commentary))
+        film.chose()
         let chosen = film.preferences(account, nothing, audio: [], own: [track("1")])
         XCTAssertEqual(chosen.subtitles.map(\.playable), [true])
         XCTAssertEqual(chosen.manualSubtitleId, "1")

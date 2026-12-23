@@ -24,9 +24,11 @@ public enum NativePlaybackStop: Equatable, Sendable {
     case streamFailed
     /// The engine failed before reaching its playback fallback threshold.
     case unplayable(engine: NativePlaybackEngine)
-    /// Nothing on this device shows the film, in whatever form. The server's
-    /// sentence for the viewer, which names formats only.
-    case refused(String)
+    /// Nothing on this device shows the film, in whatever form, or it takes
+    /// more than the viewer allows. The server's sentence for them, which names
+    /// formats and speeds only. `again`: some of it has played, so another try
+    /// may help.
+    case refused(String, again: Bool)
     /// Paused in the background for longer than the paused grace (ten minutes,
     /// as Android's playback service): released for good.
     case pausedTooLong
@@ -139,6 +141,8 @@ public final class NativePlaybackState {
     /// not discard the chosen speed.
     public internal(set) var rate: Float = 1
     public internal(set) var localPictureInPictureAvailable = false
+    /// A few words where the server converts what plays.
+    public internal(set) var note: String?
     /// The active item only. Empty when it is released or replaced.
     public internal(set) var sound: PlaybackSound?
     public internal(set) var readiness = PlaybackReadiness()

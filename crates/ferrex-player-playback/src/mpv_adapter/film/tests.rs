@@ -5,8 +5,10 @@ use super::{super::companion_controls::tests::fixture, *};
 use crate::{
     automatic_tracks::AutomaticTracks,
     companion_receiver::{NativeAction, ReceiverRejection},
-    contract::DurationDelta,
-    film::tests::{SIZE, draws, opened, plays, refuses, says},
+    contract::{DurationDelta, FilmQuality},
+    film::tests::{
+        SIZE, draws, opened, opened_from, plays, refuses, says, weighs,
+    },
 };
 use ferrex_core::api::types::playback_defaults::{
     PlaybackDefaults, SubtitleMode,
@@ -28,7 +30,10 @@ async fn playing(
     api: &TestApiService,
     answer: FilmReply,
 ) -> MpvPlaybackAdapter {
-    let source = opened(api, answer).await.unwrap();
+    plays_from(opened(api, answer).await.unwrap())
+}
+
+fn plays_from(source: PlaybackSource) -> MpvPlaybackAdapter {
     let mut adapter = fixture();
     let defaults = Some(PlaybackDefaults::default());
     adapter.automatic_tracks = AutomaticTracks::new(defaults);
@@ -472,6 +477,64 @@ async fn the_last_choice_of_subtitles_counts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_chosen_quality_comes_or_the_viewer_hears_that_it_does_not() {
+    let api = api();
+    let choose = |adapter: &mut MpvPlaybackAdapter, quality| {
+        let command = PlaybackCommand::ChooseQuality(quality);
+        adapter.apply_command(command).unwrap();
+    };
+    let settled = |one: &MpvPlaybackAdapter| film(one).doubt.is_none();
+    let mut adapter = playing(&api, plays(Some("a"), json!([]))).await;
+    // Nobody answers.
+    choose(&mut adapter, FilmQuality::P720);
+    until(&mut adapter, settled).await;
+    assert_eq!(asked(&api)["quality"], "720p");
+    assert_eq!(told(&adapter).as_deref(), Some(NO_OTHER));
+    assert!(!adapter.has_film_to_load());
+
+    // It has that already.
+    let notice = adapter.snapshot.notice.clone();
+    api.answer_film_requests([plays(Some("a"), json!([]))]);
+    choose(&mut adapter, FilmQuality::P1080);
+    until(&mut adapter, settled).await;
+    assert_eq!(adapter.snapshot.notice, notice);
+    assert!(!adapter.has_film_to_load());
+
+    // Subtitles that mpv is about to load are another matter.
+    let mut other = playing(&api, plays(Some("a"), subtitles())).await;
+    let playing = other.playing.as_mut().unwrap();
+    let german = playing.subtitles[1].id.clone();
+    (playing.before, playing.wanted) = (Some(None), Some(german));
+    choose(&mut other, FilmQuality::P720);
+    until(&mut other, settled).await;
+    assert_eq!(told(&other).as_deref(), Some(NO_OTHER));
+    assert!(film(&other).before.is_some());
+
+    // The last choice counts, though another form waits for mpv.
+    api.answer_film_requests([plays(Some("b"), json!([]))]);
+    choose(&mut adapter, FilmQuality::P720);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    api.answer_film_requests([plays(Some("c"), json!([]))]);
+    choose(&mut adapter, FilmQuality::P480);
+    assert!(!adapter.has_film_to_load());
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert_eq!(asked(&api)["quality"], "480p");
+    goes_on(&mut adapter);
+    assert!(film(&adapter).doubt.is_none());
+
+    // An interrupted film goes on first.
+    api.show_film([Some(says(410, Some("playback-ended")))]);
+    api.answer_film_requests([plays(Some("d"), json!([]))]);
+    adapter.handle_event(ends(MpvEndFileReason::Eof));
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    choose(&mut adapter, FilmQuality::P1080);
+    goes_on(&mut adapter);
+    api.answer_film_requests([plays(Some("e"), json!([]))]);
+    until(&mut adapter, MpvPlaybackAdapter::has_film_to_load).await;
+    assert_eq!(asked(&api)["quality"], "1080p");
+}
+
+#[tokio::test(start_paused = true)]
 async fn subtitles_from_outside_the_film_are_offered_with_its_own() {
     let api = api();
     let mut adapter = playing(&api, plays(None, subtitles())).await;
@@ -557,6 +620,128 @@ async fn a_doubt_about_waiting_ends_with_the_wait() {
     adapter.handle_event(tells("paused-for-cache", json!(false)));
     adapter.poll_events();
     assert!(film(&adapter).doubt.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_mpv_loads_while_it_waits_shows_a_slow_connection() {
+    let api = api();
+    let answer = weighs(None, 12_000_000, 12_000_000);
+    let source = opened_from("https://slower.example/", &api, answer).await;
+    let mut adapter = plays_from(source.unwrap());
+    adapter.handle_event(tells("paused-for-cache", json!(true)));
+    let start = Instant::now() + Duration::from_secs(1);
+    let mut doubts = (0..10).map(|half| {
+        // The average of the last two seconds, of which there is one at first.
+        let rate = if half < 2 {
+            250_000
+        } else {
+            500_000 + half / 2
+        };
+        let state = json!({
+            "cache-duration": f64::from(half) * 0.15,
+            "underrun": true,
+            "raw-input-rate": rate,
+        });
+        adapter.handle_event(tells("demuxer-cache-state", state));
+        let now = start + Duration::from_millis(500) * half as u32;
+        adapter.film_loads(now)
+    });
+    assert_eq!(doubts.by_ref().take(8).flatten().count(), 0);
+    assert_eq!(doubts.next(), Some(Some(Doubt::Connection)));
+    drop(doubts);
+    // Nobody is asked about a film that the viewer has paused.
+    adapter.handle_event(tells("paused-for-cache", json!(false)));
+    adapter.handle_event(tells("pause", json!(true)));
+    let later = start + Duration::from_secs(60);
+    assert_eq!(adapter.film_loads(later), None);
+    assert_ne!(film(&adapter).watch.loads, Some(later));
+}
+
+#[test]
+fn what_comes_is_counted_from_what_mpv_says_about_it() {
+    let mut now = Instant::now();
+    let mut received = Received::default();
+    assert_eq!(received.bytes(now), None);
+    received.note(now, 0);
+    let mut before = 0;
+    let mut look = |seconds, speed: u64, is_seen: bool| {
+        now += Duration::from_secs(seconds);
+        let said = (before + speed) / 2;
+        before = speed;
+        for later in [0, 250].into_iter().filter(|_| is_seen) {
+            received.note(now + Duration::from_millis(later), said);
+        }
+        received.bytes(now).unwrap()
+    };
+    for speed in [30_000, 31_000, 30_500] {
+        look(1, speed, true);
+    }
+    // The connection becomes slow, and nobody sees the first look after that.
+    let mut all = look(1, 500, false);
+    for (n, seconds) in [1, 1, 1, 1, 1, 1, 4, 1, 1, 1].into_iter().enumerate() {
+        // A large picture takes four seconds.
+        let speed = 490 + n as u64 * 3;
+        let more = look(seconds, speed, true) - all;
+        all += more;
+        if n > 3 {
+            let came = seconds * speed;
+            assert!(more.abs_diff(came) < came / 10, "{n}: {more}, not {came}");
+        }
+    }
+    // More is likely to come, but not for ever.
+    let mut later = |ms| {
+        let now = now + Duration::from_millis(ms);
+        received.bytes(now).unwrap() - all
+    };
+    let [soon, likely, late] = [500, 2_000, 60_000].map(&mut later);
+    assert!((230..290).contains(&soon) && (920..1_160).contains(&likely));
+    assert_eq!(likely, late);
+    // It did not, and what is said stays said.
+    received.note(now + Duration::from_secs(60), before / 2);
+    let now = now + Duration::from_secs(60);
+    assert!(received.bytes(now).unwrap() - all <= likely + 60);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_connection_matters_more_than_whether_anything_comes() {
+    let api = api();
+    let answer = weighs(None, 12_000_000, 12_000_000);
+    let source = opened_from("https://silent.example/", &api, answer).await;
+    let mut adapter = plays_from(source.unwrap());
+    adapter.handle_event(tells("paused-for-cache", json!(true)));
+    adapter.poll_events();
+    adapter.doubt_film(Doubt::Waiting, None);
+    let start = Instant::now() + Duration::from_secs(1);
+    let mut seconds = (0..).map(|second| start + Duration::from_secs(second));
+    let mut silence = seconds.by_ref().take(9);
+    let doubt = silence.find_map(|now| adapter.film_loads(now)).unwrap();
+    assert!(matches!(doubt, Doubt::Unmeasured { .. }));
+    // Meanwhile mpv gets a part of what the connection carries.
+    adapter.doubt_film(doubt, None);
+    let now = seconds.next().unwrap();
+    assert_eq!(adapter.film_loads(now), None);
+    assert_eq!(film(&adapter).watch.loads, Some(now));
+    // Whatever the viewer chose comes first.
+    adapter.doubt_film(Doubt::Quality, None);
+    for later in seconds.take(100) {
+        assert_eq!(adapter.film_loads(later), None);
+    }
+    assert_eq!(film(&adapter).watch.loads, Some(now));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_that_goes_on_after_a_doubt_is_looked_after_as_before() {
+    let api = api();
+    let answer = weighs(None, 12_000_000, 12_000_000);
+    let source = opened_from("https://lost.example/", &api, answer).await;
+    let mut adapter = plays_from(source.unwrap());
+    // Nobody answers.
+    adapter.doubt_film(Doubt::Missing(FilmTrouble::Audio), None);
+    until(&mut adapter, |one| film(one).doubt.is_none()).await;
+    adapter.handle_event(tells("paused-for-cache", json!(true)));
+    let start = Instant::now() + Duration::from_secs(1);
+    let mut silence = (0..9).map(|second| start + Duration::from_secs(second));
+    assert!(silence.any(|now| adapter.film_loads(now).is_some()));
 }
 
 #[test]

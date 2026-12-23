@@ -2,6 +2,7 @@ package com.ferrex.android.core.playback
 
 import android.content.Context
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -21,6 +22,8 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.roundToInt
 import okhttp3.OkHttpClient
 import com.ferrex.android.ui.player.unsupportedAudioWarning
+import com.ferrex.connectivity.FilmAdvice
+import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmStart
 import com.ferrex.connectivity.FilmSubtitleChoice
 import android.os.SystemClock
@@ -43,6 +46,16 @@ internal interface SessionPlayer {
     fun prepare(playback: PreparedPlayback)
     /** Back to the subtitles from before the last [Events.subtitlesShown] that was refused. */
     fun restoreSubtitles() {}
+    /** The picture on the screen, before it is scaled to it. */
+    val pictureSize: Pair<Int, Int>? get() = null
+    /** The most bits a second that the connection was seen to carry. */
+    val connectionSpeed: Long? get() = null
+    /** This device is on another network now. */
+    fun moved() {}
+    /** The soundtrack that plays, by its index in the file. */
+    val soundtrack: UInt? get() = null
+    /** Loads a little of the original while the film plays. [done] gets the bytes and the milliseconds they took. */
+    fun measure(wanted: FilmAdvice.Measure, done: (Long, Long) -> Unit) = done(0, 0)
     fun listen(events: Events)
     fun release()
     interface Events {
@@ -58,6 +71,8 @@ internal interface SessionPlayer {
         fun audioWarning(warning: String?)
         /** Null for a track that the server did not name. False when the player cannot show [choice] in what it plays. */
         fun subtitlesShown(choice: FilmSubtitleChoice?): Boolean = true
+        /** About once a second. */
+        fun loading(loading: FilmLoading) {}
     }
 }
 
@@ -71,6 +86,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var film: FilmStart? = null
     private var shownSubtitles: androidx.media3.common.TrackSelectionParameters? = null
     private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
+    private var fastest = 0L
+    private val bandwidth = FilmBandwidth()
+    private var original: String? = null
+    private var measuring: okhttp3.Call? = null
     private val baseStreaming = streaming
     private var connection: OkHttpClient? = null
     private fun freshConnection() = baseStreaming.newBuilder().connectionPool(okhttp3.ConnectionPool())
@@ -147,6 +166,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .setTrackSelector(selector)
+            .setBandwidthMeter(bandwidth)
             .setLoadControl(nativeLoadControl)
             .build()
             .also { it.addAnalyticsListener(Media3PlaybackDiagnostics())
@@ -176,6 +196,12 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override val positionMs get() = media3.currentPosition.coerceAtLeast(0)
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
     override val playing get() = media3.isPlaying
+    override val pictureSize get() = media3.videoSize.takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
+    // An original comes in one piece, as fast as the connection allows whenever there is room for more of it. A stream
+    // comes no faster than the server makes it.
+    override val connectionSpeed get() = fastest.takeIf { film?.stream == null && it > 0 }
+    override fun moved() { fastest = 0 }
+    override val soundtrack get() = film?.soundtrackOf(media3.currentTracks)
     override val trackIntent: PlaybackTrackPreferences?
         get() = playbackDefaults?.let { captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, it) }
     override fun prepare(playback: PreparedPlayback) {
@@ -189,10 +215,14 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // Before the reset, so a stall this retry cuts short still reports what it received.
         SystemClock.elapsedRealtime().let { stalls.prepared(it, stallProbe(it)) }
         telemetry.reset()
+        fastest = 0
         readiness.clear()
         retireConnection()
         val client = freshConnection().also { connection = it }
+        measuring?.cancel()
         film = playback.film
+        original = playback.streamUrl
+        bandwidth.begin(playback.film?.connection?.toLong())
         val original = android.net.Uri.parse(playback.streamUrl)
         // The server names the parts of a film without a credential. The ticket goes along as a header.
         val ticket = original.getQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER).orEmpty()
@@ -316,6 +346,18 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .apply { before.overrides.values.filter { it.type == C.TRACK_TYPE_TEXT }.forEach(::addOverride) }
             .build()
     }
+    override fun measure(wanted: FilmAdvice.Measure, done: (Long, Long) -> Unit) {
+        val address = original ?: return done(0, 0)
+        val request = okhttp3.Request.Builder().url(address).header("Range", "bytes=0-${wanted.bytes.toLong() - 1}").build()
+        // On a connection of its own. What plays goes on over the other one.
+        val client = freshConnection()
+        val call = client.newCall(request).also { measuring = it }
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) {
+            val (bytes, ms) = call.measure(wanted.withinMs.toLong(), SystemClock::elapsedRealtime)
+            client.connectionPool.evictAll()
+            handler.post { if (!released) done(bytes, ms) }
+        }
+    }
     override fun surfaceAttached(attached: Boolean) {
         surface = attached
         if (!attached) videoReadiness = VideoReadiness()
@@ -373,6 +415,11 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             lastDiagnosticMs = now
             val sample = signals(now)
             val network = telemetry.sample(now)
+            fastest = maxOf(fastest, network.rateBps)
+            if (film != null && sample.wanted && !sample.ended) callbacks?.loading(FilmLoading(
+                waiting = sample.buffering && !recoveringAudio, positionMs = positionMs.toULong(),
+                loadedMs = media3.bufferedPosition.coerceAtLeast(0).toULong(), received = network.bytes.toULong(),
+                pace = (media3.playbackParameters.speed * 100).roundToInt().toUInt()))
             PlaybackDiagnosticLog.debug("PlaybackSample", "positionMs=$positionMs bufferedAheadMs=${sample.bufferedAheadMs} loading=${sample.loading} buffering=${sample.buffering} wanted=${sample.wanted} droppedFrames=$droppedFrames bytes=${network.bytes} throughputBitsPerSecond=${sample.throughputBps} byteRateBytesPerSecond=${sample.throughputBps / 8} bitrateBps=${sample.bitrateBps} surface=$surface firstVideoFrame=$firstVideoFrame")
         }
     }
@@ -382,6 +429,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         if (released) return
         released = true
         handler.removeCallbacks(watchdog)
+        measuring?.cancel()
         SystemClock.elapsedRealtime().let { stalls.released(it, stallProbe(it)) }
         callbacks = null
         retireConnection()
@@ -439,6 +487,19 @@ internal class PlaybackReadinessLoadControl(
             targetBytes, startBufferMs, rebufferMs, nowMs())
         return ready
     }
+}
+
+/** The soundtrack that plays, by its index in the file. */
+internal fun FilmStart.soundtrackOf(tracks: Tracks): UInt? {
+    val all = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    val playing = all.firstOrNull { it.isSelected }?.getTrackFormat(0) ?: return null
+    // The server names those of a stream.
+    if (stream != null) return soundtracks.firstOrNull { it.name == playing.label }?.track
+    // An original's come in the order of the file. Media3 sorts them by what plays them, and keeps their numbers.
+    fun number(one: Format) = one.id?.split(':', '/')?.last()?.toIntOrNull()
+    val numbers = all.mapNotNull { number(it.getTrackFormat(0)) }.sorted()
+    val place = number(playing)?.let(numbers::indexOf) ?: return null
+    return soundtracks.getOrNull(place)?.track.takeIf { numbers.size == soundtracks.size }
 }
 
 /** Only native user overrides become semantic overrides. Inherited account mode stays refreshable. */

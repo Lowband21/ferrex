@@ -3,7 +3,7 @@
 use super::{
     AudioCodec, AudioForm, AudioTarget, Context, Converter, Plan, Selection,
     Shown, ShownBy, Situation, Stream, Subtitle, SubtitleSource, VideoCodec,
-    VideoForm, VideoTarget,
+    VideoForm, VideoTarget, above,
     fit::{self, Picture, Range},
     ladder,
 };
@@ -11,7 +11,11 @@ use crate::subtitles;
 use ferrex_model::playback::{
     device::{Player, StreamSupport, SubtitleFormat},
     facts::{AudioTrack, SubtitleForm, Transfer},
-    plan::{Attempt, Limits, Method, Part, Quality, Reason, ReasonKind},
+    names,
+    plan::{
+        Attempt, LEAST_BIT_RATE, Limits, Method, Part, Quality, Reason,
+        ReasonKind,
+    },
 };
 
 /// What the viewer loses, and then what it costs the server. Compared field
@@ -68,6 +72,10 @@ impl Context<'_> {
         let mut reasons = Vec::new();
         if self.attempts().any(|one| one.method == Method::Original) {
             reasons.push(because(ReasonKind::Failed, None));
+        }
+        if self.limits.forbids(facts.bit_rate) {
+            let rate = facts.bit_rate.map(names::rate);
+            reasons.push(because(ReasonKind::DataLimit, rate.as_deref()));
         }
         let mut containers = self.player.containers.iter();
         if !containers.any(|one| fit::names(one, &facts.container)) {
@@ -136,7 +144,8 @@ impl Context<'_> {
             by: if burned { ShownBy::Nobody } else { one.by },
             ..one
         });
-        if let Some(range) = self.copied_range(support) {
+        let affordable = !self.limits.forbids(self.situation.facts.bit_rate);
+        if let Some(range) = self.copied_range(support).filter(|_| affordable) {
             let copy = VideoForm::Copy;
             let subtitle = bare.clone();
             found.extend(self.stream(support, copy, range, subtitle, server));
@@ -189,7 +198,12 @@ impl Context<'_> {
     ) -> Option<Candidate> {
         let encoded = matches!(video, VideoForm::Encode(_));
         let ladder = self.ladder(support, &video, server);
-        let budget = self.budget();
+        let budget = if encoded {
+            self.budget()
+        } else {
+            // With its own sound it takes no more than the original.
+            self.reduced_to().map(|limits| limits.bit_rate)
+        };
         let mut audio = Vec::new();
         if let Some(chosen) = self.selection.audio {
             audio.push(self.sound(support, chosen, budget)?);
@@ -342,6 +356,7 @@ impl Context<'_> {
                 bit_rate: self
                     .rate(codec, size, transfer)
                     .min(most.unwrap_or(u64::MAX)),
+                steady: self.budget().is_some(),
                 burn: shown
                     .as_ref()
                     .filter(|_| drawn)
@@ -390,8 +405,7 @@ impl Context<'_> {
             transfer,
         );
         match self.budget() {
-            // Leaves room for sound.
-            Some(total) => full.min(total / 20 * 19),
+            Some(total) => full.min(ladder::picture(total)),
             None => full,
         }
     }
@@ -402,18 +416,20 @@ impl Context<'_> {
             return quality.limits();
         }
         let facts = self.situation.facts;
-        let limit = self.limits.bit_rate?;
+        let most = self.limits.bit_rate()?;
         if !self.limits.exceeded_by(facts.bit_rate) {
             return None;
         }
         let size = self.selection.video.display_size();
-        let sendable = limit / 100 * 85;
         let steps = || ladder::steps(size, facts.bit_rate);
         // A connection below every step gets the last one: it may stop to
         // load, but it plays.
-        steps()
-            .find(|step| step.bit_rate <= sendable)
-            .or_else(|| steps().last())
+        let step = steps().find(|step| step.bit_rate <= most);
+        step.or_else(|| steps().last()).or(Some(Limits {
+            width: size.0,
+            height: size.1,
+            bit_rate: most.max(LEAST_BIT_RATE),
+        }))
     }
 
     /// The size of the whole picture, with the room around it that subtitles
@@ -439,9 +455,11 @@ impl Context<'_> {
         }
     }
 
-    /// Bits per second for picture and sound together, when limited.
+    /// Bits per second for encoded picture and sound together, when limited.
+    /// Where the original fits, it may still take more to encode it well.
     fn budget(&self) -> Option<u64> {
-        self.reduced_to().map(|limits| limits.bit_rate)
+        let reduced = self.reduced_to().map(|limits| limits.bit_rate);
+        reduced.or(self.limits.bit_rate())
     }
 
     /// Every quality the stream offers. Only a player that moves between them
@@ -457,14 +475,16 @@ impl Context<'_> {
         let VideoForm::Encode(target) = chosen else {
             return vec![chosen.clone()];
         };
-        if !support.adaptive || self.limits.bit_rate.is_none() {
+        if !support.adaptive || self.limits.bit_rate().is_none() {
             return vec![chosen.clone()];
         }
+        let forbidden = |rate| self.limits.forbids(rate);
         let mut ladder = Vec::new();
         let same_colours = target.transfer == video.transfer
             && target.codec.name() == video.codec;
         if target.burn.is_none()
             && same_colours
+            && !forbidden(facts.bit_rate)
             && self.copied_range(support).is_some()
         {
             ladder.push(VideoForm::Copy);
@@ -472,6 +492,7 @@ impl Context<'_> {
         let picture = self.picture_size(target.burn.is_some());
         let size = ladder::for_screen(picture, self.device.screen);
         let steps = ladder::steps(video.display_size(), facts.bit_rate);
+        let steps = steps.filter(|step| !forbidden(Some(step.bit_rate)));
         let steps = steps.map(|limits| {
             let (width, height) =
                 ladder::inside(size, (limits.width, limits.height));
@@ -485,7 +506,8 @@ impl Context<'_> {
             VideoTarget {
                 width,
                 height,
-                bit_rate: full.min(limits.bit_rate / 20 * 19),
+                bit_rate: full.min(ladder::picture(limits.bit_rate)),
+                steady: true,
                 ..target.clone()
             }
         });
@@ -551,7 +573,7 @@ impl Context<'_> {
         let plain = AudioTarget {
             codec: AudioCodec::Aac,
             channels: heard.min(2),
-            bit_rate: if low { 128_000 } else { 256_000 },
+            bit_rate: ladder::stereo(budget),
         };
         let mut options = surround
             .filter(|_| !low)
@@ -658,7 +680,8 @@ impl Candidate {
                 reasons.push(because(ReasonKind::Quality, None));
             }
             let rate = situation.facts.bit_rate;
-            if limits.exceeded_by(rate) && !self.loss.stalls {
+            let slow = limits.sendable.is_some_and(|most| above(rate, most));
+            if slow && !self.loss.stalls {
                 reasons.push(because(ReasonKind::Connection, None));
             }
             let originals = || {

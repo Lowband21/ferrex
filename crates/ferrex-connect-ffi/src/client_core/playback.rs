@@ -3,11 +3,13 @@
 use ferrex_client_core::{
     feature::{FeatureRequest, FeatureRequestError},
     playback::{
-        FilmAnswer, FilmAudioSupport, FilmChroma, FilmDevice, FilmHdr,
-        FilmLanguages, FilmPlayback, FilmPlayer, FilmRecovery, FilmScreen,
-        FilmSoundtrack, FilmStart, FilmStreamSupport, FilmSubtitle,
-        FilmSubtitleChoice, FilmSubtitleFormat, FilmSubtitleMode,
-        FilmSubtitleSource, FilmTrouble, FilmVideoSupport,
+        FilmAdvice, FilmAnswer, FilmAudioSupport, FilmChroma, FilmDataLimit,
+        FilmDetail, FilmDevice, FilmHdr, FilmLanguages, FilmLoading,
+        FilmPlayback, FilmPlayer, FilmQuality, FilmRecovery, FilmScale,
+        FilmScreen, FilmSoundtrack, FilmSpeed, FilmStart, FilmStep,
+        FilmStreamSupport, FilmSubtitle, FilmSubtitleChoice,
+        FilmSubtitleFormat, FilmSubtitleMode, FilmSubtitleSource, FilmTrouble,
+        FilmVideoSupport, data_limits,
     },
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -110,8 +112,8 @@ pub enum FilmSubtitleMode {
 
 #[uniffi::remote(Enum)]
 pub enum FilmAnswer {
-    Play { start: FilmStart },
-    Unplayable { message: String },
+    Play { start: FilmStart, same: bool },
+    Unplayable { message: String, ends: bool },
     NoAnswer { away: bool },
 }
 
@@ -123,6 +125,16 @@ pub struct FilmStart {
     pub soundtracks: Vec<FilmSoundtrack>,
     pub subtitles: Vec<FilmSubtitle>,
     pub drawn: Option<FilmSubtitleChoice>,
+    #[uniffi(default = None)]
+    pub connection: Option<u64>,
+    #[uniffi(default = [])]
+    pub details: Vec<FilmDetail>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmDetail {
+    pub label: String,
+    pub value: String,
 }
 
 #[uniffi::remote(Record)]
@@ -130,6 +142,8 @@ pub struct FilmSoundtrack {
     pub track: u32,
     pub name: Option<String>,
     pub chosen: bool,
+    #[uniffi(default = None)]
+    pub about: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -181,6 +195,69 @@ pub enum FilmRecovery {
     GiveUp,
 }
 
+#[uniffi::remote(Enum)]
+pub enum FilmQuality {
+    Original,
+    P2160,
+    P1080,
+    P720,
+    P480,
+    Auto,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmScale {
+    pub steps: Vec<FilmStep>,
+    pub connection: Option<FilmSpeed>,
+    pub chosen: FilmQuality,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmStep {
+    pub quality: FilmQuality,
+    pub name: String,
+    pub about: Option<String>,
+    pub rate: Option<String>,
+    pub at: u32,
+    pub plays: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmSpeed {
+    pub rate: String,
+    pub at: u32,
+    pub label_at: Option<u32>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmLoading {
+    pub waiting: bool,
+    pub position_ms: u64,
+    pub loaded_ms: Option<u64>,
+    pub received: Option<u64>,
+    #[uniffi(default = None)]
+    pub pace: Option<u32>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FilmAdvice {
+    GoOn,
+    Ask,
+    Measure { bytes: u64, within_ms: u64 },
+}
+
+#[uniffi::remote(Record)]
+pub struct FilmDataLimit {
+    pub bits_per_second: u64,
+    pub lines: u32,
+}
+
+/// What the viewer can allow at most where data costs money, the most first.
+#[uniffi::export]
+pub fn film_data_limits() -> Vec<FilmDataLimit> {
+    data_limits()
+}
+
 /// One film or episode, from the moment it is opened until it is closed.
 #[derive(Debug, uniffi::Object)]
 pub struct FilmPlaybackHandle(Mutex<FilmPlayback>);
@@ -196,6 +273,17 @@ impl FilmPlaybackHandle {
     #[uniffi::constructor]
     pub fn new(media_id: String) -> Result<Arc<Self>, FeatureRequestError> {
         let film = FilmPlayback::new(&media_id)?;
+        Ok(Arc::new(Self(Mutex::new(film))))
+    }
+
+    /// Another film, opened after this one. `now_ms` is a clock that never
+    /// goes back.
+    pub fn next(
+        &self,
+        now_ms: u64,
+        media_id: String,
+    ) -> Result<Arc<Self>, FeatureRequestError> {
+        let film = self.film().next(now_ms, &media_id)?;
         Ok(Arc::new(Self(Mutex::new(film))))
     }
 
@@ -255,6 +343,66 @@ impl FilmPlaybackHandle {
     /// the next request. Returns whether that takes a request.
     pub fn choose_subtitle(&self, choice: Option<FilmSubtitleChoice>) -> bool {
         self.film().choose_subtitle(choice)
+    }
+
+    /// How the film loads, about once a second while it should play.
+    pub fn loading(&self, now_ms: u64, loading: FilmLoading) -> FilmAdvice {
+        self.film().loading(now_ms, loading)
+    }
+
+    /// What came of `Measure`: so many bytes of the original in this time, or
+    /// none. Returns whether to send another request. Otherwise `loading` says
+    /// when.
+    pub fn measured(&self, now_ms: u64, bytes: u64, ms: u64) -> bool {
+        self.film().measured(now_ms, bytes, ms)
+    }
+
+    /// The most bits a second the viewer allows on the connection in use.
+    /// `loading` says when the server has to know.
+    pub fn allow(&self, limit: Option<u64>) {
+        self.film().allow(limit);
+    }
+
+    /// The device is on another network now. What the last one carried says
+    /// nothing about it.
+    pub fn moved(&self) {
+        self.film().moved();
+    }
+
+    /// The viewer chose how much of the film to get. Returns whether to send
+    /// another request.
+    pub fn choose_quality(&self, quality: FilmQuality) -> bool {
+        self.film().choose_quality(quality)
+    }
+
+    /// A few words about how the film plays: what the server did to it, or that
+    /// the connection is too slow for anything. Nil for the original.
+    pub fn note(&self) -> Option<String> {
+        self.film().note()
+    }
+
+    /// Whether the connection was last seen to carry less than the least that
+    /// a server makes of a film.
+    pub fn too_slow(&self) -> bool {
+        self.film().too_slow()
+    }
+
+    /// The qualities to choose from, along a line of a thousand parts. `width`
+    /// and `height` are those of the picture on the screen, and `speed` the
+    /// bits a second that the app itself has seen the connection carry.
+    pub fn scale(
+        &self,
+        width: Option<u32>,
+        height: Option<u32>,
+        speed: Option<u64>,
+    ) -> FilmScale {
+        self.film().scale(width.zip(height), speed)
+    }
+
+    /// What there is to know about what plays with this soundtrack, by its
+    /// index in the file. Without one it is the one that plays first.
+    pub fn details(&self, soundtrack: Option<u32>) -> Vec<FilmDetail> {
+        self.film().details(soundtrack)
     }
 
     /// The viewer has left: what to tell the server, which can then stop its

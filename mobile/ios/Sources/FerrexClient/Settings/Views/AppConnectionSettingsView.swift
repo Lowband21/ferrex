@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import FerrexConnectFfi
 import FerrexPresentationCore
 
 /// Android's "App & connection" page: account-backed subtitles, this
@@ -13,7 +14,10 @@ struct AppConnectionSettingsView: View {
     var body: some View {
         List {
             if model.isSignedIn { subtitlesSection }
-            if model.playerOrientationEnabled { playbackSection }
+            if model.playerOrientationEnabled {
+                playbackSection
+                mobileDataSection
+            }
             deviceSection
             connectionSection
             librarySection
@@ -86,6 +90,25 @@ struct AppConnectionSettingsView: View {
         } header: {
             SettingsSectionHeader("Playback on this iPhone")
         }
+    }
+
+    private var mobileDataSection: some View {
+        Section {
+            SettingsNote("Videos play in their original quality. With a limit, your server makes those smaller that would take more.")
+                .settingsRow()
+            mobileDataRow("No limit", nil)
+            ForEach(filmDataLimits(), id: \.bitsPerSecond) { limit in
+                let gigabytes = (Double(limit.bitsPerSecond) * 3_600 / 8e9).formatted(.number.precision(.fractionLength(1)))
+                mobileDataRow("Up to \(gigabytes) GB an hour, for \(limit.lines)p", limit.bitsPerSecond)
+            }
+        } header: {
+            SettingsSectionHeader("Mobile data")
+        }
+    }
+
+    private func mobileDataRow(_ title: String, _ limit: UInt64?) -> some View {
+        SettingsChoiceRow(title: title, selected: model.mobileDataLimit == limit) { model.chooseMobileDataLimit(limit) }
+            .settingsRow()
     }
 
     // MARK: This device

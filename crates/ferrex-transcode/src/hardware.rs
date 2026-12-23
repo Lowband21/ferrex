@@ -637,6 +637,7 @@ mod tests {
             bit_depth: if transfer == Transfer::Sdr { 8 } else { 10 },
             frame_rate: None,
             bit_rate: 12_000_000,
+            steady: false,
             burn: None,
         }
     }

@@ -19,6 +19,9 @@ pub mod contract;
 pub mod controls;
 mod diagnostics;
 mod film;
+/// The qualities of a film, and what the server makes of it.
+#[cfg(feature = "ui")]
+pub mod film_panel;
 /// Playback message and subscription DTOs.
 pub mod messages;
 mod mpv_adapter;

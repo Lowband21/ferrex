@@ -4,4 +4,5 @@
 pub mod defaults;
 pub mod device;
 pub mod facts;
+pub mod names;
 pub mod plan;

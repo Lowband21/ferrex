@@ -93,6 +93,7 @@ impl Task {
             bit_depth: if hdr { 10 } else { 8 },
             frame_rate: Some(Ratio(self.frames_per_second(), 1)),
             bit_rate: if hdr { 25_000_000 } else { 10_000_000 },
+            steady: false,
             burn: None,
         }
     }

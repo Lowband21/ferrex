@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.media3.common.Player
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
+import com.ferrex.connectivity.FilmQuality
 import okhttp3.OkHttpClient
 
 /** Read-only screen lifetime around the service-owned runtime. */
@@ -21,6 +22,9 @@ class PlaybackSessionViewModel internal constructor(internal val host: PlaybackS
     val bufferedPositionMs get() = host.bufferedPositionMs
     val audioWarning get() = host.audioWarning
     val controlProblem get() = host.controlProblem
+    internal val note get() = host.note
+    internal fun film() = host.film()
+    internal fun chooseQuality(quality: FilmQuality) = host.chooseQuality(quality)
     val updates get() = host.updates
     val queue get() = host.queue
     internal val queueReturnRequest get() = host.queueReturnRequest

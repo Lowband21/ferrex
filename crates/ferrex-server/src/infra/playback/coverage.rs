@@ -35,8 +35,10 @@ pub(super) async fn coverage(
         position: None,
         quality: Quality::Auto,
         connection: None,
+        limit: None,
         failed: Vec::new(),
         replaces: None,
+        still_playing: false,
     });
     let (language, region) = configured_locale();
     let mut count = Count {

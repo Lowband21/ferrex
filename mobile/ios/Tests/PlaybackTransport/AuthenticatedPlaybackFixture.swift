@@ -41,7 +41,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     private let ticketLifetime: Int
     /// When set, each media response body is sent in pieces of this many bytes,
     /// one piece every 100 ms, so the player's loading outlasts a short window.
-    private let pacedPieceBytes: Int?
+    private var pacedPieceBytes: Int?
     private let entityTag: String?
     private let parentID = UUID()
     /// The bridge-capability path segment; another origin may share it (and
@@ -175,6 +175,9 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
     func redirectMedia(to location: URL) {
         lock.withLock { redirect = location }
     }
+
+    /// The connection carries more, or less, from the next answer on.
+    func pace(_ bytes: Int?) { lock.withLock { pacedPieceBytes = bytes } }
 
     /// End the current grant now, as a lapse, revocation or login rotation
     /// would: its cookie is refused and the next ticket is a new grant.
@@ -394,7 +397,7 @@ final class AuthenticatedPlaybackFixture: @unchecked Sendable {
         responseHeaders["Cache-Control"] = "no-store"
         let head = "HTTP/1.1 \(response.0) Response\r\n" + responseHeaders.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n"
         let payload = Data(head.utf8) + response.2
-        let paced = response.1["Content-Type"] == "video/mp4" ? pacedPieceBytes : nil
+        let paced = response.1["Content-Type"] == "video/mp4" ? lock.withLock { pacedPieceBytes } : nil
         let answer = { @Sendable in self.send(payload, on: connection, id: id, paced: paced) }
         let waits = lock.withLock {
             guard response.0 == 410 && !endedStreams || response.1["Content-Type"] == "text/plain" && subtitlesWait else { return false }

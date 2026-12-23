@@ -11,7 +11,7 @@ use ferrex_api_types::types::playback::{
         MediaFacts, Ratio, SubtitleForm, SubtitleTrack, Transfer, VideoTrack,
     },
     plan::{
-        AudioOutput, Method, Playback, Quality, Reason, ReasonKind,
+        AudioOutput, Detail, Method, Playback, Quality, Reason, ReasonKind,
         SubtitleChoice, SubtitleDelivery, SubtitleOutput, VideoOutput,
     },
 };
@@ -32,9 +32,9 @@ pub(super) fn root() -> Root {
             ]
         },
         decode: |status, retry_after, body| {
-            let (session, method, start) =
-                playback::read(status, retry_after, body)?;
-            Ok(format!("{session} {method:?}\n{start:#?}\n"))
+            let read = playback::read(status, retry_after, body)?;
+            let session = read.session.unwrap_or_default();
+            Ok(format!("{session} {:?}\n{:#?}\n", read.method, read.start))
         },
         enums: || {
             vec![
@@ -96,6 +96,7 @@ fn reasons() -> Enum {
         AudioChannels,
         Subtitles,
         Connection,
+        DataLimit,
         Quality,
         Failed,
         ServerSpeed,
@@ -295,6 +296,10 @@ pub(crate) fn original() -> Playback {
         method: Method::Original,
         stream: None,
         note: None,
+        details: details([
+            ("Original", "4K HDR10 · HEVC · 62 Mb/s · MKV"),
+            ("Player", "Media3"),
+        ]),
         reasons: vec![],
         source: Some(source()),
         video: None,
@@ -304,6 +309,7 @@ pub(crate) fn original() -> Playback {
             codec: "truehd".into(),
             channels: 8,
             original: true,
+            about: "Dolby TrueHD 7.1 Atmos".into(),
         }],
         subtitles: subtitles([
             SubtitleDelivery::Player { name: None },
@@ -320,7 +326,16 @@ pub(crate) fn original() -> Playback {
             Quality::P720,
             Quality::P480,
         ],
+        original: Some("4K HDR".into()),
     }
+}
+
+fn details<const N: usize>(lines: [(&str, &str); N]) -> Vec<Detail> {
+    let lines = lines.map(|(label, value)| Detail {
+        label: label.into(),
+        value: value.into(),
+    });
+    lines.into()
 }
 
 /// The same film with German subtitles that the server draws into it.
@@ -331,9 +346,14 @@ pub(crate) fn converted() -> Playback {
         player: "media3".into(),
         method: Method::VideoConverted,
         stream: Some(format!("?transcode_session={session}&asset=main.m3u8")),
-        note: Some(
-            "Converted to 2160p HDR · with subtitles in the picture".into(),
-        ),
+        note: Some("Converted to 4K HDR".into()),
+        details: details([
+            ("Original", "4K HDR10 · HEVC · 62 Mb/s · MKV"),
+            ("Picture", "4K HDR · HEVC · 25 Mb/s"),
+            ("Subtitles", "Drawn into the picture"),
+            ("Why", "These subtitles have to be drawn into the picture"),
+            ("Player", "Media3"),
+        ]),
         reasons: vec![Reason {
             kind: ReasonKind::Subtitles,
             detail: Some("VobSub".into()),
@@ -354,6 +374,7 @@ pub(crate) fn converted() -> Playback {
             codec: "eac3".into(),
             channels: 6,
             original: false,
+            about: "Dolby Digital Plus 5.1, from Dolby TrueHD 7.1 Atmos".into(),
         }],
         subtitles: subtitles([
             SubtitleDelivery::Server,
@@ -364,5 +385,6 @@ pub(crate) fn converted() -> Playback {
         ]),
         subtitle: Some(SubtitleChoice::Track(4)),
         qualities: original().qualities,
+        original: original().original,
     }
 }

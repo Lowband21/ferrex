@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
@@ -30,15 +31,22 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
@@ -72,7 +80,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -95,6 +105,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.ferrex.android.core.playback.FilmView
 import com.ferrex.android.core.playback.PlaybackDiagnosticLog
 import com.ferrex.android.core.playback.PlaybackFailure
 import com.ferrex.android.core.playback.PlaybackFailureKind
@@ -116,6 +127,7 @@ import com.ferrex.android.core.playback.TvPlaybackOverlayReducer
 import com.ferrex.android.core.playback.TvPlaybackOverlayUiState
 import com.ferrex.android.core.playback.TvTrackPickerKind
 import com.ferrex.android.core.playback.toPlaybackTrackGroupSnapshots
+import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
@@ -136,6 +148,7 @@ private const val TV_PLAYER_TAG = "TvPlayerOverlay"
 private const val SEEK_BACK_MS = 10_000L
 private const val SEEK_FORWARD_MS = 30_000L
 private const val TV_AUTO_HIDE_MS = 5_000L
+private const val PHONE_AUTO_HIDE_MS = 3_000
 
 private enum class AspectRatioMode(
     val label: String,
@@ -312,7 +325,11 @@ typealias TvPlayerControlsContent = @Composable (
     onSeekForward: () -> Unit, onAudio: () -> Unit, onSubtitle: () -> Unit,
     guardedAction: (() -> Unit) -> Unit,
     queue: com.ferrex.presentation.core.Queue?, onPrevious: () -> Unit, onNext: () -> Unit, onQueue: () -> Unit,
+    panels: FilmPanelActions,
 ) -> Unit
+
+/** Opens what there is to choose or to know about the film. Null where there is nothing. */
+class FilmPanelActions(val quality: (() -> Unit)?, val details: (() -> Unit)?)
 
 @Composable
 fun PlayerScreen(
@@ -947,12 +964,22 @@ private fun PlayerContent(
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     var queueOpen by remember(session.launchId) { mutableStateOf(false) }
     var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
+    // On a phone. The TV has its own controls.
+    var controlsVisible by remember { mutableStateOf(false) }
+    var barHeight by remember { mutableIntStateOf(0) }
+    var filmPanel by remember(session.launchId) { mutableStateOf<FilmPanel?>(null) }
+    val film = filmView(session, controlsVisible || filmPanel != null)
+    val note by session.note.collectAsState()
     LaunchedEffect(videoOnly) {
         if (videoOnly) {
             queueOpen = false
             localNowPlayingOpen = false
+            filmPanel = null
         }
     }
+    // The line belongs to the time bar, and nothing else holds that.
+    LaunchedEffect(controlsVisible) { if (!controlsVisible && filmPanel == FilmPanel.Quality) filmPanel = null }
+    BackHandler(filmPanel != null) { filmPanel = null }
     val exoPlayer = session.player ?: return
     val outputDiagnostics = remember { PlayerOutputDiagnostics() }
     val phoneBuffering = remember { PhoneBufferingIndicator() }
@@ -992,8 +1019,12 @@ private fun PlayerContent(
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     useController = chrome == PlayerChrome.Phone
                     controllerAutoShow = true
-                    controllerShowTimeoutMs = 3_000
+                    controllerShowTimeoutMs = PHONE_AUTO_HIDE_MS
                     setShowSubtitleButton(true)
+                    if (this is PhonePlayerView) {
+                        setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { controlsVisible = it == android.view.View.VISIBLE })
+                        onBarHeight = { barHeight = it }
+                    }
                 }
             },
             update = { view ->
@@ -1012,6 +1043,9 @@ private fun PlayerContent(
                 else view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 view.useController = chrome == PlayerChrome.Phone && !videoOnly
                 view.resizeMode = if (portraitPhone || videoOnly) AspectRatioFrameLayout.RESIZE_MODE_FIT else aspectRatioMode.resizeMode
+                // Setting it starts it over.
+                val hideAfterMs = if (filmPanel == FilmPanel.Quality) 0 else PHONE_AUTO_HIDE_MS
+                if (view.controllerShowTimeoutMs != hideAfterMs) view.controllerShowTimeoutMs = hideAfterMs
                 (view as? PhonePlayerView)?.updateActions(
                     queue = queue,
                     onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
@@ -1027,6 +1061,9 @@ private fun PlayerContent(
                         val modes = AspectRatioMode.entries
                         aspectRatioMode = modes[(aspectRatioMode.ordinal + 1) % modes.size]
                     },
+                    onQuality = film?.scale?.let { { filmPanel = FilmPanel.Quality.takeIf { filmPanel != it } } },
+                    onDetails = film?.details?.ifEmpty { null }?.let { { filmPanel = FilmPanel.Details.takeIf { filmPanel != it } } },
+                    open = filmPanel,
                 )
             },
             onRelease = { view ->
@@ -1047,8 +1084,27 @@ private fun PlayerContent(
                 tvControlsContent = tvControlsContent,
                 tvDialogVisible = tvDialogVisible,
                 onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
+                note = note,
                 modifier = Modifier.fillMaxSize(),
             )
+        } else if (!videoOnly) {
+            val safe = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            val overBar = Modifier.padding(bottom = with(LocalDensity.current) { barHeight.toDp() })
+                .windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal))
+            FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).windowInsetsPadding(safe).padding(top = 8.dp, start = 8.dp))
+            when (filmPanel) {
+                FilmPanel.Quality -> film?.scale?.let { scale ->
+                    QualityScale(scale, { quality ->
+                        filmPanel = null
+                        if (attachment?.let(session::attached) == true) session.chooseQuality(quality)
+                    }, Modifier.align(Alignment.BottomCenter).then(overBar).padding(horizontal = 24.dp))
+                }
+                FilmPanel.Details -> FilmDetails(film?.details.orEmpty(), Modifier.align(Alignment.BottomEnd).then(overBar).padding(horizontal = 16.dp)) {
+                    Box(Modifier.size(48.dp).clickable(role = Role.Button) { filmPanel = null }.semantics { contentDescription = "Close" },
+                        contentAlignment = Alignment.Center) { BrowseIcon("close", size = 16.dp) }
+                }
+                null -> Unit
+            }
         }
 
         if (!videoOnly && localNowPlayingOpen && channelStatus == null) {
@@ -1110,6 +1166,19 @@ private fun PlayerContent(
     }
 }
 
+/** How the film plays, kept up to date while somebody looks. */
+@Composable
+private fun filmView(session: PlaybackSessionViewModel, watched: Boolean): FilmView? {
+    var film by remember(session.launchId) { mutableStateOf<FilmView?>(null) }
+    LaunchedEffect(session.launchId, watched) {
+        while (watched) {
+            film = session.film()
+            delay(500)
+        }
+    }
+    return film
+}
+
 @Composable
 private fun TvPlayerOverlay(
     session: PlaybackSessionViewModel,
@@ -1118,6 +1187,7 @@ private fun TvPlayerOverlay(
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
     tvDialogVisible: Boolean = false,
+    note: String? = null,
     modifier: Modifier = Modifier,
     onOpenQueue: () -> Unit = {},
 ) {
@@ -1241,6 +1311,16 @@ private fun TvPlayerOverlay(
         }
     }
 
+    val film = filmView(session, overlayState.controlsVisible)
+    // Another form of the film can have nothing to choose from.
+    val filmPanel = when (overlayState.picker) {
+        TvTrackPickerKind.Quality -> FilmPanel.Quality
+        TvTrackPickerKind.Details -> FilmPanel.Details
+        else -> null
+    }
+    val nothingToShow = filmPanel == FilmPanel.Quality && film?.scale == null || filmPanel == FilmPanel.Details && film == null
+    LaunchedEffect(nothingToShow) { if (nothingToShow) dispatch(TvPlaybackOverlayEvent.PickerDismissed) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1275,7 +1355,7 @@ private fun TvPlayerOverlay(
             }
             .focusable(),
     ) {
-        val controlsVisible = overlayState.controlsVisible && overlayState.picker == null
+        val controlsVisible = overlayState.controlsVisible && (overlayState.picker == null || filmPanel != null)
         AnimatedVisibility(
             visible = overlayState.controlsVisible && tvControlsContent == null,
             enter = fadeIn(),
@@ -1321,7 +1401,16 @@ private fun TvPlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            if (tvControlsContent != null) {
+            if (tvControlsContent != null) Column(if (filmPanel == null) Modifier else Modifier.background(Brush.verticalGradient(
+                listOf(Color.Transparent, T.Canvas.copy(alpha = .72f))))) {
+                if (filmPanel == FilmPanel.Quality) film?.scale?.let { scale ->
+                    RemoteQualityScale(scale, { quality ->
+                        if (attached()) session.chooseQuality(quality)
+                        dispatch(TvPlaybackOverlayEvent.PickerSelected)
+                    }, Modifier.padding(horizontal = 48.dp))
+                }
+                if (filmPanel == FilmPanel.Details) RemoteFilmDetails(film?.details.orEmpty(), { dispatch(TvPlaybackOverlayEvent.PickerDismissed) },
+                    Modifier.align(Alignment.End).padding(end = 48.dp, bottom = 12.dp))
                 tvControlsContent(position, duration, buffered, overlayState.isPlaying, selectedAudioSummary, selectedSubtitleSummary,
                     safeControlFocusRequester,
                     { dispatch(TvPlaybackOverlayEvent.Back) },
@@ -1331,7 +1420,10 @@ private fun TvPlayerOverlay(
                     { dispatch(TvPlaybackOverlayEvent.OpenAudioPicker) },
                     { dispatch(TvPlaybackOverlayEvent.OpenSubtitlePicker) },
                     { action -> if (attached()) { action(); interactionTick += 1 } },
-                    queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue)
+                    queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue,
+                    FilmPanelActions(
+                        film?.scale?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
+                        film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } }))
             } else {
             Column(
                 modifier = Modifier.padding(
@@ -1420,12 +1512,14 @@ private fun TvPlayerOverlay(
             }
         }
 
-        overlayState.picker?.let { picker ->
+        FilmNote(note, controlsVisible, Modifier.align(Alignment.TopStart).padding(start = 40.dp, top = 28.dp))
+
+        overlayState.picker?.takeIf { filmPanel == null }?.let { picker ->
             TrackSelectionPanel(
                 picker = picker,
                 options = when (picker) {
                     TvTrackPickerKind.Audio -> audioOptions
-                    TvTrackPickerKind.Subtitles -> subtitleOptions
+                    else -> subtitleOptions
                 },
                 onDismiss = { dispatch(TvPlaybackOverlayEvent.PickerDismissed) },
                 onSelect = { option ->
@@ -1476,15 +1570,15 @@ private fun TrackSelectionPanel(
     val initialFocusKey = options.firstOrNull { it.option.selectable }?.option?.key
     val title = when (picker) {
         TvTrackPickerKind.Audio -> "Audio tracks"
-        TvTrackPickerKind.Subtitles -> "Subtitle tracks"
+        else -> "Subtitle tracks"
     }
     val helperText = when (picker) {
         TvTrackPickerKind.Audio -> "Choose the audio stream reported by ExoPlayer. Capability warnings stay visible instead of hiding playable audio."
-        TvTrackPickerKind.Subtitles -> "Choose a subtitle track or turn subtitles off."
+        else -> "Choose a subtitle track or turn subtitles off."
     }
     val emptyMessage = when (picker) {
         TvTrackPickerKind.Audio -> "No audio tracks have been reported yet. Playback can continue while ExoPlayer discovers tracks."
-        TvTrackPickerKind.Subtitles -> "No subtitle tracks have been reported yet. The Off option remains available."
+        else -> "No subtitle tracks have been reported yet. The Off option remains available."
     }
     val hasReportedTracks = options.any { !it.option.isOff }
     val panelColors = FerrexStatusTone.Secondary.colors()

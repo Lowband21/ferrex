@@ -2,11 +2,16 @@ package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.connectivity.FeatureRequest
+import com.ferrex.connectivity.FilmAdvice
 import com.ferrex.connectivity.FilmAnswer
+import com.ferrex.connectivity.FilmDetail
 import com.ferrex.connectivity.FilmDevice
 import com.ferrex.connectivity.FilmLanguages
+import com.ferrex.connectivity.FilmLoading
 import com.ferrex.connectivity.FilmPlaybackHandle
+import com.ferrex.connectivity.FilmQuality
 import com.ferrex.connectivity.FilmRecovery
+import com.ferrex.connectivity.FilmScale
 import com.ferrex.connectivity.FilmSubtitleChoice
 import com.ferrex.connectivity.FilmSubtitleMode
 import com.ferrex.connectivity.FilmTrouble
@@ -34,6 +39,13 @@ internal const val MEDIA3_PLAYER = "media3"
 /** A call to the viewer's server with the credential playback was admitted with. Null once that is gone. */
 internal typealias FilmCalls = (FeatureRequest) -> Call?
 
+/** What a viewer can see of how a film plays. */
+internal data class FilmView(
+    val details: List<FilmDetail>,
+    /** Null where there is nothing to choose from. */
+    val scale: FilmScale?,
+)
+
 /**
  * One film or episode from its launch to its end: asks the server how this device plays it, and for another way
  * when it stops. The rules are ferrex-client-core's. This sends its requests and tells it what Media3 reports.
@@ -43,6 +55,8 @@ internal typealias FilmCalls = (FeatureRequest) -> Call?
  */
 class FilmOpening internal constructor(
     private val film: FilmPlaybackHandle,
+    /** Milliseconds that never go back. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val device: suspend () -> FilmDevice,
 ) : AbstractCoroutineContextElement(FilmOpening) {
     companion object Key : CoroutineContext.Key<FilmOpening>
@@ -59,6 +73,17 @@ class FilmOpening internal constructor(
     internal var settled: FilmSubtitleChoice? = null
         private set
 
+    /** The server's last answer was what plays already. */
+    @Volatile internal var unchanged = false
+        private set
+
+    /** What plays may not go on either: it takes more than the viewer allows by now. */
+    @Volatile internal var ends = false
+        private set
+
+    /** Another film, opened after this one. What this one showed about the connection still holds. */
+    internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, device)
+
     /** On the main thread, where the player and its tracks live. */
     internal fun begin() { languages = tracks().languages() }
 
@@ -67,32 +92,45 @@ class FilmOpening internal constructor(
 
     /** The film from [positionMs] on, once [ticket] has admitted it. Both requests go out together. */
     internal suspend fun open(positionMs: Long, ticket: suspend () -> ApiResult<PreparedPlayback>): ApiResult<PreparedPlayback> = coroutineScope {
-        val answer = async { ask(positionMs) }
-        when (val admitted = ticket()) {
-            is ApiResult.Success -> when (val how = answer.await()) {
-                is FilmAnswer.Play -> {
-                    PlaybackDiagnosticLog.info(FILM_TAG, "plays ${if (how.start.stream == null) "the original" else "a stream"}: ${how.start.note ?: "as it is"}")
-                    ApiResult.Success(admitted.data.copy(film = how.start))
-                }
-                is FilmAnswer.Unplayable -> ApiResult.HttpError(422, how.message)
-                is FilmAnswer.NoAnswer -> "The server did not say how to play this video.".let {
-                    if (how.away) ApiResult.NetworkError(it) else ApiResult.ServerError(it)
-                }
+        ends = false
+        val asked = async { ask(positionMs) }
+        val admitted = ticket()
+        if (admitted !is ApiResult.Success) {
+            asked.cancel()
+            // Whatever the server says to it, the player does not get that.
+            forget()
+            return@coroutineScope admitted
+        }
+        val reply = asked.await()
+        when (val how = reply?.let { film.answered(it.status.toUShort(), it.retryAfter, it.body) } ?: film.unanswered()) {
+            is FilmAnswer.Play -> {
+                PlaybackDiagnosticLog.info(FILM_TAG, "plays ${if (how.start.stream == null) "the original" else "a stream"}: ${how.start.note ?: "as it is"}${if (how.same) ", as before" else ""}")
+                unchanged = how.same
+                ApiResult.Success(admitted.data.copy(film = how.start))
             }
-            else -> { answer.cancel(); admitted }
+            is FilmAnswer.Unplayable -> {
+                ends = how.ends
+                ApiResult.HttpError(422, how.message)
+            }
+            is FilmAnswer.NoAnswer -> "The server did not say how to play this video.".let {
+                if (how.away) ApiResult.NetworkError(it) else ApiResult.ServerError(it)
+            }
         }
     }
 
-    private suspend fun ask(positionMs: Long): FilmAnswer {
+    /** Null when nothing usable came back. */
+    private suspend fun ask(positionMs: Long): FilmReply? {
         val request = try { film.request(device(), languages, positionMs.coerceAtLeast(0).toULong()) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 PlaybackDiagnosticLog.warn(FILM_TAG, "The device could not be described: ${failure.javaClass.simpleName}")
-                return film.unanswered()
+                return null
             }
-        val reply = calls(request)?.reply(request.maximumBytes.toLong()) ?: return film.unanswered()
-        return film.answered(reply.status.toUShort(), reply.retryAfter, reply.body)
+        return calls(request)?.reply(request.maximumBytes.toLong())
     }
+
+    /** Nobody waits for the answer to the last request. */
+    internal fun forget() { film.unanswered() }
 
     /** How long to wait before asking again how to play the film, or null when the viewer has to know of [failure]. */
     internal fun stopped(failure: PlaybackFailure, positionMs: Long): Long? {
@@ -102,6 +140,18 @@ class FilmOpening internal constructor(
             FilmRecovery.GiveUp -> null
         }
     }
+
+    /** How the film loads, about once a second. What the connection calls for. */
+    internal fun loading(loading: FilmLoading): FilmAdvice = film.loading(clock().toULong(), loading)
+
+    /** So many [bytes] of the original came in [ms]. Whether to ask again how to play the film. */
+    internal fun measured(bytes: Long, ms: Long): Boolean = film.measured(clock().toULong(), bytes.toULong(), ms.toULong())
+
+    /** The most bits a second the viewer allows on this connection. [loading] says when to ask again. */
+    internal fun allow(bitsPerSecond: Long?) = film.allow(bitsPerSecond?.toULong())
+
+    /** This device is on another network now. */
+    internal fun moved() = film.moved()
 
     /**
      * The viewer sees other subtitles, null for some that the server did not name. Whether only another stream has
@@ -113,11 +163,29 @@ class FilmOpening internal constructor(
         return film.chooseSubtitle(choice).also { asks -> if (!asks) settled = choice }
     }
 
+    /** The viewer chose how much of the film to get. Whether that takes another request. */
+    internal fun choose(quality: FilmQuality): Boolean = film.chooseQuality(quality)
+
+    /** What a viewer should know about how the film plays, in a few words. Null for the original. */
+    internal fun note(): String? = film.note()
+
+    /**
+     * How the film plays, with a picture of [size] on the screen, over a connection that the player has seen carry
+     * [speed] bits a second, and with the [soundtrack] at this place in the file.
+     */
+    internal fun view(size: Pair<Int, Int>?, speed: Long?, soundtrack: UInt?) = FilmView(film.details(soundtrack),
+        film.scale(size?.first?.toUInt(), size?.second?.toUInt(), speed?.toULong()).takeIf { it.steps.size > 1 })
+
     /** The stream that was asked for plays. */
     internal fun replaced() { settled = shown }
 
-    /** Nobody waits for it any more, or it does not come. The one before it goes on. */
-    internal fun kept() { shown = settled; film.chooseSubtitle(settled) }
+    /** Nobody waits for it any more, or it does not come. The one before it goes on. Whether it lacks what the viewer sees chosen. */
+    internal fun kept(): Boolean {
+        val lacking = shown != settled
+        shown = settled
+        film.chooseSubtitle(settled)
+        return lacking
+    }
 
     /** The viewer has left. The server would notice by itself, only later. */
     internal fun close() {

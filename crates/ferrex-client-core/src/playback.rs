@@ -10,6 +10,10 @@
 //!
 //! The original does not depend on any of this. Without an answer (an older
 //! server, a lost request) it plays as it always did.
+//!
+//! While a film is open the app also says how it loads. [`FilmPlayback::loading`]
+//! notices when a connection is too slow for it, or has recovered, and has the
+//! app ask until the server knows.
 
 use crate::{
     feature::{self, FeatureMethod, FeatureRequest, FeatureRequestError},
@@ -17,14 +21,18 @@ use crate::{
 };
 use ferrex_api_types::{
     api::types::ApiResponse,
-    types::playback::plan::{
-        Attempt, Method, Part, Playback, PlaybackRequest, Quality,
-        SubtitleDelivery, SubtitleOutput,
+    types::playback::{
+        names,
+        plan::{
+            Attempt, LEAST_BIT_RATE, Method, Part, Playback, PlaybackRequest,
+            SubtitleDelivery, SubtitleOutput,
+        },
     },
 };
 use serde::Deserialize;
 use uuid::Uuid;
 
+pub use connection::{FilmAdvice, FilmLoading};
 /// What an app reports about the device it runs on. It goes to the server as
 /// it is.
 pub use ferrex_api_types::types::playback::{
@@ -36,11 +44,18 @@ pub use ferrex_api_types::types::playback::{
         SubtitleFormat as FilmSubtitleFormat, VideoSupport as FilmVideoSupport,
     },
     facts::Chroma as FilmChroma,
-    plan::SubtitleChoice as FilmSubtitleChoice,
+    plan::{Quality as FilmQuality, SubtitleChoice as FilmSubtitleChoice},
 };
 
+mod connection;
+mod scale;
 #[cfg(test)]
 mod tests;
+
+pub use scale::{FilmScale, FilmSpeed, FilmStep};
+
+use connection::{Connection, Load, PATIENCE_MS, Pause, REMEMBER_MS, is_ample};
+use scale::Offer;
 
 /// A film with a hundred subtitle tracks takes about 50 KiB.
 const ANSWER_MAX_BYTES: usize = 1 << 20;
@@ -65,6 +80,29 @@ const PAUSES: [u64; TRIES] = [0, 2, 5, 5, 5, 5];
 /// again takes about half a minute.
 const ABSENCES: [u64; TRIES] = [0, 2, 5, 10, 15, 15];
 
+/// The first pause before a request that got lost is sent again.
+const LOST_PAUSE_MS: u64 = 2_000;
+
+/// Something to choose for [`FilmPlayback::allow`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilmDataLimit {
+    pub bits_per_second: u64,
+    /// The lines of a picture that this is good for.
+    pub lines: u32,
+}
+
+/// The most that playback may take where data costs money: one for each
+/// quality below a 4K film.
+pub fn data_limits() -> Vec<FilmDataLimit> {
+    let below = [FilmQuality::P1080, FilmQuality::P720, FilmQuality::P480];
+    let limits = below.into_iter().filter_map(FilmQuality::limits);
+    let limits = limits.map(|limits| FilmDataLimit {
+        bits_per_second: limits.bit_rate,
+        lines: limits.height,
+    });
+    limits.collect()
+}
+
 /// One film or episode, from the moment it is opened until it is closed.
 #[derive(Debug, Clone)]
 pub struct FilmPlayback {
@@ -73,21 +111,64 @@ pub struct FilmPlayback {
     soundtrack: Option<u32>,
     /// The same, where the player's own menu was not enough.
     subtitle: Option<FilmSubtitleChoice>,
+    quality: FilmQuality,
+    limit: Option<u64>,
+    connection: Connection,
+    /// How fast the viewer has films play, in percent.
+    pace: u32,
+    /// What the server last went by. It has to hear of any change, but a
+    /// request can get lost, above all while a phone leaves its Wi-Fi.
+    settled: Option<Terms>,
+    /// When the last request went out, while its answer is not there.
+    asked_at: Option<u64>,
+    lost: Pause,
+    /// What the film takes where nothing limits it, in bits a second.
+    most: Option<u64>,
     failed: Vec<Attempt>,
-    /// Where playback starts once the server has answered.
-    asked_ms: u64,
+    asked: Asked,
     current: Option<Current>,
+    /// What plays has come to a stop. Another request has to get it going.
+    stopped: bool,
     stop: Option<Stop>,
+    /// When the app last said something, by its own clock.
+    seen_ms: u64,
+}
+
+/// What the server has to make do with, in bits a second of the film.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Terms {
+    /// What the connection carries, once that proved too little.
+    connection: Option<u64>,
+    /// What the viewer allows.
+    limit: Option<u64>,
+}
+
+/// The last request, as far as its answer depends on it.
+#[derive(Debug, Clone, Default)]
+struct Asked {
+    /// Where playback starts once the server has answered.
+    position_ms: u64,
+    quality: FilmQuality,
+    terms: Terms,
+    /// The players that move between qualities by themselves. They get more
+    /// than one only while the connection matters.
+    adaptive: Vec<String>,
 }
 
 /// What plays now.
 #[derive(Debug, Clone)]
-struct Current {
+pub(crate) struct Current {
     /// Absent if the server never answered.
-    session: Option<Uuid>,
-    method: Method,
+    pub session: Option<Uuid>,
+    pub method: Method,
+    /// The one that was asked for.
+    quality: FilmQuality,
+    /// The viewer allowed that much of it.
+    limit: Option<u64>,
     from_ms: u64,
-    start: FilmStart,
+    pub start: FilmStart,
+    load: Load,
+    offer: Offer,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,11 +182,16 @@ struct Stop {
 pub enum FilmAnswer {
     Play {
         start: FilmStart,
+        /// It is what plays already. The player goes on.
+        same: bool,
     },
     /// Nothing on this device can show the film, in whatever form.
     Unplayable {
         /// A sentence for the viewer.
         message: String,
+        /// What plays may not go on either. It takes more than the viewer
+        /// allows by now.
+        ends: bool,
     },
     /// The server gave no answer, and the original is not worth another try.
     /// Whatever led to the request is still wrong.
@@ -125,7 +211,8 @@ pub struct FilmStart {
     /// What to add to the address of the original to get the stream made of
     /// it, an HLS playlist. Absent for the original itself.
     pub stream: Option<String>,
-    /// One line for the viewer about what is not the original.
+    /// What the server did to the film: `Converted to 1080p`. Absent for the
+    /// original. The viewer reads [`FilmPlayback::note`].
     pub note: Option<String>,
     /// Those of what plays, in its order, as far as the server knows them.
     pub soundtracks: Vec<FilmSoundtrack>,
@@ -133,6 +220,20 @@ pub struct FilmStart {
     pub subtitles: Vec<FilmSubtitle>,
     /// Those that are part of the picture now. No player can hide them.
     pub drawn: Option<FilmSubtitleChoice>,
+    /// Bits a second the connection carries, once they proved too few. A
+    /// player that moves between qualities begins with what fits into it.
+    pub connection: Option<u64>,
+    /// Everything but the sound, which [`FilmPlayback::details`] adds.
+    pub details: Vec<FilmDetail>,
+}
+
+/// One line about what plays, for a viewer who asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmDetail {
+    /// `Picture`.
+    pub label: String,
+    /// `1080p HDR · HEVC · 10 Mb/s`.
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +245,8 @@ pub struct FilmSoundtrack {
     pub name: Option<String>,
     /// The viewer chose it by hand.
     pub chosen: bool,
+    /// `Dolby Digital Plus 5.1, from DTS-HD MA 7.1`, where the server says.
+    pub about: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,11 +311,37 @@ impl FilmPlayback {
             media: feature::id(media_id)?,
             soundtrack: None,
             subtitle: None,
+            quality: FilmQuality::Auto,
+            limit: None,
+            connection: Connection::default(),
+            pace: 100,
+            settled: None,
+            asked_at: None,
+            lost: Pause::default(),
+            most: None,
             failed: Vec::new(),
-            asked_ms: 0,
+            asked: Asked::default(),
             current: None,
+            stopped: false,
             stop: None,
+            seen_ms: 0,
         })
+    }
+
+    /// Another film, opened after this one.
+    pub fn next(
+        &self,
+        now_ms: u64,
+        media_id: &str,
+    ) -> Result<Self, FeatureRequestError> {
+        let mut next = Self::new(media_id)?;
+        next.seen_ms = now_ms;
+        next.limit = self.limit;
+        if now_ms.saturating_sub(self.seen_ms) < REMEMBER_MS {
+            next.quality = self.quality;
+            next.connection = self.connection.kept();
+        }
+        Ok(next)
     }
 
     /// Asks how to play the film from `position_ms` on. `languages` are those
@@ -223,7 +352,19 @@ impl FilmPlayback {
         languages: FilmLanguages,
         position_ms: u64,
     ) -> Result<FeatureRequest, FeatureRequestError> {
-        self.asked_ms = position_ms;
+        let adapts = |player: &&FilmPlayer| {
+            player.stream.as_ref().is_some_and(|stream| stream.adaptive)
+        };
+        let adaptive = device.players.iter().filter(adapts);
+        let adaptive = adaptive.map(|player| player.name.clone());
+        let terms = self.terms();
+        self.asked_at = Some(self.seen_ms);
+        self.asked = Asked {
+            position_ms,
+            quality: self.quality,
+            terms,
+            adaptive: adaptive.filter(|_| terms != Terms::default()).collect(),
+        };
         let path = format!("/api/v1/stream/{}/playback", self.media);
         // Another one that nobody plays only ends unused.
         FeatureRequest::post_read(path, ANSWER_MAX_BYTES).with_body(
@@ -233,10 +374,12 @@ impl FilmPlayback {
                 subtitle: self.subtitle.clone(),
                 kept: languages,
                 position: Some(position_ms as f64 / 1000.0),
-                quality: Quality::Auto,
-                connection: None,
+                quality: self.quality,
+                connection: terms.connection,
+                limit: terms.limit,
                 failed: self.failed.clone(),
                 replaces: self.current.as_ref().and_then(|one| one.session),
+                still_playing: self.current.is_some() && !self.stopped,
             },
         )
     }
@@ -248,53 +391,269 @@ impl FilmPlayback {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> FilmAnswer {
+        self.asked_at = None;
         match read(status, retry_after, body) {
-            Ok((session, method, start)) => self.play(Current {
-                session: Some(session),
-                method,
-                from_ms: self.asked_ms,
-                start,
-            }),
-            Err(ResponseError::Rejected { status: 422, .. }) => {
-                let message = refusal(body);
-                FilmAnswer::Unplayable { message }
+            Ok(mut current) => {
+                let Asked { quality, terms, .. } = self.asked;
+                current.from_ms = self.asked.position_ms;
+                current.quality = quality;
+                current.limit = terms.limit;
+                let player = current.start.player.as_ref();
+                let mut adaptive = self.asked.adaptive.iter();
+                current.load.adapts = current.method == Method::VideoConverted
+                    && adaptive.any(|name| Some(name) == player);
+                let full = [FilmQuality::Auto, FilmQuality::Original];
+                if terms == Terms::default() && full.contains(&quality) {
+                    self.most = current.load.now;
+                }
+                current.load.most = self.most.or(current.load.most);
+                let answer = self.play(current);
+                self.settle(matches!(
+                    answer,
+                    FilmAnswer::Play { same: true, .. }
+                ));
+                answer
             }
-            Err(_) => self.play_original(is_away(status, None)),
+            Err(ResponseError::Rejected { status: 422, .. }) => {
+                let current = self.current.as_ref().filter(|_| !self.stopped);
+                let ends = current.is_some_and(|current| {
+                    is_tighter(self.asked.terms.limit, current.limit)
+                });
+                self.keep_quality();
+                self.settle(true);
+                self.stopped |= ends;
+                let message = refusal(body);
+                FilmAnswer::Unplayable { message, ends }
+            }
+            Err(_) => {
+                if status == 401 || is_passing(status, None) {
+                    self.lost.begin(self.seen_ms, LOST_PAUSE_MS);
+                } else {
+                    // It does not know the question.
+                    self.settle(true);
+                }
+                self.play_original(is_away(status, None))
+            }
         }
     }
 
     /// The same without a response: the request was lost, or took longer than
     /// the app wants to wait.
     pub fn unanswered(&mut self) -> FilmAnswer {
+        self.asked_at = None;
+        self.lost.begin(self.seen_ms, LOST_PAUSE_MS);
         self.play_original(true)
+    }
+
+    fn terms(&self) -> Terms {
+        let pace = u64::from(self.pace);
+        let limit = self.limit;
+        let speed = self.connection.speed.map(|speed| speed * 100 / pace);
+        Terms {
+            // It does not matter where it carries all that the viewer allows.
+            connection: speed.filter(|speed| {
+                limit.is_none_or(|limit| !is_ample(*speed, limit))
+            }),
+            limit,
+        }
+    }
+
+    /// The server has answered. `same` when nothing changes.
+    fn settle(&mut self, same: bool) {
+        self.settled = Some(self.asked.terms);
+        self.lost = Pause::default();
+        self.connection.answered(self.seen_ms, same);
+    }
+
+    fn is_settled(&self) -> bool {
+        !self.connection.fell_short && self.settled == Some(self.terms())
     }
 
     fn play_original(&mut self, away: bool) -> FilmAnswer {
         let current = self.current.clone().unwrap_or(Current {
             session: None,
             method: Method::Original,
+            quality: self.asked.quality,
+            limit: None,
             from_ms: 0,
             start: FilmStart::default(),
+            load: Load::default(),
+            offer: Offer::default(),
         });
         let original = current.start.stream.is_none()
             && self.failed.is_empty()
+            && current.quality == self.asked.quality
             && !current.start.draws(self.subtitle.as_ref());
         if !original {
+            self.keep_quality();
             return FilmAnswer::NoAnswer { away };
         }
         self.play(Current {
-            from_ms: self.asked_ms,
+            from_ms: self.asked.position_ms,
             ..current
         })
     }
 
+    /// The server did not do what was asked. A film that goes on all the same
+    /// stays as it was chosen before.
+    fn keep_quality(&mut self) {
+        if let Some(current) = &self.current
+            && !self.stopped
+            && self.quality == self.asked.quality
+        {
+            self.quality =
+                still_chosen(current.quality, current.limit, self.limit);
+        }
+    }
+
     fn play(&mut self, mut current: Current) -> FilmAnswer {
+        current.start.connection = self.connection.speed;
         for one in &mut current.start.soundtracks {
             one.chosen = self.soundtrack == Some(one.track);
         }
         let start = current.start.clone();
+        let old = self.current.take().filter(|_| !self.stopped);
+        let old = old.filter(|old| {
+            // Without an answer the app chose the player.
+            let player =
+                old.start.player.is_none() || old.start.player == start.player;
+            player && old.start.stream == start.stream
+        });
+        let same = old.is_some();
+        if let Some(old) = old {
+            current.from_ms = old.from_ms;
+        }
         self.current = Some(current);
-        FilmAnswer::Play { start }
+        self.stopped = false;
+        FilmAnswer::Play { start, same }
+    }
+
+    /// How the film loads, about once a second while it should play. `now_ms`
+    /// is a clock that never goes back.
+    pub fn loading(&mut self, now_ms: u64, loading: FilmLoading) -> FilmAdvice {
+        self.seen_ms = now_ms;
+        if let Some(pace) = loading.pace {
+            // Players also change it a little to keep up with others.
+            self.pace = (pace.saturating_add(12) / 25 * 25).max(100);
+        }
+        let asks = self.asked_at.is_some_and(|at| now_ms < at + PATIENCE_MS);
+        if asks || self.current.is_none() || self.stopped {
+            return FilmAdvice::GoOn;
+        }
+        let load = self.load();
+        if self.quality == FilmQuality::Auto
+            && self.is_settled()
+            && let Some(advice) = self.connection.look(now_ms, loading, load)
+        {
+            return advice;
+        }
+        if self.is_settled() || !self.lost.is_over(now_ms) {
+            return FilmAdvice::GoOn;
+        }
+        FilmAdvice::Ask
+    }
+
+    fn load(&self) -> Load {
+        let load = self.current.as_ref().map(|current| current.load);
+        let limit = self.limit;
+        let load = load.unwrap_or_default();
+        Load { limit, ..load }.at(self.pace)
+    }
+
+    /// What came of [`FilmAdvice::Measure`]: so many bytes of the original in
+    /// this time, or none. Returns whether to send another request. Otherwise
+    /// [`Self::loading`] says when.
+    pub fn measured(&mut self, now_ms: u64, bytes: u64, ms: u64) -> bool {
+        let load = self.load();
+        self.connection.measured(now_ms, bytes, ms, load);
+        self.asked_at.is_none() && !self.stopped && !self.is_settled()
+    }
+
+    /// The most bits a second the viewer allows on the connection in use.
+    /// [`Self::loading`] says when the server has to know.
+    pub fn allow(&mut self, limit: Option<u64>) {
+        let before = std::mem::replace(&mut self.limit, limit);
+        self.quality = still_chosen(self.quality, before, limit);
+    }
+
+    /// The device is on another network now. What the last one carried says
+    /// nothing about it.
+    pub fn moved(&mut self) {
+        self.connection = Connection::default();
+    }
+
+    /// The viewer chose how much of the film to get. Returns whether to send
+    /// another request. If that comes to nothing while the film goes on, the
+    /// choice is void.
+    pub fn choose_quality(&mut self, quality: FilmQuality) -> bool {
+        let old = std::mem::replace(&mut self.quality, quality);
+        old != quality && self.current.is_some()
+    }
+
+    pub fn quality(&self) -> FilmQuality {
+        self.quality
+    }
+
+    /// What the server last said to play.
+    pub fn plays(&self) -> Option<&FilmStart> {
+        self.current.as_ref().map(|current| &current.start)
+    }
+
+    /// A few words about how the film plays. None for the original, as long as
+    /// anything gets through in time.
+    pub fn note(&self) -> Option<String> {
+        if self.too_slow() {
+            return Some("Connection too slow".into());
+        }
+        self.plays()?.note.clone()
+    }
+
+    /// Whether the connection was last seen to carry less than the least that
+    /// a server makes of a film. Nobody looks once the viewer has chosen.
+    pub fn too_slow(&self) -> bool {
+        let seen = self.connection.seen(self.seen_ms);
+        self.quality == FilmQuality::Auto
+            && seen.is_some_and(|speed| speed < LEAST_BIT_RATE)
+    }
+
+    /// The qualities to choose from. `size` is that of the picture on the
+    /// screen, and `speed` the bits a second that the app itself has seen the
+    /// connection carry.
+    pub fn scale(
+        &self,
+        size: Option<(u32, u32)>,
+        speed: Option<u64>,
+    ) -> FilmScale {
+        let speed = self.connection.seen(self.seen_ms).or(speed);
+        let current = self.current.as_ref();
+        let offer = current.map(|current| &current.offer);
+        let nothing = Offer::default();
+        offer.unwrap_or(&nothing).scale(size, speed, self.quality)
+    }
+
+    /// What there is to know about what plays with this soundtrack, by its
+    /// index in the file. Without one it is the one that plays first.
+    pub fn details(&self, soundtrack: Option<u32>) -> Vec<FilmDetail> {
+        let Some(current) = &self.current else {
+            return Vec::new();
+        };
+        let start = &current.start;
+        let mut details = start.details.clone();
+        let mut sounds = start.soundtracks.iter();
+        let sound = match soundtrack {
+            Some(track) => sounds.find(|one| one.track == track),
+            None => sounds.find(|one| one.about.is_some()),
+        };
+        if let Some(value) = sound.and_then(|one| one.about.clone()) {
+            // Below what is said about the picture.
+            let about_the_picture = |one: &&FilmDetail| {
+                ["Original", "Picture"].contains(&&*one.label)
+            };
+            let above = details.iter().take_while(about_the_picture).count();
+            let label = "Sound".to_owned();
+            details.insert(above, FilmDetail { label, value });
+        }
+        details
     }
 
     /// Playback stopped at `position_ms` in `player`, by the app's own name
@@ -308,6 +667,7 @@ impl FilmPlayback {
         let Some(current) = &self.current else {
             return FilmRecovery::GiveUp;
         };
+        self.stopped = true;
         let mut pauses = PAUSES;
         let part = match trouble {
             FilmTrouble::Video => Some(Some(Part::Video)),
@@ -357,6 +717,11 @@ impl FilmPlayback {
             });
         }
         FilmRecovery::Ask { after_seconds: 0 }
+    }
+
+    /// It went on by itself after all.
+    pub fn went_on(&mut self) {
+        self.stopped = false;
     }
 
     /// The viewer wants it tried again. Whatever went wrong may be over by now,
@@ -419,6 +784,28 @@ impl FilmStart {
     }
 }
 
+fn is_tighter(limit: Option<u64>, before: Option<u64>) -> bool {
+    limit.is_some_and(|limit| before.is_none_or(|before| limit < before))
+}
+
+/// What is left of a quality chosen under one limit once there is another.
+/// Where data costs nothing the viewer did not mean to spend it elsewhere.
+fn still_chosen(
+    quality: FilmQuality,
+    before: Option<u64>,
+    limit: Option<u64>,
+) -> FilmQuality {
+    let takes = quality.limits().map(|limits| limits.bit_rate);
+    let fits = takes
+        .zip(limit)
+        .is_some_and(|(takes, limit)| takes <= limit);
+    if is_tighter(limit, before) && !fits {
+        FilmQuality::Auto
+    } else {
+        quality
+    }
+}
+
 /// Whether a proxy, or the app's own connection, answered in place of a server
 /// that is not there.
 fn is_away(status: u16, media_error: Option<&str>) -> bool {
@@ -449,6 +836,7 @@ fn remade(status: u16, media_error: Option<&str>) -> bool {
 /// What apps read about the file itself.
 #[derive(Debug, Deserialize)]
 struct File {
+    bit_rate: Option<u64>,
     #[serde(default)]
     audio: Vec<Soundtrack>,
 }
@@ -463,28 +851,60 @@ pub(crate) fn read(
     status: u16,
     retry_after: Option<&str>,
     body: &[u8],
-) -> Result<(Uuid, Method, FilmStart), ResponseError> {
+) -> Result<Current, ResponseError> {
     let answer: Playback<File> =
         response::decode(status, retry_after, body, ANSWER_MAX_BYTES)?;
     if !answer.stream.as_deref().is_none_or(is_query) {
         return Err(ResponseError::Malformed);
     }
-    let soundtrack = |track, name| FilmSoundtrack {
+    let file = answer.source.as_ref();
+    let original = file.and_then(|file| file.bit_rate);
+    let video = answer.video.filter(|video| !video.original);
+    let load = Load {
+        // Sound takes about a tenth of the picture.
+        now: match &video {
+            Some(video) => video.bit_rate.map(|rate| rate / 10 * 11),
+            None => original,
+        },
+        most: original,
+        limit: None,
+        made: answer.stream.is_some(),
+        adapts: false,
+    };
+    let made = video.map(|video| (video.width, video.height));
+    let offer = Offer {
+        qualities: answer.qualities,
+        original: answer.original,
+        bit_rate: original,
+        lines: made.map(names::lines),
+    };
+    let soundtrack = |track, name, about: Option<String>| FilmSoundtrack {
         track,
         name,
         chosen: false,
+        about: about.filter(|about| !about.is_empty()),
     };
     let soundtracks = if answer.stream.is_some() {
         let tracks = answer.audio.into_iter();
         tracks
-            .map(|one| soundtrack(one.track, Some(one.name)))
+            .map(|one| soundtrack(one.track, Some(one.name), Some(one.about)))
             .collect()
     } else {
         // The answer names the one to play, and the file has the others too.
         let file = answer.source.map(|source| source.audio);
         let tracks = file.into_iter().flatten();
-        tracks.map(|one| soundtrack(one.index, None)).collect()
+        let about = |track| {
+            let mut played = answer.audio.iter();
+            Some(played.find(|one| one.track == track)?.about.clone())
+        };
+        tracks
+            .map(|one| soundtrack(one.index, None, about(one.index)))
+            .collect()
     };
+    let details = answer.details.into_iter().map(|one| FilmDetail {
+        label: one.label,
+        value: one.value,
+    });
     let subtitles = answer.subtitles.into_iter().filter_map(subtitle);
     let subtitles = subtitles.collect::<Vec<_>>();
     let mut start = FilmStart {
@@ -493,12 +913,22 @@ pub(crate) fn read(
         note: answer.note,
         soundtracks,
         subtitles,
-        drawn: None,
+        details: details.collect(),
+        ..FilmStart::default()
     };
     start.drawn = answer
         .subtitle
         .filter(|one| start.stream.is_some() && start.draws(Some(one)));
-    Ok((answer.session, answer.method, start))
+    Ok(Current {
+        session: Some(answer.session),
+        method: answer.method,
+        quality: FilmQuality::Auto,
+        limit: None,
+        from_ms: 0,
+        start,
+        load,
+        offer,
+    })
 }
 
 fn subtitle(output: SubtitleOutput) -> Option<FilmSubtitle> {

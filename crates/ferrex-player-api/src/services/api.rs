@@ -105,6 +105,19 @@ pub trait ApiService: Send + Sync + Debug {
         None
     }
 
+    /// How fast a film comes from its own address, which is read for no more
+    /// than `most` bytes and `within` this time: how many bytes came in how
+    /// many milliseconds. None if it fails.
+    async fn measure_film(
+        &self,
+        _url: reqwest::Url,
+        _headers: Vec<(String, String)>,
+        _most: u64,
+        _within: std::time::Duration,
+    ) -> Option<(u64, u64)> {
+        None
+    }
+
     fn collection_authoring_session(
         &self,
         _account_id: Uuid,

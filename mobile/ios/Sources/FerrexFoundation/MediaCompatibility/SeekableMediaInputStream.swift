@@ -7,11 +7,13 @@ public protocol MediaByteSource: AnyObject, Sendable {
     func invalidate()
 }
 
-public enum LocalMediaError: Error, Sendable {
+public enum LocalMediaError: Error, Equatable, Sendable {
     case revoked, invalidRange, invalidResponse, sourceChanged, timedOut, unavailableTrack, notSeekable
     /// The server could not be read: no answer, a timeout, or an answer that
     /// was not the requested range. Nothing about the file itself.
     case unreachable
+    /// The server does not give what the viewer chose. Its sentence for them.
+    case refused(String)
 }
 
 /// libVLC's documented InputStream API calls setProperty(.fileCurrentOffsetKey)

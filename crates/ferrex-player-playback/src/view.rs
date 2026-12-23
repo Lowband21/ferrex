@@ -3,11 +3,15 @@
 //! Views here render the playback surface from `PlayerDomainState` without
 //! owning app-shell state transitions.
 
+use super::film_panel::{NOTE_HEIGHT, SCALE_HEIGHT, film_note};
 use super::messages::PlayerMessage;
 use super::state::{PlayerDomainState, TrackNotification};
 use super::theme;
-use crate::contract::{
-    PlaybackSnapshot, PlaybackState, PresentationMode, PresenterState,
+use crate::{
+    constants::player_controls,
+    contract::{
+        PlaybackSnapshot, PlaybackState, PresentationMode, PresenterState,
+    },
 };
 use iced::Theme;
 use iced::{
@@ -251,7 +255,7 @@ impl PlayerDomainState {
             // Keep the background tree stable across menu visits. Modal menus
             // own the visible reading surface; HUD/title/track notices return
             // when the menu closes instead of competing underneath its content.
-            let menu_open = self.menu_is_open();
+            let menu_open = self.menu_is_open() && !self.show_quality_scale;
             let mut children: Vec<Element<PlayerMessage>> =
                 vec![clickable_video];
             if let Some(status) = playback_surface_status(self) {
@@ -259,6 +263,8 @@ impl PlayerDomainState {
             }
             if self.controls && !menu_open {
                 children.push(self.controls_overlay(size, scale));
+            } else if !menu_open && let Some(note) = self.new_film_note() {
+                children.push(note_overlay(note, scale));
             }
             if !menu_open && let Some(notification) = &self.track_notification {
                 children.push(self.notification_overlay(notification, scale));
@@ -271,10 +277,10 @@ impl PlayerDomainState {
                     PlayerMessage::CancelLineupEnd,
                 );
                 Some((self.queue_panel(scale), back))
-            } else if self.show_quality_menu {
+            } else if self.show_film_details {
                 Some((
-                    self.build_quality_menu_at_scale(scale),
-                    PlayerMessage::ToggleQualityMenu,
+                    self.build_film_details_at_scale(scale),
+                    PlayerMessage::ToggleFilmDetails,
                 ))
             } else if self.show_subtitle_menu {
                 Some((
@@ -352,11 +358,17 @@ impl PlayerDomainState {
     ) -> iced::Element<'_, PlayerMessage, Theme> {
         let controls = self.build_controls_at_scale(size, scale);
         // Allow vertical scrolling only when the compact rows no longer fit.
-        let min_height = if size.width < 390. * scale {
+        let mut min_height = if size.width < 390. * scale {
             400.
         } else {
             320.
         };
+        if self.film_note().is_some() {
+            min_height += NOTE_HEIGHT;
+        }
+        if self.open_quality_scale().is_some() {
+            min_height += SCALE_HEIGHT + player_controls::SEEK_BAR_SPACING;
+        }
         if size.height < min_height * scale {
             scrollable(controls).height(Length::Fill).into()
         } else {
@@ -442,7 +454,29 @@ struct PlaybackMenuInput<'a, Renderer> {
 
 enum PlaybackInputScope {
     Menu(PlayerMessage),
+    /// Everything around it stays in use, but it takes the first Escape.
+    Part(PlayerMessage),
     Picker,
+}
+
+/// Something among the controls that Escape closes.
+pub(crate) fn playback_part<'a>(
+    content: impl Into<Element<'a, PlayerMessage>>,
+    close: PlayerMessage,
+) -> Element<'a, PlayerMessage> {
+    Element::new(PlaybackMenuInput {
+        content: content.into(),
+        scope: PlaybackInputScope::Part(close),
+    })
+}
+
+/// What the server makes of the film, while the controls are out of sight.
+fn note_overlay(note: &str, scale: f32) -> Element<'_, PlayerMessage> {
+    container(film_note(note, 15.0 * scale))
+        .width(Length::Fill)
+        .padding([18.0 * scale, 22.0 * scale])
+        .style(theme::container_film_note)
+        .into()
 }
 
 /// Give an open picker first Escape ownership without touching its parent scroll state.
@@ -547,7 +581,9 @@ impl<Renderer: iced::advanced::Renderer>
             tree, event, layout, cursor, renderer, clipboard, shell, viewport,
         );
 
-        let PlaybackInputScope::Menu(close) = &self.scope else {
+        let (PlaybackInputScope::Menu(close) | PlaybackInputScope::Part(close)) =
+            &self.scope
+        else {
             return;
         };
         if !shell.is_event_captured()
@@ -559,15 +595,18 @@ impl<Renderer: iced::advanced::Renderer>
             }) = event
         {
             shell.publish(close.clone());
+            shell.capture_event();
         }
 
-        if matches!(
-            event,
-            iced::Event::Mouse(_)
-                | iced::Event::Touch(_)
-                | iced::Event::Keyboard(_)
-                | iced::Event::InputMethod(_)
-        ) {
+        if matches!(self.scope, PlaybackInputScope::Menu(_))
+            && matches!(
+                event,
+                iced::Event::Mouse(_)
+                    | iced::Event::Touch(_)
+                    | iced::Event::Keyboard(_)
+                    | iced::Event::InputMethod(_)
+            )
+        {
             shell.capture_event();
         }
     }

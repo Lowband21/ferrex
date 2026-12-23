@@ -1,5 +1,8 @@
 package com.ferrex.android.core.playback
 
+import com.ferrex.connectivity.FilmAdvice
+import com.ferrex.connectivity.FilmLoading
+import com.ferrex.connectivity.FilmQuality
 import com.ferrex.presentation.ffi.resolvingCopy
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.mapSuccess
@@ -42,6 +45,8 @@ class PlaybackController(
     private val film: FilmOpening? = null,
     /** Where the viewer is, once something has played. */
     private val position: () -> Long? = { null },
+    /** Stops what plays. */
+    private val halt: () -> Unit = {},
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
@@ -64,6 +69,13 @@ class PlaybackController(
     /** Since when the film has not gone on. */
     private var stoppedAtMs: Long? = null
 
+    /** Tell a viewer that what they chose does not come. Both get what the server has to say about it, if anything. */
+    private var noSubtitles: ((String?) -> Unit)? = null
+    private var noQuality: ((String?) -> Unit)? = null
+
+    /** A film plays, and no other form of it is on its way. */
+    private val plays get() = !closed && isCurrent() && _state.value is PlaybackPlayerState.Ready && workJob?.isActive != true
+
     /** Loads the film: at first, and again from where it is. */
     fun prepare() {
         if (closed || !isCurrent()) return
@@ -82,28 +94,74 @@ class PlaybackController(
     }
 
     /**
-     * Another stream of the same film, for subtitles that this one cannot show. Until the server has it the film
-     * plays on, and if the server refuses, nothing changes but what [refused] tells the viewer.
+     * Another stream of the same film. Until the server has it the film plays on. When there is none it stays with this
+     * one, unless that takes more than the viewer allows.
      */
-    fun change(refused: (PlaybackFailure) -> Unit) {
+    private fun change() {
         if (closed || !isCurrent()) return
         // The answer to a running request comes too early to know of the change.
         if (_state.value !is PlaybackPlayerState.Ready) return prepare()
         workJob?.cancel()
         workJob = scope.launch {
             val result = load(position() ?: lastKnownPositionMs) ?: return@launch
-            if (result is ApiResult.Success) publish(result.data)
-            else {
-                film?.kept()
-                refused(PlaybackFailureMapper.fromApiResult(result))
+            if (result is ApiResult.Success && film?.unchanged != true) return@launch publish(result.data)
+            val lacking = film?.kept() == true
+            if (film?.ends == true) {
+                halt()
+                // They can allow more, or leave the connection that costs them.
+                return@launch handleFailure(PlaybackFailureMapper.fromApiResult(result).copy(userRetryable = true))
             }
+            // What plays already can be just what the viewer chose.
+            val refuse = if (lacking) noSubtitles else noQuality.takeIf { result !is ApiResult.Success }
+            noSubtitles = null; noQuality = null
+            refuse?.invoke((result as? ApiResult.HttpError)?.message?.takeIf { it.isNotBlank() })
         }
     }
 
-    /** What plays is right after all. Whether a [change] was on its way. */
+    /** The viewer chose subtitles that only another stream has. */
+    internal fun changeSubtitles(refused: (String?) -> Unit) {
+        noSubtitles = refused
+        change()
+    }
+
+    /** The viewer chose subtitles that what plays can show. */
+    internal fun keepSubtitles() {
+        noSubtitles = null
+        // A running request asks for others.
+        if (_state.value is PlaybackPlayerState.Ready && workJob?.isActive == true) change()
+    }
+
+    /** The viewer chose how much of the film to get. */
+    internal fun choose(quality: FilmQuality, refused: (String?) -> Unit) {
+        if (film?.choose(quality) != true) return
+        noQuality = refused
+        change()
+    }
+
+    /**
+     * How the film loads, about once a second. It changes when the connection is too slow for it, and again when more
+     * fits. To know that, [measure] loads a little of the original.
+     */
+    internal fun onLoading(loading: FilmLoading, measure: (FilmAdvice.Measure, (Long, Long) -> Unit) -> Unit) {
+        // While a request is on its way, its answer comes first.
+        if (!plays) return
+        when (val advice = film?.loading(loading)) {
+            FilmAdvice.Ask -> change()
+            is FilmAdvice.Measure -> measure(advice) { bytes, ms ->
+                PlaybackDiagnosticLog.info(PLAYBACK_CONTROLLER_TAG, "The connection carried $bytes bytes of the original in ${ms}ms")
+                // The next request says so as well, whatever it is for.
+                if (film.measured(bytes, ms) && plays) change()
+            }
+            FilmAdvice.GoOn, null -> Unit
+        }
+    }
+
+    /** Nothing else is to play any more. Whether a [change] was on its way. */
     fun stay(): Boolean {
         if (_state.value !is PlaybackPlayerState.Ready || workJob?.isActive != true) return false
         workJob?.cancel()
+        noSubtitles = null; noQuality = null
+        film?.forget()
         film?.kept()
         return true
     }
@@ -319,6 +377,7 @@ class PlaybackController(
         lastKnownPositionMs = prepared.startPositionMs
         placed = true
         interruption = null
+        noSubtitles = null; noQuality = null
         film?.replaced()
         _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
     }

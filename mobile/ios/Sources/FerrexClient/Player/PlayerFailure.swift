@@ -9,6 +9,8 @@ enum PlayerFailure: Hashable, Sendable {
     /// Rust's launch gate or play intent refused, or the server knows of
     /// nothing here that shows the file, with their copy.
     case refused(String)
+    /// The server does not have a film go on that has played, with its copy.
+    case ended(String)
     /// A system proxy or VPN is on while the direct route is in use.
     case proxyIsolation
     /// The ticket was refused with 401.
@@ -23,6 +25,8 @@ enum PlayerFailure: Hashable, Sendable {
     case refusedStatus(Int)
     /// The server could not be asked for the ticket.
     case network
+    /// What the server makes of the film is still too much for the connection.
+    case tooSlow
     /// The stream stopped after it had played, at this position.
     case streamLost(positionSeconds: Double?)
     /// No engine on this device plays the file.
@@ -34,7 +38,7 @@ enum PlayerFailure: Hashable, Sendable {
 
     var message: String {
         switch self {
-        case .refused(let copy): copy
+        case .refused(let copy), .ended(let copy): copy
         case .proxyIsolation:
             "A proxy or VPN is on, so direct playback can't keep the stream private. Turn it off, or connect over HTTPS."
         case .signInExpired: "Sign-in expired. Retry playback with a fresh ticket, or sign in again."
@@ -45,6 +49,7 @@ enum PlayerFailure: Hashable, Sendable {
             "This media is no longer available on the server. Retry after the library cache refreshes, change server, or sign out."
         case .refusedStatus(let status): "Playback failed with HTTP \(status)."
         case .network: "Network unavailable while preparing playback."
+        case .tooSlow: "The connection is too slow for this film."
         case .streamLost(let position):
             position.map { "Playback stopped. Retry to continue from \(PlayerClock.label($0))." }
                 ?? "Playback stopped. Retry to continue."
@@ -78,6 +83,7 @@ enum PlayerFailure: Hashable, Sendable {
             default: self = .refusedStatus(status)
             }
         case PlaybackTransportError.ticketUnavailable: self = .network
+        case PlaybackTransportError.tooSlow: self = .tooSlow
         case PlaybackTransportError.streamFailed: self = .unplayable(detail: detail)
         case PlaybackTransportError.unsupported(let message): self = .refused(message)
         case PlaybackTransportError.staleAuthority, is CancellationError: return nil
@@ -93,7 +99,7 @@ enum PlayerFailure: Hashable, Sendable {
         case .grantLapsed: self = .accessLapsed
         case .streamFailed: self = .streamLost(positionSeconds: positionSeconds)
         case .unplayable: self = .unplayable(detail: detail)
-        case .refused(let message): self = .refused(message)
+        case .refused(let message, let again): self = again ? .ended(message) : .refused(message)
         case .pausedTooLong: self = .accessLapsed
         case .proxyIsolation: self = .proxyIsolation
         }

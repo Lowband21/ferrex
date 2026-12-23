@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Observation
 import UIKit
+import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
 
@@ -47,6 +48,11 @@ protocol PlaybackOwnerPort: AnyObject {
     func startLocalPictureInPicture()
     func playbackTracks() async throws -> NativePlaybackTracks
     func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws
+    /// A few words where the server converts what plays.
+    var note: String? { get }
+    /// Changes from one moment to the next, and does not say when.
+    func filmView() -> NativeFilmView?
+    func chooseQuality(_ quality: FilmQuality) async throws
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
     /// Waits for eligible progress attempts. Offline work remains queued.
@@ -97,6 +103,9 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws {
         try await owner.selectTrack(choice, generation: generation)
     }
+    var note: String? { owner.playback.note }
+    func filmView() -> NativeFilmView? { owner.filmView() }
+    func chooseQuality(_ quality: FilmQuality) async throws { try await owner.chooseQuality(quality) }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws { try await owner.play(request, tap: tap) }
     func stopPlayback() { owner.stopPlayback() }
     func progressWritten() async { await owner.progressWritten() }

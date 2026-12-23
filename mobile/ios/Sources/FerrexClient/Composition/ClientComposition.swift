@@ -76,14 +76,17 @@ struct ClientComposition {
     /// library data and artwork bound to the session (see the type's
     /// documentation). Nothing is read or synced before the session is ready.
     static func live() -> ClientComposition {
-        ClientComposition(kind: .live, makeRuntime: { LiveSessionRuntime.product() }, clock: HostPresentationClock(),
+        let preferences = UserDefaultsPreferenceStore()
+        return ClientComposition(kind: .live, makeRuntime: { LiveSessionRuntime.product() }, clock: HostPresentationClock(),
                           shellStore: FileShellStateStore(), restoreReader: nil,
-                          preferences: UserDefaultsPreferenceStore(),
+                          preferences: preferences,
                           makeData: { session in
                               LiveClientData.over(session).makeClientData().withArtwork(LiveArtwork.over(session))
                           },
                           makePlayback: { runtime in
-                              (runtime as? LiveSessionRuntime).map { LivePlaybackOwner(owner: $0.owner) }
+                              guard let owner = (runtime as? LiveSessionRuntime)?.owner else { return nil }
+                              owner.mobileDataLimit = { preferences.value(SettingsPreferenceKeys.mobileDataLimit) }
+                              return LivePlaybackOwner(owner: owner)
                           },
                           makeDiagnostics: { PhoneDiagnostics(sources: .playbackAndCrashCounts) })
     }

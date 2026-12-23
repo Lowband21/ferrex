@@ -78,7 +78,7 @@ internal fun TvHomePlaybackHost(
         onSignOut = onSignOut,
         onOpenDiagnostics = onOpenDiagnostics,
         tvControlsContent = { position, duration, buffered, playing, audio, subtitle, safeFocus,
-            back, seekBack, toggle, seekForward, openAudio, openSubtitle, guarded, queue, previous, next, openQueue ->
+            back, seekBack, toggle, seekForward, openAudio, openSubtitle, guarded, queue, previous, next, openQueue, panels ->
 
             TvCompactPlayerControls(position, duration, playing, audio, subtitle, safeFocus,
                 back, seekBack, toggle, seekForward, openAudio, openSubtitle,
@@ -90,7 +90,8 @@ internal fun TvHomePlaybackHost(
                 },
                 onWatchParty = watchParty?.let { { guarded(it::open) } },
                 partyOpen = partyOpen, inParty = inParty,
-                queue = queue.takeUnless { inParty }, onPrevious = previous, onNext = next, onQueue = openQueue, bufferedPositionMs = buffered)
+                queue = queue.takeUnless { inParty }, onPrevious = previous, onNext = next, onQueue = openQueue, bufferedPositionMs = buffered,
+                onQuality = panels.quality, onDetails = panels.details)
 
         },
     )

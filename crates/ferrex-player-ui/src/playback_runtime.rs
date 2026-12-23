@@ -359,7 +359,7 @@ fn ordinary_input(input: &PlayerMessage) -> bool {
                 | PlayerMessage::StopForNavigation
                 | PlayerMessage::NavigateBack
                 | PlayerMessage::NavigateHome
-                | PlayerMessage::QualityProfileSelected(_)
+                | PlayerMessage::QualitySelected(_)
         )
 }
 fn generation_input(input: &PlayerMessage) -> bool {
@@ -677,7 +677,7 @@ fn changes_output(player: &PlayerMessage) -> bool {
             | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
             | PlayerMessage::SetStreamSource(_)
-            | PlayerMessage::QualityProfileSelected(_)
+            | PlayerMessage::QualitySelected(_)
             | PlayerMessage::EditionSelected(_)
     )
 }

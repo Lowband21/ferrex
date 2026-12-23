@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Observation
 import UIKit
+import FerrexConnectFfi
 import FerrexFoundation
 import FerrexPresentationCore
 @testable import FerrexClient
@@ -27,6 +28,9 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     func startLocalPictureInPicture() {}
     func playbackTracks() async throws -> NativePlaybackTracks { throw LocalMediaError.unavailableTrack }
     func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws { throw LocalMediaError.unavailableTrack }
+    let note: String? = nil
+    func filmView() -> NativeFilmView? { nil }
+    func chooseQuality(_ quality: FilmQuality) async throws { throw LocalMediaError.unavailableTrack }
     @ObservationIgnored private(set) var receivedTap = false
     @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
     @ObservationIgnored var playError: (any Error)?

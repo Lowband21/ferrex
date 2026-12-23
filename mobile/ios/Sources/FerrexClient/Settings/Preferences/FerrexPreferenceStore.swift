@@ -79,6 +79,9 @@ public enum SettingsPreferenceKeys {
     /// unscoped, locked to landscape until the user changes it).
     public static let playerOrientation = DevicePreferenceKey<PlayerOrientationPreference>(
         "player.orientation", default: PlayerOrientationPreference())
+    /// The most bits a second that playback may take of this device's mobile
+    /// data. Nil until the user sets it: the original plays there too.
+    public static let mobileDataLimit = DevicePreferenceKey<UInt64?>("player.mobile-data-limit", default: nil)
 }
 
 /// `FerrexPreferenceStore` on `UserDefaults`, in its own suite. Values are

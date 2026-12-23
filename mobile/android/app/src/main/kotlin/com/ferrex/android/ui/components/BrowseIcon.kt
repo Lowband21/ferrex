@@ -18,6 +18,16 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 /** Shared 24-unit stroke icons for the native phone and TV headers. */
 @Composable
 fun BrowseIcon(name: String, modifier: Modifier = Modifier, size: Dp = 20.dp, tint: Color = ModernBrowseTheme.Text) {
+    val path = remember(name) { browseIconPath(name).asComposePath() }
+    Canvas(modifier.size(size)) {
+        scale(this.size.width / 24f, this.size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+            drawPath(path, tint, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+/** One of them for a view that draws by itself. */
+internal fun browseIconPath(name: String): android.graphics.Path {
     val data = when (name) {
         "home" -> "M3 10 12 3l9 7v11h-6v-7H9v7H3Z"
         "browse" -> "M3 4h4v16H3ZM9 4h4v16H9ZM15 5l4-1 3 15-4 1ZM3 8h4M9 8h4"
@@ -37,12 +47,10 @@ fun BrowseIcon(name: String, modifier: Modifier = Modifier, size: Dp = 20.dp, ti
         "sort-filter" -> "M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M9 15v6"
         "status" -> "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v1M12 11v6"
         "refresh" -> "M20 8a8 8 0 1 0 0 8M20 3v5h-5"
+        "convert" -> "M3 12a9 9 0 0 1 15.7-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.7 6.3L3 16M3 21v-5h5"
+        "quality" -> "m12 14 4-4M3.3 19a10 10 0 1 1 17.4 0"
+        "wifi" -> "M12 20h.01M2 8.8a15 15 0 0 1 20 0M5 12.9a10 10 0 0 1 14 0M8.5 16.4a5 5 0 0 1 7 0"
         else -> "M5 12h1M11 12h1M17 12h1"
     }
-    val path = remember(data) { androidx.core.graphics.PathParser.createPathFromPathData(data)!!.asComposePath() }
-    Canvas(modifier.size(size)) {
-        scale(this.size.width / 24f, this.size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawPath(path, tint, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-    }
+    return androidx.core.graphics.PathParser.createPathFromPathData(data)!!
 }

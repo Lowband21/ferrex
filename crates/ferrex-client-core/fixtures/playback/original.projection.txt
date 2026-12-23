@@ -10,11 +10,15 @@ FilmStart {
             track: 1,
             name: None,
             chosen: false,
+            about: Some(
+                "Dolby TrueHD 7.1 Atmos",
+            ),
         },
         FilmSoundtrack {
             track: 2,
             name: None,
             chosen: false,
+            about: None,
         },
     ],
     subtitles: [
@@ -69,4 +73,15 @@ FilmStart {
         },
     ],
     drawn: None,
+    connection: None,
+    details: [
+        FilmDetail {
+            label: "Original",
+            value: "4K HDR10 · HEVC · 62 Mb/s · MKV",
+        },
+        FilmDetail {
+            label: "Player",
+            value: "Media3",
+        },
+    ],
 }

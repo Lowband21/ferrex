@@ -14,6 +14,8 @@ public final class LocalPlaybackTransport {
     private var bytes: ScopedMediaByteSource?
     /// The access the decoder reads with now, for what the server keeps beside the film.
     private(set) var lease: PlaybackCookieLease?
+    /// How much of what is loaded has come, in bytes.
+    var received: UInt64? { bytes?.received }
     private let notifications = NativeNotificationSubscriptions()
     private var source: TicketSource?
     private var endpoint: URL?

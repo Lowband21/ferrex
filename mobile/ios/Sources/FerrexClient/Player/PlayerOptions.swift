@@ -147,6 +147,8 @@ private struct PlayerTracks: View {
             do {
                 try await owner.selectTrack(choice, generation: tracks.generation)
                 dismiss()
+            } catch LocalMediaError.refused(let message) {
+                self.error = message
             } catch LocalMediaError.unavailableTrack {
                 self.error = "That track is not available right now."
             } catch {

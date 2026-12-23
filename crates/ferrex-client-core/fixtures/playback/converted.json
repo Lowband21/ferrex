@@ -2,6 +2,7 @@
   "data": {
     "audio": [
       {
+        "about": "Dolby Digital Plus 5.1, from Dolby TrueHD 7.1 Atmos",
         "channels": 6,
         "codec": "eac3",
         "name": "English",
@@ -9,8 +10,31 @@
         "track": 1
       }
     ],
+    "details": [
+      {
+        "label": "Original",
+        "value": "4K HDR10 · HEVC · 62 Mb/s · MKV"
+      },
+      {
+        "label": "Picture",
+        "value": "4K HDR · HEVC · 25 Mb/s"
+      },
+      {
+        "label": "Subtitles",
+        "value": "Drawn into the picture"
+      },
+      {
+        "label": "Why",
+        "value": "These subtitles have to be drawn into the picture"
+      },
+      {
+        "label": "Player",
+        "value": "Media3"
+      }
+    ],
     "method": "video_converted",
-    "note": "Converted to 2160p HDR · with subtitles in the picture",
+    "note": "Converted to 4K HDR",
+    "original": "4K HDR",
     "player": "media3",
     "qualities": [
       "original",

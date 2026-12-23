@@ -34,7 +34,9 @@ class PhonePlayerLayoutTest {
             val context = ContextThemeWrapper(activity.get().createConfigurationContext(config), com.ferrex.android.R.style.Theme_Ferrex)
             val player = PhonePlayerView(context)
             var toggles = 0
-            player.updateActions(null, true, true, { toggles++ }, "Fit", false, {})
+            var qualities = 0; var details = 0; var barHeight = 0
+            player.updateActions(null, true, true, { toggles++ }, "Fit", false, {}, onQuality = { qualities++ }, onDetails = { details++ })
+            player.onBarHeight = { barHeight = it }
             player.controllerShowTimeoutMs = 0
             player.setControllerAnimationEnabled(false)
             activity.get().setContentView(player)
@@ -102,6 +104,14 @@ class PhonePlayerLayoutTest {
                 assertSame(jumpBack, player.findViewById<View>(Media3R.id.exo_rew_with_amount))
                 assertSame(jumpForward, player.findViewById<View>(Media3R.id.exo_ffwd_with_amount))
                 assertNotNull(player.findViewById<View>(Media3R.id.exo_progress))
+                // What a film can be chosen as opens above the time bar.
+                val bar = Rect().also(player.findViewById<View>(Media3R.id.exo_progress)::getGlobalVisibleRect)
+                assertEquals(360 - bar.top, barHeight)
+                val gear = player.findViewById<View>(Media3R.id.exo_settings)
+                val row = gear.parent as android.view.ViewGroup
+                assertEquals(listOf("Quality", "About this playback"), (row.indexOfChild(gear) - 2 until row.indexOfChild(gear))
+                    .map(row::getChildAt).onEach(View::performClick).map { it.contentDescription })
+                assertEquals(1 to 1, qualities to details)
             } finally { activity.pause().stop().destroy() }
         }
     }

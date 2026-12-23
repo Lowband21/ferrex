@@ -3,11 +3,14 @@
 //! Controls render playback buttons, seek bars, track menus, and related overlay
 //! affordances using the state owned by this crate.
 
+use super::film_panel::{
+    NOTE_HEIGHT, SCALE_HEIGHT, film_details, film_note, quality_scale,
+};
 use super::theme;
 use super::track_selection::{
     chapter_at_position, format_chapter, format_edition,
 };
-use super::view::playback_menu_picker;
+use super::view::{playback_menu_picker, playback_part};
 use crate::{
     constants::player_controls,
     contract::{ChapterId, EditionId, TrackId},
@@ -124,7 +127,7 @@ fn icon_button(
         Icon::Square => "Stop and return",
         Icon::VolumeX => "Unmute (M)",
         Icon::Volume2 => "Mute (M)",
-        Icon::Gauge => "Video quality",
+        Icon::Info => "About this playback",
         Icon::Settings => "Player settings",
         Icon::Radio => "Now playing on your devices",
         Icon::ListVideo => "Channel lineup",
@@ -278,11 +281,6 @@ impl PlayerDomainState {
             .style(theme::container_settings_panel)
             .into()
     }
-    pub fn build_quality_menu(&self) -> Element<'_, PlayerMessage> {
-        container(self.build_quality_menu_at_scale(1.0))
-            .style(theme::container_subtitle_menu)
-            .into()
-    }
     pub fn build_subtitle_menu(&self) -> Element<'_, PlayerMessage> {
         container(self.build_subtitle_menu_at_scale(1.0))
             .style(theme::container_subtitle_menu)
@@ -392,9 +390,22 @@ impl PlayerDomainState {
             .align_y(Alignment::Center)
             .into()
         };
+        let note = self.film_note();
+        let note_height = note.map_or(0., |_| NOTE_HEIGHT);
+        let header = column![header].push(note.map(|note| {
+            container(film_note(note, 13. * scale))
+                .center_x(Length::Fill)
+                .align_bottom(NOTE_HEIGHT * scale)
+        }));
         let title_inset =
             inset.min(((bounds.width - 126. * scale) / 2.).max(0.));
-        let mut lower = column![self.build_seek_bar(scale)];
+        let seek_gap = player_controls::SEEK_BAR_SPACING * scale;
+        let qualities = self.build_quality_scale(available, scale);
+        let qualities_height = qualities
+            .as_ref()
+            .map_or(0., |_| SCALE_HEIGHT * scale + seek_gap);
+        let mut lower =
+            column![].push(qualities).push(self.build_seek_bar(scale));
         if !self.seek_controls_enabled() {
             let hint = if self.channel_suspended {
                 "Playback paused while the channel updates."
@@ -412,13 +423,14 @@ impl PlayerDomainState {
         // and its fade when the display scale puts the join between pixels.
         let (buttons, button_height) =
             self.build_control_buttons(available, scale);
-        let seek_gap = player_controls::SEEK_BAR_SPACING * scale;
-        let transport_height = button_height
+        let transport_height = qualities_height
+            + button_height
             + inset
             + seek_gap
             + player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale;
         let top = player_controls::TOP_BAR_PADDING * scale;
-        let title_height = top + if stacked { 88. } else { 44. } * scale;
+        let title_height =
+            top + (if stacked { 88. } else { 44. } + note_height) * scale;
         let controls = column![
             container(header)
                 .padding(
@@ -450,6 +462,18 @@ impl PlayerDomainState {
             )),
         ];
         controls.into()
+    }
+
+    fn build_quality_scale(
+        &self,
+        width: f32,
+        scale: f32,
+    ) -> Option<Element<'_, PlayerMessage, Theme>> {
+        let film = self.open_quality_scale()?;
+        Some(playback_part(
+            quality_scale(&film, None, width, scale),
+            PlayerMessage::ToggleQualityScale,
+        ))
     }
 
     /// Let the native widget own hit testing and drag coordinates, so seeking
@@ -774,6 +798,39 @@ impl PlayerDomainState {
             .style(move |theme, status| {
                 scale_slider(theme::slider_volume(theme, status), scale)
             });
+        let shown = self.show_quality_scale;
+        let quality = self.quality_scale().map(|_| {
+            tooltip(
+                button(
+                    container(icon_text(Icon::Gauge).size(20. * scale))
+                        .center(40. * scale),
+                )
+                .on_press(PlayerMessage::ToggleQualityScale)
+                .style(move |theme, status| {
+                    let mut style = theme::button_transparent(theme, status);
+                    if shown {
+                        style.text_color = theme::accent();
+                    }
+                    style
+                })
+                .padding(0),
+                text("Quality").size(16.0 * scale),
+                tooltip::Position::Top,
+            )
+        });
+        let about = self.has_film_details().then(|| {
+            icon_button(
+                Icon::Info,
+                Some(PlayerMessage::ToggleFilmDetails),
+                scale,
+            )
+        });
+        // The widths below count one of the two icons.
+        let more = match (&quality, &about) {
+            (Some(_), Some(_)) => 46.,
+            (None, None) => -46.,
+            _ => 0.,
+        };
         let options = row![
             icon_button(
                 Icon::Radio,
@@ -833,17 +890,14 @@ impl PlayerDomainState {
                 .size(16.0 * scale),
                 tooltip::Position::Top,
             ),
-            icon_button(
-                Icon::Gauge,
-                Some(PlayerMessage::ToggleQualityMenu),
-                scale
-            ),
-            icon_button(
-                Icon::Settings,
-                Some(PlayerMessage::ToggleSettings),
-                scale
-            ),
         ]
+        .push(quality)
+        .push(about)
+        .push(icon_button(
+            Icon::Settings,
+            Some(PlayerMessage::ToggleSettings),
+            scale,
+        ))
         .spacing(6.0 * scale)
         .align_y(Alignment::Center);
         let timing = row![
@@ -853,29 +907,31 @@ impl PlayerDomainState {
         .spacing(6. * scale)
         .align_y(Alignment::Center);
         // Give timing and options equal space either side of Play.
-        let single_row = if neighbors {
-            1020.
-        } else if self.queue.is_some() {
-            900.
-        } else {
-            860.
-        };
+        let single_row = 2. * more
+            + if neighbors {
+                1020.
+            } else if self.queue.is_some() {
+                900.
+            } else {
+                860.
+            };
         let mut height = play_size;
         let buttons = if width < single_row * scale {
             height += (6. + 40.) * scale;
-            let tools: Element<'_, PlayerMessage> = if width < 580. * scale {
-                height += (4. + 40.) * scale;
-                column![
-                    container(options.wrap()).center_x(Length::Fill),
-                    container(timing).center_x(Length::Fill)
-                ]
-                .spacing(4. * scale)
-                .into()
-            } else {
-                row![container(timing).width(Length::Fill), options]
-                    .align_y(Alignment::Center)
+            let tools: Element<'_, PlayerMessage> =
+                if width < (580. + more) * scale {
+                    height += (4. + 40.) * scale;
+                    column![
+                        container(options.wrap()).center_x(Length::Fill),
+                        container(timing).center_x(Length::Fill)
+                    ]
+                    .spacing(4. * scale)
                     .into()
-            };
+                } else {
+                    row![container(timing).width(Length::Fill), options]
+                        .align_y(Alignment::Center)
+                        .into()
+                };
             column![container(transport.wrap()).center_x(Length::Fill), tools,]
                 .spacing(6.0 * scale)
                 .into()
@@ -1408,42 +1464,22 @@ impl PlayerDomainState {
         controls.into()
     }
 
-    /// Build the quality/tone mapping menu popup
-    pub(crate) fn build_quality_menu_at_scale(
+    /// What the server makes of the film that plays, and why.
+    pub(crate) fn build_film_details_at_scale(
         &self,
         scale: f32,
-    ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
-        let mut content = column![
-            // Header
-            row![
-                text("Video quality")
-                    .size(16.0 * scale)
-                    .style(theme::text_bright),
-                Space::new().width(Length::Fill),
-                button(
-                    text(Icon::X.unicode())
-                        .font(lucide_font())
-                        .size(16.0 * scale)
-                )
-                .on_press(PlayerMessage::ToggleQualityMenu)
-                .style(theme::button_ghost)
-                .padding(2.0 * scale),
-            ]
-            .align_y(Alignment::Center),
-            Space::new().height(Length::Fixed(15.0 * scale)),
-        ]
-        .spacing(5.0 * scale);
-
-        content = content.push(
-            text("Original quality").size(14.0 * scale).style(theme::text_bright),
-        ).push(
-            text("This player uses the source video. Quality switching is not available for this session.")
-                .size(14.0 * scale).style(theme::text_muted),
-        );
-
-        container(content.padding(20.0 * scale))
-            .width(Length::Fixed(350.0 * scale))
-            .into()
+    ) -> Element<'_, PlayerMessage, Theme> {
+        let close = button(icon_text(Icon::X).size(16.0 * scale))
+            .on_press(PlayerMessage::ToggleFilmDetails)
+            .style(theme::button_ghost)
+            .padding(2.0 * scale);
+        container(
+            row![film_details(self.film_details(), scale), close]
+                .spacing(10.0 * scale)
+                .padding(16.0 * scale),
+        )
+        .width(Length::Fixed(400.0 * scale))
+        .into()
     }
 
     /// Build the subtitle menu popup

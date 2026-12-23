@@ -3,6 +3,10 @@ package com.ferrex.android.core.playback
 enum class TvTrackPickerKind {
     Audio,
     Subtitles,
+
+    /** These two leave the controls where they are. */
+    Quality,
+    Details,
 }
 
 data class TvPlaybackOverlayUiState(
@@ -20,6 +24,8 @@ enum class TvPlaybackOverlayEvent {
     AutoHideTimeout,
     OpenAudioPicker,
     OpenSubtitlePicker,
+    OpenQuality,
+    OpenDetails,
     PickerDismissed,
     PickerSelected,
     PlaybackStarted,
@@ -78,6 +84,16 @@ object TvPlaybackOverlayReducer {
         TvPlaybackOverlayEvent.OpenSubtitlePicker -> state.copy(
             controlsVisible = true,
             picker = TvTrackPickerKind.Subtitles,
+        ) to TvPlaybackOverlayEffect.None
+
+        TvPlaybackOverlayEvent.OpenQuality -> state.copy(
+            controlsVisible = true,
+            picker = TvTrackPickerKind.Quality,
+        ) to TvPlaybackOverlayEffect.None
+
+        TvPlaybackOverlayEvent.OpenDetails -> state.copy(
+            controlsVisible = true,
+            picker = TvTrackPickerKind.Details,
         ) to TvPlaybackOverlayEffect.None
 
         TvPlaybackOverlayEvent.PickerDismissed,

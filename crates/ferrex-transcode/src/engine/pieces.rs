@@ -351,12 +351,7 @@ impl Cutter {
         let mut samples = std::mem::take(&mut self.ready);
         if std::mem::take(&mut self.fresh) && self.kind == Kind::Picture {
             settle(&mut samples);
-            let first = &mut samples[0];
-            let by = self.begins.map(|at| first.decode.saturating_sub(at));
-            let by = by.unwrap_or(0);
-            first.decode -= by;
-            first.offset += by as i32;
-            first.duration += by as u32;
+            self.begin(&mut samples[0]);
         }
         self.chunks += 1;
         cuts.push(Cut::Chunk(
@@ -368,6 +363,28 @@ impl Cutter {
                 self.kind,
             ),
         ));
+    }
+
+    /// Has the first picture of all decoded early enough.
+    fn begin(&self, first: &mut Sample) {
+        let by = self.begins.map(|at| first.decode.saturating_sub(at));
+        let by = by.unwrap_or(0);
+        first.decode -= by;
+        first.offset += by as i32;
+        first.duration += by as u32;
+    }
+
+    /// A first piece made of these samples of a later one.
+    pub(crate) fn beginning(&self, mut samples: Vec<Sample>) -> Option<Bytes> {
+        let by = samples.first()?.shown().saturating_sub(self.edges[0]);
+        for sample in &mut samples {
+            sample.decode = sample.decode.saturating_sub(by);
+        }
+        if self.kind == Kind::Picture {
+            self.begin(&mut samples[0]);
+        }
+        let decode = samples[0].decode;
+        Some(chunk(number(0, 1), decode, &samples, self.kind))
     }
 
     /// A piece without any media, for times where a track has none.

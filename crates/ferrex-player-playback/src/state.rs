@@ -12,8 +12,10 @@ use crate::{
         TrackId,
     },
     diagnostics::{PlaybackDiagnosticSnapshot, redact_playback_url},
+    film::OpenFilm,
     session::PlaybackSession,
 };
+use ferrex_client_core::playback::{FilmDetail, FilmScale};
 use ferrex_core::player_prelude::{MediaFile, MediaID};
 use iced_core::ContentFit;
 use std::{
@@ -81,6 +83,9 @@ pub enum ChannelLineupAction {
 /// Logical pixels the pointer must move from where it last counted to be user
 /// activity. A resting mouse can still report a pixel or two of sensor jitter.
 const POINTER_MOVE_THRESHOLD: f32 = 4.0;
+
+/// How long the viewer sees by itself what the server makes of a film.
+const NOTE_TIME: Duration = Duration::from_secs(6);
 
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
@@ -233,8 +238,11 @@ pub struct PlayerDomainState {
 
     pub show_subtitle_menu: bool,
 
-    pub show_quality_menu: bool,
-    pub current_quality_profile: Option<String>,
+    /// The qualities of the film, over the time bar.
+    pub show_quality_scale: bool,
+    pub show_film_details: bool,
+    /// What the server makes of the film, and since when it plays so.
+    pub(crate) film_note: Option<(String, Instant)>,
 
     pub last_seek_time: Option<Instant>,
     pub pending_seek_position: Option<f64>,
@@ -324,8 +332,9 @@ impl fmt::Debug for PlayerDomainState {
             .field("subtitles_enabled", &self.subtitles_enabled)
             .field("track_notification", &self.track_notification)
             .field("show_subtitle_menu", &self.show_subtitle_menu)
-            .field("show_quality_menu", &self.show_quality_menu)
-            .field("current_quality_profile", &self.current_quality_profile)
+            .field("show_quality_scale", &self.show_quality_scale)
+            .field("show_film_details", &self.show_film_details)
+            .field("film_note", &self.film_note)
             .field("last_seek_time", &self.last_seek_time)
             .field("pending_seek_position", &self.pending_seek_position)
             .field("last_valid_position", &self.last_valid_position)
@@ -435,8 +444,9 @@ impl Default for PlayerDomainState {
             track_notification: None,
             last_notice: None,
             show_subtitle_menu: false,
-            show_quality_menu: false,
-            current_quality_profile: None,
+            show_quality_scale: false,
+            show_film_details: false,
+            film_note: None,
             last_seek_time: None,
             pending_seek_position: None,
             last_valid_position: 0.0,
@@ -614,7 +624,9 @@ impl PlayerDomainState {
         self.queue_open = false;
         self.show_settings = false;
         self.show_subtitle_menu = false;
-        self.show_quality_menu = false;
+        self.show_quality_scale = false;
+        self.show_film_details = false;
+        self.film_note = None;
         self.is_hdr_content = false;
         self.is_loading_video = false;
         self.source_duration = None;
@@ -741,7 +753,51 @@ impl PlayerDomainState {
         self.queue_open
             || self.show_settings
             || self.show_subtitle_menu
-            || self.show_quality_menu
+            || self.show_quality_scale
+            || self.show_film_details
+    }
+
+    fn film(&self) -> Option<&OpenFilm> {
+        self.current_source.as_ref()?.film()
+    }
+
+    /// The qualities of the film, if there are several to choose from.
+    pub fn quality_scale(&self) -> Option<FilmScale> {
+        let scale = self.film()?.scale();
+        (scale.steps.len() > 1).then_some(scale)
+    }
+
+    /// The same while the viewer looks at it.
+    pub(crate) fn open_quality_scale(&self) -> Option<FilmScale> {
+        self.quality_scale().filter(|_| self.show_quality_scale)
+    }
+
+    /// All there is to know about how the film plays.
+    pub fn film_details(&self) -> Vec<FilmDetail> {
+        self.film().map(OpenFilm::details).unwrap_or_default()
+    }
+
+    pub fn has_film_details(&self) -> bool {
+        !self.film_details().is_empty()
+    }
+
+    /// A few words about a film that the server converts.
+    pub fn film_note(&self) -> Option<&str> {
+        self.film_note.as_ref().map(|(note, _)| note.as_str())
+    }
+
+    /// The same while it is news.
+    pub fn new_film_note(&self) -> Option<&str> {
+        let new = |one: &&(String, Instant)| one.1.elapsed() < NOTE_TIME;
+        let note = self.film_note.as_ref().filter(new)?;
+        Some(&note.0)
+    }
+
+    pub(crate) fn follow_film_note(&mut self) {
+        let note = self.film().and_then(OpenFilm::note);
+        if self.film_note() != note.as_deref() {
+            self.film_note = note.map(|note| (note, Instant::now()));
+        }
     }
 
     /// A pointer report over the player. Returns whether the pointer moved
@@ -879,7 +935,8 @@ mod tests {
             queue_open: true,
             show_settings: true,
             show_subtitle_menu: true,
-            show_quality_menu: true,
+            show_quality_scale: true,
+            show_film_details: true,
             ..PlayerDomainState::default()
         };
 

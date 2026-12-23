@@ -1,6 +1,6 @@
 //! Converting on the processor.
 
-use super::{Pixels, Recipe, burn, colours, curve, rate, recolours, words};
+use super::{Pixels, Recipe, burn, colours, curve, recolours, words};
 use crate::{
     plan::{VideoCodec, VideoTarget},
     tools::Features,
@@ -84,8 +84,15 @@ pub(super) fn recipe(
             output.extend(words("-tag:v hvc1"));
         }
     }
-    // The rest of `rate` is a goal, and these encoders aim at a quality.
-    output.extend(rate(target).skip(2));
+    // These encoders aim at a quality and not at a rate. A demanding film stays
+    // at the most they may use all the time.
+    let most = if target.steady {
+        target.bit_rate
+    } else {
+        target.peak_rate()
+    };
+    output.extend(["-maxrate".into(), most.to_string()]);
+    output.extend(["-bufsize".into(), target.buffer().to_string()]);
     // Keyframes come where they are asked for, and otherwise rarely. x265
     // would make one that cannot be entered soon after a change of scene.
     output.extend(words("-g 600 -forced-idr 1"));

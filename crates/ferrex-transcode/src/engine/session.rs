@@ -238,11 +238,19 @@ impl Session {
         }
     }
 
+    /// Whether this is such a stream, and in order.
+    pub fn is(&self, stream: &Stream) -> bool {
+        self.stream == *stream && self.failure().is_none()
+    }
+
     /// Starts making what a player will ask for first when it begins at
     /// `position_ms`.
     pub fn prepare(&self, position_ms: u64) {
         let near = self.grid.piece_at(position_ms);
         self.near.store(near, Ordering::Relaxed);
+        if self.stream.one_variant {
+            self.tracks().for_each(|track| track.begins_at(near));
+        }
         let picture = self.pictures.get(self.stream.first);
         let tracks = picture.map(|one| &one.track).into_iter();
         for track in tracks.chain(self.sounds.first().map(|one| &one.track)) {
@@ -320,6 +328,9 @@ impl Session {
             _ => {
                 let n = piece_number(rest, ".m4s");
                 let n = n.ok_or(TrackError::NoSuchPiece)?;
+                if let Some(look) = track.look(n).await? {
+                    return Ok(Asset::Piece(look));
+                }
                 let piece = track.piece(n)?;
                 self.near.store(n, Ordering::Relaxed);
                 Ok(Asset::Piece(piece))

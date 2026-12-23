@@ -62,10 +62,18 @@ use crate::{
 const PATIENT_HTTP: &str = "reconnect=1,reconnect_streamed=1,\
     reconnect_on_network_error=1,reconnect_on_http_error=5xx,\
     reconnect_delay_max=600,reconnect_delay_total_max=4000";
+/// Seconds of a film that mpv loads before it plays on once it has run out.
+/// With less, a slow connection has it stop every other second.
+const RESERVE: &str = "5";
 /// The pieces of a stream begin half a second early for FFmpeg. mpv has to look
 /// for a place that much earlier as well, or it may find the piece after it.
 /// The difference is for sound that is decoded before the film begins.
 const STREAM_LEAD: &str = "0.4";
+/// FFmpeg would ask for the next piece of a stream together with each one, and
+/// not go on until the server has begun to make that. It would also read the
+/// first second of the film to find out how often pictures come, but each of
+/// them says when it is due.
+const WITHOUT_DELAY: &str = "http_multiple=0,fpsprobesize=0";
 
 const MPV_CONFIG_POLICY_ENV: &str = "FERREX_MPV_CONFIG_POLICY";
 const MPV_LOG_LEVEL_ENV: &str = "FERREX_MPV_LOG_LEVEL";
@@ -1058,6 +1066,8 @@ impl MpvPlaybackAdapter {
                 self.automatic_tracks.manual_subtitle(track_id);
                 Ok(())
             }
+            // Nothing but a film comes in several.
+            PlaybackCommand::ChooseQuality(_) => Ok(()),
             PlaybackCommand::AddExternalSubtitle { source, select } => {
                 if !self.snapshot.capabilities.external_subtitle_loading {
                     return Err(unsupported_mpv_extension(
@@ -2461,6 +2471,9 @@ struct MpvEventMapper {
     file_loaded: bool,
     terminal: bool,
     buffer: BufferState,
+    received: film::Received,
+    /// Bits that come in a second.
+    input_rate: Option<u64>,
     listing: film::Listing,
     audio_ids: HashMap<TrackId, i64>,
     subtitle_ids: HashMap<TrackId, i64>,
@@ -2503,6 +2516,8 @@ impl MpvEventMapper {
         self.file_loaded = false;
         self.terminal = false;
         self.buffer = BufferState::default();
+        self.received = film::Received::default();
+        self.input_rate = None;
         self.listing = film::Listing::default();
         self.audio_ids.clear();
         self.subtitle_ids.clear();
@@ -2729,6 +2744,11 @@ impl MpvEventMapper {
                     self.buffer.cached_duration =
                         map_f64(fields, "cache-duration")
                             .and_then(duration_from_seconds);
+                    let rate = map_i64(fields, "raw-input-rate")
+                        .and_then(|bytes| u64::try_from(bytes).ok());
+                    self.input_rate = rate.map(|bytes| bytes * 8);
+                    let now = std::time::Instant::now();
+                    self.received.note(now, rate.unwrap_or_default());
                     if let Some(underrun) = map_bool(fields, "underrun") {
                         self.cache_underrun = underrun;
                         self.buffering =
@@ -2737,6 +2757,7 @@ impl MpvEventMapper {
                     }
                 } else {
                     self.buffer.cached_duration = None;
+                    self.input_rate = None;
                 }
                 let mut events =
                     vec![PlaybackEvent::BufferChanged(self.buffer.clone())];
@@ -3199,13 +3220,20 @@ fn build_load_command_with_preferences(
             protocol.push_str(",http_proxy=");
         }
         options.push(("stream-lavf-o".into(), MpvNode::String(protocol)));
+        let reserve = MpvNode::String(RESERVE.into());
+        options.push(("cache-pause-wait".into(), reserve));
     }
-    let film = source.film();
-    if film.is_some_and(|film| film.start().stream.is_some()) {
-        options.push((
-            "hr-seek-demuxer-offset".into(),
-            MpvNode::String(STREAM_LEAD.into()),
-        ));
+    let form = source.film().map(|film| film.start());
+    if let Some(form) = form.filter(|form| form.stream.is_some()) {
+        let mut option = |name: &str, value: &str| {
+            options.push((name.into(), MpvNode::String(value.into())));
+        };
+        option("hr-seek-demuxer-offset", STREAM_LEAD);
+        option("demuxer-lavf-o", WITHOUT_DELAY);
+        if form.connection.is_some() {
+            // On a slow connection it would run out right after the start.
+            option("cache-pause-initial", "yes");
+        }
     }
     let mut headers = Vec::new();
     for header in source.headers() {

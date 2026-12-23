@@ -178,6 +178,7 @@ internal fun PhoneAccountWorkspace(
                             }
                             model.route == "settings" -> {
                                 item { SubtitlePreferenceControls(transport, identity) }
+                                item { MobileDataControls() }
                                 item { SectionLabel("On this device"); Text("Ferrex ${BuildConfig.VERSION_NAME}"); Text("Text size follows Android display settings.") }
                                 item { AccountLink("Display settings", "Adjust text and display size") { runCatching { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } } }
                                 item {

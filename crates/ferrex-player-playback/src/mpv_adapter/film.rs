@@ -8,13 +8,15 @@
 use std::time::Instant;
 
 use ferrex_client_core::playback::{
-    FilmStart, FilmSubtitle, FilmSubtitleChoice, FilmSubtitleSource,
-    FilmTrouble,
+    FilmLoading, FilmStart, FilmSubtitle, FilmSubtitleChoice,
+    FilmSubtitleSource, FilmTrouble,
 };
 use tokio::task::AbortHandle;
 
 use super::*;
-use crate::film::{Doubt, OpenFilm, Settling, Verdict, languages};
+use crate::film::{
+    Doubt, OpenFilm, Settling, Verdict, languages, milliseconds,
+};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +35,8 @@ const LATE: f64 = 0.5;
 /// For the viewer who chose subtitles that only the server can draw.
 const UNCHANGED: &str = "The server could not change the subtitles.";
 const ABSENT: &str = "The server cannot show these subtitles right now.";
+/// For the viewer who chose another quality.
+const NO_OTHER: &str = "The server could not change the quality.";
 
 /// What the viewer chose by hand. The inner absence is to see no subtitles.
 type Chosen = Option<Option<TrackId>>;
@@ -83,6 +87,74 @@ struct InDoubt {
     settling: Settling,
     /// What mpv said, if that is what is in doubt.
     withheld: Option<PlaybackEvent>,
+}
+
+impl InDoubt {
+    /// Whether how the film loads still matters. A slow connection shows only
+    /// in what comes, so there is no need to ask whether anything does. While
+    /// it is measured, what mpv gets is a part of what it carries.
+    fn leaves_loading(&self) -> bool {
+        match self.doubt {
+            Doubt::Waiting => self.withheld.is_none(),
+            Doubt::Unmeasured { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+/// Counts what mpv gets from the server.
+#[derive(Debug, Default)]
+pub(super) struct Received {
+    bytes: u64,
+    /// When mpv last said how many bytes come in a second. It looks about once
+    /// a second, but never in the middle of a picture, and says the average of
+    /// that look and the one before.
+    said: Option<(Instant, u64)>,
+    /// How many came in a second before its last look.
+    speed: u64,
+    told: u64,
+}
+
+impl Received {
+    /// Until mpv looks again, more is likely to have come. Not for long: the
+    /// server may have stopped.
+    const LIKELY: Duration = Duration::from_secs(2);
+
+    pub(super) fn note(&mut self, now: Instant, rate: u64) {
+        let exact = (2 * rate).saturating_sub(self.speed);
+        let speed = match self.said {
+            Some((_, last)) if last == rate => return,
+            // Nobody knows how long that took.
+            None => exact,
+            Some((since, _)) => {
+                let time = now - since;
+                // A look that nobody saw would make this too much and too
+                // little by turns for ever. Half of that is gone each time.
+                let speed = if time > Self::LIKELY {
+                    exact
+                } else {
+                    (exact + rate) / 2
+                };
+                // When it came slower than was likely, what follows counts
+                // again after no more than a second.
+                let ahead = self.told.saturating_sub(speed);
+                self.bytes = ahead.max(self.bytes + came(speed, time));
+                speed
+            }
+        };
+        (self.said, self.speed) = (Some((now, rate)), speed);
+    }
+
+    fn bytes(&mut self, now: Instant) -> Option<u64> {
+        let (since, _) = self.said?;
+        let more = came(self.speed, (now - since).min(Self::LIKELY));
+        self.told = self.told.max(self.bytes + more);
+        Some(self.told)
+    }
+}
+
+fn came(speed: u64, time: Duration) -> u64 {
+    (speed as f64 * time.as_secs_f64()).round() as u64
 }
 
 /// Subtitles that are not in what mpv plays.
@@ -456,10 +528,12 @@ impl MpvPlaybackAdapter {
             log::warn!("{error}");
         }
         if let Some(playing) = &mut self.playing
-            && playing.film.is_outdated()
+            && let Some(doubt) = playing.film.outdated()
         {
-            playing.before.get_or_insert_default();
-            self.doubt_film(Doubt::Subtitles, None);
+            if doubt == Doubt::Subtitles {
+                playing.before.get_or_insert_default();
+            }
+            self.doubt_film(doubt, None);
         }
     }
 
@@ -531,6 +605,14 @@ impl MpvPlaybackAdapter {
             }
             PlaybackCommand::SelectSubtitle(_) => {
                 return self.choose_film_subtitles(command);
+            }
+            PlaybackCommand::ChooseQuality(quality) => {
+                // An interrupted film comes in it as soon as it goes on.
+                if playing.film.choose_quality(*quality) && !playing.interrupted
+                {
+                    self.doubt_film(Doubt::Quality, None);
+                }
+                return None;
             }
             PlaybackCommand::SeekAbsolute(position) => *position,
             PlaybackCommand::SeekRelative(delta) => {
@@ -797,6 +879,10 @@ impl MpvPlaybackAdapter {
         if drawn.is_some() {
             tracks.selected_subtitle = drawn;
         }
+        let heard = tracks.selected_audio.as_ref();
+        playing.film.hears(
+            heard.and_then(|id| playing.numbers.as_ref()?.get(id).copied()),
+        );
         playing.shown = tracks.selected_subtitle.clone();
         if playing.shown == chosen {
             playing.before = None;
@@ -921,6 +1007,7 @@ impl MpvPlaybackAdapter {
         {
             // mpv has got on by itself.
             playing.doubt = None;
+            playing.film.went_on();
         }
         let waits = is_waiting(state);
         if waits
@@ -943,11 +1030,43 @@ impl MpvPlaybackAdapter {
             }
             _ => None,
         };
-        if let Some(doubt) = doubt
-            && self.playing.as_ref().is_some_and(|one| one.doubt.is_none())
-        {
+        let slow = self.film_loads(now);
+        let sure = self.playing.as_ref().is_some_and(|one| one.doubt.is_none());
+        if let Some(doubt) = slow.or(doubt.filter(|_| sure)) {
             self.doubt_film(doubt, None);
         }
+    }
+
+    /// Whether the connection carries the film, looked at once a second.
+    fn film_loads(&mut self, now: Instant) -> Option<Doubt> {
+        let state = self.snapshot.state;
+        let waiting = is_waiting(state);
+        let playing = self.playing.as_mut()?;
+        let last = playing.watch.loads;
+        let early = last
+            .is_some_and(|last| now.saturating_duration_since(last) < SECOND);
+        if early
+            || playing
+                .doubt
+                .as_ref()
+                .is_some_and(|one| !one.leaves_loading())
+            || !waiting && state != PlaybackState::Playing
+        {
+            return None;
+        }
+        playing.watch.loads = Some(now);
+        playing
+            .film
+            .carries(self.mapper.input_rate.unwrap_or_default());
+        let ahead = self.mapper.buffer.cached_duration.unwrap_or_default();
+        let loading = FilmLoading {
+            waiting,
+            position_ms: milliseconds(playing.position),
+            loaded_ms: Some(milliseconds(playing.position + ahead)),
+            received: self.mapper.received.bytes(now),
+            pace: Some((self.snapshot.speed * 100.0).round() as u32),
+        };
+        playing.film.loads(now, loading)
     }
 
     fn settle_film(&mut self, doubt: InDoubt, verdict: Verdict) {
@@ -995,11 +1114,30 @@ impl MpvPlaybackAdapter {
             }
             // Playback goes on as it is.
             (verdict, _) => {
-                if doubt.doubt == Doubt::Subtitles {
-                    self.film_subtitles_refused(match verdict {
-                        Verdict::GiveUp(Some(message)) => message,
-                        _ => UNCHANGED.into(),
-                    });
+                let Some(playing) = &self.playing else {
+                    return;
+                };
+                playing.film.went_on();
+                let subtitles = match doubt.doubt {
+                    Doubt::Subtitles => true,
+                    // It was about those as well, unless mpv loads them.
+                    Doubt::Quality => {
+                        playing.before.is_some() && playing.wanted.is_none()
+                    }
+                    _ => return,
+                };
+                let said = match verdict {
+                    Verdict::GiveUp(message) => message,
+                    // It plays in that quality already.
+                    _ if !subtitles => return,
+                    _ => None,
+                };
+                if subtitles {
+                    let said = said.unwrap_or_else(|| UNCHANGED.into());
+                    self.film_subtitles_refused(said);
+                } else {
+                    let said = said.unwrap_or_else(|| NO_OTHER.into());
+                    self.publish(PlaybackEvent::Notice(said));
                 }
                 return;
             }
@@ -1093,6 +1231,8 @@ fn is_waiting(state: PlaybackState) -> bool {
 #[derive(Debug, Default)]
 struct Watch {
     still: Option<Still>,
+    /// When it was last asked how the film loads.
+    loads: Option<Instant>,
     sampled: Option<Instant>,
     /// How often in a row it was found playing.
     samples: u32,

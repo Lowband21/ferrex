@@ -95,6 +95,7 @@ struct InnerApiState {
     film_requests: Vec<FeatureRequest>,
     film_replies: VecDeque<FilmReply>,
     film_looks: VecDeque<Option<FilmReply>>,
+    film_speeds: VecDeque<(u64, u64)>,
     reset_database_requests: Vec<ResetDatabaseRequest>,
     discovery_start: Option<
         ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
@@ -194,6 +195,7 @@ impl TestApiService {
                 film_requests: Vec::new(),
                 film_replies: VecDeque::new(),
                 film_looks: VecDeque::new(),
+                film_speeds: VecDeque::new(),
                 reset_database_requests: Vec::new(),
                 discovery_start: None,
                 discovery_record: None,
@@ -556,6 +558,12 @@ impl TestApiService {
             .expect("lock poisoned")
             .film_looks
             .extend(looks);
+    }
+
+    /// What the next measurement of a film finds: bytes and milliseconds.
+    pub fn carry_film(&self, bytes: u64, ms: u64) {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        inner.film_speeds.push_back((bytes, ms));
     }
 
     /// Return the most recent administrative reset request observed by the stub.
@@ -3402,6 +3410,17 @@ impl ApiService for TestApiService {
     ) -> Option<FilmReply> {
         let mut inner = self.inner.write().expect("lock poisoned");
         inner.film_looks.pop_front().flatten()
+    }
+
+    async fn measure_film(
+        &self,
+        _url: reqwest::Url,
+        _headers: Vec<(String, String)>,
+        _most: u64,
+        _within: std::time::Duration,
+    ) -> Option<(u64, u64)> {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        inner.film_speeds.pop_front()
     }
 
     async fn fetch_playback_ticket(

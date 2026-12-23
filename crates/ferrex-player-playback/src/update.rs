@@ -391,6 +391,9 @@ fn apply_snapshot_to_domain(
         state.is_fullscreen = snapshot.fullscreen;
     }
     state.is_loading_video = snapshot.state == PlaybackState::Loading;
+    if snapshot.state == PlaybackState::Playing {
+        state.follow_film_note();
+    }
 
     state.seeking = backend_seeking;
     if !backend_seeking {
@@ -666,7 +669,7 @@ where
             | PlayerMessage::FinishLineup(_)
             | PlayerMessage::Reload
             | PlayerMessage::SetStreamSource(_)
-            | PlayerMessage::QualityProfileSelected(_)
+            | PlayerMessage::QualitySelected(_)
             | PlayerMessage::EditionSelected(_)
     ) {
         state.invalidate_companion_execution();
@@ -1778,7 +1781,8 @@ where
 
             // Close subtitle menu if open
             if state.show_settings {
-                state.show_quality_menu = false;
+                state.show_quality_scale = false;
+                state.show_film_details = false;
                 state.show_subtitle_menu = false;
             }
             DomainUpdateResult::task(Task::none())
@@ -1887,26 +1891,45 @@ where
             state.show_subtitle_menu = !state.show_subtitle_menu;
             // Close settings if open
             if state.show_subtitle_menu {
-                state.show_quality_menu = false;
+                state.show_quality_scale = false;
+                state.show_film_details = false;
                 state.show_settings = false;
             }
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::ToggleQualityMenu => {
+        PlayerMessage::ToggleQualityScale => {
             state.update_controls(true);
-            state.show_quality_menu = !state.show_quality_menu;
+            state.show_quality_scale = !state.show_quality_scale;
             // Close other menus if open
-            if state.show_quality_menu {
+            if state.show_quality_scale {
+                state.show_film_details = false;
                 state.show_settings = false;
                 state.show_subtitle_menu = false;
             }
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::QualityProfileSelected(profile) => {
-            state.current_quality_profile = Some(profile);
-            state.show_quality_menu = false;
+        PlayerMessage::ToggleFilmDetails => {
+            state.update_controls(true);
+            state.show_film_details = !state.show_film_details;
+            // Close other menus if open
+            if state.show_film_details {
+                state.show_quality_scale = false;
+                state.show_settings = false;
+                state.show_subtitle_menu = false;
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+
+        PlayerMessage::QualitySelected(quality) => {
+            state.update_controls(true);
+            state.show_quality_scale = false;
+            if let Some(video) = state.video_opt.as_mut()
+                && let Err(error) = video.choose_quality(quality)
+            {
+                warn!("Could not change the quality: {error}");
+            }
             DomainUpdateResult::task(Task::none())
         }
 
@@ -3178,7 +3201,8 @@ mod tests {
             ..Default::default()
         };
         for open in [
-            PlayerMessage::ToggleQualityMenu,
+            PlayerMessage::ToggleQualityScale,
+            PlayerMessage::ToggleFilmDetails,
             PlayerMessage::ToggleSettings,
             PlayerMessage::ToggleSubtitleMenu,
         ] {
@@ -3196,7 +3220,8 @@ mod tests {
             assert_eq!(
                 [
                     playback.show_settings,
-                    playback.show_quality_menu,
+                    playback.show_quality_scale,
+                    playback.show_film_details,
                     playback.show_subtitle_menu
                 ]
                 .into_iter()

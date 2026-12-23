@@ -514,6 +514,7 @@ final class PlayerFailureTests: XCTestCase {
             (.ticketRefused(status: 410), .gone),
             (.ticketRefused(status: 418), .refusedStatus(418)),
             (.ticketUnavailable, .network),
+            (.tooSlow, .tooSlow),
             (.streamFailed, .unplayable(detail: "MKV")),
             (.unsupported("This device cannot play AC-4 sound"), .refused("This device cannot play AC-4 sound")),
             (.renewalFailed, .failed),
@@ -540,7 +541,10 @@ final class PlayerFailureTests: XCTestCase {
         XCTAssertEqual(PlayerFailure(stop: .proxyIsolation, positionSeconds: nil, detail: nil), .proxyIsolation)
         XCTAssertEqual(PlayerFailure(stop: .unplayable(engine: .primary), positionSeconds: nil, detail: "MP4, hevc"),
                        .unplayable(detail: "MP4, hevc"))
-        XCTAssertEqual(PlayerFailure(stop: .refused("No"), positionSeconds: nil, detail: "MP4, hevc"), .refused("No"))
+        XCTAssertEqual(PlayerFailure(stop: .refused("No", again: false), positionSeconds: nil, detail: "MP4, hevc"), .refused("No"))
+        let ended = PlayerFailure(stop: .refused("No", again: true), positionSeconds: 10, detail: "MP4, hevc")
+        XCTAssertEqual(ended?.message, "No")
+        XCTAssertEqual(ended?.retries, true)
         XCTAssertEqual(PlayerClock.label(65), "1:05")
         XCTAssertEqual(PlayerClock.label(-3), "0:00")
     }

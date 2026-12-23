@@ -33,7 +33,9 @@ use crate::{
     state::State,
 };
 use ferrex_player_playback::{
-    contract::{PlaybackState, TrackId},
+    contract::{FilmQuality, PlaybackState, TrackId},
+    film_panel::{film_details, film_note, quality_scale},
+    theme::container_film_note,
     view::{playback_status_overlay, playback_surface_status},
 };
 use iced::{
@@ -52,13 +54,17 @@ const PREVIOUS_ID: &str = "10ft.player.previous";
 const NEXT_ID: &str = "10ft.player.next";
 const SUBTITLE_ID: &str = "10ft.player.subtitles";
 const AUDIO_ID: &str = "10ft.player.audio";
+const QUALITY_ID: &str = "10ft.player.quality";
+const DETAILS_ID: &str = "10ft.player.details";
 const FULLSCREEN_ID: &str = "10ft.player.fullscreen";
 const EXIT_ID: &str = "10ft.player.exit";
 const QUEUE_ID: &str = "10ft.player.queue";
 const OUTPUTS_ID: &str = "10ft.player.outputs";
-const COMMAND_IDS: [&str; 6] = [
+const COMMAND_IDS: [&str; 8] = [
     SUBTITLE_ID,
     AUDIO_ID,
+    QUALITY_ID,
+    DETAILS_ID,
     QUEUE_ID,
     OUTPUTS_ID,
     FULLSCREEN_ID,
@@ -86,13 +92,29 @@ static OVERLAY_RUNTIME: Mutex<OverlayRuntime> = Mutex::new(OverlayRuntime {
 enum PlayerMenu {
     Subtitles,
     Audio,
+    Quality,
+    Details,
     Queue,
+}
+
+impl PlayerMenu {
+    /// The control that opens it.
+    fn opener(self) -> SpatialFocusId {
+        SpatialFocusId::from(match self {
+            Self::Subtitles => SUBTITLE_ID,
+            Self::Audio => AUDIO_ID,
+            Self::Quality => QUALITY_ID,
+            Self::Details => DETAILS_ID,
+            Self::Queue => QUEUE_ID,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum TrackChoice {
     Subtitle(Option<TrackId>),
     Audio(TrackId),
+    Quality(FilmQuality),
     Queue(String, u64),
     QueuePage(u32),
     SkipTurn(uuid::Uuid),
@@ -108,6 +130,7 @@ impl TrackChoice {
                 PlayerMessage::SubtitleTrackSelected(id.clone())
             }
             Self::Audio(id) => PlayerMessage::AudioTrackSelected(id.clone()),
+            Self::Quality(quality) => PlayerMessage::QualitySelected(*quality),
             Self::Queue(key, attempt) => {
                 PlayerMessage::QueueJump(key.clone(), *attempt)
             }
@@ -121,6 +144,12 @@ impl TrackChoice {
                 PlayerMessage::ToggleSubtitleMenu
             }
             Self::Close(PlayerMenu::Audio) => PlayerMessage::ToggleSettings,
+            Self::Close(PlayerMenu::Quality) => {
+                PlayerMessage::ToggleQualityScale
+            }
+            Self::Close(PlayerMenu::Details) => {
+                PlayerMessage::ToggleFilmDetails
+            }
         }
     }
 }
@@ -132,6 +161,10 @@ fn active_menu(player: &PlayerDomainState) -> Option<PlayerMenu> {
         Some(PlayerMenu::Subtitles)
     } else if player.show_settings {
         Some(PlayerMenu::Audio)
+    } else if player.show_quality_scale {
+        Some(PlayerMenu::Quality)
+    } else if player.show_film_details {
+        Some(PlayerMenu::Details)
     } else {
         None
     }
@@ -201,6 +234,13 @@ fn track_choices(
             .iter()
             .map(|t| TrackChoice::Audio(t.id.clone()))
             .collect(),
+        PlayerMenu::Quality => {
+            let scale = player.quality_scale().unwrap_or_default();
+            let steps = scale.steps.iter().map(|step| step.quality);
+            let all = std::iter::once(FilmQuality::Auto).chain(steps);
+            return all.map(TrackChoice::Quality).collect();
+        }
+        PlayerMenu::Details => Vec::new(),
     };
     choices.push(TrackChoice::Close(menu));
     choices
@@ -227,11 +267,7 @@ fn menu_focus(
             .and_then(|focus| choices.iter().position(|choice| choice == focus))
             .unwrap_or(runtime.menu_index.min(choices.len().saturating_sub(1)))
     } else {
-        runtime.focused = Some(SpatialFocusId::from(match menu {
-            PlayerMenu::Subtitles => SUBTITLE_ID,
-            PlayerMenu::Audio => AUDIO_ID,
-            PlayerMenu::Queue => QUEUE_ID,
-        }));
+        runtime.focused = Some(menu.opener());
         selected
             .and_then(|focus| choices.iter().position(|choice| choice == focus))
             .unwrap_or(0)
@@ -246,11 +282,7 @@ fn dismiss_menu_focus(menu: PlayerMenu) {
     let mut runtime = overlay_runtime();
     runtime.menu = None;
     runtime.menu_focus = None;
-    runtime.focused = Some(SpatialFocusId::from(match menu {
-        PlayerMenu::Subtitles => SUBTITLE_ID,
-        PlayerMenu::Audio => AUDIO_ID,
-        PlayerMenu::Queue => QUEUE_ID,
-    }));
+    runtime.focused = Some(menu.opener());
     runtime.controls_hidden = false;
 }
 
@@ -271,7 +303,8 @@ fn overlay_runtime() -> MutexGuard<'static, OverlayRuntime> {
 struct PlayerOverlayLayout;
 
 impl PlayerOverlayLayout {
-    const STACKED_BELOW: f32 = 1300.0;
+    /// The commands do not fit beside the transport of a narrower player.
+    const STACKED_BELOW: f32 = 1910.0;
     const STACKED_GAP: f32 = 12.0;
 
     const TOP_PAD_TOP: f32 = 28.0;
@@ -299,12 +332,13 @@ impl PlayerOverlayLayout {
     const PLAY_W: f32 = 82.0;
     const PLAY_H: f32 = 70.0;
 
-    const COMMAND_GAP: f32 = 10.0;
+    const COMMAND_GAP: f32 = 8.0;
     const COMMAND_H: f32 = 52.0;
     const FOCUS_MARGIN_X: f32 = 8.0;
     const FOCUS_MARGIN_Y: f32 = 6.0;
     const SUBTITLE_W: f32 = 72.0;
     const AUDIO_W: f32 = 92.0;
+    const ICON_W: f32 = 56.0;
     const FULLSCREEN_W: f32 = 96.0;
     const EXIT_W: f32 = 82.0;
 
@@ -460,6 +494,7 @@ impl PlayerOverlayLayout {
         match id {
             SUBTITLE_ID => Self::SUBTITLE_W,
             AUDIO_ID => Self::AUDIO_W,
+            QUALITY_ID | DETAILS_ID => Self::ICON_W,
             FULLSCREEN_ID => Self::FULLSCREEN_W,
             EXIT_ID => Self::EXIT_W,
             QUEUE_ID => Self::AUDIO_W,
@@ -525,6 +560,8 @@ struct TenFootPlayerInputSnapshot {
     selected: Option<TrackChoice>,
     can_previous: bool,
     can_next: bool,
+    has_qualities: bool,
+    has_details: bool,
 }
 
 impl TenFootPlayerInputSnapshot {
@@ -542,6 +579,8 @@ impl TenFootPlayerInputSnapshot {
                 .as_ref()
                 .is_some_and(|queue| queue.can_previous),
             can_next: player.queue.as_ref().is_some_and(|queue| queue.can_next),
+            has_qualities: player.quality_scale().is_some(),
+            has_details: player.has_film_details(),
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
@@ -559,6 +598,10 @@ impl TenFootPlayerInputSnapshot {
                 PlayerMenu::Audio => {
                     player.current_audio_track.clone().map(TrackChoice::Audio)
                 }
+                PlayerMenu::Quality => player
+                    .quality_scale()
+                    .map(|scale| TrackChoice::Quality(scale.chosen)),
+                PlayerMenu::Details => None,
                 PlayerMenu::Queue => player
                     .queue
                     .as_ref()
@@ -583,6 +626,12 @@ impl TenFootPlayerInputSnapshot {
             }
             if control.id.as_str() == NEXT_ID {
                 control.enabled &= self.can_next;
+            }
+            if control.id.as_str() == QUALITY_ID {
+                control.enabled &= self.has_qualities;
+            }
+            if control.id.as_str() == DETAILS_ID {
+                control.enabled &= self.has_details;
             }
         }
         controls
@@ -620,11 +669,19 @@ impl TenFootPlayerInputSnapshot {
             let index = menu_focus(menu, &self.choices, self.selected.as_ref());
             return match action {
                 SpatialAction::Move(direction) => {
-                    let next = match direction {
-                        SpatialDirection::Up => index.saturating_sub(1),
-                        SpatialDirection::Down => (index + 1)
-                            .min(self.choices.len().saturating_sub(1)),
-                        _ => index,
+                    // The qualities are side by side.
+                    let [back, on] = match menu {
+                        PlayerMenu::Quality => {
+                            [SpatialDirection::Left, SpatialDirection::Right]
+                        }
+                        _ => [SpatialDirection::Up, SpatialDirection::Down],
+                    };
+                    let next = if direction == back {
+                        index.saturating_sub(1)
+                    } else if direction == on {
+                        (index + 1).min(self.choices.len().saturating_sub(1))
+                    } else {
+                        index
                     };
                     let mut runtime = overlay_runtime();
                     runtime.menu_index = next;
@@ -638,6 +695,7 @@ impl TenFootPlayerInputSnapshot {
                             choice,
                             TrackChoice::Close(_)
                                 | TrackChoice::Subtitle(_)
+                                | TrackChoice::Quality(_)
                                 | TrackChoice::SkipTurn(_)
                                 | TrackChoice::ReviewEnd(_)
                                 | TrackChoice::CancelEnd(_)
@@ -828,9 +886,21 @@ pub fn view_player(
         }
         if overlay_controls_visible(player) {
             layers.push(overlay(state));
+        } else if let Some(note) = player.new_film_note() {
+            let scale = state.domains.ui.state.size_provider.scale;
+            let padding = PlayerOverlayLayout::top_bar_padding();
+            layers.push(
+                container(film_note(note, 22.0 * scale))
+                    .width(Length::Fill)
+                    .padding(scale_padding(padding, scale))
+                    .style(container_film_note)
+                    .into(),
+            );
         }
-        if let Some(menu) = active_menu(player) {
-            layers.push(track_menu(state, menu));
+        match active_menu(player) {
+            Some(PlayerMenu::Quality) => layers.push(quality_menu(state)),
+            Some(menu) => layers.push(track_menu(state, menu)),
+            None => {}
         }
 
         if let Some(notification) = &player.track_notification {
@@ -920,9 +990,10 @@ fn overlay(
                     .size(14.0 * scale)
                     .color(MediaServerTheme::ACCENT),
                 container(text(title).size(28.0 * scale).color(Color::WHITE))
-                    .height(68.0 * scale)
+                    .max_height(68.0 * scale)
                     .clip(true),
             ]
+            .push(player.film_note().map(|note| film_note(note, 18.0 * scale)))
             .spacing(2.0 * scale),
         ]
         .align_y(Alignment::Center),
@@ -1016,19 +1087,30 @@ fn overlay(
             &focused_id,
             scale,
         ),
+        command_icon(
+            QUALITY_ID,
+            Icon::Gauge,
+            player
+                .quality_scale()
+                .map(|_| PlayerMessage::ToggleQualityScale),
+            &focused_id,
+            scale,
+        ),
+        command_icon(
+            DETAILS_ID,
+            Icon::Info,
+            player
+                .has_film_details()
+                .then_some(PlayerMessage::ToggleFilmDetails),
+            &focused_id,
+            scale,
+        ),
         if channel_lineup(player) {
             crate::domains::ui::views::components::primitives::hint_tooltip(
-                command_control(
+                command_icon(
                     QUEUE_ID,
-                    text(Icon::ListVideo.unicode())
-                        .font(lucide_font())
-                        .size(27.0 * scale)
-                        .line_height(1.0)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center()
-                        .into(),
-                    PlayerMessage::ToggleQueue,
+                    Icon::ListVideo,
+                    Some(PlayerMessage::ToggleQueue),
                     &focused_id,
                     scale,
                 ),
@@ -1147,6 +1229,36 @@ fn overlay(
     .into()
 }
 
+/// The qualities over the time bar. The controls below stay in sight.
+fn quality_menu(state: &State) -> Element<'_, PlayerMessage> {
+    let player = &state.domains.player.state;
+    let snapshot = TenFootPlayerInputSnapshot::from_state(state);
+    let choices = &snapshot.choices;
+    let index =
+        menu_focus(PlayerMenu::Quality, choices, snapshot.selected.as_ref());
+    let focus = match choices.get(index) {
+        Some(TrackChoice::Quality(quality)) => Some(*quality),
+        _ => None,
+    };
+    let viewport = player_viewport_size(state);
+    let scale = state.domains.ui.state.size_provider.scale;
+    let edge = PlayerOverlayLayout::PANEL_PAD_LEFT * scale;
+    let film = player.quality_scale().unwrap_or_default();
+    let width = viewport.width - 2.0 * edge;
+    let line = quality_scale(&film, focus, width, 1.5 * scale);
+    let below = PlayerOverlayLayout::panel_height(viewport.width / scale);
+    container(
+        container(line)
+            .width(Length::Fill)
+            .padding(Padding::from([8.0 * scale, edge]))
+            .style(panel_style),
+    )
+    .height(Length::Fill)
+    .align_y(iced::alignment::Vertical::Bottom)
+    .padding(Padding::ZERO.bottom(below * scale))
+    .into()
+}
+
 fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
     let player = &state.domains.player.state;
     let snapshot = TenFootPlayerInputSnapshot::from_state(state);
@@ -1189,6 +1301,8 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
         text(match menu {
             PlayerMenu::Subtitles => "Subtitles",
             PlayerMenu::Audio => "Audio tracks",
+            PlayerMenu::Quality => "Quality",
+            PlayerMenu::Details => "About this playback",
             PlayerMenu::Queue if finishing => "Skip the last title?",
             PlayerMenu::Queue if channel_lineup(player) => player
                 .queue
@@ -1197,9 +1311,13 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             PlayerMenu::Queue => "Play queue",
         })
         .size(30.0 * scale),
-        text(counter).size(18.0 * scale),
     ]
     .spacing(8.0 * scale);
+    body = if menu == PlayerMenu::Details {
+        body.push(film_details(player.film_details(), 1.6 * scale))
+    } else {
+        body.push(text(counter).size(18.0 * scale))
+    };
     if menu == PlayerMenu::Audio && player.available_audio_tracks.is_empty() {
         body = body
             .push(text("No audio tracks are available.").size(22.0 * scale));
@@ -1211,6 +1329,7 @@ fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
             TrackChoice::Subtitle(None) => "Off".to_owned(),
             TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
             TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
+            TrackChoice::Quality(quality) => format!("{quality:?}"),
             TrackChoice::SkipTurn(_) => "Next turn · Save the rest for later".into(),
             TrackChoice::ReviewEnd(_) | TrackChoice::Finish(_) => "Skip last title".into(),
             TrackChoice::CancelEnd(_) => "Cancel".into(),
@@ -1353,6 +1472,8 @@ fn action_label(state: &State, focused_id: &str) -> String {
         NEXT_ID => "Next episode",
         SUBTITLE_ID => "Choose subtitles",
         AUDIO_ID => "Choose audio track",
+        QUALITY_ID => "Choose the quality",
+        DETAILS_ID => "About this playback",
         FULLSCREEN_ID if state.windows.native_display_fit() => "Fit screen",
         FULLSCREEN_ID => "Toggle fullscreen",
         EXIT_ID => "Exit player",
@@ -1444,7 +1565,24 @@ fn command_button(
         .height(Length::Fill)
         .center();
 
-    command_control(id, label.into(), message, focused_id, scale)
+    command_control(id, label.into(), Some(message), focused_id, scale)
+}
+
+fn command_icon(
+    id: &'static str,
+    icon: Icon,
+    message: Option<PlayerMessage>,
+    focused_id: &str,
+    scale: f32,
+) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
+    let icon = text(icon.unicode())
+        .font(lucide_font())
+        .size(27.0 * scale)
+        .line_height(1.0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center();
+    command_control(id, icon.into(), message, focused_id, scale)
 }
 
 fn channel_lineup(player: &PlayerDomainState) -> bool {
@@ -1456,14 +1594,14 @@ fn channel_lineup(player: &PlayerDomainState) -> bool {
 fn command_control(
     id: &'static str,
     content: Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer>,
-    message: PlayerMessage,
+    message: Option<PlayerMessage>,
     focused_id: &str,
     scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let focused = focused_id == id;
     let width = PlayerOverlayLayout::command_button_width(id);
     button(content)
-        .on_press(message)
+        .on_press_maybe(message)
         .width(Length::Fixed(width * scale))
         .height(Length::Fixed(PlayerOverlayLayout::COMMAND_H * scale))
         .padding(0)
@@ -1650,6 +1788,30 @@ fn focusables_for_viewport(
             true,
         )
         .push_layout_if(
+            QUALITY_ID,
+            PlayerOverlayLayout::focus_layout(
+                PlayerOverlayLayout::command_button_rect(
+                    viewport_width,
+                    viewport_height,
+                    QUALITY_ID,
+                ),
+            ),
+            visible,
+            true,
+        )
+        .push_layout_if(
+            DETAILS_ID,
+            PlayerOverlayLayout::focus_layout(
+                PlayerOverlayLayout::command_button_rect(
+                    viewport_width,
+                    viewport_height,
+                    DETAILS_ID,
+                ),
+            ),
+            visible,
+            true,
+        )
+        .push_layout_if(
             QUEUE_ID,
             PlayerOverlayLayout::focus_layout(
                 PlayerOverlayLayout::command_button_rect(
@@ -1802,6 +1964,8 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         OUTPUTS_ID => PlayerMessage::OpenOutputPicker,
         SUBTITLE_ID => PlayerMessage::ToggleSubtitleMenu,
         AUDIO_ID => PlayerMessage::ToggleSettings,
+        QUALITY_ID => PlayerMessage::ToggleQualityScale,
+        DETAILS_ID => PlayerMessage::ToggleFilmDetails,
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,
         EXIT_ID => PlayerMessage::NavigateBack,
         _ => PlayerMessage::ShowControls,
@@ -1983,6 +2147,8 @@ mod tests {
                 NEXT_ID,
                 SUBTITLE_ID,
                 AUDIO_ID,
+                QUALITY_ID,
+                DETAILS_ID,
                 QUEUE_ID,
                 OUTPUTS_ID,
                 FULLSCREEN_ID,
@@ -2051,6 +2217,9 @@ mod tests {
             subtitle.rect.x
                 + PlayerOverlayLayout::SUBTITLE_W
                 + PlayerOverlayLayout::COMMAND_GAP
+                + (PlayerOverlayLayout::ICON_W
+                    + PlayerOverlayLayout::COMMAND_GAP)
+                    * 2.0
                 + PlayerOverlayLayout::AUDIO_W
                 + PlayerOverlayLayout::COMMAND_GAP
                 + PlayerOverlayLayout::AUDIO_W
@@ -2234,6 +2403,8 @@ mod tests {
             selected: None,
             can_previous: true,
             can_next: true,
+            has_qualities: true,
+            has_details: true,
         }
     }
 
@@ -2293,6 +2464,40 @@ mod tests {
         assert!(matches!(
             snapshot.handle_action(SpatialAction::Back),
             DomainMessage::Player(PlayerMessage::ToggleSubtitleMenu)
+        ));
+    }
+
+    #[test]
+    fn a_remote_control_moves_along_the_qualities() {
+        let _serial = PLAYER_RUNTIME_TEST_LOCK.lock().unwrap();
+        *overlay_runtime() = OverlayRuntime::default();
+        let steps = [
+            FilmQuality::Auto,
+            FilmQuality::P720,
+            FilmQuality::P1080,
+            FilmQuality::Original,
+        ];
+        let mut scale = completion_snapshot(
+            Some(PlayerMenu::Quality),
+            steps.map(TrackChoice::Quality).into(),
+        );
+        scale.selected = Some(TrackChoice::Quality(FilmQuality::P1080));
+        for direction in [SpatialDirection::Left, SpatialDirection::Up] {
+            scale.handle_action(SpatialAction::Move(direction));
+        }
+        assert!(matches!(
+            scale.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::QualitySelected(
+                FilmQuality::P720
+            ))
+        ));
+        assert_eq!(
+            overlay_runtime().focused,
+            Some(SpatialFocusId::from(QUALITY_ID))
+        );
+        assert!(matches!(
+            scale.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::ToggleQualityScale)
         ));
     }
 
