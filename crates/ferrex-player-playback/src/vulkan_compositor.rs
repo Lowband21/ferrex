@@ -328,6 +328,7 @@ struct ActiveSession {
     notifier: SyncSender<()>,
     images: BTreeMap<u64, BTreeMap<u64, vk::Image>>,
     pending_swaps: BTreeSet<u64>,
+    shown: u64,
     failure: Option<String>,
     failure_reported: bool,
     #[cfg(not(target_os = "linux"))]
@@ -654,6 +655,7 @@ impl MpvVulkanCompositorBroker {
         if let Err(error) = &result {
             record_failure(active, error.to_string());
         }
+        active.shown += 1;
         result
     }
 
@@ -732,6 +734,7 @@ impl MpvVulkanCompositorBroker {
             pending_swaps: BTreeSet::new(),
             failure: None,
             failure_reported: false,
+            shown: 0,
             #[cfg(not(target_os = "linux"))]
             hdr_source: false,
             output_profile,
@@ -1033,6 +1036,16 @@ impl MpvVulkanSessionLease {
     /// Consume the first GPU-host failure for this exact playback generation.
     pub fn take_failure(&self) -> Option<String> {
         self.broker.take_failure(self.generation)
+    }
+
+    /// How many of the pictures have come onto the screen. None do while the
+    /// window is hidden.
+    pub(crate) fn shown(&self) -> u64 {
+        let state = self.broker.lock();
+        let active = state.active.as_ref();
+        active
+            .filter(|active| active.generation == self.generation)
+            .map_or(0, |active| active.shown)
     }
 
     /// Idle and unregister every target before the libmpv owner is shut down.

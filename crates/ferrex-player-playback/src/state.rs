@@ -7,8 +7,9 @@
 use crate::{
     channel_mode::PlaybackContext,
     contract::{
-        AudioTrack, BackendRequest, PlaybackCommand, PlaybackSnapshot,
-        PlaybackSource, SessionGeneration, SubtitleTrack, TrackId,
+        AudioTrack, BackendRequest, EventSequence, PlaybackCommand,
+        PlaybackSnapshot, PlaybackSource, SessionGeneration, SubtitleTrack,
+        TrackId,
     },
     diagnostics::{PlaybackDiagnosticSnapshot, redact_playback_url},
     session::PlaybackSession,
@@ -227,6 +228,8 @@ pub struct PlayerDomainState {
     pub subtitles_enabled: bool,
 
     pub track_notification: Option<TrackNotification>,
+    /// The last sentence from a snapshot that was shown. Snapshots keep it.
+    pub last_notice: Option<(SessionGeneration, EventSequence)>,
 
     pub show_subtitle_menu: bool,
 
@@ -430,6 +433,7 @@ impl Default for PlayerDomainState {
             last_subtitle_track: None,
             subtitles_enabled: false,
             track_notification: None,
+            last_notice: None,
             show_subtitle_menu: false,
             show_quality_menu: false,
             current_quality_profile: None,
@@ -790,10 +794,13 @@ impl PlayerDomainState {
     }
 
     pub fn update_track_notification(&mut self) {
-        if let Some(notification) = &self.track_notification
-            && notification.show_time.elapsed() > Duration::from_secs(2)
-        {
-            self.track_notification = None;
+        if let Some(notification) = &self.track_notification {
+            // Long enough to be read.
+            let letters = notification.message.chars().count() as f64;
+            let time = Duration::from_secs_f64((letters / 16.0).max(2.0));
+            if notification.show_time.elapsed() > time {
+                self.track_notification = None;
+            }
         }
     }
 

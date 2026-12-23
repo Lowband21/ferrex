@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ferrex_client_core::feature::FeatureRequest;
 use ferrex_core::api::types::admin::{
     ResetDatabaseRequest, ResetDatabaseResult,
 };
@@ -33,7 +34,7 @@ use uuid::Uuid;
 
 #[cfg(feature = "demo")]
 use crate::api_types::{DemoResetRequest, DemoStatus};
-use crate::services::api::{ApiService, ImageFetchResult};
+use crate::services::api::{ApiService, FilmReply, ImageFetchResult};
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 
 #[path = "channels.rs"]
@@ -91,6 +92,9 @@ struct InnerApiState {
     current_user: Option<User>,
     current_permissions: Option<UserPermissions>,
     playback_ticket_result: Option<Result<String, String>>,
+    film_requests: Vec<FeatureRequest>,
+    film_replies: VecDeque<FilmReply>,
+    film_looks: VecDeque<Option<FilmReply>>,
     reset_database_requests: Vec<ResetDatabaseRequest>,
     discovery_start: Option<
         ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
@@ -187,6 +191,9 @@ impl TestApiService {
                 current_user: Some(sample_user),
                 current_permissions: Some(sample_permissions),
                 playback_ticket_result: None,
+                film_requests: Vec::new(),
+                film_replies: VecDeque::new(),
+                film_looks: VecDeque::new(),
                 reset_database_requests: Vec::new(),
                 discovery_start: None,
                 discovery_record: None,
@@ -515,6 +522,40 @@ impl TestApiService {
         if let Ok(mut guard) = self.inner.write() {
             guard.playback_ticket_result = Some(Err(message.into()));
         }
+    }
+
+    /// What the server says to the next film requests. It is silent after
+    /// that.
+    pub fn answer_film_requests(
+        &self,
+        replies: impl IntoIterator<Item = FilmReply>,
+    ) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .film_replies
+            .extend(replies);
+    }
+
+    pub fn film_requests(&self) -> Vec<FeatureRequest> {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .film_requests
+            .clone()
+    }
+
+    /// What the next looks at a film's own address find. `None` is silence,
+    /// which also follows the last one.
+    pub fn show_film(
+        &self,
+        looks: impl IntoIterator<Item = Option<FilmReply>>,
+    ) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .film_looks
+            .extend(looks);
     }
 
     /// Return the most recent administrative reset request observed by the stub.
@@ -3345,6 +3386,24 @@ impl ApiService for TestApiService {
         self.inner.read().expect("lock poisoned").auth_token.clone()
     }
 
+    async fn send_film_request(
+        &self,
+        request: FeatureRequest,
+    ) -> Option<FilmReply> {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        inner.film_requests.push(request);
+        inner.film_replies.pop_front()
+    }
+
+    async fn look_at_film(
+        &self,
+        _url: reqwest::Url,
+        _headers: Vec<(String, String)>,
+    ) -> Option<FilmReply> {
+        let mut inner = self.inner.write().expect("lock poisoned");
+        inner.film_looks.pop_front().flatten()
+    }
+
     async fn fetch_playback_ticket(
         &self,
         _media_id: &str,
@@ -3357,7 +3416,6 @@ impl ApiService for TestApiService {
             .clone()
         {
             Some(Ok(token)) => Ok(crate::services::api::PlaybackTicket {
-                transcode_session: None,
                 access_token: token,
                 expires_in: 21600,
                 playback_defaults: None,

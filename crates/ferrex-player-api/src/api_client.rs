@@ -17,6 +17,7 @@ use ferrex_core::{
 };
 
 use anyhow::{Context, Result};
+use ferrex_client_core::feature::{FeatureMethod, FeatureRequest};
 use ferrex_model::image::ImageQuery;
 use log::info;
 use reqwest::{Client, RequestBuilder, StatusCode};
@@ -29,7 +30,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::services::api::ImageFetchResult;
+use crate::services::api::{FilmReply, ImageFetchResult};
 
 pub use ferrex_player_foundation::auth::SetupStatus;
 
@@ -1713,24 +1714,6 @@ impl ApiClient {
         self.execute_request(request).await
     }
 
-    /// Experimental negotiation may include bounded source indexing and GPU probes.
-    pub async fn start_experimental_transcode<
-        T: Serialize,
-        R: DeserializeOwned,
-    >(
-        &self,
-        path: &str,
-        body: &T,
-    ) -> Result<R> {
-        let request = self
-            .client
-            .post(self.build_url(path))
-            .json(body)
-            .timeout(Duration::from_secs(120));
-        let request = self.build_request(request).await;
-        self.execute_request(request).await
-    }
-
     /// DELETE request
     pub async fn delete<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
         let url = self.build_url(path);
@@ -1752,6 +1735,85 @@ impl ApiClient {
         let request = self.build_request(request).await;
         self.execute_request(request).await
     }
+
+    /// Send a request that the shared client rules made, and hand back
+    /// whatever the server says to it.
+    pub(crate) async fn send_feature(
+        &self,
+        request: FeatureRequest,
+    ) -> Result<FilmReply> {
+        let method = match request.method {
+            FeatureMethod::Get => reqwest::Method::GET,
+            FeatureMethod::Post => reqwest::Method::POST,
+            FeatureMethod::Put => reqwest::Method::PUT,
+            FeatureMethod::Patch => reqwest::Method::PATCH,
+            FeatureMethod::Delete => reqwest::Method::DELETE,
+        };
+        let query = request.query.iter().map(|one| (&one.name, &one.value));
+        let mut builder = self
+            .client
+            .request(method, self.build_url(&request.path))
+            .query(&query.collect::<Vec<_>>());
+        if let Some(body) = request.body {
+            let json = "application/json";
+            builder = builder.header(reqwest::header::CONTENT_TYPE, json);
+            builder = builder.body(body);
+        }
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let builder = self.build_request(builder).await;
+        let response = self.send_authenticated(builder).await?;
+        let most = request.maximum_bytes as usize;
+        let reply = film_reply(response, most).await?;
+        self.ensure_session_generation(generation)?;
+        Ok(reply)
+    }
+
+    /// Fetch as little as possible from an address that carries its own
+    /// credentials.
+    pub(crate) async fn look_at(
+        &self,
+        url: reqwest::Url,
+        headers: Vec<(String, String)>,
+    ) -> Result<FilmReply> {
+        let mut builder = self.client.get(url);
+        for (name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let builder = builder.header(reqwest::header::RANGE, "bytes=0-0");
+        let response = builder.send().await;
+        film_reply(response.map_err(reqwest::Error::without_url)?, 0).await
+    }
+}
+
+/// The answer, with a body of at most `most` bytes. Without a limit above zero
+/// only its head counts.
+async fn film_reply(
+    mut response: reqwest::Response,
+    most: usize,
+) -> Result<FilmReply> {
+    let text = |name: &str| {
+        let value = response.headers().get(name)?.to_str().ok()?;
+        Some(value.to_owned())
+    };
+    let mut reply = FilmReply {
+        status: response.status().as_u16(),
+        retry_after: text("retry-after"),
+        media_error: text("x-media-error"),
+        body: Vec::new(),
+    };
+    while most > 0
+        && let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+    {
+        anyhow::ensure!(
+            reply.body.len() + chunk.len() <= most,
+            "Film answer is too long"
+        );
+        reply.body.extend_from_slice(&chunk);
+    }
+    Ok(reply)
 }
 
 impl ApiClient {

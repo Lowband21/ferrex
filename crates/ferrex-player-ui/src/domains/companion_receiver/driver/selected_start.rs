@@ -363,6 +363,7 @@ impl Driver {
     ) -> Result<PlaybackSource, DriverError> {
         self.resolve_prepared_source(
             authorization.context.media_id(),
+            Duration::from_millis(authorization.resume_position_ms),
             authorization.run,
             authorization.epoch,
             authorization.deadline,
@@ -373,6 +374,7 @@ impl Driver {
     pub(super) async fn resolve_prepared_source(
         &self,
         media_id: ferrex_core::player_prelude::MediaID,
+        start: Duration,
         run: Uuid,
         epoch: u64,
         deadline: Instant,
@@ -448,6 +450,8 @@ impl Driver {
                 api.clone(),
                 server_url,
                 file.id,
+                start,
+                None,
             )
             .await
             .map_err(|_| DriverError::Unavailable)?;

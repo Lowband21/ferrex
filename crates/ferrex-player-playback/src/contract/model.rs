@@ -8,6 +8,8 @@ use serde::Serialize;
 use url::Url;
 use zeroize::Zeroize;
 
+use crate::film::OpenFilm;
+
 /// Monotonically increasing identity for a playback session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionGeneration(u64);
@@ -136,30 +138,6 @@ pub struct TrackPreferenceIntent {
     pub subtitle_language: Option<String>,
 }
 
-/// A source-owned lease stops experimental work when the final source is retired.
-pub struct TranscodeLease {
-    pub runtime: tokio::runtime::Handle,
-    pub media: uuid::Uuid,
-    pub session: uuid::Uuid,
-    pub api: std::sync::Arc<dyn ferrex_player_api::services::api::ApiService>,
-}
-impl PartialEq for TranscodeLease {
-    fn eq(&self, other: &Self) -> bool {
-        self.media == other.media && self.session == other.session
-    }
-}
-impl Eq for TranscodeLease {}
-impl Drop for TranscodeLease {
-    fn drop(&mut self) {
-        let api = self.api.clone();
-        let media = self.media;
-        let session = self.session;
-        self.runtime.spawn(async move {
-            api.cancel_transcode(media, session).await;
-        });
-    }
-}
-
 /// Media source plus authentication material.
 ///
 /// `Debug` intentionally omits the path, query, fragment, header values, and
@@ -167,7 +145,7 @@ impl Drop for TranscodeLease {
 /// reconstructing a URL in a loggable command line.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackSource {
-    transcode_lease: Option<std::sync::Arc<TranscodeLease>>,
+    film: Option<OpenFilm>,
     track_intent: Option<TrackPreferenceIntent>,
     playback_defaults:
         Option<ferrex_core::api::types::playback_defaults::PlaybackDefaults>,
@@ -191,7 +169,7 @@ impl PlaybackSource {
 
     pub fn new(uri: Url) -> Self {
         Self {
-            transcode_lease: None,
+            film: None,
             uri,
             playback_defaults: None,
             track_intent: None,
@@ -203,12 +181,15 @@ impl PlaybackSource {
         }
     }
 
-    pub fn with_transcode_lease(
-        mut self,
-        lease: Option<std::sync::Arc<TranscodeLease>>,
-    ) -> Self {
-        self.transcode_lease = lease;
+    /// Where this came from, which is also where another one comes from when
+    /// mpv does not get on with it.
+    pub(crate) fn with_film(mut self, film: OpenFilm) -> Self {
+        self.film = Some(film);
         self
+    }
+
+    pub(crate) fn film(&self) -> Option<&OpenFilm> {
+        self.film.as_ref()
     }
 
     pub fn with_track_intent(
@@ -759,6 +740,7 @@ pub enum EndReason {
 pub enum PlaybackErrorKind {
     InvalidSource,
     Authentication,
+    Connection,
     UnsupportedMedia,
     UnsupportedOperation,
     BackendUnavailable,
@@ -997,6 +979,8 @@ pub enum PlaybackEvent {
     FullscreenChanged(bool),
     Ended(EndReason),
     Error(PlaybackError),
+    /// A sentence for the viewer. Playback goes on.
+    Notice(String),
     Presenter(PresenterEvent),
     Fallback(FallbackReason),
 }
@@ -1054,6 +1038,8 @@ pub struct PlaybackSnapshot {
     pub presenter_geometry: Option<SurfaceGeometry>,
     pub end_reason: Option<EndReason>,
     pub last_error: Option<PlaybackError>,
+    /// The last thing to tell the viewer, and the event that brought it.
+    pub notice: Option<(EventSequence, String)>,
     pub last_fallback: Option<FallbackReason>,
     pub fallback_chain: Vec<FallbackReason>,
 }
@@ -1092,6 +1078,7 @@ impl PlaybackSnapshot {
             presenter_geometry: None,
             end_reason: None,
             last_error: None,
+            notice: None,
             last_fallback: None,
             fallback_chain: Vec::new(),
         }

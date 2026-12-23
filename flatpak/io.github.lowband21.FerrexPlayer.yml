@@ -180,6 +180,8 @@ modules:
       - -Ddvbin=disabled
       - -Ddvdnav=disabled
       - -Djavascript=disabled
+      # FFmpeg keeps asking while the server is away. mpv's curl gives up.
+      - -Dlibcurl=disabled
       - -Dlua=enabled
       - -Drubberband=disabled
       - -Duchardet=disabled

@@ -161,7 +161,8 @@ fn television(sound: &str, stream: bool) -> Value {
         "audio": [{"codec": sound, "max_channels": 6}],
     });
     if stream {
-        player["stream"] = json!({"video": ["h264"], "audio": [sound]});
+        player["stream"] =
+            json!({"video": ["h264"], "audio": [sound], "adaptive": true});
     }
     json!({"device": {
         "players": [player],

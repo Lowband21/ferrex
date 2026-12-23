@@ -18,6 +18,7 @@ pub mod contract;
 #[cfg(feature = "ui")]
 pub mod controls;
 mod diagnostics;
+mod film;
 /// Playback message and subscription DTOs.
 pub mod messages;
 mod mpv_adapter;

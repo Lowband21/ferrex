@@ -412,6 +412,7 @@ mod tests {
                 }],
                 subtitles: Vec::new(),
                 subtitle: None,
+                one_variant: false,
             }),
             audio: Some(1),
             subtitle: None,

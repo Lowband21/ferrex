@@ -39,18 +39,22 @@ pub(super) fn main<'a>(
     sounds: &[SoundEntry<'a>],
     texts: &[TextEntry<'a>],
     pictures: impl Iterator<Item = (&'a Rendition, String)>,
+    one_variant: bool,
 ) -> String {
-    let mut out = String::from(
-        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n",
-    );
+    let mut out = String::new();
     let yes = |answer| if answer { "YES" } else { "NO" };
     // One group for each codec. A player takes the codec of a soundtrack from
     // the variants that name its group. With more than one there it has to
-    // open every soundtrack to find out, and all of them would be made.
-    let mut codecs = Vec::new();
-    for sound in sounds {
-        if !codecs.contains(&sound.codec) {
-            codecs.push(sound.codec);
+    // open every soundtrack to find out, and all of them would be made. One
+    // that takes no other variant opens them anyway.
+    let mut groups = Vec::<Vec<&str>>::new();
+    for codec in sounds.iter().map(|sound| sound.codec) {
+        if groups.iter().any(|group| group.contains(&codec)) {
+            continue;
+        }
+        match groups.last_mut() {
+            Some(only) if one_variant => only.push(codec),
+            _ => groups.push(vec![codec]),
         }
     }
     let named = names(sounds.iter().map(|sound| sound.label));
@@ -58,7 +62,7 @@ pub(super) fn main<'a>(
         // The first one plays unless the viewer picks another. A player that
         // may choose by itself goes by the language of the device.
         let first = yes(n == 0);
-        let group = codecs.iter().position(|codec| *codec == sound.codec);
+        let group = groups.iter().position(|one| one.contains(&sound.codec));
         let _ = write!(
             out,
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound{}\",NAME=\"{name}\",\
@@ -93,22 +97,32 @@ pub(super) fn main<'a>(
         }
         let _ = writeln!(out, ",URI=\"{}\"", text.address);
     }
+    let mut variants = String::new();
     for (picture, address) in pictures {
-        let sounds = codecs.iter().copied().enumerate().map(Some);
-        let silent = codecs.is_empty().then_some(None);
+        let sounds = groups.iter().map(Vec::as_slice).enumerate().map(Some);
+        let silent = groups.is_empty().then_some(None);
         for sound in sounds.chain(silent) {
-            variant(&mut out, picture, sound, !texts.is_empty());
-            let _ = writeln!(out, "\n{address}");
+            variant(&mut variants, picture, sound, !texts.is_empty());
+            let _ = writeln!(variants, "\n{address}");
         }
     }
-    out
+    // FFmpeg takes the time from what is listed first.
+    let (first, second) = if one_variant {
+        (variants, out)
+    } else {
+        (out, variants)
+    };
+    format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n\
+         {first}{second}"
+    )
 }
 
-/// A picture together with a group of soundtracks in one codec.
+/// A picture together with a group of soundtracks and their codecs.
 fn variant(
     out: &mut String,
     picture: &Rendition,
-    sound: Option<(usize, &str)>,
+    sound: Option<(usize, &[&str])>,
     texts: bool,
 ) {
     let _ = write!(
@@ -123,7 +137,7 @@ fn variant(
     // One name missing would be worse than none at all.
     if !picture.codec.is_empty() {
         let _ = write!(out, ",CODECS=\"{}", picture.codec);
-        if let Some((_, codec)) = sound {
+        for codec in sound.iter().flat_map(|(_, codecs)| *codecs) {
             let _ = write!(out, ",{codec}");
         }
         out.push('"');
@@ -231,11 +245,52 @@ mod tests {
             channels: 2,
             address: "?a".into(),
         });
-        let text = main(&sounds, &[], std::iter::empty());
+        let text = main(&sounds, &[], std::iter::empty(), false);
         for name in ["Main  mix", "Main  mix 2", "Track 3"] {
             assert!(text.contains(&format!("NAME=\"{name}\"")), "{text}");
         }
         assert!(!text.contains("LANGUAGE"));
+    }
+
+    #[test]
+    fn soundtracks_share_a_variant_only_where_the_player_takes_no_other() {
+        let label = Label::default();
+        let sounds = ["mp4a.40.2", "ac-3", "mp4a.40.2"];
+        let sounds = sounds.map(|codec| SoundEntry {
+            label: &label,
+            codec,
+            channels: 2,
+            address: "?a".into(),
+        });
+        let picture = Rendition {
+            width: 1920,
+            height: 1080,
+            frame_rate: None,
+            codec: "avc1.640028".into(),
+            supplemental: None,
+            transfer: Transfer::Sdr,
+            average: 1,
+            peak: 2,
+        };
+        let text = |one_variant| {
+            let pictures = [(&picture, "?v".to_owned())].into_iter();
+            main(&sounds, &[], pictures, one_variant)
+        };
+        let groups = |text: &str| {
+            let after = |part: &str| part.as_bytes()[0] - b'0';
+            let named = text.split("GROUP-ID=\"sound").skip(1).map(after);
+            named.collect::<Vec<_>>()
+        };
+        let (each, one) = (text(false), text(true));
+        assert_eq!(groups(&each), [0, 1, 0]);
+        assert_eq!(each.matches("#EXT-X-STREAM-INF").count(), 2);
+        assert!(each.contains("CODECS=\"avc1.640028,mp4a.40.2\""));
+        assert!(each.contains("CODECS=\"avc1.640028,ac-3\""));
+        assert_eq!(groups(&one), [0, 0, 0]);
+        let picture_first = |text: &str| text.find("?v") < text.find("?a");
+        assert!(picture_first(&one) && !picture_first(&each));
+        assert_eq!(one.matches("#EXT-X-STREAM-INF").count(), 1);
+        assert!(one.contains("CODECS=\"avc1.640028,mp4a.40.2,ac-3\""));
     }
 
     #[test]

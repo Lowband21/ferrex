@@ -57,6 +57,17 @@ impl AutomaticTracks {
     pub fn intent(&self) -> Option<TrackPreferenceIntent> {
         let defaults = self.defaults.as_ref()?;
         let catalog = self.previous.as_ref();
+        // Another form of the film has other names for its tracks. Then the
+        // language that came along with the choice is what is left of it.
+        let earlier = self.intent.as_ref();
+        let audio = self
+            .manual_audio
+            .as_ref()
+            .and_then(|id| catalog?.audio.iter().find(|track| track.id == *id));
+        let subtitle = self.manual_subtitle.iter().flatten().next();
+        let subtitle = subtitle.and_then(|id| {
+            catalog?.subtitles.iter().find(|track| track.id == *id)
+        });
         Some(TrackPreferenceIntent {
             local_target: self.target,
             local_audio_id: self.manual_audio.clone(),
@@ -69,24 +80,15 @@ impl AutomaticTracks {
                     .as_ref()
                     .map_or(defaults.subtitle_mode, |i| i.subtitle_mode),
             },
-            audio_language: match &self.manual_audio {
-                Some(id) => catalog
-                    .and_then(|c| c.audio.iter().find(|t| &t.id == id))
-                    .and_then(|t| t.language.clone()),
-                None => {
-                    self.intent.as_ref().and_then(|i| i.audio_language.clone())
-                }
+            audio_language: match audio {
+                Some(track) => track.language.clone(),
+                None => earlier.and_then(|i| i.audio_language.clone()),
             }
             .and_then(|language| policy::normalize_language_tag(&language)),
-            subtitle_language: match &self.manual_subtitle {
-                Some(Some(id)) => catalog
-                    .and_then(|c| c.subtitles.iter().find(|t| &t.id == id))
-                    .and_then(|t| t.language.clone()),
-                Some(None) => None,
-                None => self
-                    .intent
-                    .as_ref()
-                    .and_then(|i| i.subtitle_language.clone()),
+            subtitle_language: match (subtitle, &self.manual_subtitle) {
+                (Some(track), _) => track.language.clone(),
+                (None, Some(None)) => None,
+                (None, _) => earlier.and_then(|i| i.subtitle_language.clone()),
             }
             .and_then(|language| policy::normalize_language_tag(&language)),
         })
@@ -105,8 +107,21 @@ impl AutomaticTracks {
         intent.subtitle_language = None;
         intent.local_subtitle_id = None;
     }
-    pub fn manual_subtitle(&mut self, id: Option<TrackId>) {
-        self.manual_subtitle = Some(id);
+    /// The soundtrack, and the subtitles or none of them.
+    pub fn chosen(&self) -> (Option<&TrackId>, Option<Option<&TrackId>>) {
+        let subtitle = self.manual_subtitle.as_ref();
+        (self.manual_audio.as_ref(), subtitle.map(Option::as_ref))
+    }
+    /// Returns the choice before, for [`Self::restore_subtitle`].
+    pub fn manual_subtitle(
+        &mut self,
+        id: Option<TrackId>,
+    ) -> Option<Option<TrackId>> {
+        self.manual_subtitle.replace(id)
+    }
+    pub fn restore_subtitle(&mut self, before: Option<Option<TrackId>>) {
+        self.manual_subtitle = before;
+        self.retry();
     }
     pub fn retry(&mut self) {
         self.expected = None;
@@ -440,6 +455,21 @@ mod tests {
         let outgoing = policy.intent().unwrap();
         assert_eq!(outgoing.subtitle_mode, WireMode::Off);
         assert_eq!(outgoing.subtitle_language, None);
+    }
+    #[test]
+    fn a_language_outlasts_the_names_of_the_tracks() {
+        let mut first = policy();
+        first.decide(&catalog(), Some(6), Some("default".into()));
+        first.manual_audio(TrackId::new("ja"));
+        first.manual_subtitle(Some(TrackId::new("sub")));
+        let mut other = catalog();
+        other.audio[0].id = TrackId::new("1");
+        other.subtitles[0].id = TrackId::new("2");
+        let mut second = policy().with_intent(first.intent());
+        second.decide(&other, Some(6), Some("default".into()));
+        let third = second.intent().unwrap();
+        assert_eq!(third.audio_language.as_deref(), Some("ja"));
+        assert_eq!(third.subtitle_language.as_deref(), Some("en"));
     }
     #[test]
     fn retry_preserves_local_rendition_only_on_same_provider() {

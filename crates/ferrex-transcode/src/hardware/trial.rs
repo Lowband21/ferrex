@@ -183,6 +183,7 @@ impl Bench {
             audio: Vec::new(),
             subtitles: Vec::new(),
             subtitle: None,
+            one_variant: false,
         };
         let now = self.routes.now(path).await;
         let routes = vec![Some(route.clone())];

@@ -69,7 +69,8 @@ impl Context<'_> {
         if self.attempts().any(|one| one.method == Method::Original) {
             reasons.push(because(ReasonKind::Failed, None));
         }
-        if !self.player.containers.contains(&facts.container) {
+        let mut containers = self.player.containers.iter();
+        if !containers.any(|one| fit::names(one, &facts.container)) {
             reasons.push(because(
                 ReasonKind::Container,
                 Some(fit::container_label(&facts.container)),
@@ -260,6 +261,7 @@ impl Context<'_> {
                 audio,
                 subtitles: texts,
                 subtitle: on,
+                one_variant: !support.adaptive,
             }),
             subtitle,
             slow_server: false,
@@ -537,7 +539,7 @@ impl Context<'_> {
         let takes = |codec: AudioCodec, channels: u16| {
             support.audio.iter().any(|name| name == codec.name())
                 && self.player.audio.iter().any(|one| {
-                    one.codec == codec.name()
+                    fit::names(&one.codec, codec.name())
                         && (one.passthrough || channels <= one.max_channels)
                 })
         };
@@ -601,7 +603,12 @@ pub(super) fn shown_with_original(
     one: &Subtitle<'_>,
 ) -> ShownBy {
     let inside = matches!(one.source, SubtitleSource::Track(_));
-    if inside && player.subtitles.iter().any(|name| name == one.codec) {
+    if inside
+        && player
+            .subtitles
+            .iter()
+            .any(|name| fit::names(name, one.codec))
+    {
         ShownBy::Player
     } else if file_format(player, one).is_some() {
         ShownBy::File

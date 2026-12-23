@@ -29,6 +29,7 @@ mod companion_controls;
 #[cfg(test)]
 pub(crate) mod companion_controls;
 mod companion_start;
+mod film;
 #[cfg(feature = "mpv")]
 pub(crate) mod silent_preparation;
 
@@ -54,6 +55,17 @@ use crate::{
         redact_playback_url,
     },
 };
+
+/// Without these FFmpeg leaves out every part of a stream that does not arrive
+/// at once, and so runs to the end of the film when the network goes away. It
+/// tries again after a pause that doubles each time.
+const PATIENT_HTTP: &str = "reconnect=1,reconnect_streamed=1,\
+    reconnect_on_network_error=1,reconnect_on_http_error=5xx,\
+    reconnect_delay_max=600,reconnect_delay_total_max=4000";
+/// The pieces of a stream begin half a second early for FFmpeg. mpv has to look
+/// for a place that much earlier as well, or it may find the piece after it.
+/// The difference is for sound that is decoded before the film begins.
+const STREAM_LEAD: &str = "0.4";
 
 const MPV_CONFIG_POLICY_ENV: &str = "FERREX_MPV_CONFIG_POLICY";
 const MPV_LOG_LEVEL_ENV: &str = "FERREX_MPV_LOG_LEVEL";
@@ -138,6 +150,7 @@ enum PendingAction {
     CompanionPause,
     CompanionControl,
     CompanionStart,
+    FilmSubtitles,
 }
 
 /// Physical seeks are serialized through restart and a correlated position
@@ -283,6 +296,9 @@ pub(crate) struct MpvPlaybackAdapter {
     audio_decoders: Option<HashSet<String>>,
     automatic_release_pause: Option<bool>,
     automatic_file_loaded: Option<std::time::Instant>,
+    playing: Option<film::Playing>,
+    /// Has the owner poll again, as mpv's own events do.
+    wake: mpsc::SyncSender<()>,
     background_teardown: bool,
     worker: Option<MpvWorker>,
     companion_worker_join:
@@ -545,6 +561,7 @@ impl MpvPlaybackAdapter {
             config
         };
         let (event_notifier, event_notifications) = mpsc::sync_channel(1);
+        let wake = event_notifier.clone();
 
         #[cfg(feature = "mpv-vulkan-composited")]
         let (
@@ -712,6 +729,8 @@ impl MpvPlaybackAdapter {
             audio_decoders: None,
             automatic_release_pause: None,
             automatic_file_loaded: None,
+            playing: None,
+            wake,
             worker: Some(worker),
             companion_worker_join: None,
             background_teardown: false,
@@ -752,6 +771,13 @@ impl MpvPlaybackAdapter {
             startup_diagnostics_active: logging_policy.startup_verbose_capture,
         };
         adapter.register_observations()?;
+        // Not among the options, where an mpv that does not know the value
+        // would not start.
+        adapter.submit_property(
+            "deinterlace",
+            MpvNode::String("auto".into()),
+            "deinterlace what is interlaced",
+        )?;
         if let Some(source) = source {
             adapter.submit_load(source, start)?;
         }
@@ -889,6 +915,9 @@ impl MpvPlaybackAdapter {
         self.poll_events();
         self.invalidate_companion_control();
         self.invalidate_companion_start();
+        let Some(command) = self.film_command(command) else {
+            return Ok(());
+        };
 
         match command {
             PlaybackCommand::Load(source) => {
@@ -1191,7 +1220,8 @@ impl MpvPlaybackAdapter {
         deadline: std::time::Instant,
     ) -> Result<(), ReceiverRejection> {
         // Caller already drained events and compared the captured binding.
-        if self.companion_pause.is_some()
+        if self.film_interrupted()
+            || self.companion_pause.is_some()
             || self.companion_pause_result.is_some()
             || self.companion_controls_busy()
             || self.absolute_seeks.active.is_some()
@@ -1381,6 +1411,7 @@ impl MpvPlaybackAdapter {
                 true,
             )));
         }
+        self.follow_film();
     }
 
     #[cfg(feature = "mpv-vulkan-composited")]
@@ -1538,6 +1569,8 @@ impl MpvPlaybackAdapter {
         self.automatic_file_loaded = None;
         let command =
             build_load_command_with_preferences(source, start, preferences)?;
+        let before = self.playing.take();
+        self.playing = film::Playing::new(source, start, before);
         self.mapper.reset_for_load();
         // A replacement file must not expose selectable identities from the
         // previous demuxer while mpv is rebuilding its property catalogs.
@@ -1729,6 +1762,10 @@ impl MpvPlaybackAdapter {
                 if action == Some(PendingAction::CompanionStart) {
                     return;
                 }
+                if action == Some(PendingAction::FilmSubtitles) {
+                    self.film_subtitles_fetched(&reply);
+                    return;
+                }
                 if action == Some(PendingAction::CompanionControl) {
                     self.handle_companion_control_reply(&reply);
                     return;
@@ -1798,6 +1835,9 @@ impl MpvPlaybackAdapter {
                             }
                             Some(PendingAction::CompanionStart) => {
                                 "companion start source query"
+                            }
+                            Some(PendingAction::FilmSubtitles) => {
+                                "load subtitles"
                             }
                             Some(PendingAction::Load) => "load",
                             None => "unknown request",
@@ -1893,8 +1933,17 @@ impl MpvPlaybackAdapter {
                         | MpvEvent::EndFile(_)
                         | MpvEvent::Shutdown
                 );
+                if matches!(&other, MpvEvent::StartFile { .. }) {
+                    self.film_begins();
+                }
+                let replaced = self.film_replaces(&other);
                 for event in self.mapper.map_event(&other) {
-                    self.record(event);
+                    if !replaced {
+                        self.record(event);
+                    }
+                }
+                if matches!(&other, MpvEvent::FileLoaded) {
+                    self.film_opened();
                 }
                 self.observe_companion_start_event(&other);
                 if startup_complete {
@@ -1922,7 +1971,7 @@ impl MpvPlaybackAdapter {
             self.audio_passthrough,
             output.route_id.as_deref(),
         );
-        let mut catalog = self.snapshot.tracks.clone();
+        let mut catalog = self.real_tracks();
         crate::automatic_tracks::apply_decoder_capabilities(
             &mut catalog,
             self.audio_decoders.as_ref(),
@@ -1945,7 +1994,9 @@ impl MpvPlaybackAdapter {
                     self.automatic_tracks.retry();
                 }
             }
-            if subtitle != self.snapshot.tracks.selected_subtitle {
+            if subtitle != catalog.selected_subtitle
+                && !self.fetch_film_subtitles(subtitle.as_ref())
+            {
                 let value = subtitle
                     .as_ref()
                     .and_then(|id| self.mapper.subtitle_ids.get(id))
@@ -2090,6 +2141,7 @@ impl MpvPlaybackAdapter {
     /// Begin process shutdown without joining the native owners on Iced's
     /// event loop. Retain the Vulkan lease until actual context destruction.
     pub fn begin_app_shutdown(&mut self) -> Result<(), PlaybackError> {
+        self.playing = None;
         self.absolute_seeks.clear();
         if let Some(worker) = self.worker.as_ref() {
             // Stop is queued before revoking render clients. The worker's
@@ -2147,6 +2199,7 @@ impl MpvPlaybackAdapter {
     }
 
     fn shutdown(&mut self) -> Result<(), PlaybackError> {
+        self.playing = None;
         self.automatic_release_pause = None;
         self.automatic_file_loaded = None;
         self.absolute_seeks.clear();
@@ -2247,6 +2300,12 @@ impl MpvPlaybackAdapter {
     }
 
     fn record(&mut self, event: PlaybackEvent) {
+        if let Some(event) = self.film_event(event) {
+            self.publish(event);
+        }
+    }
+
+    fn publish(&mut self, event: PlaybackEvent) {
         self.observe_companion_control_event(&event);
         if let PlaybackEvent::TracksChanged(catalog) = &event
             && !crate::companion_receiver::same_track_identity(
@@ -2402,6 +2461,7 @@ struct MpvEventMapper {
     file_loaded: bool,
     terminal: bool,
     buffer: BufferState,
+    listing: film::Listing,
     audio_ids: HashMap<TrackId, i64>,
     subtitle_ids: HashMap<TrackId, i64>,
     chapter_ids: HashMap<ChapterId, i64>,
@@ -2443,6 +2503,7 @@ impl MpvEventMapper {
         self.file_loaded = false;
         self.terminal = false;
         self.buffer = BufferState::default();
+        self.listing = film::Listing::default();
         self.audio_ids.clear();
         self.subtitle_ids.clear();
         self.chapter_ids.clear();
@@ -2718,6 +2779,7 @@ impl MpvEventMapper {
             "track-list" => {
                 let (catalog, audio_ids, subtitle_ids, selected_video_codec) =
                     parse_track_list(change.value.as_ref());
+                self.listing = film::Listing::new(change.value.as_ref());
                 self.audio_ids = audio_ids;
                 self.subtitle_ids = subtitle_ids;
                 if let Some(codec) = selected_video_codec {
@@ -3129,12 +3191,20 @@ fn build_load_command_with_preferences(
         options.push(("vid".into(), MpvNode::String("no".into())));
         options.push(("audio-display".into(), MpvNode::String("no".into())));
     }
-    if source.is_direct_bridge() {
-        // The empty AVOption is significant: mpv's empty http-proxy option
-        // alone leaves FFmpeg free to use the environment's http_proxy.
+    if matches!(source.uri().scheme(), "http" | "https") {
+        let mut protocol = PATIENT_HTTP.to_owned();
+        if source.is_direct_bridge() {
+            // The empty AVOption is significant: mpv's empty http-proxy option
+            // alone leaves FFmpeg free to use the environment's http_proxy.
+            protocol.push_str(",http_proxy=");
+        }
+        options.push(("stream-lavf-o".into(), MpvNode::String(protocol)));
+    }
+    let film = source.film();
+    if film.is_some_and(|film| film.start().stream.is_some()) {
         options.push((
-            "stream-lavf-o".into(),
-            MpvNode::String("http_proxy=".into()),
+            "hr-seek-demuxer-offset".into(),
+            MpvNode::String(STREAM_LEAD.into()),
         ));
     }
     let mut headers = Vec::new();
@@ -4434,6 +4504,20 @@ mod tests {
         assert!(headers.contains("Authorization: Bearer header-secret"));
         assert!(headers.contains("X-Comma: one\\,two"));
         assert!(headers.contains("Cookie: session=cookie-secret"));
+        let patience = map_str(options, "stream-lavf-o").unwrap();
+        assert!(patience.contains("reconnect_on_network_error=1"));
+        assert!(!patience.contains("http_proxy"));
+
+        // Its address and headers are for this computer alone.
+        let bridge = "http://127.0.0.1:4711/__ferrex_connect/one/film";
+        let bridge = PlaybackSource::new(bridge.parse().unwrap());
+        let command = build_load_command(&bridge, Duration::ZERO).unwrap();
+        let MpvNode::Array(arguments) = command else {
+            panic!("load command must be an array")
+        };
+        let options = node_map(&arguments[4]).unwrap();
+        let patience = map_str(options, "stream-lavf-o").unwrap();
+        assert!(patience.ends_with(",http_proxy="));
 
         let injected = PlaybackSource::new(
             "https://ferrex.example/media".parse().unwrap(),

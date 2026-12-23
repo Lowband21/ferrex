@@ -68,6 +68,11 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const AHEAD_BYTES: usize = 96 << 20;
 /// Media kept behind it, for a player that asks again.
 const KEPT_BEHIND: usize = 2;
+/// mpv has FFmpeg read a stream. That counts time from when the first picture
+/// is decoded, expects each piece as long after it as the playlist says, and
+/// skips a keyframe that is decoded any earlier. None is while the first
+/// picture is this much too early.
+const EARLY_MS: u64 = 500;
 /// The speed of a conversion is judged over this much time.
 const JUDGED_OVER: Duration = Duration::from_secs(10);
 /// A run that made this much film could have made the rest too. Something
@@ -83,6 +88,8 @@ pub(crate) struct Setup {
     /// Counted from the start of the film, like the grid.
     pub keyframes: Option<KeyframeIndex>,
     pub grid: Grid,
+    /// See [`Stream::one_variant`](crate::plan::Stream::one_variant).
+    pub one_variant: bool,
 }
 
 /// The film a stream is made from.
@@ -614,14 +621,19 @@ impl Track {
             Work::CopyPicture { .. } => DECODE_LEAD_MS,
             _ => 0,
         };
-        Cutter::new(
+        let cutter = Cutter::new(
             self.kind(),
             head.map_or([0; 4], |head| head.entry.0),
             head.map_or_else(|| self.time_scale(), |head| head.time_scale),
             edges.map(|edge| edge + HEAD_START_MS),
             first,
         )
-        .with_lead(lead)
+        .with_lead(lead);
+        if self.setup.one_variant {
+            cutter.begun_early(EARLY_MS)
+        } else {
+            cutter
+        }
     }
 
     /// Tells this track's head from any other. `None` until a player may have

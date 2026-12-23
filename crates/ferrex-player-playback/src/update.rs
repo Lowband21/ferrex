@@ -14,9 +14,9 @@ use crate::channel_mode::{
 use crate::{
     contract::{
         DurationDelta, EndReason, PlaybackCommand, PlaybackContentFit,
-        PlaybackSnapshot, PlaybackSource, PlaybackState,
+        PlaybackSnapshot, PlaybackSource, PlaybackState, TrackPreferenceIntent,
     },
-    diagnostics::redact_playback_url,
+    film,
     messages::PlayerMessage,
     state::PlayerDomainState,
     video::{close_video, load_video, media_file_metadata_indicates_hdr},
@@ -32,7 +32,6 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 /// Window side effects emitted by the playback state machine.
 #[derive(Debug, Clone)]
@@ -219,89 +218,17 @@ fn finish_native_presenter_update<P: PlaybackUpdatePort + 'static>(
 
 /// Resolve a playback-scoped source using the existing authenticated ticket
 /// owner. Connected callers additionally fence their captured Full publication.
+/// `start` and `intent` decide what the server prepares when this computer
+/// needs something else than the original file.
 pub async fn resolve_playback_stream_source(
     api: Arc<dyn ApiService>,
     server_url: String,
     file_id: Uuid,
+    start: Duration,
+    intent: Option<TrackPreferenceIntent>,
 ) -> Result<PlaybackSource, String> {
-    let media_id_string = file_id.to_string();
-    let base = build_protected_stream_url(&server_url, &media_id_string);
-    let mut uri = url::Url::parse(&base).map_err(|_| {
-        warn!("Could not construct a valid protected playback URL");
-        "Could not prepare playback. Check the configured server URL."
-            .to_string()
-    })?;
-    let ticket =
-        api.fetch_playback_ticket(&media_id_string)
-            .await
-            .map_err(|error| {
-                let error = error.to_string();
-                warn!(
-                    "Failed to authorize playback stream: {}",
-                    redact_playback_url(&error)
-                );
-                playback_ticket_failure_message(&error)
-            })?;
-    let lease = ticket.transcode_session.map(|session| {
-        uri.query_pairs_mut()
-            .append_pair("transcode_session", &session.to_string())
-            .append_pair("asset", "index.m3u8");
-        std::sync::Arc::new(crate::contract::TranscodeLease {
-            runtime: tokio::runtime::Handle::current(),
-            media: file_id,
-            session,
-            api: api.clone(),
-        })
-    });
-    let token = Zeroizing::new(ticket.access_token);
-
-    if token.trim().is_empty() {
-        warn!("Playback ticket endpoint returned an empty access token");
-        return Err(
-            "Could not authorize playback. Retry playback in a moment."
-                .to_string(),
-        );
-    }
-    if token.bytes().any(|byte| byte.is_ascii_control()) {
-        warn!("Playback ticket endpoint returned an invalid access token");
-        return Err(
-            "Could not authorize playback. Retry playback in a moment."
-                .to_string(),
-        );
-    }
-
-    // Keep the playback-scoped bearer token in the HTTP header, out of URLs and logs.
-    Ok(PlaybackSource::new(uri)
-        .with_transcode_lease(lease)
-        .with_playback_defaults(ticket.playback_defaults)
-        .with_header("Authorization", format!("Bearer {}", token.as_str())))
-}
-
-fn build_protected_stream_url(
-    server_url: &str,
-    media_id_string: &str,
-) -> String {
-    let encoded_media_id = urlencoding::encode(media_id_string);
-    format!(
-        "{}/api/v1/stream/{}",
-        server_url.trim_end_matches('/'),
-        encoded_media_id
-    )
-}
-
-fn playback_ticket_failure_message(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("unauthorized")
-        || lower.contains("please login")
-        || lower.contains("login again")
-        || lower.contains("token refresh")
-    {
-        "Playback authorization expired. Sign in again, then retry playback."
-            .to_string()
-    } else {
-        "Could not authorize playback. Check your connection and retry."
-            .to_string()
-    }
+    let languages = film::languages(intent.as_ref());
+    film::open(api, &server_url, file_id, start, languages).await
 }
 
 fn cancel_seek_drag(state: &mut PlayerDomainState) {
@@ -401,6 +328,10 @@ fn apply_snapshot_to_domain(
     snapshot: &PlaybackSnapshot,
 ) {
     let track_notifications = snapshot_track_notifications(state, snapshot);
+    let notice = snapshot.notice.as_ref().filter(|(sequence, _)| {
+        let notice = Some((snapshot.generation, *sequence));
+        std::mem::replace(&mut state.last_notice, notice) != notice
+    });
     let backend_seeking = snapshot.state == PlaybackState::Seeking;
     let terminal = matches!(
         snapshot.state,
@@ -439,7 +370,9 @@ fn apply_snapshot_to_domain(
     }
     state.current_subtitle_track = snapshot.tracks.selected_subtitle.clone();
     state.subtitles_enabled = snapshot.tracks.selected_subtitle.is_some();
-    if !track_notifications.is_empty() {
+    if let Some((_, message)) = notice {
+        state.show_track_notification(message.clone());
+    } else if !track_notifications.is_empty() {
         state.show_track_notification(track_notifications.join(" • "));
     }
 
@@ -580,7 +513,7 @@ where
             let message = snapshot
                 .last_error
                 .as_ref()
-                .map(ToString::to_string)
+                .map(|error| error.message.clone())
                 .unwrap_or_else(|| "Embedded mpv playback failed".to_string());
             let progress = final_snapshot_progress(state, snapshot)
                 .map_or_else(Task::none, |(media_id, position, duration)| {
@@ -2222,11 +2155,18 @@ where
 
             let server_url = context.server_url.to_string();
             let file_id = media.id;
+            let start = state.pending_resume_position.unwrap_or_default();
+            let start = Duration::try_from_secs_f32(start).unwrap_or_default();
+            let intent = state.pending_track_intent.as_ref();
+            let intent = intent.filter(|(id, _)| *id == media_id);
+            let intent = intent.map(|(_, intent)| intent.clone());
             let api = Arc::clone(&context.api_service);
             DomainUpdateResult::task(Task::batch([
                 outgoing,
                 Task::perform(
-                    resolve_playback_stream_source(api, server_url, file_id),
+                    resolve_playback_stream_source(
+                        api, server_url, file_id, start, intent,
+                    ),
                     move |result| {
                         P::playback_message(
                             PlayerMessage::StreamSourceResolved {
@@ -4411,6 +4351,27 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_from_playback_is_shown_once() {
+        let mut state = PlayerDomainState::default();
+        let mut snapshot = PlaybackSnapshot::new(
+            crate::contract::SessionGeneration::INITIAL,
+            crate::contract::PlaybackTarget::MPV_NATIVE_WINDOW,
+            crate::contract::PlaybackCapabilities::default(),
+        );
+        let sentence = "These subtitles could not be loaded.";
+        let first = crate::contract::EventSequence::FIRST;
+        snapshot.notice = Some((first, sentence.into()));
+        apply_snapshot_to_domain(&mut state, &snapshot);
+        let shown = state.track_notification.take().unwrap();
+        assert_eq!(shown.message, sentence);
+        apply_snapshot_to_domain(&mut state, &snapshot);
+        assert!(state.track_notification.is_none());
+        snapshot.notice = first.next().map(|next| (next, sentence.into()));
+        apply_snapshot_to_domain(&mut state, &snapshot);
+        assert!(state.track_notification.is_some());
+    }
+
+    #[test]
     fn loading_snapshot_does_not_erase_a_pending_resume_hint() {
         let mut state = PlayerDomainState {
             last_valid_position: 45.0,
@@ -4539,7 +4500,7 @@ mod tests {
                 .unwrap()
                 .contains(&RecordedMessage::Progress(media_id, 12.5, 100.0))
         );
-        assert_eq!(ui.error.as_deref(), Some("Unknown: backend failed safely"));
+        assert_eq!(ui.error.as_deref(), Some("backend failed safely"));
     }
 
     #[test]
@@ -4567,6 +4528,8 @@ mod tests {
             Arc::new(api),
             "https://ferrex.example/".to_string(),
             Uuid::from_u128(42),
+            Duration::ZERO,
+            None,
         )
         .await
         .expect("ticket resolution succeeds");
@@ -4594,6 +4557,8 @@ mod tests {
             Arc::new(api),
             "https://ferrex.example".to_string(),
             Uuid::from_u128(42),
+            Duration::ZERO,
+            None,
         )
         .await
         .expect_err("ticket failure must not return a bare stream source");
@@ -4611,6 +4576,8 @@ mod tests {
             Arc::new(api),
             "https://ferrex.example".to_string(),
             Uuid::from_u128(42),
+            Duration::ZERO,
+            None,
         )
         .await
         .expect_err("control characters must not enter a playback header");

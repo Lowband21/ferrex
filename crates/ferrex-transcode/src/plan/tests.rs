@@ -111,24 +111,16 @@ fn basic() -> Device {
 
 /// Everything decodes; nothing is sent as HDR.
 fn desktop() -> Device {
-    let any = |codec: &str| {
-        json!({"codec": codec, "max_width": 8192, "max_height": 4320, "bit_depth": 12,
-            "chroma": ["4:2:0", "4:2:2", "4:4:4", "other"], "dolby_vision": [5, 7, 8]})
-    };
-    let sound = |codec: &str| json!({"codec": codec, "max_channels": 8});
-    let video = ["h264", "hevc", "av1", "vp9", "mpeg4", "vc1", "mpeg2video"];
-    let video = video.map(any);
-    let audio = ["aac", "ac3", "eac3", "dts", "truehd", "flac", "mp3"];
-    let audio = audio.map(sound);
     device(json!({
         "screen": {"width": 2560, "height": 1440},
         "audio_channels": 2,
         "players": [{
             "name": "mpv",
-            "containers": ["matroska", "mp4", "avi", "mpegts", "m2ts", "asf", "flv", "mpeg"],
-            "video": video,
-            "audio": audio,
-            "subtitles": ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle", "mov_text"],
+            "containers": ["*"],
+            "video": [{"codec": "*", "max_width": 8192, "max_height": 4320, "bit_depth": 12,
+                "chroma": ["4:2:0", "4:2:2", "4:4:4", "other"], "dolby_vision": [5, 7, 8]}],
+            "audio": [{"codec": "*", "max_channels": 8}],
+            "subtitles": ["*"],
             "subtitle_files": ["ass", "srt"],
             "tone_maps": ["hdr10", "hdr10_plus", "hlg", "dolby_vision"],
             "deinterlaces": true,
@@ -266,6 +258,12 @@ fn whatever_a_device_plays_without_loss_stays_original() {
         facts.container = "avi".into();
         facts.video[0].codec = "mpeg4".into();
     });
+    let odd = film(|facts| {
+        facts.container = "rm".into();
+        facts.video[0].codec = "rv40".into();
+        facts.audio[0].codec = "cook".into();
+        subtitle(facts, "xsub", SubtitleForm::Image);
+    });
     let cases = [
         (&plain, iphone(), "vlc"),
         (&mp4, iphone(), "apple"),
@@ -274,6 +272,7 @@ fn whatever_a_device_plays_without_loss_stays_original() {
         (&plain, desktop(), "mpv"),
         (&hdr, desktop(), "mpv"),
         (&old, desktop(), "mpv"),
+        (&odd, desktop(), "mpv"),
     ];
     for (facts, device, player) in cases {
         let plan = answer(facts, &asks(device));
@@ -658,7 +657,7 @@ fn every_subtitle_track_says_how_it_can_be_shown() {
             (2, "subrip", SubtitleForm::Text),
             (3, "ass", SubtitleForm::Text),
             (4, "hdmv_pgs_subtitle", SubtitleForm::Image),
-            // Nothing reads the words of these.
+            // The server cannot read the words of these.
             (5, "eia_608", SubtitleForm::Text),
         ] {
             subtitle(facts, codec, form);
@@ -706,6 +705,7 @@ fn every_subtitle_track_says_how_it_can_be_shown() {
             ("2", Way::Player),
             ("3", Way::Player),
             ("4", Way::Player),
+            ("5", Way::Player),
             ("film.en.vtt", Way::File(srt)),
             ("film.ja.ass", Way::File(ass)),
         ])
@@ -926,6 +926,23 @@ fn surround_comes_in_the_layout_every_decoder_knows() {
     }
 }
 
+/// Soundtracks that only another variant has stay hidden from the others.
+#[test]
+fn a_player_that_never_changes_variants_gets_one() {
+    for (device, player, one) in
+        [(desktop(), "mpv", true), (basic(), "media3", false)]
+    {
+        let mut request = asks(device);
+        request.failed.push(Attempt {
+            player: player.into(),
+            method: Method::Original,
+            part: Some(Part::Video),
+        });
+        let plan = answer(&film(|_| {}), &request);
+        assert_eq!(plan.stream.unwrap().one_variant, one, "{player}");
+    }
+}
+
 #[test]
 fn a_failed_part_is_the_only_one_replaced() {
     let facts = film(|_| {});
@@ -1092,7 +1109,8 @@ fn check(facts: &MediaFacts, request: &PlaybackRequest, plan: &Plan) {
     );
     let Some(stream) = &plan.stream else {
         assert_eq!(plan.method, Method::Original);
-        assert!(player.containers.contains(&facts.container));
+        let mut takes = player.containers.iter();
+        assert!(takes.any(|known| fit::names(known, &facts.container)));
         return;
     };
     assert!(!plan.reasons.is_empty(), "{}", describe());

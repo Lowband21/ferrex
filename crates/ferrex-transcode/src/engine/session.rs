@@ -174,6 +174,7 @@ impl Session {
             film,
             keyframes: keyframes.clone(),
             grid: grid.clone(),
+            one_variant: stream.one_variant,
         });
         let track = |work, n: usize| {
             let given = heads.get(n).copied().flatten();
@@ -278,6 +279,7 @@ impl Session {
             &sounds.collect::<Vec<_>>(),
             &texts.collect::<Vec<_>>(),
             pictures,
+            self.stream.one_variant,
         )
     }
 

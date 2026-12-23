@@ -259,7 +259,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
-        for step in 0..2 {
+        for step in 0..3 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
@@ -296,6 +296,8 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
                 assert!(count > 0);
                 bytes.extend_from_slice(&buffer[..count]);
             }
+            let mut status = "200 OK";
+            let playback = format!("POST /api/v1/stream/{file}/playback ");
             let data = match step {
                 0 => {
                     assert!(
@@ -310,6 +312,11 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
                     serde_json::json!({"schema_version":1,"request_id":request.request_id,"authority":request.expected.unwrap(),
                         "items":[{"media_id":logical,"library_id":library,"reference":Media::Movie(Box::new(movie.clone()))}]})
                 }
+                // This server knows of no other way than the original.
+                _ if headers.starts_with(&playback) => {
+                    status = "404 Not Found";
+                    serde_json::Value::Null
+                }
                 _ => {
                     assert!(headers.starts_with(&format!(
                         "GET /api/v1/stream/{file}/ticket "
@@ -321,7 +328,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
                 &serde_json::json!({"status":"success","data":data}),
             )
             .unwrap();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
             stream.write_all(&body).unwrap();
         }
     });
@@ -345,6 +352,7 @@ async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
     let resolve = || {
         driver.resolve_prepared_source(
             logical,
+            Duration::ZERO,
             driver.identity.run_id,
             driver.fence.epoch.load(Ordering::SeqCst),
             Instant::now() + Duration::from_secs(30),

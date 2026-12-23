@@ -2,7 +2,7 @@
 
 use super::{Reason, ReasonKind, VideoTarget, ladder};
 use ferrex_model::playback::{
-    device::{Hdr, Player, VideoSupport},
+    device::{AudioSupport, Hdr, Player, VideoSupport},
     facts::{AudioTrack, Chroma, Transfer, VideoTrack},
 };
 
@@ -50,6 +50,11 @@ impl From<&VideoTarget> for Picture<'static> {
     }
 }
 
+/// Whether what a player reports as `known` includes `name`.
+pub(super) fn names(known: &str, name: &str) -> bool {
+    known == name || known == "*"
+}
+
 /// The decoders that take `picture`, and what the last of the others lacks.
 fn decoders<'p>(
     player: &'p Player,
@@ -63,7 +68,7 @@ fn decoders<'p>(
     let same_codec = player
         .video
         .iter()
-        .filter(|support| support.codec == picture.codec);
+        .filter(|support| names(&support.codec, picture.codec));
     for support in same_codec {
         match problem(support, picture) {
             None => fitting.push(support),
@@ -179,7 +184,7 @@ pub(super) fn largest(
     frame_rate: Option<f64>,
 ) -> Option<((u32, u32), Option<u64>)> {
     let supports = player.video.iter().filter(|support| {
-        support.codec == codec
+        names(&support.codec, codec)
             && support.bit_depth >= bit_depth
             && support.chroma.contains(&Chroma::C420)
     });
@@ -283,7 +288,9 @@ pub(super) fn sound(player: &Player, track: &AudioTrack) -> Result<(), Reason> {
         kind: ReasonKind::AudioCodec,
         detail: Some(audio_label(track)),
     };
-    for support in player.audio.iter().filter(|one| one.codec == track.codec) {
+    let same_codec =
+        |support: &&AudioSupport| names(&support.codec, &track.codec);
+    for support in player.audio.iter().filter(same_codec) {
         if support.passthrough || track.channels <= support.max_channels {
             return Ok(());
         }

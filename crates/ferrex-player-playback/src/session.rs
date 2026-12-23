@@ -135,6 +135,13 @@ impl MpvBackendSession {
             return;
         }
         self.adapter.poll_events();
+        if self.adapter.has_film_to_load() {
+            #[cfg(all(feature = "ui", target_os = "windows"))]
+            if let Some(presentation) = self.presentation.as_ref() {
+                presentation.begin_media_load();
+            }
+            self.adapter.load_film();
+        }
         #[cfg(all(feature = "ui", target_os = "windows"))]
         if let Err(error) = self.synchronize_presenter() {
             log::warn!("Could not synchronize native presenter: {error}");

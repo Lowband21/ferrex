@@ -114,6 +114,10 @@ pub struct Stream {
     /// Which of them is on from the start.
     #[serde(default)]
     pub subtitle: Option<usize>,
+    /// For mpv, which has FFmpeg read the stream: it takes the first variant
+    /// and knows nothing of what only another one has.
+    #[serde(default)]
+    pub one_variant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

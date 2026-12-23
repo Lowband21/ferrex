@@ -6,6 +6,7 @@
 #[cfg(feature = "demo")]
 use crate::api_types::{DemoResetRequest, DemoStatus};
 use async_trait::async_trait;
+use ferrex_client_core::feature::FeatureRequest;
 use ferrex_core::api::types::channels::*;
 use ferrex_core::{
     api::types::{
@@ -44,8 +45,6 @@ pub enum ImageFetchResult {
 /// Playback authorization and account/library defaults from the same response.
 #[derive(Clone, serde::Deserialize)]
 pub struct PlaybackTicket {
-    #[serde(skip)]
-    pub transcode_session: Option<Uuid>,
     pub access_token: String,
     pub expires_in: i64,
     #[serde(default)]
@@ -63,10 +62,48 @@ impl std::fmt::Debug for PlaybackTicket {
     }
 }
 
+/// What the server said about a film.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct FilmReply {
+    pub status: u16,
+    pub retry_after: Option<String>,
+    /// The server's own word for why a part of a stream is missing.
+    pub media_error: Option<String>,
+    pub body: Vec<u8>,
+}
+
+// The body names what somebody watches.
+impl Debug for FilmReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FilmReply")
+            .field("status", &self.status)
+            .field("retry_after", &self.retry_after)
+            .field("media_error", &self.media_error)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
-    async fn cancel_transcode(&self, _media: Uuid, _session: Uuid) {}
+    /// Send a request of [`ferrex_client_core::playback`]. `None` when no
+    /// answer came in time.
+    async fn send_film_request(
+        &self,
+        _request: FeatureRequest,
+    ) -> Option<FilmReply> {
+        None
+    }
+
+    /// Whether a film's own address still works, asked with the headers that
+    /// the player sends. `None` when no answer came in time.
+    async fn look_at_film(
+        &self,
+        _url: reqwest::Url,
+        _headers: Vec<(String, String)>,
+    ) -> Option<FilmReply> {
+        None
+    }
 
     fn collection_authoring_session(
         &self,

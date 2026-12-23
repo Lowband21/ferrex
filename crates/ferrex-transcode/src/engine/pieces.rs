@@ -47,6 +47,8 @@ pub(crate) struct Cutter {
     chunks: u32,
     /// How much too early decoding times are.
     lead: u64,
+    /// When the first picture of all is decoded at the latest.
+    begins: Option<u64>,
     /// Nothing has left yet.
     fresh: bool,
     /// Usual length of a block of sound.
@@ -80,6 +82,7 @@ impl Cutter {
             ready: Vec::new(),
             chunks: 0,
             lead: 0,
+            begins: None,
             fresh: true,
             block: (kind == Kind::Sound).then(|| block_of(codec)).flatten(),
             expected: None,
@@ -89,6 +92,14 @@ impl Cutter {
     /// Takes back a lead that decoding times were given.
     pub(crate) fn with_lead(mut self, lead_ms: u64) -> Self {
         self.lead = self.ms(lead_ms);
+        self
+    }
+
+    /// Has the first picture decoded this long before the film begins, which
+    /// changes nothing about when it is shown.
+    pub(crate) fn begun_early(mut self, by_ms: u64) -> Self {
+        let begins = self.edges[0].saturating_sub(self.ms(by_ms));
+        self.begins = (self.piece == 0).then_some(begins);
         self
     }
 
@@ -340,6 +351,12 @@ impl Cutter {
         let mut samples = std::mem::take(&mut self.ready);
         if std::mem::take(&mut self.fresh) && self.kind == Kind::Picture {
             settle(&mut samples);
+            let first = &mut samples[0];
+            let by = self.begins.map(|at| first.decode.saturating_sub(at));
+            let by = by.unwrap_or(0);
+            first.decode -= by;
+            first.offset += by as i32;
+            first.duration += by as u32;
         }
         self.chunks += 1;
         cuts.push(Cut::Chunk(

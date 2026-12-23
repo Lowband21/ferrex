@@ -79,7 +79,8 @@ impl MpvPlaybackAdapter {
         action: NativeAction,
         deadline: Instant,
     ) -> Result<(), ReceiverRejection> {
-        if self.companion_controls_busy()
+        if self.film_interrupted()
+            || self.companion_controls_busy()
             || self.companion_pause.is_some()
             || self.companion_pause_result.is_some()
             || self.absolute_seeks.active.is_some()
@@ -90,6 +91,9 @@ impl MpvPlaybackAdapter {
             return Err(ReceiverRejection::Expired);
         }
         if let NativeAction::Seek(position) = action {
+            if !self.film_takes_seeks() {
+                return Err(ReceiverRejection::Busy);
+            }
             let baseline = self
                 .snapshot
                 .last_position_sequence
@@ -100,6 +104,7 @@ impl MpvPlaybackAdapter {
                 .absolute_seeks
                 .active
                 .ok_or(ReceiverRejection::SubmissionFailed)?;
+            self.film_sought(position);
             self.companion_outstanding.insert(request);
             self.companion_seek_requests.insert(request);
             self.companion_control = Some(ControlProbe::Seek {
@@ -126,6 +131,10 @@ impl MpvPlaybackAdapter {
                         .get(id)
                         .ok_or(ReceiverRejection::Unsupported)?;
                     ("aid", MpvNode::Int(native), Some(native))
+                }
+                // mpv can neither show these nor hide them.
+                NativeAction::Subtitle(_) if self.film_draws_subtitles() => {
+                    return Err(ReceiverRejection::Unsupported);
                 }
                 NativeAction::Subtitle(Some(id)) => {
                     let native = *self
@@ -425,6 +434,8 @@ pub(crate) mod tests {
             audio_decoders: None,
             automatic_release_pause: None,
             automatic_file_loaded: None,
+            playing: None,
+            wake: mpsc::sync_channel(1).0,
             background_teardown: false,
             worker: None,
             companion_worker_join: None,

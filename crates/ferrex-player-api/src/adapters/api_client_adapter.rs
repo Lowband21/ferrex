@@ -7,8 +7,9 @@ use crate::api_types::{DemoResetRequest, DemoStatus};
 use crate::{
     ApiClient, SetupStatus,
     api_types::ConfirmClaimResponse,
-    services::api::{ApiService, ImageFetchResult},
+    services::api::{ApiService, FilmReply, ImageFetchResult},
 };
+use ferrex_client_core::feature::FeatureRequest;
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 
 use ferrex_core::api::types::admin::{
@@ -1710,43 +1711,30 @@ impl ApiService for ApiClientAdapter {
         media_id: &str,
     ) -> RepositoryResult<crate::services::api::PlaybackTicket> {
         let path = replace_param(v1::stream::PLAYBACK_TICKET, "{id}", media_id);
-        let mut ticket = self
-            .client
-            .get::<crate::services::api::PlaybackTicket>(&path)
+        self.client
+            .get(&path)
             .await
-            .map_err(map_collection_query_error)?;
-        // Developer opt-in supplies an explicit, versioned capability contract.
-        // Absence never negotiates, probes hardware or starts a server session.
-        if let Ok(value) =
-            std::env::var("FERREX_EXPERIMENTAL_TRANSCODING_CAPABILITIES")
-        {
-            let capabilities: ferrex_model::playback_plan::Capabilities =
-                serde_json::from_str(&value).map_err(|_| {
-                    RepositoryError::QueryFailed(
-                        "Invalid experimental playback capabilities".into(),
-                    )
-                })?;
-            #[derive(Deserialize)]
-            struct Started {
-                session_id: Option<Uuid>,
-            }
-            let path = replace_param(v1::stream::TRANSCODE, "{id}", media_id);
-            let started: Started = self
-                .client
-                .start_experimental_transcode(
-                    &path,
-                    &serde_json::json!({"capabilities": capabilities}),
-                )
-                .await
-                .map_err(map_collection_query_error)?;
-            ticket.transcode_session = started.session_id;
-        }
-        Ok(ticket)
+            .map_err(map_collection_query_error)
     }
 
-    async fn cancel_transcode(&self, media: Uuid, session: Uuid) {
-        let path = format!("/stream/{media}/transcode/{session}");
-        let _ = self.client.delete::<serde_json::Value>(&path).await;
+    async fn send_film_request(
+        &self,
+        request: FeatureRequest,
+    ) -> Option<FilmReply> {
+        // A film the server has not looked into before takes it a while.
+        let answer = self.client.send_feature(request);
+        let answer = tokio::time::timeout(Duration::from_secs(10), answer);
+        answer.await.ok()?.ok()
+    }
+
+    async fn look_at_film(
+        &self,
+        url: reqwest::Url,
+        headers: Vec<(String, String)>,
+    ) -> Option<FilmReply> {
+        let answer = self.client.look_at(url, headers);
+        let answer = tokio::time::timeout(Duration::from_secs(5), answer);
+        answer.await.ok()?.ok()
     }
 
     async fn create_library(

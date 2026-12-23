@@ -148,6 +148,9 @@ pub fn reduce_event(
             snapshot.state = PlaybackState::Failed;
             snapshot.last_error = Some(error);
         }
+        PlaybackEvent::Notice(message) => {
+            snapshot.notice = Some((envelope.sequence, message));
+        }
         PlaybackEvent::Presenter(event) => match event {
             PresenterEvent::StateChanged(state) => {
                 snapshot.presenter = state;

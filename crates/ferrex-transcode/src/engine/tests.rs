@@ -145,6 +145,7 @@ fn open(
         }],
         subtitles: Vec::new(),
         subtitle: None,
+        one_variant: false,
     };
     Session::new(source(path, found), stream, now).unwrap()
 }
@@ -358,6 +359,73 @@ async fn a_conversion_keeps_time_across_runs() {
     assert!(times.len().abs_diff(blocks) <= 1, "{} blocks", times.len());
     check_times(&times, times.len(), 1024.0 / 48_000.0);
     decoded(&sound, &["-vn"]);
+}
+
+/// Where FFmpeg, looking for `time` in a stream, finds the picture to start
+/// with. Both count from the start of the film.
+fn found_for(playlist: &Path, time: f64) -> f64 {
+    let interval = format!("{}%+#1", time + 10.0);
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-read_intervals", &interval])
+        .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg(playlist)
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.trim().trim_end_matches(',').parse::<f64>().unwrap() - 10.0
+}
+
+/// mpv plays streams with the same reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn ffmpeg_finds_every_place_in_a_stream() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, OPEN_H264, AAC);
+    let found = inspect(&tools(), &path, Effort::Thorough).await.unwrap();
+    for form in [VideoForm::Copy, small(VideoCodec::H264)] {
+        let stream = Stream {
+            video: vec![form],
+            first: 0,
+            audio: vec![AudioForm {
+                track: found.facts.main_audio().unwrap().index,
+                encode: Some(STEREO),
+            }],
+            subtitles: Vec::new(),
+            subtitle: None,
+            one_variant: true,
+        };
+        let source = source(&path, &found);
+        let session = Session::new(source, stream, &now().await).unwrap();
+        let place = tempfile::tempdir().unwrap();
+        for name in ["main", "v0", "a0"].map(|name| format!("{name}.m3u8")) {
+            let asset = session.asset(&name, &|name| name.to_owned()).await;
+            let Ok(Asset::Playlist(text)) = asset else {
+                panic!()
+            };
+            write(place.path(), &name, &[text.into_bytes()]);
+        }
+        for track in ["v0", "a0"] {
+            let mut parts = all(&session, track).await.into_iter();
+            let head = parts.next().unwrap();
+            write(place.path(), &format!("{track}.mp4"), &[head]);
+            for (n, part) in parts.enumerate() {
+                write(place.path(), &format!("{track}-{n}.m4s"), &[part]);
+            }
+        }
+        let main = place.path().join("main.m3u8");
+        let grid = session.grid();
+        for n in 0..grid.len() {
+            let start = grid.start_ms(n) as f64 / 1000.0;
+            let middle = start + grid.duration_ms(n) as f64 / 2000.0;
+            for time in [start, middle] {
+                // The app has mpv look for a place this much before it.
+                let found = found_for(&main, time - 0.4);
+                assert!((found - start).abs() < 0.05, "{time}: {found}");
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -978,6 +1046,7 @@ async fn subtitles_travel_in_the_same_pieces_as_the_picture() {
             SubtitleChoice::File("film.en.srt".into()),
         ],
         subtitle: Some(1),
+        one_variant: false,
     };
     let session = Session::new(source, stream, &now().await).unwrap();
     let main = session.main_playlist(&|name| format!("?{name}"));
@@ -1075,6 +1144,7 @@ async fn drawing(
         audio: Vec::new(),
         subtitles: Vec::new(),
         subtitle: None,
+        one_variant: false,
     };
     Session::new(source, stream, &now().await).unwrap()
 }
@@ -1212,6 +1282,7 @@ async fn a_playlist_says_what_each_track_needs() {
         ],
         subtitles: Vec::new(),
         subtitle: None,
+        one_variant: false,
     };
     let now = now().await;
     let main = |found: &Inspection| {
