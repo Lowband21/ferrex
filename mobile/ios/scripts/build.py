@@ -14,6 +14,7 @@ Each Apple suite stages only what it builds (stage_suite): the client modes leav
 engineering app and tests, the engineering modes the product client. The landing queue
 keys each suite's native evidence on the same split, so both must change together.
 Every step prints an `apple_phase` line with its duration; provenance keeps them as `phases`.
+client-test and apple-test keep their Xcode build state for the suite's next job; see warm_xcode.py.
 """
 import argparse
 import atexit
@@ -36,6 +37,7 @@ from project import CLIENT_BUNDLE_ID, generate as generate_project
 from release_archive import package as package_release, release_version
 from fixture_decoders import generate as generate_fixture_decoders
 import simulator_signing
+from warm_xcode import WarmXcode
 
 ROOT = Path(__file__).resolve().parents[3]
 IOS = ROOT / "mobile/ios"
@@ -49,6 +51,8 @@ ENGINEERING_MODES = ("apple", "apple-test")
 CLIENT_APP = "FerrexApp"
 # Source modules only the product client builds (Package.swift's clientTargets).
 CLIENT_SOURCES = ("FerrexClient", "FerrexDesign")
+# The gates' Debug builds: the index store only serves an editor.
+BUILD_SETTINGS = ("COMPILER_INDEX_STORE_ENABLE=NO",)
 # Each step's duration, in order, for the log and provenance.
 PHASES = []
 
@@ -289,6 +293,19 @@ def apple(out, target, stage, triples=TARGETS, cache=None):
         run("xcodebuild", "-create-xcframework", *libraries, "-output", stage / "Artifacts/FerrexNative.xcframework")
 
 
+def xcode_directories(args, out, target, stage, suite, tools):
+    """The kept state or None, then where this job builds: package, DerivedData, SourcePackages.
+
+    The suite's kept Xcode state when this job may use it, else this job's own fresh output.
+    """
+    if args.xcode_state == "fresh":
+        return None, stage, out / "DerivedData", out / "SourcePackages"
+    toolchain = {name: tools[name] for name in ("xcode", "swift", "iphoneos", "iphonesimulator")}
+    kept = WarmXcode(target, suite, toolchain)
+    with phase("xcode state"):
+        return kept, kept.begin(stage), kept.derived, kept.packages
+
+
 def boot_simulator(udid):
     devices = json.loads(output("xcrun", "simctl", "list", "devices", "--json"))["devices"]
     device = next((device for group in devices.values() for device in group if device["udid"] == udid), None)
@@ -370,13 +387,14 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
                  iphoneos=output("xcrun", "--sdk", "iphoneos", "--show-sdk-version"),
                  iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
     apple(out, target, stage, triples, cache)
-    common = ("xcodebuild", "-project", stage / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
-              "-configuration", "Debug", "-clonedSourcePackagesDirPath", out / "SourcePackages")
+    kept, package_dir, derived, packages = xcode_directories(args, out, target, stage, "client", tools)
+    common = ("xcodebuild", "-project", package_dir / "FerrexEngineering.xcodeproj", "-scheme", CLIENT_APP,
+              "-configuration", "Debug", "-clonedSourcePackagesDirPath", packages, *BUILD_SETTINGS)
     if device:
         with phase("device build"):
-            run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+            run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", derived / "device",
                 "CODE_SIGNING_ALLOWED=NO", "build")
-        verify_clock_privacy(out, "device", product=CLIENT_APP)
+        verify_clock_privacy(out, "device", product=CLIENT_APP, derived=derived)
     tests = None
     if simulator:
         try:
@@ -384,17 +402,20 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
                 boot_simulator(args.simulator)
             with phase("simulator build and test"):
                 run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                           "-destination-timeout", "600", "-derivedDataPath", out / "DerivedData/simulator",
+                           "-destination-timeout", "600", "-derivedDataPath", derived / "simulator",
                            "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS, "test")
-            verify_clock_privacy(out, "simulator", product=CLIENT_APP)
-            simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator" / (CLIENT_APP + ".app"), out)
+            verify_clock_privacy(out, "simulator", product=CLIENT_APP, derived=derived)
+            simulator_signing.verify(derived / "simulator/Build/Products/Debug-iphonesimulator" / (CLIENT_APP + ".app"), out)
         finally:
             run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
         tests = client_tests_report(out, stage)
+    if kept:
+        kept.finish()
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "scheme": CLIENT_APP, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(triples), "device_build": device,
                 "rust_cache": cache.report() if cache else None, "suite": "client", "phases": PHASES,
+                "xcode_state": kept.report if kept else None,
                 "client_tests": tests, "files": hashes(out), "simulator_tests_run": simulator,
                 "physical_tests_run": False, "host_swift_tests_run": False, "signed": False,
                 # "signed" means certificate signing; the simulator test host is signed ad hoc.
@@ -445,9 +466,9 @@ def release(args, out, target, library_sha256, stage, tools, revision, cache=Non
                       "executable_uuid": summary["app"]["executable"]["uuid"], "signed": False}))
 
 
-def verify_clock_privacy(out, platform_name, product="FerrexEngineering", app=None):
+def verify_clock_privacy(out, platform_name, product="FerrexEngineering", app=None, derived=None):
     """Inspect actual Xcode output, including the SwiftPM resource bundle."""
-    app = app or out / "DerivedData" / platform_name / "Build/Products" / (
+    app = app or (derived or out / "DerivedData") / platform_name / "Build/Products" / (
         "Debug-iphoneos" if platform_name == "device" else "Debug-iphonesimulator"
     ) / (product + ".app")
     expected = plistlib.loads((IOS / "Sources/FerrexFoundation/Resources/PrivacyInfo.xcprivacy").read_bytes())
@@ -476,6 +497,10 @@ def main():
     parser.add_argument("--rust-cache", choices=("use", "refresh", "off"),
                         help="Apple modes: reuse and store Rust outputs (use, the default), rebuild and replace them "
                              "(refresh, always for release) or neither (off); see apple_cache.py")
+    parser.add_argument("--xcode-state", choices=("keep", "fresh"),
+                        help="client-test, apple-test: build in the suite's Xcode state from its last passing job and "
+                             "leave it for the next (keep, the default), or in this job's own directory (fresh; every "
+                             "other mode, --simulator-only and media fixtures always do); see warm_xcode.py")
     parser.add_argument("--version", help="release: the landing queue's product version X.Y.Z")
     parser.add_argument("--version-code", help="release: the landing queue's version code (its rank)")
     parser.add_argument("--media-fixtures", help="Isolated synthetic fixture archive URL")
@@ -491,6 +516,10 @@ def main():
         parser.error("--simulator-only applies to apple-test and client-test, without --device-build")
     if args.mode == "release" and args.rust_cache == "use":
         parser.error("release always compiles its Rust from source; use --rust-cache refresh or off")
+    may_keep = args.mode in ("client-test", "apple-test") and not args.simulator_only and not args.media_fixtures
+    if args.xcode_state == "keep" and not may_keep:
+        parser.error("--xcode-state keep applies to client-test and apple-test, without --simulator-only or media fixtures")
+    args.xcode_state = args.xcode_state or ("keep" if may_keep else "fresh")
     policy = args.rust_cache or ("refresh" if args.mode == "release" else "use")
     if args.mode in CLIENT_MODES and args.media_fixtures:
         parser.error("media fixtures belong to the engineering apple-test")
@@ -533,6 +562,7 @@ def main():
         return release(args, out, target, library_sha256, stage, tools, revision, cache)
     if args.mode in CLIENT_MODES:
         return client(args, out, target, library_sha256, stage, tools, revision, cache)
+    kept = None
     if args.mode == "host-tests":
         # Linux Swift execution is a supplemental ABI/fixture check, not Apple acceptance.
         manifest = stage / "Package.swift"
@@ -564,14 +594,15 @@ def main():
         else:
             triples = TARGETS
         apple(out, target, stage, triples, cache)
-        project = stage / "FerrexEngineering.xcodeproj"
+        kept, package_dir, derived, packages = xcode_directories(args, out, target, stage, "engineering", tools)
+        project = package_dir / "FerrexEngineering.xcodeproj"
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
-                  "-clonedSourcePackagesDirPath", out / "SourcePackages")
+                  "-clonedSourcePackagesDirPath", packages, *BUILD_SETTINGS)
         if not args.simulator_only:
             with phase("device build"):
-                run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", out / "DerivedData/device",
+                run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", derived / "device",
                     "CODE_SIGNING_ALLOWED=NO", "build")
-            verify_clock_privacy(out, "device")
+            verify_clock_privacy(out, "device", derived=derived)
         if args.mode == "apple-test":
             try:
                 with phase("simulator boot"):
@@ -579,19 +610,22 @@ def main():
                 with phase("simulator build and test"):
                     run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
                         "-destination-timeout", "600",
-                        "-derivedDataPath", out / "DerivedData/simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
+                        "-derivedDataPath", derived / "simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
                         *simulator_signing.XCODEBUILD_SETTINGS, "test")
-                verify_clock_privacy(out, "simulator")
-                simulator_signing.verify(out / "DerivedData/simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
+                verify_clock_privacy(out, "simulator", derived=derived)
+                simulator_signing.verify(derived / "simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
             finally:
                 # Finish the simulator's writes before the controller requests a
                 # clean guest shutdown. A shutdown failure must not become a pass.
                 run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
+        if kept:
+            kept.finish()
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
                 "cargo_lock_sha256": digest(ROOT / "Cargo.lock"), "host_library_sha256": library_sha256,
                 "deployment_target": "17.0", "rust_targets": list(triples) if args.mode in ("apple", "apple-test") else [],
                 "simulator_only": args.simulator_only, "rust_cache": cache.report() if cache else None,
                 "suite": suite, "phases": PHASES,
+                "xcode_state": kept.report if kept else None,
                 "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
                 "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

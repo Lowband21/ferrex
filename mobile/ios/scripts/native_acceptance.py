@@ -26,7 +26,7 @@ def main():
     transcript = out.with_name(out.name + "-native.log")
     if out.exists() or transcript.exists():
         parser.error("output and transcript must be fresh")
-    command = [sys.executable, str(scripts / "build.py"), "apple-test",
+    command = [sys.executable, str(scripts / "build.py"), "apple-test", "--xcode-state", "fresh",
                "--out", str(out), "--simulator", args.simulator]
     if args.media_fixtures:
         command += ["--media-fixtures", args.media_fixtures,

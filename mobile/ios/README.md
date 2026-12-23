@@ -112,6 +112,17 @@ to what a suite stages changes the queue's Apple input lists with it. Each step
 prints an `apple_phase` line with its duration; `provenance.json` keeps them as
 `phases`.
 
+### Kept Xcode state
+
+`client-test` and `apple-test` keep their DerivedData and SwiftPM packages for the
+suite's next job (`scripts/warm_xcode.py`), so Xcode recompiles what changed instead
+of everything. The staged package is synchronized into one stable directory under
+`$CARGO_TARGET_DIR/apple-xcode/SUITE`, rewriting only files whose bytes differ. A job
+starts clean when the last job that used the state did not pass, when the toolchain
+changed, or when the last clean build is over a day old. `release`,
+`native_acceptance.py` and every other mode always build fresh, as does
+`--xcode-state fresh`. The `apple_xcode_state` line says which one a job did, and why.
+
 The generated `FerrexEngineering.xcodeproj` links the local package, provides a
 shared app/test scheme, and includes every native test source. The app's probe
 calls the Rust selection controller and connection-profile parser offline.
