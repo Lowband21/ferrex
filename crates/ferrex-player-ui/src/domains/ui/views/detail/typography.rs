@@ -192,7 +192,23 @@ impl DetailTypography {
         sizes: &SizeProvider,
         input: DetailTypographyInput,
     ) -> Self {
-        Self::from_tokens(sizes.font, sizes.spacing, input)
+        let mut typography =
+            Self::from_tokens(sizes.font, sizes.spacing, input);
+        // A preview can supply its own final display size. Keep the shared
+        // desktop/TV type scale unchanged outside this specific role.
+        if matches!(
+            input.composition,
+            DetailComposition::BalancedDesktop
+                | DetailComposition::CinematicWide
+        ) && sizes
+            .design
+            .as_ref()
+            .and_then(|d| d.dimension("font.size.display"))
+            .is_some()
+        {
+            typography.hero_title.size = sizes.font.display;
+        }
+        typography
     }
 
     /// Resolve detail typography from already scaled font and spacing tokens.
@@ -211,8 +227,8 @@ impl DetailTypography {
         let hero_title_size = match composition {
             DetailComposition::CompactPortrait => font.title,
             DetailComposition::CompactLandscape => font.title_lg,
-            DetailComposition::BalancedDesktop => font.display,
-            DetailComposition::CinematicWide => font.display * 1.25,
+            DetailComposition::BalancedDesktop => font.display * 1.25,
+            DetailComposition::CinematicWide => font.display * 1.5,
             DetailComposition::TenFoot => font.display * 1.45,
         };
         let hero_title_line_height = match composition {

@@ -100,3 +100,17 @@ pub use typography::{
     DetailTextAlignment, DetailTextMetrics, DetailTextOverflow, DetailTextRole,
     DetailTextStyle, DetailTypography, DetailTypographyInput,
 };
+
+pub(crate) fn unavailable(
+    state: &crate::state::State,
+    heading: &'static str,
+) -> iced::Element<'static, crate::domains::ui::messages::UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let plan = layout_for_state(state, DetailArtAspect::Poster);
+    super::components::primitives::status_panel(
+        sizes,
+        heading,
+        "Go back and try opening this title again once your library has refreshed.",
+        Some(view_control_shelf(&page::recovery_actions(), &plan, sizes)),
+    )
+}

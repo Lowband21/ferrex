@@ -2,7 +2,6 @@ use crate::{
     domains::ui::{
         background_ui::BackgroundMessage,
         messages::UiMessage,
-        theme,
         views::{
             detail::{
                 DetailAction, DetailArtAspect, DetailArtwork,
@@ -30,10 +29,7 @@ use ferrex_core::{traits::id::MediaIDLike, types::ids::MovieID};
 use ferrex_model::{
     EnhancedMovieDetails, ImageSize, media::ArchivedMovieReference,
 };
-use iced::{
-    Element, Length,
-    widget::{Space, column, container, text},
-};
+use iced::Element;
 use lucide_icons::Icon;
 use rkyv::{deserialize, option::ArchivedOption, rancor::Error};
 use uuid::Uuid;
@@ -54,10 +50,9 @@ pub fn view_movie_detail<'a>(
     let Some(yoke_arc) =
         state.domains.ui.state.movie_yoke_cache.peek(&movie_uuid)
     else {
-        return media_error_view(
+        return crate::domains::ui::views::detail::unavailable(
             state,
-            "Media Not Found",
-            "Repository error: yoke not loaded.",
+            "Movie unavailable",
         );
     };
 
@@ -71,10 +66,9 @@ pub fn view_movie_detail<'a>(
                     movie_uuid,
                     error
                 );
-                return media_error_view(
+                return crate::domains::ui::views::detail::unavailable(
                     state,
-                    "Media Details Unavailable",
-                    "Repository error: movie details could not be decoded.",
+                    "Movie details unavailable",
                 );
             }
         };
@@ -633,32 +627,6 @@ fn poster_menu_face(
     } else {
         (PosterFace::Front, None)
     }
-}
-
-fn media_error_view<'a>(
-    state: &'a State,
-    title: &str,
-    message: &str,
-) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    container(
-        column![
-            text(title.to_string())
-                .size(fonts.title)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            Space::new().height(10),
-            text(message.to_string())
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SUBDUED),
-        ]
-        .spacing(10)
-        .align_x(iced::Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .into()
 }
 
 #[cfg(test)]

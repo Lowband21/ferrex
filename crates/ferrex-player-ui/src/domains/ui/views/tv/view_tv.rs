@@ -34,8 +34,8 @@ use ferrex_model::{
     EpisodeID, EpisodeReference, MediaID, SeasonID, SeasonReference, SeriesID,
 };
 use ferrex_presentation::detail_page::{
-    self, DetailActionKind, DetailFacts, DetailKind, EpisodeProgress,
-    PlaybackFacts, RecoveryKind, SaveFacts, SectionKind,
+    self, DetailFacts, DetailKind, EpisodeProgress, PlaybackFacts, SaveFacts,
+    SectionKind,
 };
 use ferrex_presentation::play_intent::{self, ProgressFact, Readiness};
 use iced::Element;
@@ -87,13 +87,9 @@ pub fn view_series_detail(
                     series_uuid,
                     error
                 );
-                return view_repository_unavailable(
+                return crate::domains::ui::views::detail::unavailable(
                     state,
-                    DetailContentKind::Series,
                     "Series unavailable",
-                    format!(
-                        "Series {series_uuid} is not available from the local repository. Use Back or Home, then retry after the library has refreshed."
-                    ),
                 );
             }
         },
@@ -111,14 +107,14 @@ pub fn view_series_detail(
         .repo_accessor
         .get_series_seasons(&series_id);
     let (mut seasons, seasons_error) = match seasons_result {
-        Ok(seasons) => (seasons, None),
+        Ok(seasons) => (seasons, false),
         Err(error) => {
             log::warn!(
                 "[TV] Failed to fetch seasons for series {}: {:?}",
                 series_id,
                 error
             );
-            (Vec::new(), Some(format!("{error:?}")))
+            (Vec::new(), true)
         }
     };
 
@@ -213,9 +209,6 @@ pub fn view_series_detail(
     input.watch_target = Some(MediaID::Series(series_id));
     let (actions, context) = tv_actions(input);
     model.actions = actions;
-    if next_episode.is_none() {
-        ensure_recovery_actions(&mut model.actions);
-    }
     model.actions.push(series_follow_action(
         &state.domains.ui.state.channels.personal,
         series_id,
@@ -228,22 +221,16 @@ pub fn view_series_detail(
         ));
     }
 
-    if let Some(error) = seasons_error {
+    if seasons_error {
         model.sections.push(warning_notice(
-            "Season rows unavailable",
-            format!(
-                "Local season rows for series {series_uuid} could not be read ({error}). Use Back or Home, then retry after the repository recovers."
-            ),
+            "Couldn’t load seasons",
+            "Go back and open this series again after your library refreshes.",
         ));
-        ensure_recovery_actions(&mut model.actions);
     } else if seasons.is_empty() {
         model.sections.push(warning_notice(
-            "No local seasons",
-            format!(
-                "No local season rows were found for series {series_uuid}. Use Back or Home, then refresh the library if this series should have playable seasons."
-            ),
+            "No seasons yet",
+            "New seasons will appear here when they’re added to your library.",
         ));
-        ensure_recovery_actions(&mut model.actions);
     } else {
         if let Some(season_id) = selected_season {
             model.season_selector = Some(crate::domains::ui::views::detail::model::DetailSeasonSelector {
@@ -295,15 +282,6 @@ pub fn view_series_detail(
         }
     }
 
-    if next_episode.is_none() {
-        model.sections.push(warning_notice(
-            "Playback unavailable",
-            format!(
-                "No local episode mapping is available for series {series_uuid}. The primary play action is disabled until an episode row exists."
-            ),
-        ));
-    }
-
     view_adaptive_tv_detail(model, state)
 }
 
@@ -352,13 +330,9 @@ pub fn view_season_detail(
                     season_uuid,
                     error
                 );
-                return view_repository_unavailable(
+                return crate::domains::ui::views::detail::unavailable(
                     state,
-                    DetailContentKind::Season,
                     "Season unavailable",
-                    format!(
-                        "Season {season_uuid} is not available from the local repository. Use Back or Home, then retry after the library has refreshed."
-                    ),
                 );
             }
         },
@@ -379,14 +353,14 @@ pub fn view_season_detail(
         .repo_accessor
         .get_season_episodes(season_id);
     let (episodes, episodes_error) = match episodes_result {
-        Ok(episodes) => (episodes, None),
+        Ok(episodes) => (episodes, false),
         Err(error) => {
             log::warn!(
                 "[TV] Failed to fetch episodes for season {}: {:?}",
                 season_id,
                 error
             );
-            (Vec::new(), Some(format!("{error:?}")))
+            (Vec::new(), true)
         }
     };
 
@@ -446,9 +420,6 @@ pub fn view_season_detail(
     input.watch_target = Some(MediaID::Season(*season_id));
     let (actions, context) = tv_actions(input);
     model.actions = actions;
-    if next_episode.is_none() {
-        ensure_recovery_actions(&mut model.actions);
-    }
     model.action_context = context;
 
     if let Some(overview) = season.details.overview.as_ref() {
@@ -457,34 +428,19 @@ pub fn view_season_detail(
         ));
     }
 
-    if let Some(error) = episodes_error {
+    if episodes_error {
         model.sections.push(warning_notice(
-            "Episode rows unavailable",
-            format!(
-                "Local episode rows for season {season_uuid} could not be read ({error}). Use Back or Home, then retry after the repository recovers."
-            ),
+            "Couldn’t load episodes",
+            "Go back and open this season again after your library refreshes.",
         ));
-        ensure_recovery_actions(&mut model.actions);
     } else if episodes.is_empty() {
         model.sections.push(warning_notice(
-            "No local episodes",
-            format!(
-                "No local episode rows were found for season {season_uuid}. Use Back or Home, then refresh the library if this season should have playable episodes."
-            ),
+            "No episodes yet",
+            "New episodes will appear here when they’re added to your library.",
         ));
-        ensure_recovery_actions(&mut model.actions);
     } else {
         model.sections.push(DetailSection::RelationshipRail(
             episodes_relationship_rail(*season_id, &episodes),
-        ));
-    }
-
-    if next_episode.is_none() {
-        model.sections.push(warning_notice(
-            "Playback unavailable",
-            format!(
-                "No local episode rows were found for season {season_uuid}. The primary play action is disabled until episode rows exist."
-            ),
         ));
     }
 
@@ -535,13 +491,9 @@ pub fn view_episode_detail(
                     episode_uuid,
                     error
                 );
-                return view_repository_unavailable(
+                return crate::domains::ui::views::detail::unavailable(
                     state,
-                    DetailContentKind::Episode,
                     "Episode unavailable",
-                    format!(
-                        "Episode {episode_uuid} is not available from the local repository. Use Back or Home, then retry after the library has refreshed."
-                    ),
                 );
             }
         },
@@ -671,11 +623,6 @@ pub fn view_episode_detail(
         model.sections.push(DetailSection::Overview(
             DetailOverviewSection::new(overview.to_string()),
         ));
-    } else {
-        model.sections.push(warning_notice(
-            "No overview available",
-            "This episode has a local row, but no synopsis was available in the repository metadata.",
-        ));
     }
 
     let season_id = SeasonID(episode.season_id.0);
@@ -687,7 +634,7 @@ pub fn view_episode_detail(
         .get_season_episodes(&season_id)
     {
         Ok(episodes) if episodes.is_empty() => {
-            model.sections.push(episode_siblings_empty_state(season_id));
+            model.sections.push(episode_siblings_empty_state());
         }
         Ok(episodes) => {
             let mut rail = episode_siblings_relationship_rail(
@@ -708,13 +655,9 @@ pub fn view_episode_detail(
                 error
             );
             model.sections.push(warning_notice(
-                "Sibling episodes unavailable",
-                format!(
-                    "Local episode rows for season {} could not be read ({error:?}). Use Back or Home, then retry after the repository recovers.",
-                    season_id.to_uuid()
-                ),
+                "Couldn’t load the rest of this season",
+                "Go back and open the season again to retry.",
             ));
-            ensure_recovery_actions(&mut model.actions);
         }
     }
 
@@ -757,25 +700,6 @@ fn detail_layout_for_model(
     };
 
     layout_for_state(state, aspect)
-}
-
-fn view_repository_unavailable(
-    state: &State,
-    content_kind: DetailContentKind,
-    title: impl Into<String>,
-    message: impl Into<String>,
-) -> Element<'static, UiMessage> {
-    let mut model = DetailPageModel::new(content_kind, title.into())
-        .with_eyebrow("Details unavailable")
-        .with_subtitle("Local repository data is required for this route")
-        .with_hero_art(DetailArtwork::None {
-            label: "No local artwork".to_string(),
-        });
-    ensure_recovery_actions(&mut model.actions);
-    model
-        .sections
-        .push(danger_notice("Repository unavailable", message));
-    view_adaptive_tv_detail(model, state)
 }
 
 fn season_entry_badge(state: &State, season: SeasonID) -> Option<String> {
@@ -898,10 +822,7 @@ fn seasons_relationship_rail(
         activation_policy: page::rail_policy(SectionKind::Seasons),
         carousel_key: Some(key),
         title: "Seasons".to_string(),
-        empty_message: Some(format!(
-            "No local season rows were found for series {}.",
-            series_id.to_uuid()
-        )),
+        empty_message: Some("No seasons yet".into()),
         items: seasons
             .iter()
             .map(|season| {
@@ -945,10 +866,7 @@ fn episodes_relationship_rail(
         activation_policy: page::rail_policy(SectionKind::Episodes),
         carousel_key: Some(key),
         title: "Episodes".to_string(),
-        empty_message: Some(format!(
-            "No local episode rows were found for season {}.",
-            season_id.to_uuid()
-        )),
+        empty_message: Some("No episodes yet".into()),
         items: episodes
             .iter()
             .map(|episode| {
@@ -988,10 +906,7 @@ fn episode_siblings_relationship_rail(
         activation_policy: page::rail_policy(SectionKind::SiblingEpisodes),
         carousel_key: Some(key),
         title: "This Season".to_string(),
-        empty_message: Some(format!(
-            "No local sibling episode rows were found for season {}.",
-            season_id.to_uuid()
-        )),
+        empty_message: Some("No other episodes in this season".into()),
         items: episodes
             .iter()
             .map(|episode| {
@@ -1021,13 +936,12 @@ fn episode_siblings_relationship_rail(
     }
 }
 
-fn episode_siblings_empty_state(season_id: SeasonID) -> DetailSection {
+fn episode_siblings_empty_state() -> DetailSection {
     DetailSection::Empty(DetailEmptyState {
-        title: "No sibling episodes".to_string(),
-        message: format!(
-            "No local episode rows were found for season {}. Playback can still be requested for this episode; file availability is checked when opening it.",
-            season_id.to_uuid()
-        ),
+        title: "No other episodes".into(),
+        message:
+            "Other episodes will appear here when they’re added to this season."
+                .into(),
         icon: None,
     })
 }
@@ -1110,8 +1024,11 @@ fn series_follow_action(
         .map(|context| context.series_id)
         != Some(series)
     {
-        return DetailAction::disabled("series-follow", "Checking Follow…")
-            .with_icon(Icon::Plus);
+        return DetailAction::disabled(
+            "series-follow",
+            "Checking follow status…",
+        )
+        .with_icon(Icon::Plus);
     }
     if let Some(attempt) = state.pending_follow(series) {
         return if attempt.phase == WritePhase::Pending {
@@ -1131,8 +1048,11 @@ fn series_follow_action(
     if !state.capability_checked
         || (!state.following.loaded && state.following.get(series).is_none())
     {
-        return DetailAction::disabled("series-follow", "Checking Follow…")
-            .with_icon(Icon::Plus);
+        return DetailAction::disabled(
+            "series-follow",
+            "Checking follow status…",
+        )
+        .with_icon(Icon::Plus);
     }
     if !state.limits.as_ref().is_some_and(|limits| limits.follow) {
         return DetailAction::disabled("series-follow", "Follow unavailable")
@@ -1326,29 +1246,6 @@ fn tv_actions(
     (actions, context)
 }
 
-/// Back and Home with Rust labels, once each.
-fn ensure_recovery_actions(actions: &mut Vec<DetailAction>) {
-    for action in detail_page::recovery(
-        DetailKind::Movie,
-        vec![RecoveryKind::Back, RecoveryKind::Home],
-    ) {
-        let id = match action.kind {
-            DetailActionKind::Recovery {
-                kind: RecoveryKind::Home,
-            } => "home",
-            _ => "back",
-        };
-        if actions.iter().any(|existing| existing.id == id) {
-            continue;
-        }
-        let message =
-            page::message(action.effect, &page::Targets::default(), None);
-        if let Some(message) = message {
-            actions.push(DetailAction::secondary(id, action.label.en, message));
-        }
-    }
-}
-
 fn warning_notice(
     title: impl Into<String>,
     message: impl Into<String>,
@@ -1357,17 +1254,6 @@ fn warning_notice(
         title: title.into(),
         message: message.into(),
         tone: DetailTone::Warning,
-    })
-}
-
-fn danger_notice(
-    title: impl Into<String>,
-    message: impl Into<String>,
-) -> DetailSection {
-    DetailSection::Notice(DetailNotice {
-        title: title.into(),
-        message: message.into(),
-        tone: DetailTone::Danger,
     })
 }
 
@@ -1675,9 +1561,7 @@ mod tests {
 
     #[test]
     fn missing_row_recovery_actions_include_back_and_home() {
-        let mut actions = Vec::new();
-        ensure_recovery_actions(&mut actions);
-        ensure_recovery_actions(&mut actions);
+        let actions = page::recovery_actions();
         let ids: Vec<_> = actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["back", "home"]);
         assert_eq!(actions[0].label, "Back");

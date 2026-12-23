@@ -603,8 +603,8 @@ fn page_padding_x(
     let desired = match composition {
         DetailComposition::CompactPortrait => 16.0,
         DetailComposition::CompactLandscape => 24.0,
-        DetailComposition::BalancedDesktop => 40.0,
-        DetailComposition::CinematicWide => 56.0,
+        DetailComposition::BalancedDesktop => 32.0,
+        DetailComposition::CinematicWide => 48.0,
         DetailComposition::TenFoot => 72.0,
     };
     let max_for_viewport = (viewport_width * 0.10).max(12.0);
@@ -2009,7 +2009,7 @@ mod tests {
             (
                 input(1_280.0, 720.0, 1.0, 50.0, DetailInterfaceMode::Desktop),
                 DetailComposition::BalancedDesktop,
-                32.0,
+                40.0,
                 DetailFactLayoutMode::TwoColumn,
                 DetailTextAlignment::Start,
             ),
@@ -2022,7 +2022,7 @@ mod tests {
                     DetailInterfaceMode::Desktop,
                 ),
                 DetailComposition::CinematicWide,
-                40.0,
+                48.0,
                 DetailFactLayoutMode::TwoColumn,
                 DetailTextAlignment::Start,
             ),
@@ -2035,7 +2035,7 @@ mod tests {
                     DetailInterfaceMode::Desktop,
                 ),
                 DetailComposition::CinematicWide,
-                40.0,
+                48.0,
                 DetailFactLayoutMode::TwoColumn,
                 DetailTextAlignment::Start,
             ),

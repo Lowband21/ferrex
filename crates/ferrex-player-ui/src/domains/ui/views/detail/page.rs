@@ -34,6 +34,31 @@ use ferrex_presentation::{
 };
 use lucide_icons::Icon;
 
+/// The header remains available on partial results. Reserve explicit
+/// recovery buttons for a wholly missing page.
+pub(crate) fn recovery_actions() -> Vec<DetailAction> {
+    detail_page::recovery(
+        detail_page::DetailKind::Missing,
+        vec![RecoveryKind::Back, RecoveryKind::Home],
+    )
+    .into_iter()
+    .filter_map(|action| {
+        let id = if matches!(
+            action.kind,
+            DetailActionKind::Recovery {
+                kind: RecoveryKind::Home
+            }
+        ) {
+            "home"
+        } else {
+            "back"
+        };
+        let message = message(action.effect, &Targets::default(), None)?;
+        Some(DetailAction::secondary(id, action.label.en, message))
+    })
+    .collect()
+}
+
 /// Which of a desktop detail's action sets a controller shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailSite {
@@ -688,7 +713,22 @@ fn button(
             DetailAction::secondary(id, label, message)
         }
         (Availability::Disabled { reason }, _) => {
-            DetailAction::disabled(id, label).with_subtitle(reason.en.clone())
+            // Keep the reason in the target without squeezing a full
+            // diagnostic into a line meant for the episode or position.
+            use detail_page::copy;
+            let explanation =
+                if [copy::UNPLAYABLE_SEASON.0, copy::UNPLAYABLE_SERIES.0]
+                    .contains(&reason.key.as_str())
+                {
+                    "No playable episodes"
+                } else if [copy::UNPLAYABLE_MOVIE.0, copy::UNPLAYABLE_EPISODE.0]
+                    .contains(&reason.key.as_str())
+                {
+                    "No playable file"
+                } else {
+                    &reason.en
+                };
+            DetailAction::disabled(id, label).with_subtitle(explanation)
         }
         (Availability::Enabled, None) => DetailAction::disabled(id, label),
     };

@@ -3,11 +3,15 @@ use crate::{
     domains::ui::{
         messages::UiMessage,
         theme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
         views::virtual_carousel::{
             CarouselKey, CarouselRegistry, VirtualCarouselMessage,
             VirtualCarouselState,
         },
         widgets::image_for::{ImageFor, image_for},
+        widgets::keyboard_action::keyboard_action_with_id,
     },
     infra::design_tokens::SizeProvider,
 };
@@ -308,9 +312,12 @@ pub fn detail_foreground_surface_tokens(
             }
             DetailForegroundSurface::ControlShelf => Color::TRANSPARENT,
             DetailForegroundSurface::MetadataRibbon => {
-                Color::from_rgba(0.14, 0.21, 0.24, 0.94)
+                Color::from_rgba(0.14, 0.21, 0.24, 0.65)
             }
-            DetailForegroundSurface::NoticeSlab => background,
+            DetailForegroundSurface::NoticeSlab => Color {
+                a: 0.96,
+                ..background
+            },
             DetailForegroundSurface::FactRibbon => {
                 Color::from_rgba(0.063, 0.118, 0.145, 0.96)
             }
@@ -326,9 +333,30 @@ pub fn detail_foreground_surface_tokens(
         edge,
         text,
         border_width,
-        radius,
-        shadow_blur,
-        padding_scale,
+        radius: if plan.composition == DetailComposition::TenFoot {
+            radius
+        } else {
+            match surface {
+                DetailForegroundSurface::StageField
+                | DetailForegroundSurface::ControlShelf => 0.,
+                DetailForegroundSurface::MetadataRibbon => 4. * plan.scale,
+                _ => 8. * plan.scale,
+            }
+        },
+        // A long page can contain dozens of nested trays and list rows.
+        // Keep the cast shadows on the TV stage, which has its own lighting.
+        shadow_blur: if plan.composition == DetailComposition::TenFoot {
+            shadow_blur
+        } else {
+            0.
+        },
+        padding_scale: if surface == DetailForegroundSurface::ControlShelf
+            && plan.composition != DetailComposition::TenFoot
+        {
+            0.
+        } else {
+            padding_scale
+        },
     }
 }
 
@@ -365,19 +393,45 @@ pub fn view_detail_stage_with_registered_rails(
         }
         if let Some(selector) = &model.season_selector {
             let mut choices = Row::new().spacing(sizes.spacing.sm);
+            let selected_id = format!("season-{}", selector.selected_season_id);
             for entry in &selector.entries {
-                let mut control =
-                    button(text(entry.label.clone()).size(sizes.font.body))
-                        .padding(sizes.spacing.sm);
-                if let Some(message) = &entry.on_press {
-                    control = control.on_press(message.clone());
-                }
+                let selected = entry.id == selected_id;
+                let label = entry.label.trim_start_matches("Selected · ");
+                let control = button(
+                    text(if selected {
+                        format!("✓  {label}")
+                    } else {
+                        label.to_owned()
+                    })
+                    .shaping(text::Shaping::Advanced)
+                    .size(sizes.font.body),
+                )
+                .style(ControlStyle::new(sizes).contextual().button(
+                    ControlRole::Quiet,
+                    ControlState {
+                        selected,
+                        ..Default::default()
+                    },
+                ))
+                .padding(sizes.spacing.sm);
+                let control = if let Some(message) = &entry.on_press {
+                    keyboard_action_with_id(
+                        control.on_press(message.clone()),
+                        message.clone(),
+                        plan.scale,
+                        format!("detail-{}", entry.id),
+                    )
+                } else {
+                    control.into()
+                };
                 choices = choices.push(control);
             }
             let mut season = Column::new().spacing(sizes.spacing.sm);
-            if let Some(selected) = selector.entries.iter().find(|entry| {
-                entry.id == format!("season-{}", selector.selected_season_id)
-            }) {
+            if let Some(selected) = selector
+                .entries
+                .iter()
+                .find(|entry| entry.id == selected_id)
+            {
                 season = season.push(
                     text(
                         selected
@@ -551,37 +605,7 @@ pub fn view_control_shelf(
         return Space::new().into();
     }
 
-    let content: Element<'static, UiMessage> = match plan.action_cluster.axis {
-        super::DetailAxis::Vertical => {
-            let mut column = Column::new().spacing(plan.action_cluster.gap);
-            for action in actions {
-                column = column.push(view_action_button_on_surface(
-                    action,
-                    plan,
-                    sizes,
-                    DetailForegroundSurface::ControlShelf,
-                ));
-            }
-            column.into()
-        }
-        super::DetailAxis::Horizontal => {
-            let mut row = Row::new()
-                .spacing(plan.action_cluster.gap)
-                .align_y(Alignment::Center);
-            for action in actions {
-                row = row.push(view_action_button_on_surface(
-                    action,
-                    plan,
-                    sizes,
-                    DetailForegroundSurface::ControlShelf,
-                ));
-            }
-            // Each target keeps its own usable width. A plain Row compresses
-            // later buttons when the copy column cannot fit every action.
-            row.wrap().into()
-        }
-    };
-
+    let content = view_action_cluster(actions, plan, sizes);
     let tokens = detail_foreground_surface_tokens(
         plan,
         DetailForegroundSurface::ControlShelf,
@@ -1194,22 +1218,26 @@ fn view_stage_summary(
         );
     }
 
-    let mut title_style =
+    let title =
         role_style_for_measure(plan, DetailTextRole::HeroTitle, summary_width);
-    // Reserve the lines this title needs, rather than every allowed line.
-    // Detail remains vertically scrollable when a long name needs more room.
-    title_style.overflow = DetailTextOverflow::Wrap;
-    summary = push_title_block_role(
-        summary,
-        styled_text(
-            model.title.clone(),
-            title_style,
-            detail_text_color(title_style.color_intent),
-            Length::Fixed(title_style.measure),
-            true,
-        ),
-        title_style.spacing_after,
-    );
+    // Keep the full title readable at high UI scale. This page scrolls,
+    // so wrapped names can claim as much height as they need.
+    let mut label = text(model.title.clone())
+        .size(title.size)
+        .line_height(title.line_height)
+        .color(detail_text_color(title.color_intent))
+        .align_x(text_alignment(title.alignment))
+        .width(title.measure)
+        .wrapping(Wrapping::WordOrGlyph);
+    if plan.composition != DetailComposition::TenFoot {
+        label = label
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::with_name("Inter")
+            })
+            .shaping(text::Shaping::Advanced);
+    }
+    summary = push_title_block_role(summary, label.into(), title.spacing_after);
 
     if let Some(subtitle) = &model.subtitle {
         let style = role_style_for_measure(
@@ -1532,18 +1560,6 @@ fn surface_intensity(
         | DetailForegroundSurface::NoticeSlab
         | DetailForegroundSurface::EmptyState => tokens.section_band,
         DetailForegroundSurface::MetadataRibbon => tokens.readable_copy_lobe,
-    }
-}
-
-fn action_role_tone(role: DetailActionRole) -> DetailTone {
-    match role {
-        DetailActionRole::Primary | DetailActionRole::Toggle => {
-            DetailTone::Accent
-        }
-        DetailActionRole::Destructive => DetailTone::Danger,
-        DetailActionRole::Back | DetailActionRole::Secondary => {
-            DetailTone::Neutral
-        }
     }
 }
 
@@ -2399,109 +2415,12 @@ fn view_action_button(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
-    let surface_mode = detail_action_surface_mode(action);
-    if matches!(surface_mode, DetailActionSurfaceMode::Menu) {
-        return view_action_menu(action, plan, sizes);
-    }
-
-    let disabled = matches!(surface_mode, DetailActionSurfaceMode::Disabled);
-    let mut label_row = Row::new()
-        .spacing(sizes.spacing.xs)
-        .align_y(Alignment::Center);
-    if let Some(icon) = action.icon {
-        label_row = label_row.push(icon_text_with_size(icon, sizes.icon.sm));
-    }
-    let label_style = plan.typography.action_label;
-    label_row = label_row.push(
-        text(action.label.clone())
-            .size(label_style.size)
-            .line_height(label_style.line_height),
-    );
-
-    let mut content = Column::new()
-        .spacing(2.0)
-        .align_x(Alignment::Center)
-        .push(label_row);
-    if let Some(subtitle) = &action.subtitle {
-        let subtitle_style = plan.typography.action_subtitle;
-        content = content.push(
-            text(subtitle.clone())
-                .size(subtitle_style.size)
-                .line_height(subtitle_style.line_height),
-        );
-    }
-
-    let mut button = button(content)
-        .padding([sizes.spacing.xs, sizes.spacing.md])
-        .width(Length::Fixed(plan.action_cluster.button_width))
-        .height(Length::Fixed(plan.action_cluster.button_height))
-        .style(detail_action_button_style(action.role, disabled));
-
-    if let Some(message) = &action.on_press {
-        button = button.on_press(message.clone());
-    }
-
-    button.into()
-}
-
-fn view_action_menu(
-    action: &DetailAction,
-    plan: &DetailLayoutPlan,
-    sizes: &SizeProvider,
-) -> Element<'static, UiMessage> {
-    let mut label_row = Row::new()
-        .spacing(sizes.spacing.xs)
-        .align_y(Alignment::Center);
-    if let Some(icon) = action.icon {
-        label_row = label_row.push(icon_text_with_size(icon, sizes.icon.sm));
-    }
-    let label_style = plan.typography.action_label;
-    label_row = label_row.push(
-        text(action.label.clone())
-            .size(label_style.size)
-            .line_height(label_style.line_height),
-    );
-
-    let trigger = button(label_row)
-        .padding([sizes.spacing.xs, sizes.spacing.md])
-        .width(Length::Fixed(plan.action_cluster.button_width))
-        .height(Length::Fixed(plan.action_cluster.button_height))
-        .style(detail_action_button_style(action.role, false));
-
-    let mut items: Vec<Item<'static, UiMessage, Theme, iced::Renderer>> =
-        Vec::new();
-    for item in &action.menu_items {
-        let item_button =
-            button(text(menu_item_label(item)).size(sizes.font.small))
-                .on_press_maybe(item.on_press.clone())
-                .style(theme::Button::HeaderMenuSecondary.style());
-        items.push(Item::new(item_button));
-    }
-
-    let menu = Menu::new(items)
-        .max_width(plan.action_cluster.button_width.max(220.0))
-        .spacing(0.0)
-        .offset(0.0);
-
-    MenuBar::new(vec![Item::with_menu(trigger, menu)])
-        .spacing(0.0)
-        .height(Length::Shrink)
-        .close_on_item_click(true)
-        .into()
-}
-
-fn view_action_button_on_surface(
-    action: &DetailAction,
-    plan: &DetailLayoutPlan,
-    sizes: &SizeProvider,
-    surface: DetailForegroundSurface,
-) -> Element<'static, UiMessage> {
     let mut action_plan = *plan;
     action_plan.action_cluster.button_width = action_width(action, plan);
     let plan = &action_plan;
     let surface_mode = detail_action_surface_mode(action);
     if matches!(surface_mode, DetailActionSurfaceMode::Menu) {
-        return view_action_menu_on_surface(action, plan, sizes, surface);
+        return view_action_menu(action, plan, sizes);
     }
 
     let disabled = matches!(surface_mode, DetailActionSurfaceMode::Disabled);
@@ -2523,13 +2442,14 @@ fn view_action_button_on_surface(
         action.label.clone(),
         label_style,
         None,
-        Length::Fixed(label_style.measure),
+        Length::Shrink,
         true,
     ));
 
     let mut content = Column::new()
         .spacing(action_text_spacing(plan, sizes))
         .align_x(Alignment::Center)
+        .width(Length::Fill)
         .push(label_row);
     if let Some(subtitle) = &action.subtitle {
         let mut subtitle_style = role_style_for_measure(
@@ -2573,28 +2493,32 @@ fn view_action_button_on_surface(
     })
     .width(Length::Fixed(plan.action_cluster.button_width))
     .height(Length::Shrink)
-    .style(detail_action_button_style_on_surface(
-        action.role,
-        disabled,
-        detail_foreground_surface_tokens(
-            plan,
-            surface,
-            action_role_tone(action.role),
-        ),
-    ));
+    .style(detail_action_style(action.role, disabled, plan, sizes));
 
     if let Some(message) = &action.on_press {
         button = button.on_press(message.clone());
+        if plan.composition != DetailComposition::TenFoot {
+            let id = format!("detail-action-{}", action.id);
+            if action.role == DetailActionRole::Primary {
+                return crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+                    button,message.clone(),plan.scale,id,Color::from_rgb8(10,17,23)
+                );
+            }
+            return keyboard_action_with_id(
+                button,
+                message.clone(),
+                plan.scale,
+                id,
+            );
+        }
     }
-
     button.into()
 }
 
-fn view_action_menu_on_surface(
+fn view_action_menu(
     action: &DetailAction,
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
-    surface: DetailForegroundSurface,
 ) -> Element<'static, UiMessage> {
     let label_style = role_style_for_measure(
         plan,
@@ -2619,15 +2543,7 @@ fn view_action_menu_on_surface(
         .padding([sizes.spacing.xs, sizes.spacing.md])
         .width(Length::Fixed(plan.action_cluster.button_width))
         .height(Length::Fixed(plan.action_cluster.button_height))
-        .style(detail_action_button_style_on_surface(
-            action.role,
-            false,
-            detail_foreground_surface_tokens(
-                plan,
-                surface,
-                action_role_tone(action.role),
-            ),
-        ));
+        .style(detail_action_style(action.role, false, plan, sizes));
 
     let menu_item_style = role_style_for_measure(
         plan,
@@ -3679,124 +3595,44 @@ fn pill_style(tone: DetailTone) -> impl Fn(&Theme) -> container::Style + Clone {
     }
 }
 
-fn detail_action_button_style_on_surface(
+fn detail_action_style(
     role: DetailActionRole,
     disabled: bool,
-    tokens: DetailForegroundSurfaceTokens,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Clone + 'static {
-    move |_, status| {
-        let hovered =
-            matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let accent = match role {
-            DetailActionRole::Primary => Color::from_rgb8(183, 122, 83),
-            DetailActionRole::Toggle => theme::design_accent(),
-            DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
-            DetailActionRole::Back | DetailActionRole::Secondary => tokens.edge,
-        };
-        let background = if disabled {
-            Color::from_rgba(0.08, 0.08, 0.09, 0.48)
-        } else if role == DetailActionRole::Primary {
-            if hovered {
-                Color::from_rgb8(199, 138, 99)
-            } else {
-                accent
-            }
-        } else if hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.18)
+    let style = ControlStyle::new(sizes).contextual().button(
+        if role == DetailActionRole::Primary {
+            ControlRole::Primary
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.07 + tokens.intensity * 0.05)
-        };
-
-        button::Style {
-            text_color: if disabled {
-                theme::MediaServerTheme::TEXT_DIMMED
-            } else if role == DetailActionRole::Primary {
-                Color::from_rgb8(11, 21, 26)
-            } else {
-                theme::MediaServerTheme::TEXT_PRIMARY
-            },
-            background: Some(Background::Color(background)),
-            border: Border {
-                color: if disabled {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.06)
-                } else {
-                    accent
-                },
-                width: if disabled { 0.0 } else { 1.0 },
-                radius: tokens.radius.max(2.0).into(),
-            },
-            shadow: if role == DetailActionRole::Primary && !disabled {
-                Shadow {
-                    color: Color::from_rgba8(183, 122, 83, 0.15),
-                    offset: Vector::new(0.0, 0.0),
-                    blur_radius: if hovered { 22.0 } else { 14.0 },
-                }
-            } else {
-                Shadow::default()
-            },
-            snap: false,
-        }
-    }
-}
-
-fn detail_action_button_style(
-    role: DetailActionRole,
-    disabled: bool,
-) -> impl Fn(&Theme, button::Status) -> button::Style + Clone {
-    move |_, status| {
-        let hovered =
-            matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let accent = match role {
-            DetailActionRole::Primary => Color::from_rgb8(183, 122, 83),
-            DetailActionRole::Toggle => theme::design_accent(),
-            DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
-            DetailActionRole::Back | DetailActionRole::Secondary => {
-                theme::MediaServerTheme::BORDER_COLOR
-            }
-        };
-        let background = if disabled {
-            Color::from_rgba(0.10, 0.10, 0.10, 0.55)
-        } else if role == DetailActionRole::Primary {
-            if hovered {
-                Color::from_rgb8(199, 138, 99)
-            } else {
-                accent
-            }
-        } else if hovered {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.16)
+            ControlRole::Secondary
+        },
+        ControlState::default(),
+    );
+    let scale = plan.scale;
+    move |theme, status| {
+        let status = if disabled {
+            button::Status::Disabled
+        } else if status == button::Status::Disabled {
+            button::Status::Active
         } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+            status
         };
-
-        button::Style {
-            text_color: if disabled {
-                theme::MediaServerTheme::TEXT_DIMMED
-            } else if role == DetailActionRole::Primary {
-                Color::from_rgb8(11, 21, 26)
+        let mut paint = style(theme, status);
+        if !disabled
+            && matches!(
+                role,
+                DetailActionRole::Destructive | DetailActionRole::Toggle
+            )
+        {
+            paint.border.color = if role == DetailActionRole::Destructive {
+                theme::MediaServerTheme::ERROR
             } else {
-                theme::MediaServerTheme::TEXT_PRIMARY
-            },
-            background: Some(Background::Color(background)),
-            border: Border {
-                color: if disabled {
-                    Color::from_rgba(1.0, 1.0, 1.0, 0.08)
-                } else {
-                    accent
-                },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            shadow: if role == DetailActionRole::Primary && !disabled {
-                Shadow {
-                    color: Color::from_rgba8(183, 122, 83, 0.15),
-                    offset: Vector::new(0.0, 0.0),
-                    blur_radius: if hovered { 18.0 } else { 10.0 },
-                }
-            } else {
-                Shadow::default()
-            },
-            snap: false,
+                theme::design_accent()
+            };
+            paint.border.width = scale;
         }
+        paint
     }
 }
 

@@ -62,11 +62,15 @@ impl ControlStyle {
                 },
             )(theme, status);
             if status != button::Status::Disabled {
-                style.background = matches!(
-                    status,
-                    button::Status::Hovered | button::Status::Pressed
-                )
-                .then_some(accent.scale_alpha(0.08).into());
+                style.background = match status {
+                    button::Status::Hovered => {
+                        Some(accent.scale_alpha(0.10).into())
+                    }
+                    button::Status::Pressed => {
+                        Some(accent.scale_alpha(0.18).into())
+                    }
+                    _ => None,
+                };
                 if state.focused {
                     style.border.color = accent;
                 }
@@ -93,10 +97,11 @@ impl ControlStyle {
                         .then_some(
                             self.surfaces
                                 .focus(FOCUS)
-                                .scale_alpha(if state.selected {
-                                    0.18
-                                } else {
-                                    0.08
+                                .scale_alpha(match (state.selected, status) {
+                                    (_, button::Status::Pressed) => 0.27,
+                                    (true, button::Status::Hovered) => 0.23,
+                                    (true, _) => 0.18,
+                                    _ => 0.09,
                                 })
                                 .into(),
                         ),
@@ -208,13 +213,31 @@ impl ControlStyle {
                 return style;
             }
 
-            if self.contextual {
-                if let Some(Background::Color(color)) = style.background {
-                    style.background = Some(Background::Color(match status {
-                        button::Status::Hovered => mix(color, WHITE, 0.08),
-                        button::Status::Pressed => mix(color, INK, 0.16),
-                        _ => color,
-                    }));
+            if self.contextual
+                && let Some(Background::Color(color)) = style.background
+            {
+                if primary || state.selected {
+                    let fill = action_fill(color, status);
+                    style.background = Some(fill.into());
+                    style.border.color = fill;
+                    style.text_color = action_foreground(fill);
+                } else {
+                    style.background = Some(
+                        match status {
+                            button::Status::Hovered => self
+                                .surfaces
+                                .surface_hover(mix(color, WHITE, 0.08)),
+                            button::Status::Pressed => mix(color, INK, 0.45),
+                            _ => color,
+                        }
+                        .into(),
+                    );
+                    if matches!(
+                        status,
+                        button::Status::Hovered | button::Status::Pressed
+                    ) {
+                        style.border.color = self.surfaces.focus(FOCUS);
+                    }
                 }
             }
             if state.focused {
@@ -237,7 +260,7 @@ const WHITE: Color = Color::from_rgb8(242, 242, 235);
 const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const FOCUS: Color = Color::from_rgb8(133, 198, 200);
 const LINE: Color = Color::from_rgb8(56, 80, 90);
-const COPPER: Color = Color::from_rgb8(183, 122, 83);
+pub(crate) const COPPER: Color = Color::from_rgb8(183, 122, 83);
 
 fn mix(base: Color, target: Color, amount: f32) -> Color {
     Color::from_rgba(
@@ -246,4 +269,48 @@ fn mix(base: Color, target: Color, amount: f32) -> Color {
         base.b + (target.b - base.b) * amount,
         base.a,
     )
+}
+
+/// Keep a dark label on copper through the full press cycle. Custom saved
+/// colors are resolved against the actual fill, including during interaction.
+pub(crate) fn action_foreground(fill: Color) -> Color {
+    if INK.relative_contrast(fill) >= 4.5 {
+        INK
+    } else {
+        theme::accent_foreground(fill)
+    }
+}
+
+pub(crate) fn action_fill(base: Color, status: button::Status) -> Color {
+    match status {
+        button::Status::Hovered => mix(base, WHITE, 0.12),
+        button::Status::Pressed => mix(base, INK, 0.08),
+        _ => base,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn primary_label_stays_readable_when_pressed_and_hovered() {
+        use button::Status::{Active, Hovered, Pressed};
+        let fill = |status| action_fill(COPPER, status);
+        assert_ne!(fill(Active), fill(Hovered));
+        assert_ne!(fill(Hovered), fill(Pressed));
+        for base in [
+            COPPER,
+            Color::BLACK,
+            Color::WHITE,
+            Color::from_rgb8(30, 95, 152),
+        ] {
+            for status in [Active, Hovered, Pressed] {
+                let background = action_fill(base, status);
+                assert!(
+                    action_foreground(background).relative_contrast(background)
+                        >= 4.5
+                );
+            }
+        }
+    }
 }

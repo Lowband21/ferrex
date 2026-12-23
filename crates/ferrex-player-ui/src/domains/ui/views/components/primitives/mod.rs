@@ -1,7 +1,9 @@
 //! Small adapters shared by production contextual surfaces.
 //! Selection belongs to the domain; focus belongs to the caller's input scope.
-mod control;
+pub(crate) mod control;
 mod panel;
+mod status;
+pub(crate) use status::status_panel;
 
 pub use control::{ControlRole, ControlState, ControlStyle};
 pub use panel::PinnedPanel;
