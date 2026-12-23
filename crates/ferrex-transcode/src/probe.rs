@@ -312,19 +312,28 @@ impl Stream {
             range: known(&self.color_range),
             chroma_location: known(&self.chroma_location),
         };
-        let transfer = match color.transfer.as_deref() {
-            Some("smpte2084") => Transfer::Pq,
-            Some("arib-std-b67") => Transfer::Hlg,
+        let dolby_vision = self.side_data_list.iter().find_map(|data| {
+            Some(DolbyVision {
+                profile: data.dv_profile?,
+                level: data.dv_level.unwrap_or(0),
+                compatibility: data.dv_bl_signal_compatibility_id.unwrap_or(0),
+                enhancement_layer: data
+                    .el_present_flag
+                    .is_some_and(|set| set != 0),
+            })
+        });
+        let beneath = dolby_vision.as_ref().map(|dolby| dolby.compatibility);
+        let transfer = match (color.transfer.as_deref(), beneath) {
+            (Some("smpte2084"), _) => Transfer::Pq,
+            (Some("arib-std-b67"), _) => Transfer::Hlg,
+            // Not every file repeats what its Dolby Vision is laid over.
+            (None, Some(1 | 6)) => Transfer::Pq,
+            (None, Some(4)) => Transfer::Hlg,
             _ => Transfer::Sdr,
         };
         let mut track = VideoTrack {
             index: self.index,
-            codec_string: codec_string::from_profile(
-                &self.codec_name,
-                self.profile.as_deref(),
-                level,
-                bit_depth,
-            ),
+            codec_string: None,
             level,
             width,
             height,
@@ -348,22 +357,12 @@ impl Stream {
             mastering: None,
             light_level: None,
             hdr10_plus: false,
-            dolby_vision: self.side_data_list.iter().find_map(|data| {
-                Some(DolbyVision {
-                    profile: data.dv_profile?,
-                    level: data.dv_level.unwrap_or(0),
-                    compatibility: data
-                        .dv_bl_signal_compatibility_id
-                        .unwrap_or(0),
-                    enhancement_layer: data
-                        .el_present_flag
-                        .is_some_and(|set| set != 0),
-                })
-            }),
+            dolby_vision,
             default: self.flag("default"),
             codec: self.codec_name,
             profile: self.profile,
         };
+        track.codec_string = codec_string::usual(&track);
         add_hdr_metadata(&mut track, &self.side_data_list);
         Some(track)
     }

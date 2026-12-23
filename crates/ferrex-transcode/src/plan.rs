@@ -1,0 +1,459 @@
+//! Choosing the smallest change that plays a file well on a device.
+//!
+//! Every way in which one of the device's players could play the file is a
+//! candidate, with what the viewer would lose by it. The least loss wins, then
+//! the least work for the server, then the player the app prefers. A file the
+//! device plays without loss is therefore always played as it is.
+
+mod candidate;
+mod fit;
+mod ladder;
+
+pub(crate) use ladder::inside;
+
+use crate::keyframes::KeyframeIndex;
+use ferrex_model::playback::{
+    device::{Device, Player},
+    facts::{
+        AudioTrack, MediaFacts, Ratio, SubtitleForm, Transfer, VideoTrack,
+    },
+    plan::{
+        Method, PlaybackRequest, Quality, Reason, ReasonKind, SubtitleChoice,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+/// Everything a decision depends on, apart from what the server can convert.
+#[derive(Debug, Clone, Copy)]
+pub struct Situation<'a> {
+    pub facts: &'a MediaFacts,
+    /// Where the main picture can be entered. Without it the picture cannot
+    /// be copied into a stream.
+    pub keyframes: Option<&'a KeyframeIndex>,
+    /// Subtitle files beside the video.
+    pub files: &'a [SubtitleFile],
+    pub request: &'a PlaybackRequest,
+}
+
+/// A subtitle file beside the video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleFile {
+    pub name: String,
+    pub codec: String,
+    pub form: SubtitleForm,
+    pub label: ferrex_model::playback::facts::Label,
+}
+
+/// What this server's hardware can do.
+pub trait Converter {
+    /// What it can make of `wanted` in time: the same, or a smaller picture.
+    /// `None` when it cannot produce that codec or range, or not in time.
+    fn convert(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget>;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub player: String,
+    pub method: Method,
+    pub reasons: Vec<Reason>,
+    /// `None` for the original.
+    pub stream: Option<Stream>,
+    pub subtitle: Option<Shown>,
+}
+
+/// What the server makes of the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stream {
+    /// The same film in falling quality; more than one only while a
+    /// connection is slow and the player changes between them itself.
+    pub video: Vec<VideoForm>,
+    /// Which of them the connection carries now.
+    pub first: usize,
+    /// The soundtrack that plays, then the others the player may change to.
+    pub audio: Vec<AudioForm>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoForm {
+    Copy,
+    Encode(VideoTarget),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::Hevc => "hevc",
+        }
+    }
+}
+
+/// A picture to encode. It is always progressive, upright and has square
+/// pixels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoTarget {
+    pub codec: VideoCodec,
+    pub width: u32,
+    pub height: u32,
+    /// SDR also means tone-mapped when the source is HDR.
+    pub transfer: Transfer,
+    pub bit_depth: u8,
+    pub frame_rate: Option<Ratio>,
+    /// Average bits per second.
+    pub bit_rate: u64,
+    /// Subtitles to draw into the picture.
+    pub burn: Option<SubtitleChoice>,
+}
+
+impl VideoTarget {
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The same at another size, with as many bits as that needs.
+    pub(crate) fn shrunk(&self, (width, height): (u32, u32)) -> Self {
+        let area = |(width, height)| f64::from(width) * f64::from(height);
+        let share = area((width, height)) / area(self.size()).max(1.0);
+        Self {
+            width,
+            height,
+            bit_rate: (self.bit_rate as f64 * share.powf(0.75)) as u64,
+            ..self.clone()
+        }
+    }
+
+    /// The lowest level, as the codec counts, that allows this size and
+    /// frame rate. Playlists announce it before anything is encoded.
+    pub fn level(&self) -> u32 {
+        let rate = self.frame_rate.map_or(30.0, |rate| rate.value().ceil());
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        match self.codec {
+            VideoCodec::H264 => {
+                // Blocks in a picture, and blocks in a second.
+                let blocks = (width / 16.0).ceil() * (height / 16.0).ceil();
+                [
+                    (31, 3600.0, 108_000.0),
+                    (40, 8192.0, 245_760.0),
+                    (42, 8704.0, 522_240.0),
+                    (51, 36_864.0, 983_040.0),
+                    (52, 36_864.0, 2_073_600.0),
+                ]
+                .into_iter()
+                .find(|(_, most, fastest)| {
+                    blocks <= *most && blocks * rate <= *fastest
+                })
+                .map_or(62, |(level, ..)| level)
+            }
+            VideoCodec::Hevc => {
+                let pixels = width * height;
+                [
+                    (93, 983_040.0, 33_177_600.0),
+                    (120, 2_228_224.0, 66_846_720.0),
+                    (123, 2_228_224.0, 133_693_440.0),
+                    (150, 8_912_896.0, 267_386_880.0),
+                    (153, 8_912_896.0, 534_773_760.0),
+                ]
+                .into_iter()
+                .find(|(_, most, fastest)| {
+                    pixels <= *most && pixels * rate <= *fastest
+                })
+                .map_or(186, |(level, ..)| level)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioForm {
+    pub track: u32,
+    /// `None` copies it.
+    pub encode: Option<AudioTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioTarget {
+    pub codec: AudioCodec,
+    pub channels: u16,
+    pub bit_rate: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioCodec {
+    Aac,
+    Ac3,
+    Eac3,
+}
+
+impl AudioCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Aac => "aac",
+            Self::Ac3 => "ac3",
+            Self::Eac3 => "eac3",
+        }
+    }
+}
+
+/// The subtitles that are on, and how they get on the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub choice: SubtitleChoice,
+    pub by: ShownBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShownBy {
+    Player,
+    File,
+    Picture,
+    /// Nothing available can show them.
+    Nobody,
+}
+
+/// Nothing on this device or server can play the file, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unplayable {
+    pub reasons: Vec<Reason>,
+}
+
+/// The part of a file that is played: one picture, one soundtrack and at most
+/// one subtitle track.
+#[derive(Debug, Clone, Copy)]
+struct Selection<'a> {
+    video: &'a VideoTrack,
+    audio: Option<&'a AudioTrack>,
+    subtitle: Option<Subtitle<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Subtitle<'a> {
+    source: SubtitleSource<'a>,
+    codec: &'a str,
+    form: SubtitleForm,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SubtitleSource<'a> {
+    Track(u32),
+    File(&'a str),
+}
+
+impl Subtitle<'_> {
+    fn choice(&self) -> SubtitleChoice {
+        match self.source {
+            SubtitleSource::Track(index) => SubtitleChoice::Track(index),
+            SubtitleSource::File(name) => SubtitleChoice::File(name.into()),
+        }
+    }
+
+    fn styled(&self) -> bool {
+        matches!(self.codec, "ass" | "ssa")
+    }
+}
+
+/// Decides how `situation.request.device` plays the file.
+pub fn plan(
+    situation: &Situation<'_>,
+    server: &dyn Converter,
+) -> Result<Plan, Unplayable> {
+    let Some(selection) = select(situation) else {
+        return Err(Unplayable {
+            reasons: vec![Reason {
+                kind: ReasonKind::VideoCodec,
+                detail: None,
+            }],
+        });
+    };
+    let limits = Limits::of(situation, selection.video);
+    let device = &situation.request.device;
+    let mut candidates = Vec::new();
+    let mut refused: Vec<(usize, Vec<Reason>)> = Vec::new();
+    for (order, player) in device.players.iter().enumerate() {
+        let context = Context {
+            situation,
+            selection,
+            limits,
+            player,
+            device,
+            order,
+        };
+        match context.original() {
+            Ok(candidate) => candidates.push(candidate),
+            Err(reasons) => refused.push((order, reasons)),
+        }
+        candidates.extend(context.streams(server));
+    }
+    let Some(best) = candidates.iter().min_by_key(|one| one.loss) else {
+        let reasons = refused
+            .into_iter()
+            .min_by_key(|(_, reasons)| reasons.len())
+            .map(|(_, reasons)| reasons)
+            .unwrap_or_default();
+        return Err(Unplayable { reasons });
+    };
+    Ok(best
+        .clone()
+        .into_plan(situation, limits, &candidates, &refused))
+}
+
+/// The qualities a viewer can choose instead of the original: those this
+/// server can make for this device in time.
+pub fn qualities(
+    situation: &Situation<'_>,
+    server: &dyn Converter,
+) -> Vec<Quality> {
+    let facts = situation.facts;
+    let Some(video) = facts.main_video() else {
+        return Vec::new();
+    };
+    let possible = |quality: &Quality| {
+        let request = PlaybackRequest {
+            quality: *quality,
+            failed: Vec::new(),
+            ..situation.request.clone()
+        };
+        let situation = Situation {
+            request: &request,
+            ..*situation
+        };
+        plan(&situation, server).is_ok_and(|plan| {
+            let slow = |one: &Reason| one.kind == ReasonKind::ServerSpeed;
+            plan.method == Method::VideoConverted
+                && !plan.reasons.iter().any(slow)
+        })
+    };
+    let mut choices = ladder::choices(video.display_size(), facts.bit_rate);
+    choices.retain(possible);
+    choices
+}
+
+/// The soundtrack and subtitles that are on unless the viewer chose others.
+fn select<'a>(situation: &Situation<'a>) -> Option<Selection<'a>> {
+    let Situation {
+        facts,
+        files,
+        request,
+        ..
+    } = *situation;
+    let audio = request
+        .audio
+        .and_then(|index| facts.audio.iter().find(|one| one.index == index))
+        .or_else(|| facts.main_audio());
+    let subtitle = match &request.subtitle {
+        Some(SubtitleChoice::Off) => None,
+        Some(SubtitleChoice::Track(index)) => track_subtitle(facts, *index),
+        Some(SubtitleChoice::File(name)) => files
+            .iter()
+            .find(|file| file.name == *name)
+            .map(|file| Subtitle {
+                source: SubtitleSource::File(&file.name),
+                codec: &file.codec,
+                form: file.form,
+            }),
+        None => needed_subtitle(facts, audio)
+            .and_then(|index| track_subtitle(facts, index)),
+    };
+    Some(Selection {
+        video: facts.main_video()?,
+        audio,
+        subtitle,
+    })
+}
+
+fn track_subtitle(facts: &MediaFacts, index: u32) -> Option<Subtitle<'_>> {
+    facts
+        .subtitles
+        .iter()
+        .find(|track| track.index == index)
+        .map(|track| Subtitle {
+            source: SubtitleSource::Track(track.index),
+            codec: &track.codec,
+            form: track.form,
+        })
+}
+
+/// Subtitles a film cannot be followed without: those for foreign lines, or
+/// all of them when the soundtrack is in another language. A default flag on
+/// captions in the film's own language is only a habit of whoever made the
+/// file.
+fn needed_subtitle(
+    facts: &MediaFacts,
+    audio: Option<&AudioTrack>,
+) -> Option<u32> {
+    let spoken = audio.and_then(|track| track.label.language.as_deref());
+    let forced = facts.subtitles.iter().find(|track| {
+        track.label.forced
+            && (spoken.is_none()
+                || track.label.language.is_none()
+                || track.label.language.as_deref() == spoken)
+    });
+    let foreign = || {
+        facts.subtitles.iter().find(|track| {
+            track.label.default
+                && !track.label.commentary
+                && track.label.language.is_some()
+                && spoken.is_some()
+                && track.label.language.as_deref() != spoken
+        })
+    };
+    foreign().or(forced).map(|track| track.index)
+}
+
+/// The largest picture and rate this request allows.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Nothing above this rate can be sent.
+    bit_rate: Option<u64>,
+    /// The viewer asked for exactly this.
+    quality: Option<Quality>,
+}
+
+impl Limits {
+    fn of(situation: &Situation<'_>, video: &VideoTrack) -> Self {
+        let Situation { facts, request, .. } = situation;
+        // A quality kept from another film may be more than this one has.
+        let less = ladder::choices(video.display_size(), facts.bit_rate);
+        let quality = Some(request.quality).filter(|one| less.contains(one));
+        let unlimited =
+            quality.is_some() || request.quality == Quality::Original;
+        Self {
+            bit_rate: request.connection.filter(|_| !unlimited),
+            quality,
+        }
+    }
+
+    /// Whether a stream of this rate would stop to load.
+    fn exceeded_by(self, rate: Option<u64>) -> bool {
+        match (self.bit_rate, rate) {
+            (Some(limit), Some(rate)) => rate > limit / 100 * 85,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}
+
+struct Context<'a> {
+    situation: &'a Situation<'a>,
+    selection: Selection<'a>,
+    limits: Limits,
+    device: &'a Device,
+    player: &'a Player,
+    order: usize,
+}
+
+#[cfg(test)]
+mod tests;

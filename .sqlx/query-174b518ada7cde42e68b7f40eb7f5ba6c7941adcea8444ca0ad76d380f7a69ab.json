@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM playbacks WHERE used_at < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "174b518ada7cde42e68b7f40eb7f5ba6c7941adcea8444ca0ad76d380f7a69ab"
+}

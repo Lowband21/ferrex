@@ -1,0 +1,264 @@
+//! The server's answer to a device that wants to play a file.
+
+use super::{
+    device::{Device, SubtitleFormat},
+    facts::{Label, MediaFacts, Ratio},
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Asks how to play one file. Sent before playback, and again when the first
+/// answer did not work or the viewer chose something else.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackRequest {
+    pub device: Device,
+    /// Soundtrack by its index in the file. The file's own default if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<u32>,
+    /// Absent: what the file marks as needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<SubtitleChoice>,
+    /// Where playback will start, in seconds. That part is made first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+    #[serde(default)]
+    pub quality: Quality,
+    /// Bits per second the connection carried when it proved too slow, or the
+    /// limit the viewer set for it. Absent while nothing is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<u64>,
+    /// What this device already tried for this file, in vain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<Attempt>,
+    /// The session this answer replaces. The server ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleChoice {
+    Off,
+    /// A track inside the file, by index.
+    Track(u32),
+    /// A file beside the video, by the name the server gave it.
+    File(String),
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub enum Quality {
+    /// The original, however slow the connection.
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "2160p")]
+    P2160,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "480p")]
+    P480,
+    /// The original, and less only while the connection needs it. Also what
+    /// a quality means to a server or app that does not know it.
+    #[default]
+    #[serde(rename = "auto", other)]
+    Auto,
+}
+
+impl Quality {
+    /// Reduced qualities, the best first.
+    pub const REDUCED: [Self; 4] =
+        [Self::P2160, Self::P1080, Self::P720, Self::P480];
+
+    /// Largest picture and total bits per second of a reduced quality.
+    pub fn limits(self) -> Option<Limits> {
+        let (width, height, bit_rate) = match self {
+            Self::Auto | Self::Original => return None,
+            Self::P2160 => (3840, 2160, 25_000_000),
+            Self::P1080 => (1920, 1080, 10_000_000),
+            Self::P720 => (1280, 720, 4_000_000),
+            Self::P480 => (854, 480, 1_500_000),
+        };
+        Some(Limits {
+            width,
+            height,
+            bit_rate,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub width: u32,
+    pub height: u32,
+    pub bit_rate: u64,
+}
+
+/// Something that did not play.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub player: String,
+    pub method: Method,
+    /// The part that failed, when the player could tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Video,
+    Audio,
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a film reaches the player, from least to most work for the server.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// The original file.
+    Original,
+    /// The original picture and sound in a form the player accepts.
+    Repackaged,
+    /// The original picture with converted sound.
+    AudioConverted,
+    VideoConverted,
+}
+
+/// Why the original could not be used as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Reason {
+    pub kind: ReasonKind,
+    /// The value at fault, ready to show: `AV1`, `DTS-HD MA`, `3840×2160`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasonKind {
+    /// The player cannot open this kind of file.
+    Container,
+    VideoCodec,
+    VideoProfile,
+    VideoSize,
+    FrameRate,
+    BitDepth,
+    Chroma,
+    /// More bits per second than the decoder takes.
+    BitRate,
+    /// This player cannot show the colours of this HDR format.
+    Hdr,
+    /// Another of the device's players opens the original, but in SDR.
+    KeepsHdr,
+    Interlaced,
+    AudioCodec,
+    AudioChannels,
+    /// The chosen subtitles have to be drawn into the picture.
+    Subtitles,
+    /// The connection is too slow for more.
+    Connection,
+    /// The viewer asked for less.
+    Quality,
+    /// The device tried the original and could not play it.
+    Failed,
+    /// The server cannot convert this at full size fast enough.
+    ServerSpeed,
+    /// From a newer server.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A playback that can start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Playback {
+    /// Names this playback in later requests.
+    pub session: Uuid,
+    /// The player to use, by the app's own name.
+    pub player: String,
+    pub method: Method,
+    /// Where the converted stream is, relative to the original's address.
+    /// Absent for the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// One line for the viewer. Absent for the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<Reason>,
+    /// Absent when the server could not read the file. The original is then
+    /// worth a try.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<MediaFacts>,
+    /// Absent for the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoOutput>,
+    /// Soundtracks in the stream, the one that plays first. Empty for the
+    /// original, whose tracks are in `source`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<AudioOutput>,
+    /// Every subtitle track that can be shown, inside or beside the file.
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleOutput>,
+    /// The one that is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<SubtitleChoice>,
+    /// What the viewer can choose, the original first. An `Auto` here is one
+    /// this app does not know.
+    pub qualities: Vec<Quality>,
+}
+
+/// The picture a converted stream carries at its best.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoOutput {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    /// Untouched, not encoded again.
+    pub original: bool,
+    pub hdr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<Ratio>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioOutput {
+    /// The track's index in the file.
+    pub track: u32,
+    pub codec: String,
+    pub channels: u16,
+    pub original: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubtitleOutput {
+    pub choice: SubtitleChoice,
+    #[serde(flatten)]
+    pub label: Label,
+    pub delivery: SubtitleDelivery,
+}
+
+/// How a subtitle track gets on the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "from")]
+pub enum SubtitleDelivery {
+    /// The player finds it in what it is already playing.
+    Player,
+    /// The app loads it from an address relative to the original's.
+    File {
+        address: String,
+        format: SubtitleFormat,
+    },
+    /// The server draws it into the picture; choosing it takes a new request.
+    Picture,
+    /// From a newer server.
+    #[serde(other)]
+    Unknown,
+}

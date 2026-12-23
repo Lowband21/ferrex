@@ -1,0 +1,721 @@
+//! Streams made from real files by the FFmpeg that is installed, and read
+//! back the way a player would.
+
+use super::{
+    fragments::{Part, Reader, Sample},
+    *,
+};
+use crate::{
+    hardware::{Route, Routes},
+    inspect::{Effort, Inspection, inspect},
+    plan::{
+        AudioCodec, AudioForm, AudioTarget, Stream, VideoCodec, VideoForm,
+        VideoTarget,
+    },
+    tools::Tools,
+};
+use bytes::Bytes;
+use ferrex_model::playback::facts::{DolbyVision, Transfer};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+fn tools() -> Tools {
+    Tools::new("ffmpeg", "ffprobe")
+}
+
+const SECONDS: u32 = 30;
+
+/// Every frame carries its number; the sound beeps once a second.
+fn film(path: &Path, picture: &[&str], sound: &[&str]) {
+    let usual = Film::default();
+    usual.make(path, &[picture, sound].concat());
+}
+
+/// A film made for a test.
+struct Film<'a> {
+    size: &'a str,
+    rate: &'a str,
+    hertz: u32,
+    /// How long the picture and the sound are.
+    seconds: [u32; 2],
+}
+
+impl Default for Film<'_> {
+    fn default() -> Self {
+        Self {
+            size: "640x360",
+            rate: "24000/1001",
+            hertz: 48_000,
+            seconds: [SECONDS; 2],
+        }
+    }
+}
+
+impl Film<'_> {
+    fn make(&self, path: &Path, options: &[&str]) {
+        let Self {
+            size,
+            rate,
+            hertz,
+            seconds: [picture, sound],
+        } = self;
+        let video = format!("testsrc2=s={size}:r={rate}:d={picture}");
+        let audio = format!("sine=f=440:b=4:r={hertz}:d={sound}");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &video])
+            .args(["-f", "lavfi", "-i", &audio])
+            .args(options)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+}
+
+const H264: &[&str] = &[
+    "-c:v", "libx264", "-preset", "veryfast", "-bf", "3", "-g", "60",
+];
+/// Pictures after a keyframe refer to those before it, as on most discs.
+const OPEN_H264: &[&str] = &[
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-x264-params",
+    "open-gop=1:keyint=60:bframes=3:b-pyramid=normal",
+];
+const HEVC: &[&str] = &[
+    "-c:v",
+    "libx265",
+    "-preset",
+    "ultrafast",
+    "-x265-params",
+    "log-level=error:keyint=48:open-gop=1:bframes=4",
+    "-pix_fmt",
+    "yuv420p10le",
+];
+const AC3: &[&str] = &["-c:a", "ac3", "-ac", "6", "-b:a", "448k"];
+const AAC: &[&str] = &["-c:a", "aac", "-b:a", "128k"];
+
+fn source<'a>(path: &Path, found: &'a Inspection) -> Source<'a> {
+    Source {
+        tools: tools(),
+        path: path.to_owned(),
+        facts: &found.facts,
+        keyframes: found.keyframes.as_ref(),
+    }
+}
+
+async fn session(
+    path: &Path,
+    video: VideoForm,
+    audio: Option<AudioTarget>,
+) -> (Inspection, Session) {
+    let found = inspect(&tools(), path, Effort::Thorough).await.unwrap();
+    let session = open(path, &found, video, audio);
+    (found, session)
+}
+
+fn open(
+    path: &Path,
+    found: &Inspection,
+    video: VideoForm,
+    audio: Option<AudioTarget>,
+) -> Session {
+    let track = found.facts.main_audio().unwrap().index;
+    let stream = Stream {
+        video: vec![video],
+        first: 0,
+        audio: vec![AudioForm {
+            track,
+            encode: audio,
+        }],
+    };
+    let routes = Routes::new(vec![Route::Software]);
+    Session::new(source(path, found), stream, &routes).unwrap()
+}
+
+async fn head(session: &Session, track: &str) -> Bytes {
+    let name = format!("{track}.mp4");
+    match session.asset(&name, &|_| String::new()).await {
+        Ok(Asset::Head(bytes)) => bytes,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn piece(session: &Session, track: &str, n: usize) -> Vec<u8> {
+    let name = format!("{track}-{n}.m4s");
+    let asset = session.asset(&name, &|_| String::new()).await.unwrap();
+    let Asset::Piece(piece) = asset else { panic!() };
+    let whole = tokio::time::timeout(Duration::from_secs(60), piece.whole());
+    whole.await.expect("made in time").unwrap().concat()
+}
+
+/// Presentation time and key flag of each packet, as FFprobe reads them.
+fn packets(file: &Path) -> Vec<(f64, bool)> {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "packet=pts_time,flags"])
+        .args(["-of", "csv=p=0"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let (time, flags) = line.split_once(',')?;
+            Some((time.parse().ok()?, flags.starts_with('K')))
+        })
+        .collect()
+}
+
+/// Checksums of the decoded frames, which fails when any cannot be decoded.
+fn decoded(file: &Path, filter: &[&str]) -> Vec<String> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(filter)
+        .args(["-f", "framemd5", "-"])
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.rsplit(',').next().unwrap().trim().to_owned())
+        .collect()
+}
+
+fn write(directory: &Path, name: &str, parts: &[Vec<u8>]) -> PathBuf {
+    let path = directory.join(name);
+    std::fs::write(&path, parts.concat()).unwrap();
+    path
+}
+
+/// All pieces in order, each fetched the way a player that never seeks does.
+async fn all(session: &Session, track: &str) -> Vec<Vec<u8>> {
+    let mut parts = vec![head(session, track).await.to_vec()];
+    for n in 0..session.grid().len() {
+        parts.push(piece(session, track, n).await);
+    }
+    parts
+}
+
+#[track_caller]
+fn check_times(times: &[(f64, bool)], count: usize, step: f64) {
+    let mut shown = times.iter().map(|one| one.0).collect::<Vec<_>>();
+    shown.sort_by(f64::total_cmp);
+    assert_eq!(shown.len(), count);
+    assert!((shown[0] - 10.0).abs() < 0.03, "starts at {}", shown[0]);
+    for pair in shown.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!((gap - step).abs() < 0.0021, "gap of {gap} at {}", pair[0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_has_every_frame_once_wherever_it_is_started() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, picture) in [
+        ("h264.mkv", H264),
+        ("open.mkv", OPEN_H264),
+        ("h264.mp4", OPEN_H264),
+        ("hevc.mkv", HEVC),
+    ] {
+        let path = directory.path().join(name);
+        film(&path, picture, AC3);
+        let (_, session) = session(&path, VideoForm::Copy, None).await;
+        let whole = all(&session, "v0").await;
+        let copy = write(directory.path(), "copy.mp4", &whole);
+        let frames = SECONDS as usize * 24000 / 1001 + 1;
+        check_times(&packets(&copy), frames, 1001.0 / 24000.0);
+        assert_eq!(
+            decoded(&copy, &["-an"]),
+            decoded(&path, &["-map", "0:v", "-an"]),
+            "{name}"
+        );
+
+        // A player that seeks gets the same pieces from a fresh start.
+        let (_, seeking) = session_again(&path).await;
+        let last = seeking.grid().len() - 1;
+        seeking.prepare(20_000);
+        assert!(head(&seeking, "v0").await == whole[0]);
+        for n in [last, 1, last / 2, 2] {
+            let again = samples(&piece(&seeking, "v0", n).await).await;
+            let before = samples(&whole[n + 1]).await;
+            assert_eq!(again.len(), before.len(), "{name} piece {n}");
+            for (one, other) in again.iter().zip(&before) {
+                assert_eq!(one.shown(), other.shown(), "{name} piece {n}");
+                assert!(one.data == other.data);
+                // Two milliseconds, for times the file had to round.
+                let apart = one.decode.abs_diff(other.decode);
+                assert!(apart <= 180, "{name} piece {n}: {apart}");
+            }
+        }
+        // From the start again, past pieces that are there already.
+        let again = all(&seeking, "v0").await;
+        let again = write(directory.path(), "again.mp4", &again);
+        assert_eq!(packets(&again).len(), frames, "{name}");
+
+        let sound = all(&session, "a0").await;
+        let sound = write(directory.path(), "sound.mp4", &sound);
+        let blocks = (SECONDS as usize * 48_000).div_ceil(1536);
+        check_times(&packets(&sound), blocks, 0.032);
+    }
+}
+
+async fn samples(piece: &[u8]) -> Vec<Sample> {
+    let mut reader = Reader::new(piece);
+    let mut samples = Vec::new();
+    while let Some(part) = reader.next().await.unwrap() {
+        match part {
+            Part::Samples(more) => samples.extend(more),
+            Part::Head(_) => panic!("no head expected"),
+        }
+    }
+    samples
+}
+
+async fn session_again(path: &Path) -> (Inspection, Session) {
+    session(path, VideoForm::Copy, None).await
+}
+
+const STEREO: AudioTarget = AudioTarget {
+    codec: AudioCodec::Aac,
+    channels: 2,
+    bit_rate: 128_000,
+};
+
+fn small(codec: VideoCodec) -> VideoForm {
+    VideoForm::Encode(VideoTarget {
+        codec,
+        width: 320,
+        height: 180,
+        transfer: Transfer::Sdr,
+        bit_depth: 8,
+        frame_rate: None,
+        bit_rate: 1_000_000,
+        burn: None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversion_keeps_time_across_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, HEVC, AAC);
+    let form = small(VideoCodec::H264);
+    let (found, session) = session(&path, form, Some(STEREO)).await;
+    let count = session.grid().len();
+    assert!(count > 5);
+    // Jumping about makes each piece come from a run of its own.
+    let mut parts = vec![Vec::new(); count + 1];
+    let mut sounds = parts.clone();
+    parts[0] = head(&session, "v0").await.to_vec();
+    sounds[0] = head(&session, "a0").await.to_vec();
+    let half = count / 2;
+    for n in (half..count).rev() {
+        parts[n + 1] = piece(&session, "v0", n).await;
+        sounds[n + 1] = piece(&session, "a0", n).await;
+    }
+    // The server restarts, and the player goes on with what it has.
+    let saved = serde_json::to_string(&session.saved()).unwrap();
+    let saved = serde_json::from_str(&saved).unwrap();
+    drop(session);
+    let session = Session::restore(source(&path, &found), saved).unwrap();
+    for n in (0..half).rev() {
+        parts[n + 1] = piece(&session, "v0", n).await;
+        sounds[n + 1] = piece(&session, "a0", n).await;
+    }
+    let picture = write(directory.path(), "picture.mp4", &parts);
+    let times = packets(&picture);
+    let frames = SECONDS as usize * 24000 / 1001 + 1;
+    check_times(&times, frames, 1001.0 / 24000.0);
+    assert_eq!(times.iter().filter(|one| one.1).count(), count);
+    assert_eq!(decoded(&picture, &["-an"]).len(), frames);
+
+    let sound = write(directory.path(), "sound.mp4", &sounds);
+    let blocks = (SECONDS as usize * 48_000).div_ceil(1024);
+    let times = packets(&sound);
+    assert!(times.len().abs_diff(blocks) <= 1, "{} blocks", times.len());
+    check_times(&times, times.len(), 1024.0 / 48_000.0);
+    decoded(&sound, &["-vn"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_nobody_watches_stops_and_starts_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, H264, AAC);
+    let (_, session) = session(&path, VideoForm::Copy, None).await;
+    let first = piece(&session, "v0", 0).await;
+    // This piece is still being made, or waits to be, when everything stops.
+    let last = session.grid().len() - 1;
+    let name = format!("v0-{last}.m4s");
+    let open = session.asset(&name, &|_| String::new()).await.unwrap();
+    assert!(session.rest(Duration::ZERO, Duration::from_secs(60)));
+    let Asset::Piece(open) = open else { panic!() };
+    let ended = tokio::time::timeout(Duration::from_secs(5), open.whole());
+    let _ = ended.await.expect("nobody waits for a stopped run");
+    assert!(piece(&session, "v0", 0).await == first);
+    assert!(!piece(&session, "v0", last).await.is_empty());
+    assert!(!session.rest(Duration::ZERO, Duration::ZERO));
+
+    // Without its session a run would wait for a player for ever.
+    session.prepare(0);
+    let track = Arc::downgrade(session.tracks().next().unwrap());
+    drop(session);
+    let gone = async {
+        while track.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(5), gone);
+    gone.await.expect("the run has ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pieces_that_would_not_fit_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, H264, AAC);
+    let (found, before) = session(&path, VideoForm::Copy, None).await;
+    head(&before, "v0").await;
+    // Another film has taken this one's place.
+    let smaller = ["-vf", "scale=320:180", "-c:v", "libx264", "-g", "60"];
+    film(&path, &smaller, AAC);
+    let saved = before.saved();
+    let after = Session::restore(source(&path, &found), saved).unwrap();
+    let name = "v0-1.m4s";
+    let asset = after.asset(name, &|_| String::new()).await.unwrap();
+    let Asset::Piece(piece) = asset else { panic!() };
+    assert!(matches!(piece.whole().await, Err(TrackError::Changed)));
+}
+
+/// Makes each piece in a run of its own and compares it with that of a stream
+/// watched from the start. Returns the samples of that stream, by piece, of
+/// the picture and the sound.
+async fn every_start(
+    name: &str,
+    open: impl Fn() -> Session,
+) -> [Vec<Vec<Sample>>; 2] {
+    let (whole, seeking) = (open(), open());
+    let mut made = [Vec::new(), Vec::new()];
+    for (track, made) in ["v0", "a0"].into_iter().zip(&mut made) {
+        let last = whole.grid().len() - 1;
+        let first = head(&whole, track).await;
+        for n in 0..=last {
+            made.push(samples(&piece(&whole, track, n).await).await);
+        }
+        // Backwards, because every step then needs a new run.
+        for n in (0..=last).rev() {
+            let again = samples(&piece(&seeking, track, n).await).await;
+            let times = |samples: &[Sample]| {
+                let mut times =
+                    samples.iter().map(Sample::shown).collect::<Vec<_>>();
+                times.sort_unstable();
+                times
+            };
+            let (again_at, at) = (times(&again), times(&made[n]));
+            // The end of a film may bring one more block of sound.
+            if n < last || track == "v0" {
+                assert_eq!(again_at.len(), at.len(), "{name} {track}-{n}");
+            }
+            for (one, other) in again_at.iter().zip(&at) {
+                let apart = one.abs_diff(*other);
+                assert!(apart <= 180, "{name} {track}-{n}: {apart}");
+            }
+            if track == "v0" {
+                assert!(again.first().is_none_or(|one| one.key), "{name} {n}");
+            }
+        }
+        assert!(head(&seeking, track).await == first, "{name} {track}");
+    }
+    for (n, samples) in made[0].iter().enumerate() {
+        let Some(first) = samples.first() else {
+            continue;
+        };
+        let edge = (whole.grid().start_ms(n) + 10_000) * 90;
+        assert!(first.key && first.shown() < edge + 9_000, "{name} {n}");
+    }
+    made
+}
+
+fn count(pieces: &[Vec<Sample>]) -> usize {
+    pieces.iter().map(Vec::len).sum()
+}
+
+/// Broadcasts and discs: no index, a clock that does not start at zero, and
+/// seeks that end between keyframes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recording_starts_where_it_is_told_to() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("long.ts");
+    let film = Film {
+        rate: "25",
+        ..Film::default()
+    };
+    let late = ["-output_ts_offset", "3601.013"];
+    let rare = ["-c:v", "libx264", "-g", "125", "-sc_threshold", "0"];
+    film.make(&path, &[&rare, AAC, &late].concat());
+    let tools = tools();
+    let mut found = inspect(&tools, &path, Effort::Thorough).await.unwrap();
+    let copy = || open(&path, &found, VideoForm::Copy, None);
+    let [pictures, sound] = every_start("copy", copy).await;
+    assert_eq!(count(&pictures), 750);
+    assert!(count(&sound).abs_diff(30 * 48_000 / 1024) <= 2);
+    let h264 = || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let [pictures, _] = every_start("indexed", h264).await;
+    assert_eq!(count(&pictures), 750);
+    // Someone watches before the file has been read to the end.
+    found.keyframes = None;
+    let h264 = || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let [pictures, _] = every_start("not indexed", h264).await;
+    assert_eq!(count(&pictures), 750);
+}
+
+/// Old files: times counted in pictures, sound at other rates, and pictures
+/// that begin a little after the film.
+#[tokio::test(flavor = "multi_thread")]
+async fn odd_rates_and_starts_do_not_move_anything() {
+    let directory = tempfile::tempdir().unwrap();
+    let old = ["-c:v", "mpeg4", "-g", "240", "-c:a", "libmp3lame"];
+    let late = ["-itsoffset", "0.015"];
+    let plain = [&H264[..], &["-c:a", "flac"]].concat();
+    for (name, rate, hertz, options, pictures) in [
+        ("old.avi", "24000/1001", 44_100, &old[..], 720),
+        ("ntsc.avi", "30000/1001", 32_000, &old, 900),
+        ("hires.mkv", "25", 96_000, &plain, 750),
+        ("late.mkv", "24000/1001", 44_100, &plain, 720),
+    ] {
+        let path = directory.path().join(name);
+        let film = Film {
+            rate,
+            hertz,
+            ..Film::default()
+        };
+        if name == "late.mkv" {
+            let whole = directory.path().join("whole.mkv");
+            film.make(&whole, options);
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&whole)
+                .args(late)
+                .arg("-i")
+                .arg(&whole)
+                .args(["-map", "1:v", "-map", "0:a", "-c", "copy"])
+                .arg(&path)
+                .status();
+            assert!(made.unwrap().success());
+        } else {
+            film.make(&path, options);
+        }
+        let tools = tools();
+        let found = inspect(&tools, &path, Effort::Thorough).await.unwrap();
+        let h264 =
+            || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+        let [seen, heard] = every_start(name, h264).await;
+        assert!(count(&seen).abs_diff(pictures) <= 1, "{name}");
+        // MP3 fills up its last block.
+        let blocks = SECONDS as usize * 48_000 / 1024;
+        assert!(count(&heard).abs_diff(blocks) <= 6, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_scene_does_not_hide_the_start_of_a_piece() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cuts.mkv");
+    let cuts = "negate=enable='between(t,3.5,7.5)+between(t,11.6,19.3)'";
+    let rare = ["-vf", cuts, "-c:v", "libx264", "-g", "600"];
+    film(&path, &[&rare[..], &["-sc_threshold", "0"]].concat(), AAC);
+    let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+    let hevc = || open(&path, &found, small(VideoCodec::Hevc), Some(STEREO));
+    let [pictures, _] = every_start("cuts", hevc).await;
+    assert_eq!(count(&pictures), 720);
+    assert!(pictures.len() > 5 && pictures.iter().all(|one| !one.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_track_that_ends_early_is_empty_from_there() {
+    let directory = tempfile::tempdir().unwrap();
+    let ac3 = [H264, AC3].concat();
+    for (name, seconds, short) in [
+        ("sound.mkv", [30, 14], "a0"),
+        ("picture.mkv", [14, 30], "v0"),
+    ] {
+        let path = directory.path().join(name);
+        let film = Film {
+            seconds,
+            ..Film::default()
+        };
+        film.make(&path, &ac3);
+        let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+        for (video, audio) in [
+            (VideoForm::Copy, None),
+            (small(VideoCodec::H264), Some(STEREO)),
+        ] {
+            if short == "v0" && video == VideoForm::Copy {
+                // Cut at its keyframes only, so the last piece begins early.
+                continue;
+            }
+            let session = open(&path, &found, video, audio);
+            let last = session.grid().len() - 1;
+            // A player that opens the film near its end asks for this first.
+            session.prepare(29_000);
+            let late = piece(&session, short, last).await;
+            assert_eq!(samples(&late).await, [], "{name}");
+            assert!(!head(&session, short).await.is_empty(), "{name}");
+            let begins = samples(&piece(&session, short, 0).await).await;
+            assert!(!begins.is_empty(), "{name}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hdr_with_labels_missing_can_be_shown_on_any_screen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("hdr.mkv");
+    let settings = "log-level=error:keyint=48:transfer=smpte2084";
+    let picture = ["-c:v", "libx265", "-preset", "ultrafast"];
+    let labels = ["-x265-params", settings, "-pix_fmt", "yuv420p10le"];
+    let brief = Film {
+        seconds: [6; 2],
+        ..Film::default()
+    };
+    brief.make(&path, &[&picture[..], &labels, AAC].concat());
+    let form = small(VideoCodec::H264);
+    let (found, session) = session(&path, form, Some(STEREO)).await;
+    let video = found.facts.main_video().unwrap();
+    assert_eq!((video.transfer, &video.color.matrix), (Transfer::Pq, &None));
+    let whole = all(&session, "v0").await;
+    let made = write(directory.path(), "sdr.mp4", &whole);
+    assert!(decoded(&made, &["-an"]).len().abs_diff(144) <= 1);
+    let made = inspect(&tools(), &made, Effort::Quick).await.unwrap();
+    let color = &made.facts.main_video().unwrap().color;
+    assert_eq!(color.transfer.as_deref(), Some("bt709"));
+    assert_eq!(color.matrix.as_deref(), Some("bt709"));
+}
+
+/// A film longer than one run can cover, and than 32-bit times can express.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_long_film_goes_on_from_one_run_to_the_next() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("long.mkv");
+    let film = Film {
+        size: "64x64",
+        rate: "1",
+        hertz: 8000,
+        seconds: [25_000, 1],
+    };
+    film.make(
+        &path,
+        &["-c:v", "libx264", "-preset", "ultrafast", "-g", "8"],
+    );
+    let form = small(VideoCodec::H264);
+    let (_, session) = session(&path, form, Some(STEREO)).await;
+    let pieces = session.grid().len();
+    assert!(pieces > 6_200, "{pieces}");
+    let first = 2_190;
+    let mut next = session.grid().start_ms(first) / 1000;
+    for n in first..pieces {
+        let made = samples(&piece(&session, "v0", n).await).await;
+        assert!(made[0].key, "{n}");
+        let mut times = made.iter().map(Sample::shown).collect::<Vec<_>>();
+        times.sort_unstable();
+        for time in times {
+            assert!(time.abs_diff((next + 10) * 90_000) < 900, "{n}: {time}");
+            next += 1;
+        }
+    }
+    assert_eq!(next, 25_000);
+}
+
+/// The header of a damaged file gives a third of its length.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_piece_does_not_take_in_the_rest_of_a_film() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, H264, AAC);
+    let mut found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+    found.facts.duration = Some(10.0);
+    let session = open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let last = session.grid().len() - 1;
+    assert!(last < 3);
+    let end = samples(&piece(&session, "v0", last).await).await;
+    let end = end.last().unwrap().shown() / 90_000 - 10;
+    assert!((19..22).contains(&end), "{end}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jump_leaves_nothing_behind() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, H264, AAC);
+    let (_, session) = session(&path, VideoForm::Copy, None).await;
+    let last = session.grid().len() - 1;
+    let piece_at = async |n: usize| {
+        let name = format!("v0-{n}.m4s");
+        match session.asset(&name, &|_| String::new()).await.unwrap() {
+            Asset::Piece(piece) => piece,
+            other => panic!("{other:?}"),
+        }
+    };
+    // The head is asked for near the end while the player jumps back.
+    session.prepare(29_000);
+    let (head, start) = tokio::join!(head(&session, "v0"), piece_at(0));
+    assert!(!head.is_empty());
+    assert!(Arc::clone(&start).whole().await.is_ok());
+    assert!(piece_at(last).await.whole().await.is_ok());
+    assert!(!Arc::ptr_eq(&start, &piece_at(0).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_says_what_each_track_needs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    film(&path, H264, AC3);
+    let mut found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+    let other = AudioForm {
+        track: found.facts.audio[0].index,
+        encode: Some(STEREO),
+    };
+    let stream = Stream {
+        video: vec![VideoForm::Copy],
+        first: 0,
+        audio: vec![
+            AudioForm {
+                encode: None,
+                ..other.clone()
+            },
+            other,
+        ],
+    };
+    let main = |found: &Inspection| {
+        let routes = Routes::default();
+        let source = source(&path, found);
+        let session = Session::new(source, stream.clone(), &routes).unwrap();
+        session.main_playlist(&|name| format!("?{name}"))
+    };
+    let text = main(&found);
+    assert!(text.contains(",ac-3,mp4a.40.2\""), "{text}");
+    assert_eq!(text.matches("AUTOSELECT=YES").count(), 1, "{text}");
+    // Dolby Vision that nothing else can show, without any other label.
+    let video = &mut found.facts.video[0];
+    video.codec = "hevc".into();
+    video.dolby_vision = Some(DolbyVision {
+        profile: 5,
+        level: 6,
+        compatibility: 0,
+        enhancement_layer: false,
+    });
+    let text = main(&found);
+    assert!(text.contains("CODECS=\"dvh1.05.06,ac-3"), "{text}");
+    assert!(text.contains("VIDEO-RANGE=PQ"), "{text}");
+}

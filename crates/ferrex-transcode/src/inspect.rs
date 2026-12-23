@@ -23,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// Raised when inspection records something new. Files inspected by an older
 /// version are inspected again in the background.
-pub const FACTS_VERSION: i32 = 1;
+pub const FACTS_VERSION: i32 = 2;
 
 /// How long to look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,13 +130,21 @@ pub async fn inspect(
             }
         }
     }
-    if let (None, Effort::Thorough, Some(track)) =
-        (&keyframes, effort, facts.main_video())
-        && matches!(track.codec.as_str(), "h264" | "hevc" | "av1" | "vp9")
-    {
-        match read_to_the_end(&probe, track.index).await {
-            Ok(found) => keyframes = found,
-            Err(error) => tracing::info!(%error, "no keyframes found"),
+    if let (Effort::Thorough, Some(track)) = (effort, facts.main_video()) {
+        let copyable =
+            matches!(track.codec.as_str(), "h264" | "hevc" | "av1" | "vp9");
+        // A recording that was cut off does not even say how long it is.
+        if facts.duration.is_none() || keyframes.is_none() && copyable {
+            match read_to_the_end(&probe, track.index).await {
+                Ok(Some((found, end))) => {
+                    keyframes = keyframes.or(found);
+                    let length = end - facts.start;
+                    facts.duration =
+                        facts.duration.or((length > 0.0).then_some(length));
+                }
+                Ok(None) => {}
+                Err(error) => tracing::info!(%error, "no keyframes found"),
+            }
         }
     }
     if Stamp::of(path).await? != stamp {
@@ -251,11 +259,12 @@ fn has_timestamped_packets(file: &File) -> io::Result<bool> {
         && !start.iter().step_by(188).all(|byte| *byte == 0x47))
 }
 
-/// Lists keyframes by reading every packet.
+/// Lists keyframes by reading every packet. Also the time of the last
+/// picture, in seconds.
 async fn read_to_the_end(
     probe: &Probe<'_>,
     stream: u32,
-) -> Result<Option<KeyframeIndex>, ToolError> {
+) -> Result<Option<(Option<KeyframeIndex>, f64)>, ToolError> {
     let mut child = probe
         .command()
         .args(["-select_streams", &stream.to_string()])
@@ -269,8 +278,13 @@ async fn read_to_the_end(
         BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
     let read = async {
         let mut points: Vec<KeyPoint> = Vec::new();
+        let mut end = 0.0;
         while let Some(line) = lines.next_line().await? {
-            if let Some(point) = packet(&line)
+            let Some((time, keyframe)) = packet(&line) else {
+                continue;
+            };
+            end = f64::max(end, time);
+            if let Some(point) = keyframe
                 // The index keeps no more than this either.
                 && points
                     .last()
@@ -279,36 +293,38 @@ async fn read_to_the_end(
                 points.push(point);
             }
         }
-        Ok::<_, io::Error>((points, child.wait().await?))
+        Ok::<_, io::Error>((points, end, child.wait().await?))
     };
-    let (points, status) = tokio::time::timeout(WHOLE_FILE, read)
+    let (points, end, status) = tokio::time::timeout(WHOLE_FILE, read)
         .await
         .map_err(|_| ToolError::TimedOut)?
         .map_err(ToolError::Start)?;
     if !status.success() {
         return Ok(None);
     }
-    Ok(KeyframeIndex::new(points))
+    Ok(Some((KeyframeIndex::new(points), end)))
 }
 
-/// A keyframe from `pts_time=1.500000|pos=564|flags=K__`.
-fn packet(line: &str) -> Option<KeyPoint> {
+/// The time in `pts_time=1.500000|pos=564|flags=K__`, and the keyframe if it
+/// is one.
+fn packet(line: &str) -> Option<(f64, Option<KeyPoint>)> {
     let field = |name: &str| {
         line.trim()
             .split('|')
             .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
     };
-    if !field("flags")?.contains('K') {
+    let time: f64 = field("pts_time")?.parse().ok()?;
+    if !time.is_finite() || time < 0.0 {
         return None;
     }
-    let time: f64 = field("pts_time")?.parse().ok()?;
-    (time.is_finite() && time >= 0.0).then(|| KeyPoint {
+    let point = || KeyPoint {
         time_ms: (time * 1000.0) as u64,
         offset_kib: field("pos")
             .and_then(|position| position.parse::<u64>().ok())
             .unwrap_or(0)
             / 1024,
-    })
+    };
+    Some((time, field("flags")?.contains('K').then(point)))
 }
 
 #[cfg(test)]
@@ -448,6 +464,18 @@ mod tests {
                 .collect();
             assert_eq!(relative, [0, 2, 4, 6, 8, 10], "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_was_cut_off_is_read_for_its_length() {
+        let directory = tempfile::tempdir().unwrap();
+        let cut_off = [VIDEO, &["-live", "1"]].concat();
+        let path = film(directory.path(), "live.mkv", &cut_off).await;
+        let quick = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+        assert_eq!((quick.facts.duration, &quick.keyframes), (None, &None));
+        let found = inspect(&tools(), &path, Effort::Thorough).await.unwrap();
+        assert!((found.facts.duration.unwrap() - 12.0).abs() < 0.1);
+        assert_eq!(times(&found), [0, 2000, 4000, 6000, 8000, 10_000]);
     }
 
     #[tokio::test]

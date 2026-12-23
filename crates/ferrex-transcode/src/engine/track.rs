@@ -1,0 +1,653 @@
+//! One track of a stream, made while a player asks for it.
+//!
+//! A run of FFmpeg starts at the piece that was asked for and carries on from
+//! there. It waits when it is far enough ahead, and a request for something
+//! it will not reach soon replaces it with a new run.
+
+use super::{
+    command::{DECODE_LEAD_MS, HEAD_START_MS, Job, Work},
+    fragments::{FragmentError, Head, Part, Reader},
+    grid::Grid,
+    pieces::{Cut, Cutter, Kind},
+};
+use crate::{
+    keyframes::KeyframeIndex,
+    tools::{Tools, complaint, read_tail},
+};
+use bytes::Bytes;
+use futures_util::{Stream, stream};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{sync::watch, task::AbortHandle};
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum TrackError {
+    #[error("FFmpeg could not start: {0}")]
+    Start(Arc<io::Error>),
+    #[error("FFmpeg stopped: {0}")]
+    Stopped(String),
+    #[error("FFmpeg made nothing for {} seconds", PATIENCE.as_secs())]
+    Stalled,
+    /// Pieces made now would not fit those the player already has.
+    #[error("a later run described the track differently")]
+    Changed,
+    /// The player has moved on to another part of the film.
+    #[error("this part is no longer being made")]
+    Abandoned,
+    #[error("there is no such piece")]
+    NoSuchPiece,
+}
+
+const NOTHING: &str = "it wrote nothing";
+
+/// How long a run may take to produce anything while someone waits.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// Media kept ahead of the player, whatever its length.
+const AHEAD_BYTES: usize = 96 << 20;
+/// Media kept behind it, for a player that asks again.
+const KEPT_BEHIND: usize = 2;
+
+/// What all tracks of a stream share.
+#[derive(Debug)]
+pub(crate) struct Setup {
+    pub tools: Tools,
+    pub path: PathBuf,
+    pub container: String,
+    pub start: f64,
+    /// Counted from the start of the film, like the grid.
+    pub keyframes: Option<KeyframeIndex>,
+    pub grid: Grid,
+}
+
+#[derive(Debug)]
+pub(crate) struct Track {
+    setup: Arc<Setup>,
+    work: Work,
+    /// The head players already have, from before the server restarted.
+    given: Option<u64>,
+    head: watch::Sender<Option<Head>>,
+    state: Mutex<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    pieces: BTreeMap<usize, Arc<Piece>>,
+    run: Option<Run>,
+    runs: u64,
+    failure: Option<TrackError>,
+    used: Instant,
+}
+
+impl State {
+    /// Ends the run, and the wait for anything it has not made yet.
+    fn end_run(&mut self, why: &TrackError) {
+        self.run = None;
+        self.pieces.retain(|_, piece| {
+            let done = piece.is_done();
+            if !done {
+                piece.finish(Err(why.clone()));
+            }
+            done
+        });
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    number: u64,
+    /// The piece it is working on.
+    next: usize,
+    wanted: watch::Sender<usize>,
+    task: AbortHandle,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // Ends its FFmpeg too.
+        self.task.abort();
+    }
+}
+
+/// How one FFmpeg of a run ended.
+enum End {
+    /// Nothing more is left of this track.
+    Film,
+    /// It made all it could, and another one has to go on with this piece.
+    Span(usize),
+    /// The picture it was to start with was missing.
+    Missed,
+}
+
+impl Track {
+    pub(crate) fn new(
+        setup: Arc<Setup>,
+        work: Work,
+        given: Option<u64>,
+    ) -> Self {
+        Self {
+            setup,
+            work,
+            given,
+            head: watch::Sender::new(None),
+            state: Mutex::new(State {
+                pieces: BTreeMap::new(),
+                run: None,
+                runs: 0,
+                failure: None,
+                used: Instant::now(),
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kind(&self) -> Kind {
+        if self.work.is_picture() {
+            Kind::Picture
+        } else {
+            Kind::Sound
+        }
+    }
+
+    /// Film kept ready beyond what the player asked for. A copy is made far
+    /// faster than it is watched and needs little.
+    fn ahead_ms(&self) -> u64 {
+        match self.work {
+            Work::EncodePicture { .. } => 40_000,
+            _ => 15_000,
+        }
+    }
+
+    /// Film a run covers in about the time it takes to start another.
+    fn reach_ms(&self) -> u64 {
+        match self.work {
+            Work::EncodePicture { .. } => 8_000,
+            _ => 40_000,
+        }
+    }
+
+    /// What a player needs before the first piece. Nothing but a run can tell,
+    /// so one is started at `near`, where the player is likely to begin.
+    pub(crate) async fn head(
+        self: &Arc<Self>,
+        near: usize,
+    ) -> Result<Head, TrackError> {
+        let mut known = self.head.subscribe();
+        let mut at = near;
+        loop {
+            if let Some(head) = known.borrow_and_update().clone() {
+                return Ok(head);
+            }
+            let piece = self.piece(at)?;
+            let mut content = piece.content.subscribe();
+            let end = tokio::select! {
+                _ = known.wait_for(Option::is_some) => continue,
+                ended = content.wait_for(|content| content.end.is_some()) => {
+                    ended.ok().and_then(|content| content.end.clone())
+                }
+            };
+            at = match end {
+                // Everything arrived before this task looked again.
+                _ if self.head.borrow().is_some() => at,
+                // The track ends before this piece, but surely not before
+                // the first.
+                Some(Ok(())) if at > 0 => 0,
+                // The player also asked for another part of the film.
+                Some(Err(TrackError::Abandoned)) => {
+                    self.running_at().ok_or(TrackError::Abandoned)?
+                }
+                Some(Err(error)) => return Err(error),
+                _ => return Err(TrackError::Stopped(NOTHING.into())),
+            };
+        }
+    }
+
+    /// The piece the current run is working on.
+    fn running_at(&self) -> Option<usize> {
+        let last = self.setup.grid.len() - 1;
+        self.state().run.as_ref().map(|run| run.next.min(last))
+    }
+
+    /// Piece `n`, which may still be on its way.
+    pub(crate) fn piece(
+        self: &Arc<Self>,
+        n: usize,
+    ) -> Result<Arc<Piece>, TrackError> {
+        let grid = &self.setup.grid;
+        if n >= grid.len() {
+            return Err(TrackError::NoSuchPiece);
+        }
+        let mut state = self.state();
+        state.used = Instant::now();
+        if let Some(run) = &state.run {
+            run.wanted.send_replace(n);
+        }
+        if let Some(piece) = state.pieces.get(&n) {
+            return Ok(Arc::clone(piece));
+        }
+        let soon = state.run.as_ref().is_some_and(|run| {
+            n >= run.next
+                && grid.start_ms(n) - grid.start_ms(run.next) <= self.reach_ms()
+        });
+        if !soon {
+            self.start_run(&mut state, n);
+        }
+        let piece = Arc::new(Piece::default());
+        state.pieces.insert(n, Arc::clone(&piece));
+        Ok(piece)
+    }
+
+    fn start_run(self: &Arc<Self>, state: &mut State, first: usize) {
+        state.end_run(&TrackError::Abandoned);
+        // What was made for another part of the film only takes up memory.
+        let grid = &self.setup.grid;
+        let last = grid.piece_at(grid.start_ms(first) + self.ahead_ms());
+        let near = first.saturating_sub(KEPT_BEHIND)..=last;
+        state.pieces.retain(|n, _| near.contains(n));
+        state.runs += 1;
+        let number = state.runs;
+        let (wanted, asked) = watch::channel(first);
+        let track = Arc::clone(self);
+        let task = tokio::spawn(async move {
+            let result = track.make(number, first, asked).await;
+            track.run_ended(number, result);
+        });
+        state.run = Some(Run {
+            number,
+            next: first,
+            wanted,
+            task: task.abort_handle(),
+        });
+    }
+
+    fn run_ended(&self, number: u64, result: Result<(), TrackError>) {
+        let mut state = self.state();
+        if state.run.as_ref().is_none_or(|run| run.number != number) {
+            return;
+        }
+        match result {
+            Ok(()) => state.end_run(&TrackError::NoSuchPiece),
+            Err(error) => {
+                tracing::warn!(%error, "a converted stream stopped");
+                state.end_run(&error);
+                state.failure = Some(error);
+            }
+        }
+    }
+
+    /// Ends its FFmpeg. The run itself keeps the track alive until then.
+    pub(crate) fn stop(&self) {
+        self.state().end_run(&TrackError::Abandoned);
+    }
+
+    /// Makes everything from piece `first` to the end of the film.
+    async fn make(
+        &self,
+        number: u64,
+        mut first: usize,
+        mut asked: watch::Receiver<usize>,
+    ) -> Result<(), TrackError> {
+        let setup = &*self.setup;
+        let job = Job {
+            tools: &setup.tools,
+            path: &setup.path,
+            container: &setup.container,
+            start: setup.start,
+            keyframes: setup.keyframes.as_ref(),
+            grid: &setup.grid,
+            work: &self.work,
+        };
+        let mut tried = 0;
+        loop {
+            let places = job.places(first);
+            // The last try has to do with what it finds.
+            let slack = job.slack_ms(first);
+            let slack = slack.filter(|_| tried + 1 < places.len());
+            let place = places[tried];
+            let end = self
+                .convert(&job, number, first, place, slack, &mut asked)
+                .await?;
+            match end {
+                End::Film => return Ok(()),
+                End::Span(next) => (first, tried) = (next, 0),
+                End::Missed => tried += 1,
+            }
+        }
+    }
+
+    /// Runs FFmpeg once, reading from `place`, for piece `first` and what
+    /// follows. Its first picture may come `slack` milliseconds late.
+    async fn convert(
+        &self,
+        job: &Job<'_>,
+        number: u64,
+        first: usize,
+        place: f64,
+        slack: Option<u64>,
+        asked: &mut watch::Receiver<usize>,
+    ) -> Result<End, TrackError> {
+        let mut child = job
+            .command(first, place)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|error| TrackError::Start(Arc::new(error)))?;
+        // Ends with the child, which ends with this function.
+        let complaints = tokio::spawn(read_tail(child.stderr.take()));
+        let output = child.stdout.take().ok_or(TrackError::Abandoned)?;
+        let mut reader =
+            Reader::new(tokio::io::BufReader::with_capacity(256 << 10, output));
+        let end = job.end(first);
+        let mut cutter: Option<Cutter> = None;
+        let mut cuts = Vec::new();
+        let broken = loop {
+            let part = tokio::time::timeout(PATIENCE, reader.next())
+                .await
+                .map_err(|_| TrackError::Stalled)?;
+            match part {
+                Ok(Some(Part::Head(head))) => {
+                    cutter = Some(self.cutter(&head, first));
+                    self.set_head(head)?;
+                }
+                Ok(Some(Part::Samples(samples))) => {
+                    let Some(cutter) = &mut cutter else { continue };
+                    for sample in samples {
+                        cutter.push(sample, &mut cuts);
+                        if cutter.piece() >= end {
+                            self.deliver(number, &mut cuts)?;
+                            return Ok(End::Span(cutter.piece()));
+                        }
+                    }
+                    let late = cutter.late_ms().unwrap_or(0);
+                    if slack.is_some_and(|slack| late > slack) {
+                        return Ok(End::Missed);
+                    }
+                    if cutter.is_past_end() {
+                        cutter.finish(&mut cuts);
+                        self.deliver(number, &mut cuts)?;
+                        return Ok(End::Film);
+                    }
+                }
+                Ok(None) => break None,
+                Err(error) => break Some(error),
+            }
+            self.deliver(number, &mut cuts)?;
+            self.wait_for_player(asked).await;
+        };
+        let status = child
+            .wait()
+            .await
+            .map_err(|error| TrackError::Start(Arc::new(error)))?;
+        let complaints = complaints.await.unwrap_or_default();
+        if let Some(FragmentError::Unexpected(what)) = broken {
+            return Err(TrackError::Stopped(what.into()));
+        }
+        if !status.success() || broken.is_some() {
+            return Err(TrackError::Stopped(complaint(&complaints)));
+        }
+        let begun = cutter.as_ref().is_some_and(|one| one.late_ms().is_some());
+        if slack.is_some() && !begun {
+            return Ok(End::Missed);
+        }
+        match &mut cutter {
+            Some(cutter) => cutter.finish(&mut cuts),
+            None if first == 0 => {
+                return Err(TrackError::Stopped(NOTHING.into()));
+            }
+            // This track ends before the film does.
+            None => cuts.extend((first..job.grid.len()).map(Cut::End)),
+        }
+        self.deliver(number, &mut cuts)?;
+        Ok(End::Film)
+    }
+
+    fn cutter(&self, head: &Head, first: usize) -> Cutter {
+        let edges = self.setup.grid.edges().iter();
+        let lead = match self.work {
+            Work::CopyPicture { .. } => DECODE_LEAD_MS,
+            _ => 0,
+        };
+        Cutter::new(
+            self.kind(),
+            head.entry.0,
+            head.time_scale,
+            edges.map(|edge| edge + HEAD_START_MS),
+            first,
+        )
+        .with_lead(lead)
+    }
+
+    /// Tells this track's head from any other. `None` until a player may have
+    /// one.
+    pub(crate) fn mark(&self) -> Option<u64> {
+        self.head.borrow().as_ref().map(Head::mark).or(self.given)
+    }
+
+    fn set_head(&self, head: Head) -> Result<(), TrackError> {
+        let mut fits = self.given.is_none_or(|given| given == head.mark());
+        if !fits {
+            return Err(TrackError::Changed);
+        }
+        self.head.send_if_modified(|current| match current {
+            Some(current) => {
+                fits = current.mark() == head.mark();
+                false
+            }
+            None => {
+                *current = Some(head);
+                true
+            }
+        });
+        if fits {
+            Ok(())
+        } else {
+            Err(TrackError::Changed)
+        }
+    }
+
+    /// Hands finished parts to whoever waits for them.
+    fn deliver(
+        &self,
+        number: u64,
+        cuts: &mut Vec<Cut>,
+    ) -> Result<(), TrackError> {
+        if cuts.is_empty() {
+            return Ok(());
+        }
+        let mut state = self.state();
+        let state = &mut *state;
+        let Some(run) = state.run.as_mut().filter(|run| run.number == number)
+        else {
+            return Err(TrackError::Abandoned);
+        };
+        for cut in cuts.drain(..) {
+            match cut {
+                Cut::Chunk(n, bytes) => {
+                    let piece = state.pieces.entry(n).or_default();
+                    // An earlier run may have made it already.
+                    if !piece.is_done() {
+                        piece.push(bytes);
+                    }
+                }
+                Cut::End(n) => {
+                    let piece = state.pieces.entry(n).or_default();
+                    if piece.size() == 0 {
+                        piece.push(self.empty(n));
+                    }
+                    piece.finish(Ok(()));
+                    run.next = n + 1;
+                    state.failure = None;
+                }
+            }
+        }
+        let wanted = *run.wanted.borrow();
+        state
+            .pieces
+            .retain(|n, piece| *n + KEPT_BEHIND >= wanted || !piece.is_done());
+        Ok(())
+    }
+
+    fn empty(&self, n: usize) -> Bytes {
+        let head = self.head.borrow();
+        let scale = head
+            .as_ref()
+            .map_or(self.work.time_scale(), |head| head.time_scale);
+        let start = self.setup.grid.start_ms(n) + HEAD_START_MS;
+        Cutter::empty(scale, start, n, self.kind())
+    }
+
+    /// Returns once the player is close enough for more to be useful.
+    /// Meanwhile FFmpeg waits for its pipe to be read.
+    async fn wait_for_player(&self, asked: &mut watch::Receiver<usize>) {
+        loop {
+            let wanted = *asked.borrow_and_update();
+            if !self.is_far_ahead(wanted) || asked.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn is_far_ahead(&self, wanted: usize) -> bool {
+        let state = self.state();
+        let Some(run) = &state.run else { return false };
+        // The piece being asked for and the one after it are always made.
+        if run.next < wanted + 2 {
+            return false;
+        }
+        let grid = &self.setup.grid;
+        let film = grid.start_ms(run.next) - grid.start_ms(wanted + 1);
+        let media = state.pieces.range(wanted + 1..).map(|(_, one)| one.size());
+        film >= self.ahead_ms() || media.sum::<usize>() >= AHEAD_BYTES
+    }
+
+    /// Stops a run nobody has asked anything of for a while, and forgets its
+    /// pieces a little later. Whether anything is left.
+    pub(crate) fn rest(&self, stop: Duration, forget: Duration) -> bool {
+        let mut state = self.state();
+        let idle = state.used.elapsed();
+        if idle >= stop {
+            state.end_run(&TrackError::Abandoned);
+        }
+        if idle >= forget {
+            state.pieces.clear();
+        }
+        state.run.is_some() || !state.pieces.is_empty()
+    }
+
+    /// Why the last run ended, unless something was made since.
+    pub(crate) fn failure(&self) -> Option<TrackError> {
+        self.state().failure.clone()
+    }
+
+    pub(crate) fn work(&self) -> &Work {
+        &self.work
+    }
+}
+
+/// A piece of a track. It can be read while it is still being made.
+#[derive(Debug, Default)]
+pub struct Piece {
+    content: watch::Sender<Content>,
+    /// Bytes that have left for a player.
+    sent: AtomicUsize,
+}
+
+#[derive(Debug, Default)]
+struct Content {
+    chunks: Vec<Bytes>,
+    end: Option<Result<(), TrackError>>,
+}
+
+impl Content {
+    fn size(&self) -> usize {
+        self.chunks.iter().map(Bytes::len).sum()
+    }
+}
+
+impl Piece {
+    fn push(&self, bytes: Bytes) {
+        self.content
+            .send_modify(|content| content.chunks.push(bytes));
+    }
+
+    fn finish(&self, result: Result<(), TrackError>) {
+        self.content.send_modify(|content| {
+            content.end.get_or_insert(result);
+        });
+    }
+
+    fn is_done(&self) -> bool {
+        self.content.borrow().end.is_some()
+    }
+
+    fn size(&self) -> usize {
+        self.content.borrow().size()
+    }
+
+    /// Whether a player can have got what comes before byte `first` from this
+    /// piece. Another run may have encoded the same pictures in other bytes,
+    /// and the rest of this piece would not fit those.
+    pub fn has_sent(&self, first: usize) -> bool {
+        first <= self.sent.load(Ordering::Relaxed)
+    }
+
+    /// Its size, once nothing will be added.
+    pub fn final_size(&self) -> Option<usize> {
+        // Borrowing it twice could wait for a writer that waits for this.
+        let content = self.content.borrow();
+        matches!(content.end, Some(Ok(()))).then(|| content.size())
+    }
+
+    /// The media from the start, as it becomes available.
+    pub fn read(
+        self: Arc<Self>,
+    ) -> impl Stream<Item = Result<Bytes, TrackError>> + Send + 'static {
+        let content = self.content.subscribe();
+        stream::unfold(Some((self, content, 0, 0)), |reading| async move {
+            let (piece, mut content, read, sent) = reading?;
+            let next = {
+                let ready = content
+                    .wait_for(|content| {
+                        content.chunks.len() > read || content.end.is_some()
+                    })
+                    .await
+                    .ok()?;
+                match (ready.chunks.get(read), &ready.end) {
+                    (Some(bytes), _) => Ok(bytes.clone()),
+                    (None, Some(Err(error))) => Err(error.clone()),
+                    (None, _) => return None,
+                }
+            };
+            let sent = sent + next.as_ref().map_or(0, Bytes::len);
+            piece.sent.fetch_max(sent, Ordering::Relaxed);
+            let more = next.is_ok().then_some((piece, content, read + 1, sent));
+            Some((next, more))
+        })
+    }
+
+    /// All of it, once it is complete.
+    pub async fn whole(self: Arc<Self>) -> Result<Vec<Bytes>, TrackError> {
+        let mut content = self.content.subscribe();
+        let done = content
+            .wait_for(|content| content.end.is_some())
+            .await
+            .map_err(|_| TrackError::Abandoned)?;
+        match &done.end {
+            Some(Err(error)) => Err(error.clone()),
+            _ => {
+                self.sent.fetch_max(done.size(), Ordering::Relaxed);
+                Ok(done.chunks.clone())
+            }
+        }
+    }
+}

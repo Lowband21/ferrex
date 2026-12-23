@@ -12,7 +12,9 @@ pub mod hsts;
 pub mod https;
 pub mod rate_limit;
 
-pub use compression::api_compression_layer;
+pub use compression::{
+    PLAYLIST_TYPE, api_compression_layer, playlist_compression_layer,
+};
 pub use csrf::{
     CsrfLayer, CsrfMiddleware, ValidateCsrf, create_csrf_cookie,
     extract_csrf_from_cookies, generate_token, hash_token,

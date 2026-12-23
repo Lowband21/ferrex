@@ -351,6 +351,9 @@ impl Sessions {
         });
         Ok(active)
     }
+    pub async fn contains(&self, id: Uuid) -> bool {
+        self.entries.lock().await.contains_key(&id)
+    }
     pub async fn get(
         &self,
         id: Uuid,

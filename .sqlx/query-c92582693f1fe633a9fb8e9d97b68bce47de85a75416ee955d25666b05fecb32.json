@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                UPDATE auth_device_sessions\n                SET playback = $2\n                WHERE id = $1 AND playback IS DISTINCT FROM $2\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c92582693f1fe633a9fb8e9d97b68bce47de85a75416ee955d25666b05fecb32"
+}

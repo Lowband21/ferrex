@@ -65,7 +65,7 @@ use crate::{
     },
     infra::{
         app_state::AppState,
-        middleware::api_compression_layer,
+        middleware::{api_compression_layer, playlist_compression_layer},
         scan::folder_inventory::{get_folder_inventory, get_scan_progress},
     },
 };
@@ -104,13 +104,14 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::setup::CLAIM_CONFIRM, post(confirm_secure_claim))
         .route(
             v1::stream::PLAY,
-            get(stream_handlers::stream_with_progress_handler),
+            get(stream_handlers::stream_with_progress_handler)
+                .layer(playlist_compression_layer()),
         )
         //
         // gzip is route-scoped: only these two groups carry large JSON /
         // FlatBuffers bodies (indices, Home, home rows). The layer wraps the
         // whole group, outside the companion JSON rewrite and every auth
-        // route_layer. Stream PLAY, images and public auth stay identity.
+        // route_layer. Films, images and public auth stay identity.
         .merge(
             create_libraries_routes(state.clone())
                 .layer(api_compression_layer()),
@@ -544,6 +545,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::stream::PLAYBACK_TICKET,
             get(stream_handlers::playback_ticket_handler),
         )
+        .route(v1::stream::PLAYBACK, post(crate::handlers::stream::playback::open).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)))
+        .route(v1::stream::PLAYBACK_ITEM, axum::routing::delete(crate::handlers::stream::playback::close))
         .route(v1::stream::PLAN, post(crate::handlers::stream::playback_plan::plan))
         .route(v1::stream::TRANSCODE, post(crate::handlers::stream::playback_plan::start_session))
         .route(v1::stream::TRANSCODE_SESSION, axum::routing::delete(crate::handlers::stream::playback_plan::cancel_session))
@@ -751,6 +754,14 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         )
         .route(v1::admin::STATS, get(admin_handlers::get_admin_stats))
         .route(MEDIA_ROOT_BROWSER, get(media_root::browse_media_root))
+        .route(
+            v1::admin::playback::DEVICES,
+            get(crate::handlers::admin::playback::devices),
+        )
+        .route(
+            v1::admin::playback::COVERAGE,
+            get(crate::handlers::admin::playback::coverage),
+        )
         // Admin session management for PIN authentication
         .route(
             v1::admin::sessions::REGISTER,

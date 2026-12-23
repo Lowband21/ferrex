@@ -84,7 +84,7 @@ pub struct PlaybackHttpError {
 }
 
 impl PlaybackHttpError {
-    const fn typed(
+    pub(super) const fn typed(
         status: StatusCode,
         media_error: &'static str,
         message: &'static str,
@@ -96,7 +96,10 @@ impl PlaybackHttpError {
         }
     }
 
-    const fn plain(status: StatusCode, message: &'static str) -> Self {
+    pub(super) const fn plain(
+        status: StatusCode,
+        message: &'static str,
+    ) -> Self {
         Self {
             status,
             media_error: None,
@@ -112,7 +115,7 @@ impl PlaybackHttpError {
         Self::plain(StatusCode::UNAUTHORIZED, "Invalid token")
     }
 
-    const fn media_not_found() -> Self {
+    pub(super) const fn media_not_found() -> Self {
         Self::typed(
             StatusCode::NOT_FOUND,
             "media-not-found",
@@ -152,7 +155,7 @@ impl PlaybackHttpError {
         )
     }
 
-    const fn internal() -> Self {
+    pub(super) const fn internal() -> Self {
         Self::typed(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -160,7 +163,7 @@ impl PlaybackHttpError {
         )
     }
 
-    fn from_open_error(error: &std::io::Error) -> Self {
+    pub(super) fn from_open_error(error: &std::io::Error) -> Self {
         match error.kind() {
             ErrorKind::NotFound => Self::file_missing(),
             ErrorKind::PermissionDenied => Self::file_inaccessible(),
@@ -223,7 +226,7 @@ fn stream_corpus_error(err: MediaError) -> PlaybackHttpError {
     }
 }
 
-async fn load_playback_source(
+pub(super) async fn load_playback_source(
     state: &AppState,
     media_id: Uuid,
 ) -> Result<PlaybackMediaSource, PlaybackHttpError> {
@@ -253,7 +256,7 @@ fn probe_treats_as_present(probe: &std::io::Result<bool>) -> bool {
     }
 }
 
-async fn ensure_playback_source_available(
+pub(super) async fn ensure_playback_source_available(
     state: &AppState,
     source: &PlaybackMediaSource,
 ) -> Result<(), PlaybackHttpError> {
@@ -385,20 +388,23 @@ pub async fn stream_with_progress_handler(
         }
     };
     if let Some(session) = query.transcode_session {
-        let response = super::playback_plan::asset(
-            &state,
-            media_id,
-            validated.user_id,
-            session,
-            query.asset.as_deref().unwrap_or("index.m3u8"),
-            headers
-                .get(header::RANGE)
-                .and_then(|value| value.to_str().ok()),
-        )
-        .await
-        .map_err(|(status, message)| {
-            PlaybackHttpError::plain(status, message)
-        })?;
+        let range = headers
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok());
+        let user = validated.user_id;
+        let name = query.asset.as_deref().unwrap_or("index.m3u8");
+        let response = if state.transcoding_sessions.contains(session).await {
+            super::playback_plan::asset(
+                &state, media_id, user, session, name, range,
+            )
+            .await
+            .map_err(|(status, message)| {
+                PlaybackHttpError::plain(status, message)
+            })?
+        } else {
+            super::playback::asset(&state, user, media_id, session, name, range)
+                .await?
+        };
         let (parts, body) = response.into_parts();
         return Ok(Response::from_parts(parts, guard(body)));
     }
@@ -547,7 +553,7 @@ impl FileDelivery<'_> {
 
 /// HLS assets and direct files implement the same single-range semantics.
 pub(super) fn asset_bytes_response(
-    bytes: Vec<u8>,
+    bytes: axum::body::Bytes,
     content_type: &'static str,
     range: Option<&str>,
 ) -> Response {
@@ -565,8 +571,7 @@ pub(super) fn asset_bytes_response(
             .header(header::CONTENT_RANGE, format!("bytes */{size}"))
             .body(axum::body::Body::empty()),
         RangeRequest::Satisfiable(range) => {
-            let bytes = axum::body::Bytes::from(bytes)
-                .slice(range.start as usize..=range.end as usize);
+            let bytes = bytes.slice(range.start as usize..=range.end as usize);
             builder
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(

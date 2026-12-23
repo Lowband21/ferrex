@@ -10,7 +10,7 @@ use crate::application::auth::AuthApplicationFacade;
 use crate::infra::app_context::AppContext;
 use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
 use crate::infra::config::Config;
-use crate::infra::playback::inspector::Inspector;
+use crate::infra::playback::{inspector::Inspector, service::Playbacks};
 use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
@@ -32,7 +32,10 @@ use ferrex_core::domain::users::auth::{
 use ferrex_core::infra::media::{
     image_service::ImageService, providers::TmdbApiProvider,
 };
-use ferrex_transcode::tools::Tools;
+use ferrex_transcode::{
+    hardware::{Route, Routes},
+    tools::Tools,
+};
 
 #[cfg(feature = "demo")]
 use crate::demo::DemoCoordinator;
@@ -42,6 +45,7 @@ pub struct AppState {
     pub(crate) transcoding_sessions: Arc<super::transcoding::session::Sessions>,
     pub(crate) transcoding_config: Option<super::transcoding::WorkerConfig>,
     inspector: Arc<Inspector>,
+    playbacks: Arc<Playbacks>,
     context: Arc<AppContext>,
     pub(crate) discovery_model_settings_lock: Arc<Mutex<()>>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
@@ -93,12 +97,19 @@ impl AppState {
         movie_batches_cache: Arc<MovieBatchesCache>,
     ) -> Self {
         let ffmpeg = &context.config().ffmpeg;
+        let pool = context.postgres().pool().clone();
         let inspector = Arc::new(Inspector::new(
             Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path),
-            context.postgres().pool().clone(),
+            pool.clone(),
+        ));
+        let playbacks = Arc::new(Playbacks::new(
+            Arc::clone(&inspector),
+            Routes::new(vec![Route::Software]),
+            pool,
         ));
         Self {
             inspector,
+            playbacks,
             transcoding_sessions: Arc::new(
                 super::transcoding::session::Sessions::default(),
             ),
@@ -119,6 +130,10 @@ impl AppState {
 
     pub fn inspector(&self) -> &Arc<Inspector> {
         &self.inspector
+    }
+
+    pub fn playbacks(&self) -> &Arc<Playbacks> {
+        &self.playbacks
     }
 
     /// Explicit opt-in for isolated test/development servers.

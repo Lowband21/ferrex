@@ -46,6 +46,12 @@ impl KeyframeIndex {
         &self.points
     }
 
+    /// The last one that is no later than `time_ms`.
+    pub fn last_before(&self, time_ms: u64) -> Option<u64> {
+        let after = self.points.partition_point(|one| one.time_ms <= time_ms);
+        Some(self.points[..after].last()?.time_ms)
+    }
+
     /// The longest stretch that cannot be entered, up to `end_ms`.
     pub fn longest_gap_ms(&self, end_ms: u64) -> u64 {
         let last = self.points.last().map_or(0, |point| point.time_ms);
@@ -53,6 +59,34 @@ impl KeyframeIndex {
             .windows(2)
             .map(|pair| pair[1].time_ms - pair[0].time_ms)
             .chain([end_ms.saturating_sub(last)])
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The same places counted from `start_ms` on the file's own clock.
+    pub fn moved_back(&self, start_ms: u64) -> Self {
+        let points = self.points.iter().map(|point| KeyPoint {
+            time_ms: point.time_ms.saturating_sub(start_ms),
+            ..*point
+        });
+        Self {
+            points: points.collect(),
+        }
+    }
+
+    /// The most bits per second the file needs between two of `edges_ms`.
+    pub fn peak_rate(&self, edges_ms: &[u64]) -> u64 {
+        let place = |edge: &u64| {
+            let at = self.points.partition_point(|point| point.time_ms < *edge);
+            self.points.get(at).map(|point| (*edge, point.offset_kib))
+        };
+        let places = edges_ms.iter().filter_map(place).collect::<Vec<_>>();
+        places
+            .windows(2)
+            .map(|pair| {
+                let kib = pair[1].1.saturating_sub(pair[0].1);
+                kib * 1024 * 8 * 1000 / (pair[1].0 - pair[0].0).max(1)
+            })
             .max()
             .unwrap_or(0)
     }

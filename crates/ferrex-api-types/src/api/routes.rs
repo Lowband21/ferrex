@@ -394,6 +394,10 @@ pub mod v1 {
             v1_path!("/stream/{id}/transcode/{session}");
         pub const PLAN: &str = v1_path!("/stream/{id}/plan");
         pub const PLAY: &str = v1_path!("/stream/{id}");
+        /// Asks how to play a file on a device (POST).
+        pub const PLAYBACK: &str = v1_path!("/stream/{id}/playback");
+        pub const PLAYBACK_ITEM: &str =
+            v1_path!("/stream/{id}/playback/{playback}");
         pub const PLAYBACK_TICKET: &str = v1_path!("/stream/{id}/ticket");
         pub const REPORT_PROGRESS: &str =
             v1_path!("/stream/{media_type}/{id}/progress");
@@ -414,6 +418,12 @@ pub mod v1 {
 
         pub const MEDIA_ROOT_BROWSER: &str =
             v1_path!("/admin/media/root-browser");
+
+        pub mod playback {
+            pub const DEVICES: &str = v1_path!("/admin/playback/devices");
+            pub const COVERAGE: &str =
+                v1_path!("/admin/playback/devices/{device}/coverage");
+        }
 
         pub mod dev {
             pub const RESET_CHECK: &str = v1_path!("/admin/dev/reset/check");

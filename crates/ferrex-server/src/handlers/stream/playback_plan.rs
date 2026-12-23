@@ -259,7 +259,7 @@ pub async fn asset(
         (bytes, "video/mp4")
     };
     Ok(super::stream_handlers::asset_bytes_response(
-        bytes,
+        bytes.into(),
         content_type,
         range,
     ))

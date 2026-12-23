@@ -61,6 +61,10 @@ impl Inspector {
         &self.tools
     }
 
+    pub(super) fn store(&self) -> &MediaInspections {
+        &self.store
+    }
+
     pub async fn progress(&self) -> Result<InspectionProgress, MediaError> {
         self.store.progress().await
     }

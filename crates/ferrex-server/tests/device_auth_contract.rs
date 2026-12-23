@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signer, SigningKey};
 use ferrex_core::{
-    api::routes::v1,
+    api::routes::{utils::replace_param, v1},
     domain::users::{auth::device::Platform, user::User},
 };
 use ferrex_server::{
@@ -259,6 +259,26 @@ async fn assert_pin_viewer_bootstrap(
             .await
             .assert_status_ok();
     }
+
+    // The film does not exist, but the viewer may ask how to play it.
+    let film = Uuid::now_v7().to_string();
+    let open = replace_param(v1::stream::PLAYBACK, "{id}", &film);
+    server
+        .post(&open)
+        .add_header("Authorization", bearer(token))
+        .json(&json!({"device": {
+            "players": [{"name": "player"}],
+            "screen": {"width": 1920, "height": 1080},
+            "audio_channels": 2,
+        }}))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let close = replace_param(v1::stream::PLAYBACK_ITEM, "{id}", &film);
+    server
+        .delete(&replace_param(&close, "{playback}", &film))
+        .add_header("Authorization", bearer(token))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
 
     // These include privileged routes outside the /admin router, and mutation
     // methods on the same library path that the viewer is allowed to GET.

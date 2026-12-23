@@ -1261,6 +1261,10 @@ where
         Arc::clone(state.inspector()),
         shutdown.child_token(),
     );
+    let playbacks = ferrex_server::infra::playback::service::spawn(
+        Arc::clone(state.playbacks()),
+        shutdown.child_token(),
+    );
     let remote = context.remote();
     let remote_shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -1326,7 +1330,8 @@ where
     tokio::join!(
         orchestrator.shutdown_filesystem_watchers(),
         catalog_worker.shutdown(),
-        async { drop(inspection.await) }
+        async { drop(inspection.await) },
+        async { drop(playbacks.await) }
     );
     info!(
         phase = "watchers_and_catalog",

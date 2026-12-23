@@ -1,0 +1,223 @@
+//! Asking how to play a film, and delivering what the server made of it.
+
+use super::stream_handlers::{
+    PlaybackHttpError, asset_bytes_response, ensure_playback_source_available,
+    load_playback_source,
+};
+use crate::infra::{
+    app_state::AppState,
+    middleware::PLAYLIST_TYPE,
+    playback::service::{AssetError, OpenError, Viewing},
+};
+use axum::{
+    Extension, Json,
+    body::{Body, Bytes},
+    extract::{Path, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use ferrex_core::{
+    api::types::ApiResponse,
+    domain::{content_access::AuthorizedCorpus, users::user::User},
+};
+use ferrex_model::playback::plan::{PlaybackRequest, Reason};
+use ferrex_transcode::{
+    answer::refusal,
+    engine::{Asset, Piece, TrackError},
+};
+use futures_util::{StreamExt, stream};
+use serde::Serialize;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Why a film cannot be played, for apps that want more than the sentence.
+#[derive(Debug, Serialize)]
+struct Refusal {
+    reasons: Vec<Reason>,
+}
+
+pub async fn open(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(user): Extension<User>,
+    Extension(device): Extension<Option<Uuid>>,
+    Path(media): Path<Uuid>,
+    Json(request): Json<PlaybackRequest>,
+) -> Result<Response, PlaybackHttpError> {
+    ensure_access(&state, &corpus, media).await?;
+    let source = load_playback_source(&state, media).await?;
+    ensure_playback_source_available(&state, &source).await?;
+    let viewing = Viewing {
+        user: user.id,
+        device,
+        media,
+        path: source.path,
+    };
+    match state.playbacks().open(viewing, request).await {
+        Ok(playback) => {
+            Ok(Json(ApiResponse::success(playback)).into_response())
+        }
+        Err(OpenError::Unplayable(reasons)) => {
+            let mut body = ApiResponse::success(Refusal {
+                reasons: reasons.clone(),
+            });
+            body.status = "error".into();
+            body.error = Some(refusal(&reasons));
+            Ok((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [("x-media-error", "unplayable")],
+                Json(body),
+            )
+                .into_response())
+        }
+        Err(OpenError::NoPlayer) => Err(PlaybackHttpError::plain(
+            StatusCode::BAD_REQUEST,
+            "The request names no player.",
+        )),
+        Err(OpenError::Unavailable(error)) => {
+            Err(PlaybackHttpError::from_open_error(&error))
+        }
+        Err(OpenError::Busy) => Err(PlaybackHttpError::typed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "The server is looking at too many files right now.",
+        )),
+        Err(OpenError::Store(error)) => {
+            tracing::error!(%media, %error, "a playback was not opened");
+            Err(PlaybackHttpError::internal())
+        }
+    }
+}
+
+pub async fn close(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path((_, playback)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, PlaybackHttpError> {
+    match state.playbacks().close(user.id, playback).await {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(error) => {
+            tracing::error!(%playback, %error, "a playback was not closed");
+            Err(PlaybackHttpError::internal())
+        }
+    }
+}
+
+async fn ensure_access(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    media: Uuid,
+) -> Result<(), PlaybackHttpError> {
+    let access = &state.unit_of_work().content_access;
+    match access.ensure_file_access(corpus, media).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(PlaybackHttpError::media_not_found()),
+        Err(_) => Err(PlaybackHttpError::internal()),
+    }
+}
+
+/// A part of a converted stream. The caller has checked that `user` may watch
+/// `media`.
+pub(super) async fn asset(
+    state: &AppState,
+    user: Uuid,
+    media: Uuid,
+    playback: Uuid,
+    name: &str,
+    range: Option<&str>,
+) -> Result<Response, PlaybackHttpError> {
+    let found = state.playbacks().asset(user, media, playback, name).await;
+    let asset = found.map_err(|error| match error {
+        AssetError::Ended => PlaybackHttpError::typed(
+            StatusCode::GONE,
+            "playback-ended",
+            "This playback has ended.",
+        ),
+        AssetError::NotFound => PlaybackHttpError::plain(
+            StatusCode::NOT_FOUND,
+            "There is no such part.",
+        ),
+        AssetError::Failed(error) => failed(playback, &error),
+        AssetError::Store(error) => {
+            tracing::error!(%playback, %error, "a stream was not found");
+            PlaybackHttpError::internal()
+        }
+    })?;
+    match asset {
+        Asset::Playlist(text) => {
+            Ok(asset_bytes_response(text.into(), PLAYLIST_TYPE, range))
+        }
+        Asset::Head(bytes) => Ok(asset_bytes_response(bytes, TYPE, range)),
+        Asset::Piece(piece) => {
+            // FFmpeg asks for everything in these words.
+            let range = range.filter(|range| *range != "bytes=0-");
+            if !piece.has_sent(range.and_then(first_byte).unwrap_or(0)) {
+                return Err(PlaybackHttpError::typed(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "conversion-changed",
+                    "The server has made this part anew.",
+                ));
+            }
+            piece_response(state, piece, range)
+                .await
+                .map_err(|error| failed(playback, &error))
+        }
+    }
+}
+
+/// Where the part of something that is asked for starts.
+fn first_byte(range: &str) -> Option<usize> {
+    range
+        .strip_prefix("bytes=")?
+        .split_once('-')?
+        .0
+        .parse()
+        .ok()
+}
+
+const TYPE: &str = "video/mp4";
+
+/// Sends a piece while it is still being made, unless only a part of it was
+/// asked for. An error before the first of it still gets a proper answer.
+async fn piece_response(
+    state: &AppState,
+    piece: Arc<Piece>,
+    range: Option<&str>,
+) -> Result<Response, TrackError> {
+    if range.is_some() {
+        let bytes = Bytes::from(piece.whole().await?.concat());
+        return Ok(asset_bytes_response(bytes, TYPE, range));
+    }
+    let mut media = Box::pin(Arc::clone(&piece).read());
+    let first = media.next().await.transpose()?;
+    let mut response = Response::builder()
+        .header(header::CONTENT_TYPE, TYPE)
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::ACCEPT_RANGES, "bytes");
+    if let Some(size) = piece.final_size() {
+        response = response.header(header::CONTENT_LENGTH, size);
+    }
+    let shutdown = state.context().shutdown_token();
+    let stopped = shutdown.clone();
+    let cut_short = stream::once(async move {
+        stopped.is_cancelled().then_some(Err(TrackError::Abandoned))
+    });
+    let body = stream::iter(first.map(Ok))
+        .chain(media)
+        .take_until(shutdown.cancelled_owned())
+        // A body that merely ended would pass for the whole piece.
+        .chain(cut_short.filter_map(std::future::ready));
+    Ok(response
+        .body(Body::from_stream(body))
+        .expect("the headers are valid"))
+}
+
+/// The app opens the film again and goes on where it was.
+fn failed(playback: Uuid, error: &TrackError) -> PlaybackHttpError {
+    tracing::warn!(%playback, %error, "a part of a stream was not delivered");
+    PlaybackHttpError::typed(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "conversion-failed",
+        "The server could not convert this part.",
+    )
+}

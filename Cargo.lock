@@ -3269,7 +3269,9 @@ dependencies = [
 name = "ferrex-transcode"
 version = "0.1.2-alpha"
 dependencies = [
+ "bytes",
  "ferrex-model",
+ "futures-util",
  "libc",
  "serde",
  "serde_json",
@@ -3277,6 +3279,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

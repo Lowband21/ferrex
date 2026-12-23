@@ -7,11 +7,15 @@
 //!
 //! Library files are only ever opened for reading.
 
+pub mod answer;
 pub mod codec_string;
+pub mod engine;
+pub mod hardware;
 pub mod inspect;
 pub mod keyframes;
 pub mod matroska;
 pub mod mp4;
+pub mod plan;
 mod probe;
 mod read_at;
 pub mod tools;

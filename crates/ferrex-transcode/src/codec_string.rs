@@ -1,6 +1,7 @@
 //! RFC 6381 codec names, which playlists carry so that a player can tell
 //! before it starts whether it can decode a stream.
 
+use ferrex_model::playback::facts::VideoTrack;
 use std::fmt::Write;
 
 /// From the decoder configuration a container stores next to the stream
@@ -59,9 +60,7 @@ fn hevc(config: &[u8]) -> Option<String> {
     Some(name)
 }
 
-/// The usual name for a profile and level, for containers that keep the
-/// decoder configuration inside the stream.
-pub fn from_profile(
+fn from_profile(
     codec: &str,
     profile: Option<&str>,
     level: Option<u32>,
@@ -100,6 +99,43 @@ pub fn from_profile(
         _ => None,
     }
 }
+
+/// The usual name for a profile and level, for files that do not store a
+/// decoder configuration next to the stream.
+pub fn usual(track: &VideoTrack) -> Option<String> {
+    let profile = track.profile.as_deref();
+    if track.codec != "vp9" {
+        return from_profile(
+            &track.codec,
+            profile,
+            track.level,
+            track.bit_depth,
+        );
+    }
+    // VP9 does not say what level it needs.
+    let profile = match profile?.strip_prefix("Profile ")? {
+        number @ ("0" | "1" | "2" | "3") => number,
+        _ => return None,
+    };
+    let picture = u64::from(track.width) * u64::from(track.height);
+    let rate = track.frames_per_second().unwrap_or(60.0) * picture as f64;
+    let (.., level) = VP9_LEVELS
+        .into_iter()
+        .find(|(most, fastest, _)| picture <= *most && rate <= *fastest)?;
+    Some(format!("vp09.0{profile}.{level}.{:02}", track.bit_depth))
+}
+
+/// Pixels of a picture, pixels per second, and the level allowing them.
+const VP9_LEVELS: [(u64, f64, u8); 8] = [
+    (245_760, 9_216_000.0, 21),
+    (552_960, 20_736_000.0, 30),
+    (983_040, 36_864_000.0, 31),
+    (2_228_224, 83_558_400.0, 40),
+    (2_228_224, 160_432_128.0, 41),
+    (8_912_896, 311_951_360.0, 50),
+    (8_912_896, 588_251_136.0, 51),
+    (8_912_896, 1_176_502_272.0, 52),
+];
 
 #[cfg(test)]
 mod tests {

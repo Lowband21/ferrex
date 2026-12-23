@@ -117,7 +117,7 @@ impl Tools {
             if status.success() {
                 Ok(output)
             } else {
-                Err(ToolError::Failed(last_line(&message)))
+                Err(ToolError::Failed(complaint(&message)))
             }
         };
         match tokio::time::timeout(timeout, run).await {
@@ -155,7 +155,7 @@ async fn read_limited(
 
 /// Reads everything, so that a child reporting a damaged file is not stopped
 /// by a full pipe, and keeps the end.
-async fn read_tail(
+pub(crate) async fn read_tail(
     source: Option<impl tokio::io::AsyncRead + Unpin>,
 ) -> Vec<u8> {
     const KEPT: usize = 4096;
@@ -179,19 +179,28 @@ pub enum ToolError {
     TimedOut,
     #[error("the program printed more than expected")]
     TooMuchOutput,
-    /// The last line it printed. FFmpeg puts file names in its messages, so
-    /// this goes to the server's log and never to a client.
+    /// What it printed last. FFmpeg puts file names in its messages, so this
+    /// goes to the server's log and never to a client.
     #[error("the program failed: {0}")]
     Failed(String),
 }
 
-fn last_line(message: &[u8]) -> String {
-    String::from_utf8_lossy(message)
+/// The end of what a program printed. FFmpeg names the cause first and then
+/// what it could not do because of it.
+pub(crate) fn complaint(message: &[u8]) -> String {
+    let message = String::from_utf8_lossy(message);
+    let mut lines = message
         .lines()
-        .rfind(|line| !line.trim().is_empty())
-        .unwrap_or("no message")
-        .trim()
-        .to_owned()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>();
+    lines.reverse();
+    if lines.is_empty() {
+        return "no message".into();
+    }
+    lines.join("; ")
 }
 
 fn passed_on(name: &OsStr) -> bool {
@@ -288,7 +297,9 @@ mod tests {
             i=$((i+1)); done; echo done";
         assert_eq!(run(talkative, 100, 20).await.unwrap(), b"done\n");
         match run("echo first >&2; echo why >&2; exit 3", 100, 10).await {
-            Err(ToolError::Failed(message)) => assert_eq!(message, "why"),
+            Err(ToolError::Failed(message)) => {
+                assert_eq!(message, "first; why");
+            }
             other => panic!("{other:?}"),
         }
         assert!(matches!(

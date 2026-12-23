@@ -18,6 +18,7 @@ pub mod media;
 pub mod media_cards;
 pub mod media_progress;
 pub mod media_repo_sync;
+pub mod playback;
 pub mod playback_defaults;
 pub mod responses;
 pub mod scan;

@@ -40,6 +40,14 @@ pub struct Facts {
     pub keyframes: Option<KeyframeIndex>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Film {
+    pub media_file_id: Uuid,
+    pub filename: String,
+    pub facts: MediaFacts,
+    pub keyframes: Option<KeyframeIndex>,
+}
+
 /// A file the background inspection has to look at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
@@ -102,6 +110,45 @@ impl MediaInspections {
             complete: row.complete,
             outcome,
         }))
+    }
+
+    /// Some of the films that are understood, in the order of their ids.
+    pub async fn films(
+        &self,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Film>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT mf.id, mf.filename, i.facts AS "facts!", i.keyframes
+            FROM media_inspections i
+            JOIN media_files mf ON mf.id = i.media_file_id
+            WHERE i.facts IS NOT NULL
+              AND i.facts_version = $1
+              AND mf.is_available
+              AND mf.tombstoned_at IS NULL
+              AND ($2::uuid IS NULL OR mf.id > $2)
+            ORDER BY mf.id
+            LIMIT $3
+            "#,
+            FACTS_VERSION,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(Film {
+                    media_file_id: row.id,
+                    filename: row.filename,
+                    facts: serde_json::from_value(row.facts)?,
+                    keyframes: row
+                        .keyframes
+                        .and_then(|bytes| KeyframeIndex::decode(&bytes)),
+                })
+            })
+            .collect()
     }
 
     /// `complete` when reading the file to the end cannot add anything.

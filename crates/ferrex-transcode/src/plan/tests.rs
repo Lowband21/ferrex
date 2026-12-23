@@ -1,0 +1,793 @@
+use super::*;
+use crate::keyframes::KeyPoint;
+use ferrex_model::playback::{
+    device::Screen,
+    facts::Label,
+    plan::{Attempt, Part},
+};
+use serde_json::{Value, json};
+
+enum Server {
+    /// Makes whatever is wanted.
+    Fast,
+    /// Cannot draw subtitles into a picture.
+    Plain,
+    /// Keeps up with this many lines.
+    Slow(u32),
+    /// Only repackages.
+    Idle,
+}
+
+impl Converter for Server {
+    fn convert(
+        &self,
+        _source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        match self {
+            Self::Fast => Some(wanted.clone()),
+            Self::Plain => wanted.burn.is_none().then(|| wanted.clone()),
+            Self::Slow(lines) => {
+                let most = (lines * 16 / 9, *lines);
+                Some(wanted.shrunk(inside(wanted.size(), most)))
+            }
+            Self::Idle => None,
+        }
+    }
+}
+
+fn device(value: Value) -> Device {
+    serde_json::from_value(value).unwrap()
+}
+
+/// Apple's player beside VLC.
+fn iphone() -> Device {
+    let any = |codec: &str, width: u32, height: u32| {
+        json!({"codec": codec, "max_width": width, "max_height": height,
+            "bit_depth": 10, "chroma": ["4:2:0", "4:2:2", "4:4:4"]})
+    };
+    device(json!({
+        "screen": {"width": 2532, "height": 1170},
+        "audio_channels": 6,
+        "players": [{
+            "name": "apple",
+            "containers": ["mp4"],
+            "video": [
+                {"codec": "h264", "profiles": ["High"], "max_width": 4096, "max_height": 2304,
+                    "max_frame_rate": 60.0},
+                {"codec": "hevc", "max_width": 4096, "max_height": 2304, "max_frame_rate": 60.0,
+                    "bit_depth": 10, "dolby_vision": [5, 8]},
+            ],
+            "audio": [
+                {"codec": "aac", "max_channels": 8}, {"codec": "ac3", "max_channels": 6},
+                {"codec": "eac3", "max_channels": 8}, {"codec": "mp3", "max_channels": 2},
+            ],
+            "subtitles": ["mov_text"],
+            "hdr": ["hdr10", "hlg", "dolby_vision"],
+            "stream": {"video": ["h264", "hevc"], "audio": ["aac", "ac3", "eac3"],
+                "audio_tracks": true, "subtitles": true, "adaptive": true},
+        }, {
+            "name": "vlc",
+            "containers": ["matroska", "mp4", "avi", "mpegts", "m2ts", "asf"],
+            "video": [
+                any("h264", 4096, 2304), any("hevc", 4096, 2304), any("av1", 1920, 1080),
+                any("mpeg4", 1920, 1080), any("vc1", 1920, 1080), any("mpeg2video", 1920, 1080),
+            ],
+            "audio": [
+                {"codec": "aac", "max_channels": 8}, {"codec": "ac3", "max_channels": 6},
+                {"codec": "eac3", "max_channels": 8}, {"codec": "mp3", "max_channels": 2},
+                {"codec": "dts", "max_channels": 8}, {"codec": "truehd", "max_channels": 8},
+            ],
+            "subtitles": ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle", "mov_text"],
+            "subtitle_files": ["ass", "srt"],
+            "tone_maps": ["hdr10", "hlg"],
+            "deinterlaces": true,
+        }],
+    }))
+}
+
+/// An older television: 1080p H.264 and stereo.
+fn basic() -> Device {
+    device(json!({
+        "screen": {"width": 1920, "height": 1080},
+        "audio_channels": 2,
+        "players": [{
+            "name": "media3",
+            "containers": ["matroska", "mp4"],
+            "video": [{"codec": "h264", "profiles": ["High"], "max_width": 1920, "max_height": 1080,
+                "max_frame_rate": 30.0, "max_bit_rate": 40_000_000}],
+            "audio": [{"codec": "aac", "max_channels": 2}, {"codec": "mp3", "max_channels": 2}],
+            "subtitles": ["subrip"],
+            "subtitle_files": ["srt"],
+            "stream": {"video": ["h264"], "audio": ["aac"], "audio_tracks": true, "adaptive": true},
+        }],
+    }))
+}
+
+/// Everything decodes; nothing is sent as HDR.
+fn desktop() -> Device {
+    let any = |codec: &str| {
+        json!({"codec": codec, "max_width": 8192, "max_height": 4320, "bit_depth": 12,
+            "chroma": ["4:2:0", "4:2:2", "4:4:4", "other"], "dolby_vision": [5, 7, 8]})
+    };
+    let sound = |codec: &str| json!({"codec": codec, "max_channels": 8});
+    let video = ["h264", "hevc", "av1", "vp9", "mpeg4", "vc1", "mpeg2video"];
+    let video = video.map(any);
+    let audio = ["aac", "ac3", "eac3", "dts", "truehd", "flac", "mp3"];
+    let audio = audio.map(sound);
+    device(json!({
+        "screen": {"width": 2560, "height": 1440},
+        "audio_channels": 2,
+        "players": [{
+            "name": "mpv",
+            "containers": ["matroska", "mp4", "avi", "mpegts", "m2ts", "asf", "flv", "mpeg"],
+            "video": video,
+            "audio": audio,
+            "subtitles": ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle", "mov_text"],
+            "subtitle_files": ["ass", "srt"],
+            "tone_maps": ["hdr10", "hdr10_plus", "hlg", "dolby_vision"],
+            "deinterlaces": true,
+            "stream": {"video": ["h264", "hevc"], "audio": ["aac", "ac3", "eac3"]},
+        }],
+    }))
+}
+
+/// A 1080p H.264 film with stereo AAC in MKV, changed by `edit`.
+fn film(edit: impl FnOnce(&mut MediaFacts)) -> MediaFacts {
+    let mut facts = serde_json::from_value(json!({
+        "container": "matroska", "duration": 6000.0, "bit_rate": 8_000_000,
+        "video": [{"index": 0, "codec": "h264", "profile": "High", "width": 1920, "height": 1080,
+            "bit_depth": 8, "chroma": "4:2:0", "pixel_format": "yuv420p",
+            "frame_rate": [24000, 1001], "transfer": "sdr"}],
+        "audio": [{"index": 1, "codec": "aac", "channels": 2, "sample_rate": 48000,
+            "bit_rate": 192_000, "language": "eng"}],
+    }))
+    .unwrap();
+    edit(&mut facts);
+    facts
+}
+
+fn uhd(facts: &mut MediaFacts) {
+    let video = &mut facts.video[0];
+    video.codec = "hevc".into();
+    video.profile = Some("Main 10".into());
+    (video.width, video.height) = (3840, 2160);
+    video.bit_depth = 10;
+    video.transfer = Transfer::Pq;
+    facts.bit_rate = Some(60_000_000);
+}
+
+fn dts(facts: &mut MediaFacts) {
+    let audio = &mut facts.audio[0];
+    audio.codec = "dts".into();
+    audio.profile = Some("DTS-HD MA".into());
+    audio.channels = 8;
+    audio.bit_rate = Some(4_000_000);
+}
+
+fn subtitle(facts: &mut MediaFacts, codec: &str, form: SubtitleForm) {
+    facts
+        .subtitles
+        .push(ferrex_model::playback::facts::SubtitleTrack {
+            index: 2,
+            codec: codec.into(),
+            form,
+            indexed: true,
+            label: Label {
+                language: Some("ger".into()),
+                default: true,
+                ..Label::default()
+            },
+        });
+}
+
+fn asks(device: Device) -> PlaybackRequest {
+    PlaybackRequest {
+        device,
+        audio: None,
+        subtitle: None,
+        position: None,
+        quality: Quality::Auto,
+        connection: None,
+        failed: vec![],
+        replaces: None,
+    }
+}
+
+fn keyframes() -> KeyframeIndex {
+    let points = (0..1500)
+        .map(|n| KeyPoint {
+            time_ms: n * 4000,
+            offset_kib: n * 1000,
+        })
+        .collect();
+    KeyframeIndex::new(points).unwrap()
+}
+
+fn answer(facts: &MediaFacts, request: &PlaybackRequest) -> Plan {
+    answer_from(&Server::Fast, facts, request).unwrap()
+}
+
+fn answer_from(
+    server: &Server,
+    facts: &MediaFacts,
+    request: &PlaybackRequest,
+) -> Result<Plan, Unplayable> {
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts,
+        keyframes: Some(&keyframes),
+        files: &[],
+        request,
+    };
+    plan(&situation, server)
+}
+
+fn kinds(plan: &Plan) -> Vec<ReasonKind> {
+    plan.reasons.iter().map(|reason| reason.kind).collect()
+}
+
+fn encoded(plan: &Plan) -> &VideoTarget {
+    let stream = plan.stream.as_ref().unwrap();
+    match &stream.video[stream.first] {
+        VideoForm::Encode(target) => target,
+        VideoForm::Copy => panic!("copied"),
+    }
+}
+
+#[test]
+fn whatever_a_device_plays_without_loss_stays_original() {
+    let plain = film(|_| {});
+    let mp4 = film(|facts| facts.container = "mp4".into());
+    let hdr = film(|facts| {
+        uhd(facts);
+        dts(facts);
+    });
+    let old = film(|facts| {
+        facts.container = "avi".into();
+        facts.video[0].codec = "mpeg4".into();
+    });
+    let cases = [
+        (&plain, iphone(), "vlc"),
+        (&mp4, iphone(), "apple"),
+        (&old, iphone(), "vlc"),
+        (&plain, basic(), "media3"),
+        (&plain, desktop(), "mpv"),
+        (&hdr, desktop(), "mpv"),
+        (&old, desktop(), "mpv"),
+    ];
+    for (facts, device, player) in cases {
+        let plan = answer(facts, &asks(device));
+        assert_eq!(
+            (plan.method, plan.player.as_str()),
+            (Method::Original, player)
+        );
+        assert_eq!(
+            (plan.reasons, plan.stream),
+            (vec![], None),
+            "{}",
+            facts.container
+        );
+    }
+}
+
+#[test]
+fn hdr_moves_to_the_player_that_can_show_it() {
+    let facts = film(|facts| {
+        uhd(facts);
+        dts(facts);
+    });
+    let plan = answer(&facts, &asks(iphone()));
+    assert_eq!(
+        (plan.player.as_str(), plan.method),
+        ("apple", Method::AudioConverted)
+    );
+    assert_eq!(
+        kinds(&plan),
+        [
+            ReasonKind::KeepsHdr,
+            ReasonKind::Container,
+            ReasonKind::AudioCodec
+        ]
+    );
+    assert_eq!(plan.reasons[2].detail.as_deref(), Some("DTS-HD MA 7.1"));
+    let stream = plan.stream.unwrap();
+    assert_eq!(stream.video, [VideoForm::Copy]);
+    assert_eq!(
+        stream.audio[0].encode,
+        Some(AudioTarget {
+            codec: AudioCodec::Eac3,
+            channels: 6,
+            bit_rate: 768_000
+        })
+    );
+}
+
+#[test]
+fn dolby_vision_is_kept_or_replaced_by_what_the_screen_shows() {
+    let dolby = |profile, compatibility| {
+        film(|facts| {
+            uhd(facts);
+            facts.video[0].dolby_vision =
+                Some(ferrex_model::playback::facts::DolbyVision {
+                    profile,
+                    level: 6,
+                    compatibility,
+                    enhancement_layer: profile == 7,
+                });
+        })
+    };
+    for (profile, compatibility) in [(5, 0), (8, 1), (7, 6)] {
+        let plan = answer(&dolby(profile, compatibility), &asks(iphone()));
+        assert_eq!(
+            (plan.player.as_str(), plan.method),
+            ("apple", Method::Repackaged)
+        );
+    }
+
+    // An HDR television without Dolby Vision plays the HDR10 underneath, but
+    // profile 5 has none.
+    let mut television = basic();
+    let player = &mut television.players[0];
+    player.hdr = vec![ferrex_model::playback::device::Hdr::Hdr10];
+    player.video.push(
+        serde_json::from_value(
+            json!({"codec": "hevc", "max_width": 3840, "max_height": 2160,
+            "bit_depth": 10}),
+        )
+        .unwrap(),
+    );
+    player.stream.as_mut().unwrap().video.push("hevc".into());
+    let request = asks(television);
+    assert_eq!(answer(&dolby(8, 1), &request).method, Method::Original);
+    let plan = answer(&dolby(5, 0), &request);
+    assert_eq!(plan.method, Method::VideoConverted);
+    assert_eq!(kinds(&plan), [ReasonKind::Hdr]);
+    let target = encoded(&plan);
+    assert_eq!(
+        (target.codec, target.transfer, target.bit_depth),
+        (VideoCodec::Hevc, Transfer::Pq, 10)
+    );
+
+    // Some devices list Dolby Vision as a decoder of its own.
+    let mut separate = iphone();
+    let video = &mut separate.players[0].video;
+    let mut plain = video[1].clone();
+    plain.dolby_vision.clear();
+    video.insert(1, plain);
+    let plan = answer(&dolby(5, 0), &asks(separate));
+    assert_eq!(plan.method, Method::Repackaged);
+}
+
+#[test]
+fn a_basic_television_gets_a_picture_that_fits_it() {
+    let facts = film(|facts| {
+        uhd(facts);
+        dts(facts);
+    });
+    let plan = answer(&facts, &asks(basic()));
+    assert_eq!(plan.method, Method::VideoConverted);
+    let target = encoded(&plan);
+    assert_eq!(
+        (target.codec, target.width, target.height, target.transfer),
+        (VideoCodec::H264, 1920, 1080, Transfer::Sdr)
+    );
+    let audio = plan.stream.as_ref().unwrap().audio[0].encode.unwrap();
+    assert_eq!((audio.codec, audio.channels), (AudioCodec::Aac, 2));
+
+    // Wide films keep their shape, and small ones their size.
+    let wide = film(|facts| {
+        uhd(facts);
+        facts.video[0].height = 1600;
+    });
+    let plan = answer(&wide, &asks(basic()));
+    assert_eq!((encoded(&plan).width, encoded(&plan).height), (1920, 800));
+    let dvd = film(|facts| {
+        let video = &mut facts.video[0];
+        video.codec = "mpeg2video".into();
+        (video.width, video.height) = (720, 576);
+        video.pixel_aspect = Ratio::new(64, 45);
+        facts.bit_rate = Some(6_000_000);
+    });
+    let plan = answer(&dvd, &asks(basic()));
+    assert_eq!((encoded(&plan).width, encoded(&plan).height), (1024, 576));
+}
+
+#[test]
+fn a_picture_too_large_or_fast_for_a_decoder_is_shrunk_to_fit() {
+    // 1080p at 60 frames is twice what this television decodes.
+    let sport = film(|facts| facts.video[0].frame_rate = Ratio::new(60, 1));
+    let plan = answer(&sport, &asks(basic()));
+    assert_eq!(kinds(&plan), [ReasonKind::FrameRate]);
+    let target = encoded(&plan);
+    assert_eq!((target.width, target.height), (1356, 762));
+
+    // Its H.264 decoder stops at 1080p, but HEVC fills the screen.
+    let mut television = basic();
+    television.screen = Screen {
+        width: 3840,
+        height: 2160,
+    };
+    let film = film(|facts| {
+        uhd(facts);
+        facts.video[0].codec = "av1".into();
+    });
+    let target = encoded(&answer(&film, &asks(television.clone()))).clone();
+    assert_eq!((target.codec, target.height), (VideoCodec::H264, 1080));
+    let player = &mut television.players[0];
+    player.video.push(
+        serde_json::from_value(
+            json!({"codec": "hevc", "max_width": 3840, "max_height": 2160}),
+        )
+        .unwrap(),
+    );
+    player.stream.as_mut().unwrap().video.push("hevc".into());
+    let target = encoded(&answer(&film, &asks(television))).clone();
+    assert_eq!((target.codec, target.height), (VideoCodec::Hevc, 2160));
+}
+
+#[test]
+fn needed_subtitles_are_shown_by_the_cheapest_means() {
+    let image = film(|facts| {
+        uhd(facts);
+        subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image);
+    });
+    // Drawn into the picture, since only VLC could show both and only in SDR.
+    let plan = answer(&image, &asks(iphone()));
+    assert_eq!(plan.subtitle.as_ref().unwrap().by, ShownBy::Picture);
+    assert_eq!(encoded(&plan).burn, Some(SubtitleChoice::Track(2)));
+    assert!(kinds(&plan).contains(&ReasonKind::Subtitles));
+    // Without them the picture needs no change.
+    let mut request = asks(iphone());
+    request.subtitle = Some(SubtitleChoice::Off);
+    assert_eq!(answer(&image, &request).method, Method::Repackaged);
+    // Asking for the original wins over the wish to keep HDR.
+    let mut request = asks(iphone());
+    request.quality = Quality::Original;
+    let plan = answer(&image, &request);
+    assert_eq!(
+        (plan.player.as_str(), plan.method),
+        ("vlc", Method::Original)
+    );
+
+    // Text travels beside the picture.
+    let text = film(|facts| {
+        uhd(facts);
+        subtitle(facts, "ass", SubtitleForm::Text);
+    });
+    let plan = answer(&text, &asks(iphone()));
+    assert_eq!(plan.method, Method::Repackaged);
+    assert_eq!(plan.subtitle.unwrap().by, ShownBy::Player);
+
+    // A server that cannot draw them still plays the film.
+    let request = asks(basic());
+    let mut pgs =
+        film(|facts| subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image));
+    for (edit, method) in [
+        ((|_| {}) as fn(&mut MediaFacts), Method::Original),
+        (dts, Method::AudioConverted),
+        (uhd, Method::VideoConverted),
+    ] {
+        edit(&mut pgs);
+        let plan = answer_from(&Server::Plain, &pgs, &request).unwrap();
+        assert_eq!(plan.method, method);
+        assert_eq!(plan.subtitle.unwrap().by, ShownBy::Nobody);
+    }
+}
+
+#[test]
+fn captions_in_the_films_own_language_stay_off() {
+    let mut facts = film(|facts| {
+        subtitle(facts, "subrip", SubtitleForm::Text);
+    });
+    assert_eq!(needed_subtitle(&facts, facts.main_audio()), Some(2));
+    facts.subtitles[0].label.language = Some("eng".into());
+    assert_eq!(needed_subtitle(&facts, facts.main_audio()), None);
+    facts.subtitles[0].label.forced = true;
+    assert_eq!(needed_subtitle(&facts, facts.main_audio()), Some(2));
+}
+
+#[test]
+fn a_slow_connection_steps_down_and_can_climb_back() {
+    let facts = film(uhd);
+    let mut request = asks(iphone());
+    request.connection = Some(4_000_000);
+    let plan = answer(&facts, &request);
+    assert_eq!(plan.reasons[0].kind, ReasonKind::Connection);
+    let stream = plan.stream.as_ref().unwrap();
+    let rates = stream
+        .video
+        .iter()
+        .map(|form| match form {
+            VideoForm::Copy => u64::MAX,
+            VideoForm::Encode(target) => target.bit_rate,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(stream.video[0], VideoForm::Copy);
+    assert!(
+        rates.len() == 8 && rates.is_sorted_by(|a, b| a > b),
+        "{rates:?}"
+    );
+    let first = encoded(&plan);
+    assert_eq!((first.height, first.transfer), (720, Transfer::Pq));
+    assert!(first.bit_rate < 2_500_000);
+
+    // A player that cannot switch gets the one stream that fits.
+    let mut request = asks(desktop());
+    request.connection = Some(4_000_000);
+    let plan = answer(&facts, &request);
+    assert_eq!(plan.stream.as_ref().unwrap().video.len(), 1);
+    assert_eq!(encoded(&plan).height, 720);
+    // A fast enough connection changes nothing.
+    request.connection = Some(80_000_000);
+    assert_eq!(answer(&facts, &request).method, Method::Original);
+    // Even one slower than every step gets something.
+    request.connection = Some(100_000);
+    assert_eq!(encoded(&answer(&facts, &request)).height, 480);
+    // The original with pauses is better than nothing.
+    let plan = answer_from(&Server::Idle, &facts, &request).unwrap();
+    assert_eq!(plan.method, Method::Original);
+
+    // A player is not led to a quality the server cannot keep up with.
+    let mut request = asks(iphone());
+    request.connection = Some(4_000_000);
+    let plan = answer_from(&Server::Slow(720), &facts, &request).unwrap();
+    let forms = plan.stream.unwrap().video;
+    let lines = forms.iter().map(|form| match form {
+        VideoForm::Copy => 2160,
+        VideoForm::Encode(target) => target.height,
+    });
+    assert_eq!(lines.collect::<Vec<_>>(), [2160, 720, 720, 480, 480]);
+}
+
+#[test]
+fn a_chosen_quality_is_what_arrives() {
+    let facts = film(uhd);
+    let mut request = asks(desktop());
+    request.quality = Quality::P1080;
+    let plan = answer(&facts, &request);
+    assert_eq!(kinds(&plan), [ReasonKind::Quality]);
+    let target = encoded(&plan);
+    assert_eq!((target.width, target.height), (1920, 1080));
+    assert!(target.bit_rate <= 9_500_000);
+    // Without a converter there is only the original.
+    let plan = answer_from(&Server::Idle, &facts, &request).unwrap();
+    assert_eq!(plan.method, Method::Original);
+    // A choice made for a larger film changes nothing here.
+    let small = film(|_| {});
+    assert_eq!(answer(&small, &request).method, Method::Original);
+
+    let offered =
+        |width, height, rate| ladder::choices((width, height), Some(rate));
+    use Quality::{P480, P720, P1080, P2160};
+    assert_eq!(offered(3840, 1600, 60_000_000), [P2160, P1080, P720, P480]);
+    assert_eq!(offered(3840, 2160, 15_000_000), [P1080, P720, P480]);
+    assert_eq!(offered(1920, 800, 8_000_000), [P720, P480]);
+    assert_eq!(offered(1024, 576, 6_000_000), [P480]);
+    assert_eq!(offered(640, 352, 1_000_000), []);
+
+    // Only what the server can really make is offered.
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts: &facts,
+        keyframes: Some(&keyframes),
+        files: &[],
+        request: &request,
+    };
+    let offered = |server| qualities(&situation, &server);
+    assert_eq!(offered(Server::Fast), [P2160, P1080, P720, P480]);
+    assert_eq!(offered(Server::Slow(720)), [P720, P480]);
+    assert_eq!(offered(Server::Idle), []);
+}
+
+#[test]
+fn each_failure_leads_to_something_else_until_nothing_is_left() {
+    let facts = film(|facts| {
+        uhd(facts);
+        dts(facts);
+    });
+    let try_all = |device, part| {
+        let mut request = asks(device);
+        let mut seen = Vec::new();
+        while let Ok(plan) = answer_from(&Server::Fast, &facts, &request) {
+            let what = (plan.player.clone(), plan.method, plan.stream.clone());
+            assert!(!seen.contains(&what), "tried again: {what:?}");
+            seen.push(what);
+            request.failed.push(Attempt {
+                player: plan.player,
+                method: plan.method,
+                part,
+            });
+        }
+        seen
+    };
+    let seen = try_all(iphone(), None);
+    let methods = seen.iter().map(|one| one.1).collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        [
+            Method::AudioConverted,
+            Method::VideoConverted,
+            Method::Original,
+            Method::VideoConverted,
+        ]
+    );
+    let Some(Stream { video, .. }) = &seen[3].2 else {
+        panic!()
+    };
+    assert!(matches!(&video[0], VideoForm::Encode(target)
+        if target.codec == VideoCodec::H264 && target.height == 1080));
+
+    // When it is the sound that fails, it gets plainer each time.
+    let sound = |device| {
+        let seen = try_all(device, Some(Part::Audio)).into_iter();
+        let streams = seen.filter_map(|one| one.2);
+        let sound = streams.map(|stream| stream.audio[0].encode);
+        sound.map(|one| one.unwrap().channels).collect::<Vec<_>>()
+    };
+    assert_eq!(sound(iphone()), [6, 2]);
+    assert_eq!(sound(basic()), [2]);
+}
+
+#[test]
+fn a_failed_part_is_the_only_one_replaced() {
+    let facts = film(|_| {});
+    let mut request = asks(basic());
+    request.failed.push(Attempt {
+        player: "media3".into(),
+        method: Method::Original,
+        part: Some(Part::Audio),
+    });
+    let plan = answer(&facts, &request);
+    assert_eq!(plan.method, Method::AudioConverted);
+    request.failed[0].part = Some(Part::Video);
+    let plan = answer(&facts, &request);
+    assert_eq!(plan.method, Method::VideoConverted);
+    assert_eq!(plan.stream.unwrap().audio[0].encode, None);
+}
+
+#[test]
+fn a_film_without_an_end_is_only_played_as_it_is() {
+    let facts = film(|facts| facts.duration = None);
+    assert_eq!(answer(&facts, &asks(basic())).method, Method::Original);
+    let facts = film(|facts| {
+        facts.duration = None;
+        dts(facts);
+    });
+    let refused = answer_from(&Server::Fast, &facts, &asks(basic()));
+    assert_eq!(refused.unwrap_err().reasons[0].kind, ReasonKind::AudioCodec);
+}
+
+#[test]
+fn a_slow_server_prefers_more_lines_to_a_newer_codec() {
+    struct Slow;
+    impl Converter for Slow {
+        fn convert(
+            &self,
+            _source: &VideoTrack,
+            wanted: &VideoTarget,
+        ) -> Option<VideoTarget> {
+            let most = match wanted.codec {
+                VideoCodec::H264 => (1920, 1080),
+                VideoCodec::Hevc => (1280, 720),
+            };
+            Some(wanted.shrunk(inside(wanted.size(), most)))
+        }
+    }
+    let facts = film(|facts| {
+        uhd(facts);
+        facts.video[0].codec = "av1".into();
+        facts.video[0].transfer = Transfer::Sdr;
+    });
+    let mut request = asks(iphone());
+    request.device.screen = Screen {
+        width: 3840,
+        height: 2160,
+    };
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts: &facts,
+        keyframes: Some(&keyframes),
+        files: &[],
+        request: &request,
+    };
+    let plan = plan(&situation, &Slow).unwrap();
+    let target = encoded(&plan);
+    assert_eq!((target.codec, target.height), (VideoCodec::H264, 1080));
+    assert_eq!(kinds(&plan).last(), Some(&ReasonKind::ServerSpeed));
+}
+
+/// Words from a newer app only cost what they stand for.
+#[test]
+fn unknown_words_do_not_spoil_a_request() {
+    let mut value = serde_json::to_value(asks(iphone())).unwrap();
+    value["quality"] = json!("1440p");
+    value["failed"] =
+        json!([{"player": "x", "method": "original", "part": "smell"}]);
+    let player = &mut value["device"]["players"][0];
+    player["hdr"] = json!(["hdr10", "hdr12"]);
+    player["subtitle_files"] = json!(["ttml", "srt"]);
+    let request: PlaybackRequest = serde_json::from_value(value).unwrap();
+    assert_eq!(request.quality, Quality::Auto);
+    assert_eq!(request.failed[0].part, Some(Part::Unknown));
+    assert_eq!(answer(&film(uhd), &request).player, "apple");
+}
+
+/// Every combination of common contents on every device: the answer is always
+/// something the chosen player takes, and conversion always has a reason.
+#[test]
+fn every_answer_fits_the_player_it_names() {
+    let containers = ["matroska", "mp4", "avi", "m2ts"];
+    let codecs = ["h264", "hevc", "av1", "mpeg4", "vc1", "mpeg2video"];
+    let sounds = [("aac", 2), ("eac3", 6), ("dts", 8), ("truehd", 8)];
+    let subtitles = [
+        None,
+        Some(("subrip", SubtitleForm::Text)),
+        Some(("hdmv_pgs_subtitle", SubtitleForm::Image)),
+    ];
+    let mut checked = 0;
+    for container in containers {
+        for codec in codecs {
+            for (sound, channels) in sounds {
+                for shown in subtitles {
+                    for hdr in [false, true] {
+                        for interlaced in [false, true] {
+                            let facts = film(|facts| {
+                                if hdr {
+                                    uhd(facts);
+                                }
+                                facts.container = container.into();
+                                facts.video[0].codec = codec.into();
+                                facts.video[0].interlaced = interlaced;
+                                facts.audio[0].codec = sound.into();
+                                facts.audio[0].channels = channels;
+                                if let Some((codec, form)) = shown {
+                                    subtitle(facts, codec, form);
+                                }
+                            });
+                            for device in [iphone(), basic(), desktop()] {
+                                let request = asks(device);
+                                let plan = answer(&facts, &request);
+                                check(&facts, &request, &plan);
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 4 * 6 * 4 * 3 * 2 * 2 * 3);
+}
+
+fn check(facts: &MediaFacts, request: &PlaybackRequest, plan: &Plan) {
+    let mut players = request.device.players.iter();
+    let player = players.find(|one| one.name == plan.player).unwrap();
+    let describe = || format!("{facts:?} on {}: {plan:?}", player.name);
+    assert_ne!(
+        plan.subtitle.as_ref().map(|one| one.by),
+        Some(ShownBy::Nobody)
+    );
+    let Some(stream) = &plan.stream else {
+        assert_eq!(plan.method, Method::Original);
+        assert!(player.containers.contains(&facts.container));
+        return;
+    };
+    assert!(!plan.reasons.is_empty(), "{}", describe());
+    let support = player.stream.as_ref().unwrap();
+    for form in &stream.video {
+        let picture = match form {
+            VideoForm::Copy => fit::Picture::from(&facts.video[0]),
+            VideoForm::Encode(target) => fit::Picture::from(target),
+        };
+        assert!(fit::takes(player, picture), "{}", describe());
+        assert!(support.video.iter().any(|name| name == picture.codec));
+    }
+    for form in &stream.audio {
+        let name = match form.encode {
+            Some(target) => target.codec.name(),
+            None => &facts.audio[0].codec,
+        };
+        assert!(support.audio.iter().any(|one| one == name));
+    }
+}

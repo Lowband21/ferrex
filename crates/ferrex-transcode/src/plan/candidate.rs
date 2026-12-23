@@ -1,0 +1,652 @@
+//! The ways one player could play the file, and what each would cost.
+
+use super::{
+    AudioCodec, AudioForm, AudioTarget, Context, Converter, Plan, Selection,
+    Shown, ShownBy, Situation, Stream, VideoCodec, VideoForm, VideoTarget,
+    fit::{self, Picture, Range},
+    ladder,
+};
+use ferrex_model::playback::{
+    device::{StreamSupport, SubtitleFormat},
+    facts::{AudioTrack, SubtitleForm, Transfer},
+    plan::{Attempt, Limits, Method, Part, Quality, Reason, ReasonKind},
+};
+
+/// What the viewer loses, and then what it costs the server. Compared field
+/// by field from the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Loss {
+    /// Not the quality the viewer asked for.
+    unwanted: bool,
+    /// More than the connection carries, so that it stops to load.
+    stalls: bool,
+    no_subtitles: bool,
+    /// Lines missing from what the file and the screen have.
+    lines: u32,
+    /// HDR brought down to SDR. The same for every way to play an SDR file.
+    sdr: bool,
+    /// Interlaced lines on the screen.
+    combed: bool,
+    encoded: bool,
+    /// HDR10 where another way keeps Dolby Vision.
+    range: Range,
+    fewer_channels: bool,
+    sound_encoded: bool,
+    /// Styled subtitles shown as plain text.
+    plain_subtitles: bool,
+    method: Method,
+    order: usize,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Candidate {
+    pub loss: Loss,
+    player: String,
+    stream: Option<Stream>,
+    subtitle: Option<Shown>,
+    /// The server had to settle for a smaller picture.
+    slow_server: bool,
+}
+
+/// Longest stretch of film a stream may hold in one piece. Players wait for
+/// the start of a piece before they can show anything after a seek.
+const LONGEST_PIECE_MS: u64 = 30_000;
+/// A playlist lists every piece. Nothing real is longer, in seconds.
+const LONGEST_FILM: f64 = 100.0 * 3600.0;
+
+impl Context<'_> {
+    /// Playing the file as it is.
+    pub(super) fn original(&self) -> Result<Candidate, Vec<Reason>> {
+        let Selection {
+            video,
+            audio,
+            subtitle,
+        } = self.selection;
+        let facts = self.situation.facts;
+        let mut reasons = Vec::new();
+        if self.attempts().any(|one| one.method == Method::Original) {
+            reasons.push(because(ReasonKind::Failed, None));
+        }
+        if !self.player.containers.contains(&facts.container) {
+            reasons.push(because(
+                ReasonKind::Container,
+                Some(fit::container_label(&facts.container)),
+            ));
+        }
+        let range = fit::shown(self.player, video, false);
+        let sound = audio.map_or(Ok(()), |one| fit::sound(self.player, one));
+        let range = match (range, sound) {
+            (Ok(range), Ok(())) if reasons.is_empty() => range,
+            (range, sound) => {
+                reasons.extend(range.err());
+                reasons.extend(sound.err());
+                return Err(reasons);
+            }
+        };
+        let shown = subtitle.map(|one| {
+            let inside = matches!(one.source, super::SubtitleSource::Track(_))
+                && self.player.subtitles.iter().any(|name| name == one.codec);
+            Shown {
+                choice: one.choice(),
+                by: if inside {
+                    ShownBy::Player
+                } else if self.takes_file(one.form) {
+                    ShownBy::File
+                } else {
+                    ShownBy::Nobody
+                },
+            }
+        });
+        Ok(Candidate {
+            loss: Loss {
+                unwanted: self.limits.quality.is_some(),
+                stalls: self.limits.exceeded_by(facts.bit_rate),
+                no_subtitles: by(&shown) == Some(ShownBy::Nobody),
+                lines: 0,
+                sdr: range == Range::Standard,
+                combed: video.interlaced && !self.player.deinterlaces,
+                encoded: false,
+                range,
+                fewer_channels: false,
+                sound_encoded: false,
+                plain_subtitles: self.loses_style(&shown),
+                method: Method::Original,
+                order: self.order,
+            },
+            player: self.player.name.clone(),
+            stream: None,
+            subtitle: shown,
+            slow_server: false,
+        })
+    }
+
+    /// Playing a stream the server makes of it.
+    pub(super) fn streams(&self, server: &dyn Converter) -> Vec<Candidate> {
+        let Some(support) = &self.player.stream else {
+            return Vec::new();
+        };
+        let duration = self.situation.facts.duration.unwrap_or(0.0);
+        if !(duration > 0.0 && duration <= LONGEST_FILM) {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let shown = self.subtitle_in_stream(support);
+        // Better without subtitles than not at all.
+        let burned = by(&shown) == Some(ShownBy::Picture);
+        let bare = shown.clone().map(|one| Shown {
+            by: if burned { ShownBy::Nobody } else { one.by },
+            ..one
+        });
+        if let Some(range) = self.copied_range(support) {
+            let copy = VideoForm::Copy;
+            let subtitle = bare.clone();
+            found.extend(self.stream(support, copy, range, subtitle, server));
+        }
+        for shown in burned.then_some(shown).into_iter().chain([bare]) {
+            for wanted in self.targets(support, &shown) {
+                let video = self.selection.video;
+                let Some(target) = server.convert(video, &wanted) else {
+                    continue;
+                };
+                if !fit::takes(self.player, Picture::from(&target)) {
+                    continue;
+                }
+                let range = if target.transfer == Transfer::Sdr {
+                    Range::Standard
+                } else {
+                    Range::High
+                };
+                let slow_server = target.height < wanted.height;
+                let form = VideoForm::Encode(target);
+                let candidate =
+                    self.stream(support, form, range, shown.clone(), server);
+                found.extend(
+                    candidate.map(|one| Candidate { slow_server, ..one }),
+                );
+            }
+        }
+        found
+    }
+
+    fn stream(
+        &self,
+        support: &StreamSupport,
+        video: VideoForm,
+        range: Range,
+        subtitle: Option<Shown>,
+        server: &dyn Converter,
+    ) -> Option<Candidate> {
+        let encoded = matches!(video, VideoForm::Encode(_));
+        let ladder = self.ladder(support, &video, server);
+        let budget = self.budget();
+        let mut audio = Vec::new();
+        if let Some(chosen) = self.selection.audio {
+            audio.push(self.sound(support, chosen, budget)?);
+            if support.audio_tracks {
+                let others = self.situation.facts.audio.iter();
+                audio.extend(
+                    others
+                        .filter(|one| one.index != chosen.index)
+                        .filter_map(|one| self.sound(support, one, budget)),
+                );
+            }
+        }
+        let sound = audio.first();
+        let sound_encoded = sound.is_some_and(|one| one.encode.is_some());
+        let fewer_channels = sound
+            .and_then(|one| one.encode)
+            .zip(self.selection.audio)
+            .is_some_and(|(target, track)| {
+                target.channels < track.channels.min(self.device.audio_channels)
+            });
+        let method = match (encoded, sound_encoded) {
+            (true, _) => Method::VideoConverted,
+            (false, true) => Method::AudioConverted,
+            (false, false) => Method::Repackaged,
+        };
+        let lines = match &video {
+            VideoForm::Copy => 0,
+            VideoForm::Encode(target) => {
+                let all = self.worthwhile_size().1;
+                Some(all.saturating_sub(target.height))
+                    // Encoders may round a side by a few pixels.
+                    .filter(|lost| *lost > 16)
+                    .unwrap_or(0)
+            }
+        };
+        let rate = self.situation.facts.bit_rate;
+        Some(Candidate {
+            loss: Loss {
+                unwanted: if encoded {
+                    self.situation.request.quality == Quality::Original
+                } else {
+                    self.limits.quality.is_some()
+                },
+                stalls: !encoded && self.limits.exceeded_by(rate),
+                no_subtitles: by(&subtitle) == Some(ShownBy::Nobody),
+                lines,
+                sdr: range == Range::Standard,
+                combed: !encoded
+                    && self.selection.video.interlaced
+                    && !self.player.deinterlaces,
+                encoded,
+                range,
+                fewer_channels,
+                sound_encoded,
+                plain_subtitles: self.loses_style(&subtitle),
+                method,
+                order: self.order,
+            },
+            player: self.player.name.clone(),
+            stream: Some(Stream {
+                first: ladder.iter().position(|one| *one == video)?,
+                video: ladder,
+                audio,
+            }),
+            subtitle,
+            slow_server: false,
+        })
+    }
+
+    fn attempts(&self) -> impl Iterator<Item = &Attempt> {
+        let tried = &self.situation.request.failed;
+        tried.iter().filter(|one| one.player == self.player.name)
+    }
+
+    /// The colours a copied picture would have, if it can be copied.
+    fn copied_range(&self, support: &StreamSupport) -> Option<Range> {
+        let video = self.selection.video;
+        let failed = self.attempts().any(|one| match one.method {
+            Method::Original => one.part == Some(Part::Video),
+            Method::Repackaged | Method::AudioConverted => {
+                one.part != Some(Part::Audio)
+            }
+            Method::VideoConverted => false,
+        });
+        if failed || !support.video.contains(&video.codec) {
+            return None;
+        }
+        let end = self.situation.facts.duration? * 1000.0;
+        let keyframes = self.situation.keyframes?;
+        if keyframes.longest_gap_ms(end as u64) > LONGEST_PIECE_MS {
+            return None;
+        }
+        fit::shown(self.player, video, true).ok()
+    }
+
+    /// Pictures worth asking the server for, the best first.
+    fn targets(
+        &self,
+        support: &StreamSupport,
+        shown: &Option<Shown>,
+    ) -> Vec<VideoTarget> {
+        let video = self.selection.video;
+        let failures = self
+            .attempts()
+            .filter(|one| {
+                one.method == Method::VideoConverted
+                    && one.part != Some(Part::Audio)
+            })
+            .count();
+        if failures > 1 {
+            return Vec::new();
+        }
+        let plainest = failures == 1;
+        let takes = |codec: VideoCodec| {
+            support.video.iter().any(|name| name == codec.name())
+        };
+        let size = match self.worthwhile_size() {
+            size if plainest => ladder::inside(size, (1920, 1080)),
+            size => size,
+        };
+        let mut targets = Vec::new();
+        let mut add = |codec: VideoCodec, transfer, bit_depth| {
+            let fitting = fit::largest(
+                self.player,
+                codec.name(),
+                bit_depth,
+                size,
+                video.frames_per_second(),
+            );
+            let Some((size, most)) = fitting else {
+                return;
+            };
+            targets.push(VideoTarget {
+                codec,
+                width: size.0,
+                height: size.1,
+                transfer,
+                bit_depth,
+                frame_rate: video.frame_rate,
+                bit_rate: self
+                    .rate(codec, size, transfer)
+                    .min(most.unwrap_or(u64::MAX)),
+                burn: shown
+                    .as_ref()
+                    .filter(|one| one.by == ShownBy::Picture)
+                    .map(|one| one.choice.clone()),
+            });
+        };
+        let hevc = takes(VideoCodec::Hevc) && !plainest;
+        // Profile 5 becomes HDR10: nothing else can carry its brightness.
+        let transfer = if video.needs_dolby_vision() {
+            Transfer::Pq
+        } else {
+            video.transfer
+        };
+        if hevc && fit::shows_hdr(self.player, transfer) {
+            add(VideoCodec::Hevc, transfer, 10);
+        }
+        let hdr = transfer != Transfer::Sdr;
+        if hevc && video.bit_depth > 8 && !hdr {
+            add(VideoCodec::Hevc, Transfer::Sdr, 10);
+        }
+        let large = size.0.max(size.1) > 1920;
+        if hevc && large {
+            add(VideoCodec::Hevc, Transfer::Sdr, 8);
+        }
+        if takes(VideoCodec::H264) {
+            add(VideoCodec::H264, Transfer::Sdr, 8);
+        }
+        if hevc && !large {
+            add(VideoCodec::Hevc, Transfer::Sdr, 8);
+        }
+        targets
+    }
+
+    fn rate(
+        &self,
+        codec: VideoCodec,
+        size: (u32, u32),
+        transfer: Transfer,
+    ) -> u64 {
+        let file_rate = self.situation.facts.bit_rate;
+        let full = ladder::full_rate(
+            self.selection.video,
+            file_rate,
+            codec,
+            size,
+            transfer,
+        );
+        match self.budget() {
+            // Leaves room for sound.
+            Some(total) => full.min(total / 20 * 19),
+            None => full,
+        }
+    }
+
+    /// The reduced quality in use, if any.
+    fn reduced_to(&self) -> Option<Limits> {
+        if let Some(quality) = self.limits.quality {
+            return quality.limits();
+        }
+        let facts = self.situation.facts;
+        let limit = self.limits.bit_rate?;
+        if !self.limits.exceeded_by(facts.bit_rate) {
+            return None;
+        }
+        let size = self.selection.video.display_size();
+        let sendable = limit / 100 * 85;
+        let steps = || ladder::steps(size, facts.bit_rate);
+        // A connection below every step gets the last one: it may stop to
+        // load, but it plays.
+        steps()
+            .find(|step| step.bit_rate <= sendable)
+            .or_else(|| steps().last())
+    }
+
+    /// The size to encode when nothing but the screen and the chosen quality
+    /// limits it.
+    fn worthwhile_size(&self) -> (u32, u32) {
+        let screen =
+            ladder::for_screen(self.selection.video, self.device.screen);
+        match self.reduced_to() {
+            Some(limits) => {
+                ladder::inside(screen, (limits.width, limits.height))
+            }
+            None => screen,
+        }
+    }
+
+    /// Bits per second for picture and sound together, when limited.
+    fn budget(&self) -> Option<u64> {
+        self.reduced_to().map(|limits| limits.bit_rate)
+    }
+
+    /// Every quality the stream offers. Only a player that moves between them
+    /// on a slow connection gets more than the one that was chosen.
+    fn ladder(
+        &self,
+        support: &StreamSupport,
+        chosen: &VideoForm,
+        server: &dyn Converter,
+    ) -> Vec<VideoForm> {
+        let facts = self.situation.facts;
+        let video = self.selection.video;
+        let VideoForm::Encode(target) = chosen else {
+            return vec![chosen.clone()];
+        };
+        if !support.adaptive || self.limits.bit_rate.is_none() {
+            return vec![chosen.clone()];
+        }
+        let mut ladder = Vec::new();
+        let same_colours = target.transfer == video.transfer
+            && target.codec.name() == video.codec;
+        if target.burn.is_none()
+            && same_colours
+            && self.copied_range(support).is_some()
+        {
+            ladder.push(VideoForm::Copy);
+        }
+        let size = ladder::for_screen(video, self.device.screen);
+        let steps = ladder::steps(video.display_size(), facts.bit_rate);
+        let steps = steps.map(|limits| {
+            let (width, height) =
+                ladder::inside(size, (limits.width, limits.height));
+            let full = ladder::full_rate(
+                video,
+                facts.bit_rate,
+                target.codec,
+                (width, height),
+                target.transfer,
+            );
+            VideoTarget {
+                width,
+                height,
+                bit_rate: full.min(limits.bit_rate / 20 * 19),
+                ..target.clone()
+            }
+        });
+        // The player climbs to any of these by itself.
+        let possible = steps.filter(|step| {
+            server.convert(video, step).as_ref() == Some(step)
+                && fit::takes(self.player, Picture::from(step))
+        });
+        ladder.extend(possible.map(VideoForm::Encode));
+        if !ladder.contains(chosen) {
+            ladder.push(chosen.clone());
+        }
+        ladder
+    }
+
+    /// How one soundtrack reaches the player. `None` when it cannot.
+    fn sound(
+        &self,
+        support: &StreamSupport,
+        track: &AudioTrack,
+        budget: Option<u64>,
+    ) -> Option<AudioForm> {
+        let failed = |one: &&Attempt| one.part == Some(Part::Audio);
+        let converted = |one: &&Attempt| {
+            matches!(
+                one.method,
+                Method::AudioConverted | Method::VideoConverted
+            )
+        };
+        let failures = self.attempts().filter(converted).filter(failed).count();
+        // A player that could not tell what was wrong gets plainer sound too.
+        let doubtful = self
+            .attempts()
+            .filter(converted)
+            .any(|one| !matches!(one.part, Some(Part::Video | Part::Audio)));
+        let untouched_failed =
+            doubtful || self.attempts().any(|one| failed(&one));
+        let affordable = budget.is_none_or(|total| {
+            track.bit_rate.is_some_and(|rate| rate <= total / 10)
+        });
+        if !untouched_failed
+            && affordable
+            && support.audio.contains(&track.codec)
+            && fit::sound(self.player, track).is_ok()
+        {
+            return Some(AudioForm {
+                track: track.index,
+                encode: None,
+            });
+        }
+        let takes = |codec: AudioCodec, channels: u16| {
+            support.audio.iter().any(|name| name == codec.name())
+                && self.player.audio.iter().any(|one| {
+                    one.codec == codec.name()
+                        && (one.passthrough || channels <= one.max_channels)
+                })
+        };
+        let heard = track.channels.min(self.device.audio_channels).max(1);
+        let surround = match heard {
+            0..=2 => None,
+            // No encoder here goes beyond 5.1.
+            6.. => Some(6),
+            other => Some(other),
+        };
+        let low = budget.is_some_and(|total| total < 3_000_000);
+        let plain = AudioTarget {
+            codec: AudioCodec::Aac,
+            channels: heard.min(2),
+            bit_rate: if low { 128_000 } else { 256_000 },
+        };
+        let mut options = surround
+            .filter(|_| !low)
+            .into_iter()
+            .flat_map(|channels| {
+                let rate =
+                    |full| if budget.is_some() { full / 2 } else { full };
+                [
+                    (AudioCodec::Eac3, rate(768_000)),
+                    (AudioCodec::Ac3, 640_000),
+                    (AudioCodec::Aac, rate(512_000)),
+                ]
+                .map(|(codec, bit_rate)| AudioTarget {
+                    codec,
+                    channels,
+                    bit_rate,
+                })
+            })
+            .filter(|target| takes(target.codec, target.channels));
+        // First as many channels as can be heard, then stereo.
+        let options = [
+            options.next().filter(|_| !doubtful),
+            Some(plain).filter(|one| takes(one.codec, one.channels)),
+        ];
+        let target = options.into_iter().flatten().nth(failures)?;
+        Some(AudioForm {
+            track: track.index,
+            encode: Some(target),
+        })
+    }
+
+    fn subtitle_in_stream(&self, support: &StreamSupport) -> Option<Shown> {
+        let subtitle = self.selection.subtitle?;
+        let text = subtitle.form == SubtitleForm::Text;
+        Some(Shown {
+            choice: subtitle.choice(),
+            by: if text && support.subtitles {
+                ShownBy::Player
+            } else if self.takes_file(subtitle.form) {
+                ShownBy::File
+            } else {
+                ShownBy::Picture
+            },
+        })
+    }
+
+    fn takes_file(&self, form: SubtitleForm) -> bool {
+        form == SubtitleForm::Text && !self.player.subtitle_files.is_empty()
+    }
+
+    /// Whether styled subtitles would come out as plain text.
+    fn loses_style(&self, shown: &Option<Shown>) -> bool {
+        let styled = self.selection.subtitle.is_some_and(|one| one.styled());
+        let inside =
+            |name: &str| self.player.subtitles.iter().any(|one| one == name);
+        styled
+            && match by(shown) {
+                Some(ShownBy::Player) => !inside("ass"),
+                Some(ShownBy::File) => {
+                    !self.player.subtitle_files.contains(&SubtitleFormat::Ass)
+                }
+                Some(ShownBy::Picture | ShownBy::Nobody) | None => false,
+            }
+    }
+}
+
+impl Candidate {
+    pub(super) fn into_plan(
+        self,
+        situation: &Situation<'_>,
+        limits: super::Limits,
+        others: &[Self],
+        refused: &[(usize, Vec<Reason>)],
+    ) -> Plan {
+        let mut reasons = Vec::new();
+        if self.loss.method != Method::Original {
+            if limits.quality.is_some() && !self.loss.unwanted {
+                reasons.push(because(ReasonKind::Quality, None));
+            }
+            let rate = situation.facts.bit_rate;
+            if limits.exceeded_by(rate) && !self.loss.stalls {
+                reasons.push(because(ReasonKind::Connection, None));
+            }
+            let originals = || {
+                others
+                    .iter()
+                    .filter(|one| one.loss.method == Method::Original)
+            };
+            if !self.loss.sdr && originals().any(|one| one.loss.sdr) {
+                reasons.push(because(ReasonKind::KeepsHdr, None));
+            }
+            if by(&self.subtitle) == Some(ShownBy::Picture) {
+                reasons.push(because(ReasonKind::Subtitles, None));
+            }
+            if originals().any(|one| one.loss.combed) && !self.loss.combed {
+                reasons.push(because(ReasonKind::Interlaced, None));
+            }
+            let own = refused
+                .iter()
+                .find(|(order, _)| *order == self.loss.order)
+                .map(|(_, reasons)| reasons.as_slice());
+            reasons.extend(own.unwrap_or_default().iter().cloned());
+            if self.slow_server {
+                reasons.push(because(ReasonKind::ServerSpeed, None));
+            }
+        }
+        debug_assert!(situation.request.device.players.len() > self.loss.order);
+        Plan {
+            player: self.player,
+            method: self.loss.method,
+            reasons,
+            stream: self.stream,
+            subtitle: self.subtitle,
+        }
+    }
+}
+
+fn by(shown: &Option<Shown>) -> Option<ShownBy> {
+    shown.as_ref().map(|one| one.by)
+}
+
+fn because(kind: ReasonKind, detail: Option<&str>) -> Reason {
+    Reason {
+        kind,
+        detail: detail.map(str::to_owned),
+    }
+}

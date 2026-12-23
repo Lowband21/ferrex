@@ -214,7 +214,8 @@ pub async fn auth_middleware(
         || path == ferrex_core::api::routes::v1::admin::STATS
         || path == ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER
         || path.starts_with("/api/v1/admin/dev/")
-        || path.starts_with("/api/v1/admin/demo/");
+        || path.starts_with("/api/v1/admin/demo/")
+        || path.starts_with("/api/v1/admin/playback/");
     if unscoped
         && !state
             .unit_of_work()

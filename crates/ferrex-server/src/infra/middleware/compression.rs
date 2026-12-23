@@ -3,8 +3,9 @@
 //! Only JSON and FlatBuffers responses of at least [`MIN_COMPRESSED_BYTES`]
 //! are compressed, and only for clients that send `Accept-Encoding: gzip`.
 //! The layer is attached to the protected and libraries route groups only;
-//! stream PLAY, image routes (including the manifest, kept identity for
-//! BREACH hygiene) and public auth routes never see it. Responses that are
+//! image routes (including the manifest, kept identity for BREACH hygiene)
+//! and public auth routes never see it. Stream PLAY has a layer of its own,
+//! which compresses the playlists of converted streams. Responses that are
 //! not compressed keep their body, `Content-Length` and `Accept-Ranges`.
 //! Intended header delta: identity replies that pass the predicate (allowed
 //! type, above the threshold) still carry `Vary: accept-encoding`, because
@@ -29,15 +30,39 @@ fn is_compressible_content_type(
     headers: &HeaderMap,
     _: &axum::http::Extensions,
 ) -> bool {
+    has_type(headers, "application/json") || has_type(headers, FLATBUFFERS_MIME)
+}
+
+/// What the playlists of converted streams are sent as.
+pub const PLAYLIST_TYPE: &str = "application/vnd.apple.mpegurl";
+
+fn is_playlist(
+    _: StatusCode,
+    _: Version,
+    headers: &HeaderMap,
+    _: &axum::http::Extensions,
+) -> bool {
+    has_type(headers, PLAYLIST_TYPE)
+}
+
+fn has_type(headers: &HeaderMap, wanted: &str) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        .is_some_and(|mime| {
-            mime.eq_ignore_ascii_case("application/json")
-                || mime.eq_ignore_ascii_case(FLATBUFFERS_MIME)
-        })
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(wanted))
+}
+
+/// gzip for playlists only. One lists every piece of a film, which takes a
+/// slow connection a second or more, and a tenth of that compressed.
+pub fn playlist_compression_layer()
+-> CompressionLayer<impl Predicate + Send + Sync + 'static> {
+    CompressionLayer::new()
+        .quality(CompressionLevel::Fastest)
+        .compress_when(
+            SizeAbove::new(MIN_COMPRESSED_BYTES)
+                .and(is_playlist as ContentTypeFilter),
+        )
 }
 
 type ContentTypeFilter =
