@@ -2,7 +2,7 @@
 //!
 //! All messages related to playback settings.
 
-use super::state::{PlaybackQuality, ResumeBehavior};
+use super::state::ResumeBehavior;
 
 /// Messages for the playback settings section
 #[derive(Debug, Clone)]
@@ -12,8 +12,6 @@ pub enum PlaybackMessage {
     SetAutoPlayNext(bool),
     /// Set resume behavior
     SetResumeBehavior(ResumeBehavior),
-    /// Set preferred quality
-    SetPreferredQuality(PlaybackQuality),
 
     // Seeking subsection (String for validation in domain handler)
     /// Set coarse forward seek amount (seconds)
@@ -45,7 +43,6 @@ impl PlaybackMessage {
         match self {
             Self::SetAutoPlayNext(_) => "Playback::SetAutoPlayNext",
             Self::SetResumeBehavior(_) => "Playback::SetResumeBehavior",
-            Self::SetPreferredQuality(_) => "Playback::SetPreferredQuality",
             Self::SetSeekForwardCoarse(_) => "Playback::SetSeekForwardCoarse",
             Self::SetSeekBackwardCoarse(_) => "Playback::SetSeekBackwardCoarse",
             Self::SetSeekForwardFine(_) => "Playback::SetSeekForwardFine",

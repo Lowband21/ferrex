@@ -18,9 +18,6 @@ is the client data layer, described after it.
 | `GET /api/v1/users/me/content-access` | JSON snapshot envelope, optional v2 verification lease | Current authenticated account and authorized corpus |
 | `POST /api/v1/users/me/content-access/verify` | JSON snapshot request; JSON `ApiResponse<bool>` | Current authenticated account |
 | `GET /api/v1/stream/{id}/ticket` | JSON playback credential response; with `transport=cookie_v1`, a renewable native cookie grant | Current session with access to that media |
-| `POST /api/v1/stream/{id}/plan` | JSON playback-plan v1 request/response | Current session and media access; experimental server feature |
-| `POST /api/v1/stream/{id}/transcode` | JSON start request/response | Same authority; capacity and media support may refuse |
-| `DELETE /api/v1/stream/{id}/transcode/{session}` | Cancel that owned transcode session | Current authorized owner |
 | `POST /api/v1/stream/{id}/playback` | JSON `PlaybackRequest` / `ApiResponse<Playback>`: what this device plays, the original or a stream made of it | Current session with access to that media. A 422 carries a sentence for the viewer |
 | `DELETE /api/v1/stream/{id}/playback/{playback}` | The viewer has left; the server ends its work | Session that opened it |
 | `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | A device-bound session's device identity, not client-supplied account claims; other sessions get 403 |
@@ -42,8 +39,10 @@ sessions, and refresh keeps the device session; a password-only
 enrolment.
 
 The route constants live in `ferrex-api-types/src/api/routes.rs`; the remote upgrade
-is registered in the server's v1 router. Media planning lives in
-`ferrex-model/src/playback_plan.rs`. Streaming credential transport is defined
+is registered in the server's v1 router. What a device says about itself and
+what the server answers is in `ferrex-model/src/playback/`; `ferrex-transcode`
+decides how a film reaches the device and converts it. Streaming credential
+transport is defined
 by the playback-ticket contract, independently of the remote WebSocket.
 
 A native `cookie_v1` ticket is sent only as the `ferrex_playback_v1` cookie,
@@ -207,7 +206,7 @@ before the read). Android keeps its Kotlin decoders until it switches
 | Search, collections, account, administration | JSON | Each client decodes these responses while the families move to `ferrex-client-core`. |
 | Channel guide, authoring, sessions, artwork and playback receipts | JSON | iPhone uses `ferrex-client-core` through `ferrex-connect-ffi`. Android uses typed Kotlin documents and the shared reference resolver. |
 | Channel programme artwork and parent series labels on Android Home | JSON | `ferrex-client-core` validates each reference batch against the captured grant and projects only display fields and typed identities |
-| Foundation JSON (the table above: sign-in, refresh, content access, stream ticket, plan and transcode) and `users/me`, media query and other reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now |
+| Foundation JSON (the table above: sign-in, refresh, content access, stream ticket and playback) and `users/me`, media query and other reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now |
 | Opening a film: the request, what its answer means for the app's players, and what to do when a film stops | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
 | Remote WebSocket | JSON | `ferrex-remote-core` |
 
@@ -447,9 +446,9 @@ normalization and of the observation's hashes is checked against the server:
 API path version, capability schema version, remote protocol, content lease
 version and product release version are separate. Support is negotiated from
 these contracts, never inferred from a server release string. This foundation
-supports remote protocol **1** and the existing playback-plan version **1**.
-An unknown protocol/version is explicitly unsupported. A missing optional
-capability means unavailable; it does not authorize an optimistic request or
+supports remote protocol **1**. An unknown protocol/version is explicitly
+unsupported. A missing optional capability means
+unavailable; it does not authorize an optimistic request or
 advertising an output capability the native player cannot execute. A 404 from
 an optional capability endpoint disables that feature. A 401/403 invalidates
 or refreshes authority through the connection lifecycle; it is not an old
@@ -617,8 +616,9 @@ mutation. Retrying an ambiguous send retains that identity; minting a fresh ID
 would create a second operation. A transport failure after dispatch is not
 proof of rejection or completion. Reconcile through that protocol's outcome
 or remembered-receipt mechanism. HTTP method alone is not an idempotency
-contract: even a GET playback ticket creates a credential, and a lost
-transcode-start reply does not authorize creating unlimited sessions.
+contract: even a GET playback ticket creates a credential, and asking how to
+play a film again after a lost answer opens another stream. The question names
+the one it `replaces`, and the server ends what nobody fetches from.
 
 Remote intents keep the original `IntentKey` (authenticated controller plus
 UUID), independently of socket/hub restarts. Play session identity is derived

@@ -53,6 +53,3 @@ pub mod remote;
 pub mod http_app;
 
 pub mod direct_identity;
-
-/// Explicitly enabled hardware transcoding primitives.
-pub mod transcoding;

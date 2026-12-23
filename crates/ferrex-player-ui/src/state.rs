@@ -53,11 +53,6 @@ use ferrex_player_api::{
     },
 };
 
-#[cfg(feature = "unimplemented")]
-use crate::domains::streaming::StreamingDomainState;
-#[cfg(feature = "unimplemented")]
-use ferrex_player_api::services::streaming::StreamingApiAdapter;
-
 use ferrex_core::player_prelude::{
     LibraryId, SortBy, SortOrder, UiResolution, UiWatchStatus,
 };
@@ -431,19 +426,6 @@ impl State {
             settings_service,
         );
 
-        #[cfg(feature = "unimplemented")]
-        let streaming_state = {
-            // Create streaming service adapter
-            let api_arc_stream = Arc::new(api_client.clone());
-            let streaming_adapter = StreamingApiAdapter::new(api_arc_stream);
-            let streaming_service = Arc::new(streaming_adapter);
-            StreamingDomainState::new(
-                api_service.clone(),
-                streaming_service,
-                ui_accessor.clone(),
-            )
-        };
-
         let mut user_mgmt_state = UserManagementDomainState {
             api_service: Some(api_service.clone()),
             user_admin_service: None,
@@ -476,11 +458,6 @@ impl State {
             ui: crate::domains::ui::UIDomain::new(ui_state),
             settings: crate::domains::settings::SettingsDomain::new(
                 settings_state,
-            ),
-
-            #[cfg(feature = "unimplemented")]
-            streaming: crate::domains::streaming::StreamingDomain::new(
-                streaming_state,
             ),
             user_management:
                 crate::domains::user_management::UserManagementDomain::new(

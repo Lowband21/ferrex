@@ -46,12 +46,6 @@ pub trait Playable: MediaOps {
             .and_then(|meta| meta.duration)
             .map(Duration::from_secs_f64)
     }
-
-    /// Check if the media can be transcoded
-    fn can_transcode(&self) -> bool {
-        // Default implementation - can be overridden
-        self.file().media_file_metadata.is_some()
-    }
 }
 
 /// Specialized trait for media references that expose display metadata.

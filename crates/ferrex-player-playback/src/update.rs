@@ -1484,21 +1484,6 @@ where
             }
         }
 
-        PlayerMessage::VideoReadyToPlay => {
-            // This compatibility HLS message is not request-correlated. Do not
-            // recreate a cancelled source or replace an already active player.
-            // A stale HLS response arriving during a different pending HLS load
-            // still needs attempt identity at its streaming-domain producer.
-            if !has_current_playback_source(state)
-                || state.video_opt.is_some()
-                || state.is_loading_video
-            {
-                return DomainUpdateResult::task(Task::none());
-            }
-            info!("[Player] Video ready for embedded mpv");
-            DomainUpdateResult::task(load_video::<P>(state, context.ui))
-        }
-
         PlayerMessage::EndOfStream => {
             // A leased clip never accepts an EOF from the previous decoder.
             if state.catalog_playback
@@ -3470,7 +3455,6 @@ mod tests {
                 },
                 PlayerMessage::VideoLoaded(true),
                 PlayerMessage::VideoLoaded(false),
-                PlayerMessage::VideoReadyToPlay,
             ] {
                 assert!(
                     record_update(&mut playback, &mut ui, message).is_empty()

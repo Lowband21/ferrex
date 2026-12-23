@@ -39,8 +39,6 @@ use crate::demo::DemoCoordinator;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub(crate) transcoding_sessions: Arc<super::transcoding::session::Sessions>,
-    pub(crate) transcoding_config: Option<super::transcoding::WorkerConfig>,
     inspector: Arc<Inspector>,
     playbacks: Arc<Playbacks>,
     context: Arc<AppContext>,
@@ -108,13 +106,6 @@ impl AppState {
         Self {
             inspector,
             playbacks,
-            transcoding_sessions: Arc::new(
-                super::transcoding::session::Sessions::default(),
-            ),
-            transcoding_config:
-                super::transcoding::WorkerConfig::from_environment(
-                    context.config().transcode_cache_dir(),
-                ),
             context,
             discovery_model_settings_lock: Arc::new(Mutex::new(())),
             discovery_runtime: None,
@@ -132,16 +123,6 @@ impl AppState {
 
     pub fn playbacks(&self) -> &Arc<Playbacks> {
         &self.playbacks
-    }
-
-    /// Explicit opt-in for isolated test/development servers.
-    pub fn with_transcoding_config(
-        mut self,
-        config: Option<super::transcoding::WorkerConfig>,
-    ) -> Self {
-        self.transcoding_config = config;
-        self.transcoding_sessions = Default::default();
-        self
     }
 
     pub fn with_discovery_runtime(

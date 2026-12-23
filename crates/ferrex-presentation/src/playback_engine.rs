@@ -2,12 +2,10 @@
 //!
 //! The primary engine is the platform player (AVPlayer on iOS); the local
 //! engine is the bundled decoder (VLCKit on iOS) that reads the original
-//! source bytes. The rule follows `ferrex_model::playback_plan::with_local_fallback`
-//! on the facts library sync carries: keep a primary-compatible source on the
-//! primary engine, send everything else to the local engine, and never turn a
-//! local source into a server conversion. Once the server's plan endpoint is
-//! enabled and the client sends its local capabilities, the plan's `engine`
-//! answer supersedes this rule.
+//! source bytes. A server that knows how a film reaches a device names the
+//! player itself (`POST /stream/{id}/playback`). This rule is for older
+//! servers and works on the facts library sync carries: a source stays on the
+//! primary engine if that plays it, everything else goes to the local one.
 //!
 //! Codec names are the library's: the scanner stores FFmpeg *decoder* names
 //! (`dca` for DTS, `mp3float`, `pcm_s16le`, `libdav1d`), and only the first

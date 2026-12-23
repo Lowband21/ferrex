@@ -351,11 +351,14 @@ watch parties. The signed-in session retains ownership of both playback engines.
   remains separate from manual episode selection. The page's own pick plays.
 - **Launch.** The launch opens the shell's playback layer over the page Play
   was pressed on (`PhoneShellModel.playStarted`), or is abandoned when that
-  page is no longer on top. The owner (`NativeAuthorityOwner.play`) then loads
-  the item's file and records progress against the logical movie or episode.
-  Rust's `choosePlaybackEngine` uses library sync's facts to select AVPlayer
-  for compatible MP4-family files and VLCKit for Matroska, AVI, MPEG-TS, DTS
-  and TrueHD. An early AVPlayer refusal can trigger a VLCKit attempt.
+  page is no longer on top. The owner (`NativeAuthorityOwner.play`) records
+  progress against the logical movie or episode. It asks the server how the
+  film plays on this device (`NativeFilm`): with AVPlayer or VLCKit, as the
+  file it is or as a stream the server makes of it. An older server does not
+  answer. Then Rust's `choosePlaybackEngine` uses library sync's facts to
+  select AVPlayer for compatible MP4-family files and VLCKit for Matroska,
+  AVI, MPEG-TS, DTS and TrueHD, and an early AVPlayer refusal can trigger a
+  VLCKit attempt.
 - **Local preflight.** To identify the container, the local decoder path
   requests 4 KiB. On a cache miss, `ScopedMediaByteSource` waits for a
   complete validated range of up to 1 MiB before returning that prefix.

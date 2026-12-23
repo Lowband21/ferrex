@@ -548,9 +548,6 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         .route(v1::stream::PLAYBACK, post(crate::handlers::stream::playback::open).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)))
         .route(v1::stream::PLAYBACK_ITEM, axum::routing::delete(crate::handlers::stream::playback::close))
-        .route(v1::stream::PLAN, post(crate::handlers::stream::playback_plan::plan))
-        .route(v1::stream::TRANSCODE, post(crate::handlers::stream::playback_plan::start_session))
-        .route(v1::stream::TRANSCODE_SESSION, axum::routing::delete(crate::handlers::stream::playback_plan::cancel_session))
         // Sync session endpoints
         // Unimplemented
         //.route(

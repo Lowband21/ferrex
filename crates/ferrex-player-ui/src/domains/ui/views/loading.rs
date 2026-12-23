@@ -26,47 +26,10 @@ pub fn view_loading_video<'a>(
         UiMessage::from(UiShellMessage::NavigateBack),
         "playback-cancel",
     );
-    #[cfg(not(feature = "unimplemented"))]
-    let status = "Waiting for the player to start.";
-    #[cfg(feature = "unimplemented")]
-    let (status, cancel) = {
-        use ferrex_core::player_prelude::TranscodingStatus;
-        use iced::widget::{column, progress_bar};
-        let progress = &state.domains.streaming.state.transcoding_status;
-        let status = match progress {
-            Some(TranscodingStatus::Pending) => "Preparing the video.",
-            Some(TranscodingStatus::Queued) => {
-                "Waiting for the server to process this video."
-            }
-            Some(TranscodingStatus::Processing { .. }) => {
-                "The server is processing this video."
-            }
-            Some(TranscodingStatus::Completed) => "Starting playback.",
-            Some(TranscodingStatus::Failed { .. }) => {
-                "The server couldn’t prepare this video. Go back and try again."
-            }
-            Some(TranscodingStatus::Cancelled) => {
-                "The server cancelled video preparation."
-            }
-            None if state.domains.streaming.state.using_hls => {
-                "Preparing the stream. Quality will adjust to your connection."
-            }
-            None => "Connecting to the server.",
-        };
-        let cancel = if let Some(TranscodingStatus::Processing { progress }) =
-            progress
-        {
-            column![
-                progress_bar(0.0..=1.0, *progress).width(sizes.scale(240.)),
-                cancel
-            ]
-            .spacing(sizes.spacing.md)
-            .align_x(iced::Alignment::Center)
-            .into()
-        } else {
-            cancel
-        };
-        (status, cancel)
-    };
-    status_panel(sizes, "Opening video…", status, Some(cancel))
+    status_panel(
+        sizes,
+        "Opening video…",
+        "Waiting for the player to start.",
+        Some(cancel),
+    )
 }

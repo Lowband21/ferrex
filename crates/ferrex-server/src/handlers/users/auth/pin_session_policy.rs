@@ -75,8 +75,6 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
                 | v1::media::item::COMPLETE
                 | v1::stream::REPORT_PROGRESS
                 | v1::stream::PLAYBACK
-                | v1::stream::PLAN
-                | v1::stream::TRANSCODE
                 | v1::auth::LOGOUT
         )
     } else if *method == Method::PUT {
@@ -87,7 +85,6 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
             route,
             v1::watch::CLEAR_PROGRESS
                 | v1::stream::PLAYBACK_ITEM
-                | v1::stream::TRANSCODE_SESSION
                 | v1::watch::MOVIE_WATCHED
                 | v1::watch::EPISODE_WATCHED
                 | v1::watch::SERIES_WATCHED

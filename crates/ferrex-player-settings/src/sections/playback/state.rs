@@ -13,8 +13,6 @@ pub struct PlaybackState {
     pub auto_play_next: bool,
     /// How to handle resume points
     pub resume_behavior: ResumeBehavior,
-    /// Preferred streaming quality
-    pub preferred_quality: PlaybackQuality,
 
     // Seeking subsection (from constants::player::seeking)
     /// Coarse seek forward amount in seconds (default: 30.0)
@@ -47,7 +45,6 @@ impl Default for PlaybackState {
             // General
             auto_play_next: true,
             resume_behavior: ResumeBehavior::default(),
-            preferred_quality: PlaybackQuality::default(),
 
             // Seeking (matches constants::player::seeking defaults)
             seek_forward_coarse: 30.0,
@@ -91,50 +88,6 @@ impl std::fmt::Display for ResumeBehavior {
             Self::Always => write!(f, "Always"),
             Self::Ask => write!(f, "Ask"),
             Self::Never => write!(f, "Never"),
-        }
-    }
-}
-
-/// Playback quality options
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
-)]
-pub enum PlaybackQuality {
-    /// Automatically select based on bandwidth
-    #[default]
-    Auto,
-    /// Original quality (no transcoding)
-    Original,
-    /// 4K UHD
-    UHD4K,
-    /// 1080p Full HD
-    FHD1080,
-    /// 720p HD
-    HD720,
-    /// 480p SD
-    SD480,
-}
-
-impl PlaybackQuality {
-    pub const ALL: [PlaybackQuality; 6] = [
-        Self::Auto,
-        Self::Original,
-        Self::UHD4K,
-        Self::FHD1080,
-        Self::HD720,
-        Self::SD480,
-    ];
-}
-
-impl std::fmt::Display for PlaybackQuality {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Auto => write!(f, "Auto"),
-            Self::Original => write!(f, "Original"),
-            Self::UHD4K => write!(f, "4K"),
-            Self::FHD1080 => write!(f, "1080p"),
-            Self::HD720 => write!(f, "720p"),
-            Self::SD480 => write!(f, "480p"),
         }
     }
 }

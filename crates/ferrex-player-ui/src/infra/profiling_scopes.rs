@@ -62,7 +62,6 @@ pub mod scopes {
     pub const PLAYER_UPDATE: &str = "Domain::Player::Update";
     pub const SEARCH_UPDATE: &str = "Domain::Search::Update";
     pub const SETTINGS_UPDATE: &str = "Domain::Settings::Update";
-    pub const STREAMING_UPDATE: &str = "Domain::Streaming::Update";
     pub const UI_UPDATE: &str = "Domain::UI::Update";
     pub const USER_MGMT_UPDATE: &str = "Domain::UserManagement::Update";
 }

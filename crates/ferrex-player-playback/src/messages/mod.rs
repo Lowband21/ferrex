@@ -106,7 +106,6 @@ pub enum PlayerMessage {
 
     // Video events
     VideoLoaded(bool), // Success flag
-    VideoReadyToPlay, // Video is ready to be loaded and played (from streaming domain)
     EndOfStream,
     /// Drain copied events from asynchronous native backends without tying
     /// state updates to decoded-frame redraws.
@@ -262,7 +261,6 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::VideoLoaded(success) => {
                 write!(f, "VideoLoaded({})", success)
             }
-            PlayerMessage::VideoReadyToPlay => write!(f, "VideoReadyToPlay"),
             PlayerMessage::EndOfStream => write!(f, "EndOfStream"),
             PlayerMessage::PlaybackEventsReady => {
                 write!(f, "PlaybackEventsReady")

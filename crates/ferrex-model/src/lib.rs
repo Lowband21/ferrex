@@ -2,7 +2,7 @@
 //!
 //! `ferrex-model` is the dependency-light home for identifiers, media/library
 //! DTOs, TMDB detail snapshots, image metadata, watch-state aggregates,
-//! transcoding responses, scan progress events, and validation helpers that must
+//! playback plans, scan progress events, and validation helpers that must
 //! be shared by the server, desktop player, FlatBuffers conversion layer, and
 //! future clients.
 //!
@@ -63,8 +63,6 @@ pub mod numbers;
 /// What a video file holds and how it can reach a device.
 #[cfg(feature = "serde")]
 pub mod playback;
-/// Opt-in playback planning contracts.
-pub mod playback_plan;
 /// Player/UI focused re-export surface.
 pub mod prelude;
 /// Rate-limit policy DTOs shared by configuration and server state.
@@ -78,8 +76,6 @@ pub mod scan;
 pub mod subject_key;
 /// Strongly typed title value objects.
 pub mod titles;
-/// Transcoding job status and progress DTOs.
-pub mod transcoding;
 /// URL value objects for media endpoints.
 pub mod urls;
 /// Aggregated watch-state keys and status DTOs.
@@ -136,9 +132,6 @@ pub use rate_limit::{
     TrustedSources,
 };
 pub use subject_key::{NormalizedPathKey, OpaqueSubjectKey, SubjectKey};
-pub use transcoding::{
-    TranscodingJobResponse, TranscodingProgressDetails, TranscodingStatus,
-};
 pub use watch::{
     EpisodeKey, EpisodeStatus, NextEpisode, NextReason, SeasonKey,
     SeasonWatchStatus, SeriesWatchStatus,

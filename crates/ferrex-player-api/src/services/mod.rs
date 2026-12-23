@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 pub mod api;
 pub mod settings;
-pub mod streaming;
 pub mod user_management;
 
 /// A reference to either a concrete service instance or a trait object.

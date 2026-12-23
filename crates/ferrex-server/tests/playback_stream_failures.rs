@@ -1298,21 +1298,13 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
     pool: PgPool,
 ) -> Result<()> {
     use anyhow::ensure;
-    use ferrex_server::infra::{
-        direct_connect::DirectListener, transcoding::WorkerConfig,
-    };
+    use ferrex_server::infra::direct_connect::DirectListener;
     let (_, state, temp) = common::build_test_app_with_transport_security(
         pool.clone(),
         &NoopStartupHooks,
     )
     .await?
     .into_parts();
-    let state = state.with_transcoding_config(Some(WorkerConfig {
-        ffmpeg: "ffmpeg".into(),
-        ffprobe: "ffprobe".into(),
-        device: "/missing/gpu".into(),
-        cache: temp.path().join("jobs"),
-    }));
     let router =
         ferrex_server::infra::http_app::create_app(state.clone(), true);
     let setup = TestServer::new(router.clone())
@@ -1392,11 +1384,27 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
         bridge.base_url().to_owned(),
     ] {
         let stream = format!("{origin}/api/v1/stream/{media}");
-        let start: serde_json::Value = client.post(format!("{stream}/transcode")).bearer_auth(&login).json(&json!({"capabilities": {
-            "version":1,"containers":[],"video":[{"codec":"h264","profiles":["High"],"max_width":1920,"max_height":1080,"max_bit_depth":8,"hdr":false}],
-            "audio":["aac"],"max_audio_channels":2,"subtitles":[],"hls_fmp4":true
-        }})).send().await?.error_for_status()?.json().await?;
-        let session = start["data"]["session_id"]
+        // A player that reads streams but no MP4 file.
+        let opened: serde_json::Value = client
+            .post(format!("{stream}/playback"))
+            .bearer_auth(&login)
+            .json(&json!({"device": {
+                "players": [{
+                    "name": "player",
+                    "containers": ["matroska"],
+                    "video": [{"codec": "h264", "max_width": 1920, "max_height": 1080}],
+                    "audio": [{"codec": "aac", "max_channels": 2}],
+                    "stream": {"video": ["h264"], "audio": ["aac"]},
+                }],
+                "screen": {"width": 1920, "height": 1080},
+                "audio_channels": 2,
+            }}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let session = opened["data"]["session"]
             .as_str()
             .context("HLS session missing")?;
         let issued: serde_json::Value = client
@@ -1409,9 +1417,10 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
             .await?;
         let token = extract_token_field(&issued, "access_token");
         let cookie = format!("ferrex_playback_v1={token}");
-        let master_url = reqwest::Url::parse(&format!(
-            "{stream}?transcode_session={session}&asset=index.m3u8"
-        ))?;
+        let address = opened["data"]["stream"]
+            .as_str()
+            .context("HLS address missing")?;
+        let master_url = reqwest::Url::parse(&format!("{stream}{address}"))?;
         let master = client
             .get(master_url.clone())
             .header("Cookie", &cookie)
@@ -1480,7 +1489,7 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
         }
         assert_eq!(
             client
-                .delete(format!("{stream}/transcode/{session}"))
+                .delete(format!("{stream}/playback/{session}"))
                 .bearer_auth(&login)
                 .send()
                 .await?

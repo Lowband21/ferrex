@@ -410,19 +410,11 @@ pub async fn stream_with_progress_handler(
     }
     if let Some(session) = query.transcode_session {
         let user = validated.user_id;
-        let name = query.asset.as_deref().unwrap_or("index.m3u8");
-        let response = if state.transcoding_sessions.contains(session).await {
-            super::playback_plan::asset(
-                &state, media_id, user, session, name, range,
-            )
-            .await
-            .map_err(|(status, message)| {
-                PlaybackHttpError::plain(status, message)
-            })?
-        } else {
-            super::playback::asset(&state, user, media_id, session, name, range)
-                .await?
-        };
+        let name = query.asset.as_deref().unwrap_or("main.m3u8");
+        let response = super::playback::asset(
+            &state, user, media_id, session, name, range,
+        )
+        .await?;
         let (parts, body) = response.into_parts();
         return Ok(Response::from_parts(parts, guard(body)));
     }

@@ -8,8 +8,6 @@ use crate::domains::media;
 use crate::domains::metadata;
 use crate::domains::player;
 use crate::domains::settings;
-#[cfg(feature = "unimplemented")]
-use crate::domains::streaming;
 use crate::domains::ui;
 
 use crate::domains::search;
@@ -127,10 +125,6 @@ pub enum DomainMessage {
     /// Metadata fetching domain
     Metadata(metadata::messages::MetadataMessage),
 
-    /// Streaming/Transcoding domain
-    #[cfg(feature = "unimplemented")]
-    Streaming(streaming::messages::StreamingMessage),
-
     /// Settings domain
     Settings(settings::messages::SettingsMessage),
 
@@ -190,13 +184,6 @@ impl From<ui::messages::UiMessage> for DomainMessage {
 impl From<metadata::messages::MetadataMessage> for DomainMessage {
     fn from(msg: metadata::messages::MetadataMessage) -> Self {
         DomainMessage::Metadata(msg)
-    }
-}
-
-#[cfg(feature = "unimplemented")]
-impl From<streaming::messages::StreamingMessage> for DomainMessage {
-    fn from(msg: streaming::messages::StreamingMessage) -> Self {
-        DomainMessage::Streaming(msg)
     }
 }
 
@@ -278,8 +265,6 @@ impl DomainMessage {
             Self::Player(_) => "Player", // PlayerMessage doesn't have name() method yet
             Self::Ui(msg) => msg.name(),
             Self::Metadata(msg) => msg.name(),
-            #[cfg(feature = "unimplemented")]
-            Self::Streaming(msg) => msg.name(),
             Self::Settings(msg) => msg.name(),
             Self::UserManagement(msg) => msg.name(),
             Self::Search(msg) => msg.as_str(),
@@ -335,10 +320,6 @@ impl std::fmt::Debug for DomainMessage {
             Self::Ui(msg) => write!(f, "DomainMessage::Ui({:?})", msg),
             Self::Metadata(msg) => {
                 write!(f, "DomainMessage::Metadata({:?})", msg)
-            }
-            #[cfg(feature = "unimplemented")]
-            Self::Streaming(msg) => {
-                write!(f, "DomainMessage::Streaming({:?})", msg)
             }
             Self::Settings(msg) => {
                 write!(f, "DomainMessage::Settings({:?})", msg)

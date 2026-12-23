@@ -45,8 +45,6 @@ debug = ["ferrex-player-app/debug"]
 demo = ["ferrex-player-app/demo"]
 gpu-tests = ["ferrex-player-app/gpu-tests"]
 debug-cache-overlay = ["ferrex-player-app/debug-cache-overlay"]
-# For compiling out features that have not been fully implemented
-unimplemented = ["ferrex-player-app/unimplemented"]
 
 profile-with-puffin = ["ferrex-player-app/profile-with-puffin"]
 profile-with-tracy = ["ferrex-player-app/profile-with-tracy"]

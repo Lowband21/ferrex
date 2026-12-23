@@ -316,15 +316,6 @@ pub fn handle_event(
             ))
         }
 
-        // // Legacy transcoding events (deprecated)
-        // CrossDomainEvent::RequestTranscoding(_)
-        // | CrossDomainEvent::TranscodingReady(_) => {
-        //     log::warn!(
-        //         "[CrossDomain] Legacy transcoding event received - ignoring"
-        //     );
-        //     Task::none()
-        // }
-
         // Window management events
         CrossDomainEvent::SetWindowMode(mode) => {
             log::info!("[CrossDomain] Set window mode: {:?}", mode);

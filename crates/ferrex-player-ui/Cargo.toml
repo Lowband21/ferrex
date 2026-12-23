@@ -221,8 +221,6 @@ debug = ["iced/debug"]
 demo = ["ferrex-core/demo", "ferrex-player-api/demo", "ferrex-player-library/demo"]
 gpu-tests = []
 debug-cache-overlay = ["iced/sysinfo"]
-# For compiling out features that have not been fully implemented
-unimplemented = []
 
 profile-with-puffin = [
   "dep:profiling",

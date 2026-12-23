@@ -142,8 +142,6 @@ debug = ["iced/debug", "ferrex-player-ui/debug"]
 demo = ["ferrex-player-ui/demo"]
 gpu-tests = ["ferrex-player-ui/gpu-tests"]
 debug-cache-overlay = ["iced/sysinfo", "ferrex-player-ui/debug-cache-overlay"]
-# For compiling out features that have not been fully implemented
-unimplemented = ["ferrex-player-ui/unimplemented"]
 
 profile-with-puffin = ["ferrex-player-ui/profile-with-puffin"]
 profile-with-tracy = ["dep:tracy-client", "ferrex-player-ui/profile-with-tracy"]

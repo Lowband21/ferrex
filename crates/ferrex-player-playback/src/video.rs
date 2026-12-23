@@ -67,8 +67,6 @@ where
         return Task::none();
     }
 
-    // Video loading is now handled directly, while transcoding cases are handled by streaming domain
-
     // Mark that we're loading
     state.is_loading_video = true;
 

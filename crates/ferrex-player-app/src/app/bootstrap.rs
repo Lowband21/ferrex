@@ -271,11 +271,6 @@ fn apply_test_stubs(state: &mut State) {
     state.domains.media.state.api_service = Some(api_stub.clone());
     state.domains.metadata.state.api_service = Some(api_stub.clone());
 
-    #[cfg(feature = "unimplemented")]
-    {
-        state.domains.streaming.state.api_service = api_stub.clone();
-    }
-
     state.domains.user_management.state.api_service = Some(api_stub.clone());
     // The typed admin adapter is a separate transport from api_service. Until
     // admin fixtures have their own implementation, fail locally, never fall

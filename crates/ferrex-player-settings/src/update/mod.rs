@@ -254,9 +254,6 @@ fn reduce_playback(
         PlaybackMessage::SetResumeBehavior(behavior) => {
             playback.resume_behavior = behavior
         }
-        PlaybackMessage::SetPreferredQuality(quality) => {
-            playback.preferred_quality = quality
-        }
         PlaybackMessage::SetSeekForwardCoarse(value) => {
             if let Some(seconds) = parse_f64_range(&value, 0.0, 120.0) {
                 playback.seek_forward_coarse = seconds;

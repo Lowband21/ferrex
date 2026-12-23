@@ -6,7 +6,7 @@
 //!
 //! Ferrex Server is a comprehensive media streaming solution that provides:
 //!
-//! - **Media Streaming**: Simple direct streaming with transcoding on the way
+//! - **Media Streaming**: Every film as it is, converted only for what a device cannot play
 //! - **User Management**: Opaque session tokens with refresh rotation and device tracking
 //! - **Watch Progress**: Automatic progress tracking and "continue watching" features
 //! - **Synchronized Playback**: Real-time synchronized viewing sessions via WebSocket (Soon)
@@ -17,7 +17,7 @@
 //! The server is built on Axum and uses:
 //! - PostgreSQL for persistent storage
 //! - Redis for caching and session management
-//! - FFmpeg for transcoding
+//! - FFmpeg to inspect and convert videos
 //! - TMDB for metadata
 // ```
 
