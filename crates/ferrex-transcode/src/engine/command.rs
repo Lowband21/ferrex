@@ -2,12 +2,12 @@
 
 use super::grid::Grid;
 use crate::{
-    hardware::Route,
+    hardware::{Route, colours},
     keyframes::KeyframeIndex,
     plan::{AudioCodec, AudioTarget, VideoTarget},
-    tools::{Tools, local_file},
+    tools::{Features, Tools, local_file},
 };
-use ferrex_model::playback::facts::{AudioTrack, Transfer, VideoTrack};
+use ferrex_model::playback::facts::{AudioTrack, VideoTrack};
 use std::path::Path;
 use tokio::process::Command;
 
@@ -63,6 +63,7 @@ impl Work {
 
 pub(crate) struct Job<'a> {
     pub tools: &'a Tools,
+    pub features: &'a Features,
     pub path: &'a Path,
     pub container: &'a str,
     /// When the file's own clock starts, in seconds.
@@ -161,7 +162,7 @@ impl Job<'_> {
 
     /// Makes everything from piece `first` on, reading from `place`.
     pub(crate) fn command(&self, first: usize, place: f64) -> Command {
-        let mut command = Tools::command(&self.tools.ffmpeg);
+        let mut command = self.tools.ffmpeg();
         command.args(["-v", "error", "-protocol_whitelist", "file,pipe"]);
         // Times stay those of the file, whatever point a run starts from.
         command.arg("-copyts");
@@ -187,14 +188,14 @@ impl Job<'_> {
                 target,
                 route,
             } => {
-                let recipe = route.recipe(track, target);
+                let recipe = route.recipe(self.features, track, target);
                 self.open(&mut command, &recipe.input, place, track.index);
                 // Both `trim` and the encoder would round times to a unit of
                 // their own, which can be as long as a picture.
                 let filter = format!(
                     "settb=AVTB,trim=start={:.4},{}{}",
                     edge - EARLY,
-                    missing_colors(track),
+                    colours::complete(track),
                     recipe.filter
                 );
                 command.args(["-vf", &filter]);
@@ -266,44 +267,6 @@ impl Job<'_> {
         });
         let times = times.collect::<Vec<_>>().join(",");
         (!times.is_empty()).then_some(times)
-    }
-}
-
-/// Names the colours a file does not, the way players assume them. Filters
-/// refuse to convert from unknown ones, and what is made of them would have
-/// no label either.
-fn missing_colors(track: &VideoTrack) -> String {
-    if track.needs_dolby_vision() {
-        // Its real colours are described with every picture.
-        return String::new();
-    }
-    let color = &track.color;
-    let (primaries, transfer, matrix) = match track.transfer {
-        Transfer::Pq => ("bt2020", "smpte2084", "bt2020nc"),
-        Transfer::Hlg => ("bt2020", "arib-std-b67", "bt2020nc"),
-        Transfer::Sdr if track.width > 1024 || track.height > 576 => {
-            ("bt709", "bt709", "bt709")
-        }
-        Transfer::Sdr if matches!(track.height, 288 | 576) => {
-            ("bt470bg", "bt709", "bt470bg")
-        }
-        Transfer::Sdr => ("smpte170m", "bt709", "smpte170m"),
-    };
-    let missing = [
-        ("color_primaries", &color.primaries, primaries),
-        ("color_trc", &color.transfer, transfer),
-        ("colorspace", &color.matrix, matrix),
-    ];
-    let missing = missing
-        .into_iter()
-        .filter(|(_, known, _)| known.is_none())
-        .map(|(option, _, value)| format!("{option}={value}"))
-        .collect::<Vec<_>>()
-        .join(":");
-    if missing.is_empty() {
-        missing
-    } else {
-        format!("setparams={missing},")
     }
 }
 

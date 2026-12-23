@@ -165,6 +165,12 @@ impl Cutter {
         self.piece
     }
 
+    /// How much of the film has been made, in milliseconds.
+    pub(crate) fn reached_ms(&self) -> Option<u64> {
+        let newest = self.held.as_ref()?;
+        Some(newest.decode * 1000 / u64::from(self.scale))
+    }
+
     /// Whether the film goes on well after the length its file gives. All of
     /// that would become part of the last piece.
     pub(crate) fn is_past_end(&self) -> bool {

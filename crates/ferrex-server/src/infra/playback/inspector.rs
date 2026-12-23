@@ -57,10 +57,6 @@ impl Inspector {
         }
     }
 
-    pub fn tools(&self) -> &Tools {
-        &self.tools
-    }
-
     pub(super) fn store(&self) -> &MediaInspections {
         &self.store
     }

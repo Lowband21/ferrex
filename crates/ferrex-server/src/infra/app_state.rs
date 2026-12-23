@@ -32,10 +32,7 @@ use ferrex_core::domain::users::auth::{
 use ferrex_core::infra::media::{
     image_service::ImageService, providers::TmdbApiProvider,
 };
-use ferrex_transcode::{
-    hardware::{Route, Routes},
-    tools::Tools,
-};
+use ferrex_transcode::{hardware::Routes, tools::Tools};
 
 #[cfg(feature = "demo")]
 use crate::demo::DemoCoordinator;
@@ -98,13 +95,12 @@ impl AppState {
     ) -> Self {
         let ffmpeg = &context.config().ffmpeg;
         let pool = context.postgres().pool().clone();
-        let inspector = Arc::new(Inspector::new(
-            Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path),
-            pool.clone(),
-        ));
+        let tools = Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path)
+            .with_cache(context.config().transcode_cache_dir().join("drivers"));
+        let inspector = Arc::new(Inspector::new(tools.clone(), pool.clone()));
         let playbacks = Arc::new(Playbacks::new(
             Arc::clone(&inspector),
-            Routes::new(vec![Route::Software]),
+            Routes::new(tools),
             pool,
         ));
         Self {

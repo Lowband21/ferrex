@@ -287,6 +287,9 @@
               querySourceFilter = path: _type: (builtins.match ".*/crates/[^/]+/src/.*\.sql$" path) != null;
               wgslFilter = path: _type: (builtins.match ".*\.wgsl$" path) != null;
               ttfFilter = path: _type: (builtins.match ".*\.ttf$" path) != null;
+              # The converter embeds the films it tries each graphics device on.
+              trialFilmFilter = path: _type:
+                (builtins.match ".*/src/hardware/films/[a-z]+\.mkv$" path) != null;
               # Native presets embed these reviewed fixture sources at compile
               # time. Keep the exact inputs without copying generated captures.
               playerDesignSourceFilter = path: _type: builtins.elem (toString path) (
@@ -335,6 +338,7 @@
                   || (querySourceFilter path type)
                   || (wgslFilter path type)
                   || (ttfFilter path type)
+                  || (trialFilmFilter path type)
                   || (playerDesignSourceFilter path type)
                   || (backgroundSourceFilter path type)
                   || (labAssetFilter path type)

@@ -3302,6 +3302,7 @@ dependencies = [
  "dialoguer",
  "dotenvy",
  "ferrex-model",
+ "ferrex-transcode",
  "humantime",
  "once_cell",
  "predicates",

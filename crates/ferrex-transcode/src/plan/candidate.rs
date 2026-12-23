@@ -125,6 +125,9 @@ impl Context<'_> {
         let Some(support) = &self.player.stream else {
             return Vec::new();
         };
+        if !server.works() {
+            return Vec::new();
+        }
         let duration = self.situation.facts.duration.unwrap_or(0.0);
         if !(duration > 0.0 && duration <= LONGEST_FILM) {
             return Vec::new();

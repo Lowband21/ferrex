@@ -2,9 +2,10 @@
 //!
 //! The server's environment holds its database password, token keys and API
 //! keys. A child gets only what a graphics driver or the font lookup reads,
-//! and it may only open local files and its own pipes.
+//! it may only open local files and its own pipes, and it has no network.
 
 use std::{
+    collections::HashSet,
     env,
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -14,10 +15,33 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command};
 
 /// The FFmpeg programs the server uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Tools {
-    pub ffmpeg: PathBuf,
-    pub ffprobe: PathBuf,
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    cache: Option<PathBuf>,
+}
+
+/// What an installed FFmpeg can do.
+#[derive(Debug, Clone, Default)]
+pub struct Features {
+    pub version: String,
+    /// Its filters and encoders.
+    names: HashSet<String>,
+}
+
+impl Features {
+    pub fn has(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(names: &str) -> Self {
+        Self {
+            version: "test".into(),
+            names: names.split_whitespace().map(String::from).collect(),
+        }
+    }
 }
 
 /// Variables passed on, by exact name or by a prefix ending in `_`.
@@ -54,21 +78,92 @@ impl Tools {
         Self {
             ffmpeg: resolve(ffmpeg.as_ref()),
             ffprobe: resolve(ffprobe.as_ref()),
+            cache: None,
         }
     }
 
-    /// A command with a cleared environment and no input. The child is killed
-    /// when its handle is dropped.
-    pub fn command(program: &Path) -> Command {
+    /// Lets graphics drivers keep what they compiled in `directory`, so that
+    /// later conversions start sooner.
+    pub fn with_cache(self, directory: PathBuf) -> Self {
+        Self {
+            cache: Some(directory),
+            ..self
+        }
+    }
+
+    pub fn ffmpeg(&self) -> Command {
+        self.command(&self.ffmpeg)
+    }
+
+    pub fn ffprobe(&self) -> Command {
+        self.command(&self.ffprobe)
+    }
+
+    /// A command with a cleared environment, no input and no network. The
+    /// child is killed when its handle is dropped.
+    fn command(&self, program: &Path) -> Command {
+        #[cfg(not(target_os = "macos"))]
         let mut command = Command::new(program);
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            command
+                .args(["-p", "(version 1)(allow default)(deny network*)"])
+                .arg(program);
+            command
+        };
         command
             .env_clear()
             .envs(env::vars_os().filter(|(name, _)| passed_on(name)))
+            // By their place in the machine, which is how they are found.
+            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+            .envs(self.cache.iter().flat_map(|cache| {
+                ["HOME", "XDG_CACHE_HOME"].map(|name| (name, cache))
+            }))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        // SAFETY: the closure runs between fork and exec and only makes
+        // async-signal-safe system calls. Their failure changes nothing.
+        unsafe {
+            command.pre_exec(|| {
+                // The server itself and its database come first.
+                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+                #[cfg(target_os = "linux")]
+                leave_network();
+                Ok(())
+            });
+        }
         command
+    }
+
+    /// Asks the installed FFmpeg what it can do.
+    pub async fn features(&self) -> Result<Features, ToolError> {
+        let ask = |what: &'static str| async move {
+            let mut command = self.ffmpeg();
+            command.args(["-v", "error", what]);
+            let limit = Duration::from_secs(20);
+            let text = Self::output(command, 1 << 20, limit).await?;
+            Ok::<_, ToolError>(String::from_utf8_lossy(&text).into_owned())
+        };
+        let (version, filters, encoders) = tokio::try_join!(
+            ask("-version"),
+            ask("-filters"),
+            ask("-encoders")
+        )?;
+        // Flags come first, then the name.
+        let names = filters.lines().chain(encoders.lines());
+        let names = names.filter_map(|line| line.split_whitespace().nth(1));
+        Ok(Features {
+            version: version
+                .split_whitespace()
+                .nth(2)
+                .unwrap_or_default()
+                .to_owned(),
+            names: names.map(String::from).collect(),
+        })
     }
 
     /// Gives way to everything else the machine does, for work nobody waits
@@ -91,6 +186,20 @@ impl Tools {
         }
         #[cfg(not(unix))]
         let _ = command;
+    }
+
+    /// The end of what a command says about itself, however it goes.
+    pub(crate) async fn messages(
+        mut command: Command,
+        timeout: Duration,
+    ) -> String {
+        let child = command.stderr(Stdio::piped()).spawn();
+        let Ok(mut child) = child else {
+            return String::new();
+        };
+        let messages = read_tail(child.stderr.take());
+        let messages = tokio::time::timeout(timeout, messages).await;
+        String::from_utf8_lossy(&messages.unwrap_or_default()).into_owned()
     }
 
     /// Runs a command to the end and returns what it printed.
@@ -131,6 +240,57 @@ impl Tools {
                 Err(ToolError::TimedOut)
             }
         }
+    }
+}
+
+/// Takes the network away from this process and all it starts, for good. A
+/// file that was made to trick FFmpeg then reaches no other machine.
+///
+/// Where a kernel refuses, FFmpeg's own list of protocols still holds.
+#[cfg(target_os = "linux")]
+fn leave_network() {
+    #[cfg(target_arch = "x86_64")]
+    const ARCHITECTURE: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCHITECTURE: u32 = 0xc000_00b7;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    // SAFETY: only fills in numbers and makes system calls that read them.
+    unsafe {
+        use libc::{BPF_JUMP, BPF_STMT, seccomp_data};
+        use std::mem::offset_of;
+        const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+        const IS: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+        const FROM: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+        const ANSWER: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+        let refusal = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        // The last two numbers of a jump are how many lines to skip when the
+        // comparison holds and when it does not.
+        let mut filter = [
+            BPF_STMT(LOAD, offset_of!(seccomp_data, arch) as u32),
+            BPF_JUMP(IS, ARCHITECTURE, 0, 7),
+            BPF_STMT(LOAD, offset_of!(seccomp_data, nr) as u32),
+            // Another set of numbers for the same calls.
+            BPF_JUMP(FROM, 0x4000_0000, 5, 0),
+            // Could open a socket without the call for it.
+            BPF_JUMP(IS, libc::SYS_io_uring_setup as u32, 4, 0),
+            BPF_JUMP(IS, libc::SYS_socket as u32, 0, 4),
+            BPF_STMT(LOAD, offset_of!(seccomp_data, args) as u32),
+            // What stays inside the machine.
+            BPF_JUMP(IS, libc::AF_UNIX as u32, 2, 0),
+            BPF_JUMP(IS, libc::AF_NETLINK as u32, 1, 0),
+            BPF_STMT(ANSWER, refusal),
+            BPF_STMT(ANSWER, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_mut_ptr(),
+        };
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const program,
+        );
     }
 }
 
@@ -272,10 +432,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn output_is_bounded_and_failures_say_why() {
-        let shell = resolve("sh".as_ref());
-        assert!(shell.is_absolute(), "{shell:?}");
+        let tools = Tools::new("sh", "/nowhere/ffprobe");
+        assert!(tools.ffmpeg.is_absolute(), "{tools:?}");
         let run = |script: &str, limit, seconds| {
-            let mut command = Tools::command(&shell);
+            let mut command = tools.ffmpeg();
             command.args(["-c", script]);
             Tools::in_background(&mut command);
             Tools::output(command, limit, Duration::from_secs(seconds))
@@ -303,13 +463,32 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(
-            Tools::output(
-                Tools::command(Path::new("/nowhere/ffprobe")),
-                10,
-                Duration::from_secs(1)
-            )
-            .await,
+            Tools::output(tools.ffprobe(), 10, Duration::from_secs(1)).await,
             Err(ToolError::Start(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn ffmpeg_tells_what_it_can_do() {
+        let tools = Tools::new("ffmpeg", "ffprobe");
+        let features = tools.features().await.unwrap();
+        assert!(features.version.starts_with(|c: char| c.is_alphanumeric()));
+        assert!(features.has("libx264") && features.has("scale"));
+        assert!(!features.has("Filters:") && !features.has("libx263"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn ffmpeg_reaches_no_other_machine() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut command = Tools::new("ffmpeg", "ffprobe").ffmpeg();
+        command.args(["-v", "error", "-i", &format!("tcp://{address}")]);
+        let said = Tools::messages(command, Duration::from_secs(20)).await;
+        assert!(
+            said.contains("Permission denied")
+                || said.contains("Operation not permitted"),
+            "{said}"
+        );
     }
 }

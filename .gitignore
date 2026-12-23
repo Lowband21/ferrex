@@ -58,6 +58,8 @@ test-media/
 *.mpeg
 *.3gp
 *.ogv
+# Short films the converter tries each graphics device on
+!crates/ferrex-transcode/src/hardware/films/*.mkv
 *.ts
 *.mts
 *.m2ts

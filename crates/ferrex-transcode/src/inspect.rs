@@ -363,7 +363,7 @@ mod tests {
         arguments.push(subtitles.into());
         arguments.extend(options.iter().map(Into::into));
         arguments.push(path.clone().into());
-        let mut command = Tools::command(&tools().ffmpeg);
+        let mut command = tools().ffmpeg();
         command.args(arguments);
         Tools::output(command, 1 << 20, Duration::from_secs(60))
             .await

@@ -46,6 +46,11 @@ pub struct SubtitleFile {
 
 /// What this server's hardware can do.
 pub trait Converter {
+    /// Whether anything can be made of a file at all, even a copy.
+    fn works(&self) -> bool {
+        true
+    }
+
     /// What it can make of `wanted` in time: the same, or a smaller picture.
     /// `None` when it cannot produce that codec or range, or not in time.
     fn convert(
@@ -134,46 +139,77 @@ impl VideoTarget {
         }
     }
 
-    /// The lowest level, as the codec counts, that allows this size and
-    /// frame rate. Playlists announce it before anything is encoded.
+    /// The lowest level, as the codec counts, that allows this size, frame
+    /// rate and bit rate. Playlists announce it before anything is encoded.
     pub fn level(&self) -> u32 {
+        self.limits().number
+    }
+
+    /// The most bits a second an encoder may use for a moment.
+    pub fn peak_rate(&self) -> u64 {
+        (self.bit_rate / 2 * 3).min(self.limits().bit_rate)
+    }
+
+    fn limits(&self) -> &'static Level {
         let rate = self.frame_rate.map_or(30.0, |rate| rate.value().ceil());
         let (width, height) = (f64::from(self.width), f64::from(self.height));
-        match self.codec {
+        let (levels, size) = match self.codec {
             VideoCodec::H264 => {
-                // Blocks in a picture, and blocks in a second.
                 let blocks = (width / 16.0).ceil() * (height / 16.0).ceil();
-                [
-                    (31, 3600.0, 108_000.0),
-                    (40, 8192.0, 245_760.0),
-                    (42, 8704.0, 522_240.0),
-                    (51, 36_864.0, 983_040.0),
-                    (52, 36_864.0, 2_073_600.0),
-                ]
-                .into_iter()
-                .find(|(_, most, fastest)| {
-                    blocks <= *most && blocks * rate <= *fastest
-                })
-                .map_or(62, |(level, ..)| level)
+                (&H264_LEVELS[..], blocks)
             }
-            VideoCodec::Hevc => {
-                let pixels = width * height;
-                [
-                    (93, 983_040.0, 33_177_600.0),
-                    (120, 2_228_224.0, 66_846_720.0),
-                    (123, 2_228_224.0, 133_693_440.0),
-                    (150, 8_912_896.0, 267_386_880.0),
-                    (153, 8_912_896.0, 534_773_760.0),
-                ]
-                .into_iter()
-                .find(|(_, most, fastest)| {
-                    pixels <= *most && pixels * rate <= *fastest
-                })
-                .map_or(186, |(level, ..)| level)
-            }
-        }
+            VideoCodec::Hevc => (&HEVC_LEVELS[..], width * height),
+        };
+        let fitting = levels.iter().find(|level| {
+            size <= level.size
+                && size * rate <= level.speed
+                // Leaves room above the average.
+                && self.bit_rate <= level.bit_rate / 5 * 4
+        });
+        fitting.unwrap_or(&levels[levels.len() - 1])
     }
 }
+
+/// What a decoder for a level has to manage.
+#[derive(Debug)]
+struct Level {
+    number: u32,
+    /// Blocks of 16 × 16 pixels in a picture for H.264, pixels for HEVC.
+    size: f64,
+    /// The same in a second.
+    speed: f64,
+    bit_rate: u64,
+}
+
+const fn level(number: u32, size: f64, speed: f64, bit_rate: u64) -> Level {
+    Level {
+        number,
+        size,
+        speed,
+        bit_rate,
+    }
+}
+
+/// High profile.
+const H264_LEVELS: [Level; 7] = [
+    level(31, 3600.0, 108_000.0, 17_500_000),
+    level(40, 8192.0, 245_760.0, 25_000_000),
+    level(41, 8192.0, 245_760.0, 62_500_000),
+    level(42, 8704.0, 522_240.0, 62_500_000),
+    level(51, 36_864.0, 983_040.0, 300_000_000),
+    level(52, 36_864.0, 2_073_600.0, 300_000_000),
+    level(62, 139_264.0, 16_711_680.0, 800_000_000),
+];
+/// Main tier, the one that televisions and phones have.
+const HEVC_LEVELS: [Level; 7] = [
+    level(93, 983_040.0, 33_177_600.0, 10_000_000),
+    level(120, 2_228_224.0, 66_846_720.0, 12_000_000),
+    level(123, 2_228_224.0, 133_693_440.0, 20_000_000),
+    level(150, 8_912_896.0, 267_386_880.0, 25_000_000),
+    level(153, 8_912_896.0, 534_773_760.0, 40_000_000),
+    level(156, 8_912_896.0, 1_069_547_520.0, 60_000_000),
+    level(186, 35_651_584.0, 4_278_190_080.0, 240_000_000),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioForm {

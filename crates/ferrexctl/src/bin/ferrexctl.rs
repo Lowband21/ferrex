@@ -1,8 +1,9 @@
 use std::{collections::HashSet, fs, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use dialoguer::{Confirm, console::Term};
+use ferrex_transcode::{hardware::Routes, tools::Tools};
 use ferrexctl::{
     cli::{
         self, CheckOptions, InitOptions, RotateTarget,
@@ -79,6 +80,16 @@ enum Command {
         tls_cert: Option<PathBuf>,
         #[arg(long)]
         tls_key: Option<PathBuf>,
+    },
+    /// Try what this machine can convert video with, and say how to fix what
+    /// it cannot
+    Hardware {
+        /// Default: FFMPEG_PATH, as for the server
+        #[arg(long)]
+        ffmpeg: Option<PathBuf>,
+        /// Default: FFPROBE_PATH, as for the server
+        #[arg(long)]
+        ffprobe: Option<PathBuf>,
     },
     /// Show FERREX_SETUP_TOKEN from an env file
     ShowToken {
@@ -650,6 +661,20 @@ async fn main() -> Result<()> {
                 tls_key_path: tls_key,
             };
             cli::run_config_check(&opts).await?;
+        }
+        Command::Hardware { ffmpeg, ffprobe } => {
+            let tool = |given: Option<PathBuf>, variable, name: &str| {
+                let set = std::env::var_os(variable).map(PathBuf::from);
+                given.or(set).unwrap_or_else(|| name.into())
+            };
+            let routes = Routes::new(Tools::new(
+                tool(ffmpeg, "FFMPEG_PATH", "ffmpeg"),
+                tool(ffprobe, "FFPROBE_PATH", "ffprobe"),
+            ));
+            let notes = tempfile::tempdir()?;
+            routes.explore(&notes.path().join("hardware.json")).await;
+            let survey = routes.survey().context("FFmpeg does not run")?;
+            print!("{survey}");
         }
         Command::ShowToken { env_file } => {
             match load_env_value(&env_file, "FERREX_SETUP_TOKEN")? {

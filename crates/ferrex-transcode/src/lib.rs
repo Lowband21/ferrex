@@ -7,6 +7,8 @@
 //!
 //! Library files are only ever opened for reading.
 
+#![allow(missing_docs)]
+
 pub mod answer;
 pub mod codec_string;
 pub mod engine;

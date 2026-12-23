@@ -11,8 +11,9 @@ use super::{
     pieces::{Cut, Cutter, Kind},
 };
 use crate::{
+    hardware::{Busy, Routes},
     keyframes::KeyframeIndex,
-    tools::{Tools, complaint, read_tail},
+    tools::{Features, complaint, read_tail},
 };
 use bytes::Bytes;
 use futures_util::{Stream, stream};
@@ -44,6 +45,12 @@ pub enum TrackError {
     Abandoned,
     #[error("there is no such piece")]
     NoSuchPiece,
+    #[error("the file can no longer be read: {0}")]
+    Unreadable(Arc<io::Error>),
+    /// The player waits for more than it watches. A smaller picture would do
+    /// better.
+    #[error("the film is converted too slowly")]
+    TooSlow,
 }
 
 const NOTHING: &str = "it wrote nothing";
@@ -54,11 +61,14 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const AHEAD_BYTES: usize = 96 << 20;
 /// Media kept behind it, for a player that asks again.
 const KEPT_BEHIND: usize = 2;
+/// The speed of a conversion is judged over this much time.
+const JUDGED_OVER: Duration = Duration::from_secs(10);
 
 /// What all tracks of a stream share.
 #[derive(Debug)]
 pub(crate) struct Setup {
-    pub tools: Tools,
+    pub routes: Routes,
+    pub features: Arc<Features>,
     pub path: PathBuf,
     pub container: String,
     pub start: f64,
@@ -107,6 +117,7 @@ struct Run {
     next: usize,
     wanted: watch::Sender<usize>,
     task: AbortHandle,
+    busy: Option<Busy>,
 }
 
 impl Drop for Run {
@@ -114,6 +125,14 @@ impl Drop for Run {
         // Ends its FFmpeg too.
         self.task.abort();
     }
+}
+
+/// Since when FFmpeg has not had to wait, and where in the film it was then.
+#[derive(Debug, Default)]
+struct Pace {
+    since: Option<(Instant, u64)>,
+    /// How often in a row it was slower than the film.
+    slow: u32,
 }
 
 /// How one FFmpeg of a run ended.
@@ -235,6 +254,9 @@ impl Track {
         if let Some(piece) = state.pieces.get(&n) {
             return Ok(Arc::clone(piece));
         }
+        if let Some(TrackError::TooSlow) = state.failure {
+            return Err(TrackError::TooSlow);
+        }
         let soon = state.run.as_ref().is_some_and(|run| {
             n >= run.next
                 && grid.start_ms(n) - grid.start_ms(run.next) <= self.reach_ms()
@@ -257,9 +279,21 @@ impl Track {
         state.runs += 1;
         let number = state.runs;
         let (wanted, asked) = watch::channel(first);
+        let Setup {
+            routes, features, ..
+        } = &*self.setup;
+        let busy = match &self.work {
+            Work::EncodePicture {
+                track,
+                target,
+                route,
+            } => Some(routes.begin(features, route, track, target)),
+            _ => None,
+        };
         let track = Arc::clone(self);
         let task = tokio::spawn(async move {
             let result = track.make(number, first, asked).await;
+            let result = track.explain(result).await;
             track.run_ended(number, result);
         });
         state.run = Some(Run {
@@ -267,7 +301,23 @@ impl Track {
             next: first,
             wanted,
             task: task.abort_handle(),
+            busy,
         });
+    }
+
+    /// A disk that is gone is not FFmpeg's fault, nor that of a graphics
+    /// device.
+    async fn explain(
+        &self,
+        result: Result<(), TrackError>,
+    ) -> Result<(), TrackError> {
+        let Err(TrackError::Stopped(_) | TrackError::Stalled) = &result else {
+            return result;
+        };
+        match tokio::fs::File::open(&self.setup.path).await {
+            Ok(_) => result,
+            Err(error) => Err(TrackError::Unreadable(Arc::new(error))),
+        }
     }
 
     fn run_ended(&self, number: u64, result: Result<(), TrackError>) {
@@ -279,6 +329,14 @@ impl Track {
             Ok(()) => state.end_run(&TrackError::NoSuchPiece),
             Err(error) => {
                 tracing::warn!(%error, "a converted stream stopped");
+                if let Work::EncodePicture { route, .. } = &self.work
+                    && let TrackError::Start(_)
+                    | TrackError::Stopped(_)
+                    | TrackError::Stalled = &error
+                {
+                    let Setup { routes, path, .. } = &*self.setup;
+                    routes.failed(route, path);
+                }
                 state.end_run(&error);
                 state.failure = Some(error);
             }
@@ -299,7 +357,8 @@ impl Track {
     ) -> Result<(), TrackError> {
         let setup = &*self.setup;
         let job = Job {
-            tools: &setup.tools,
+            tools: setup.routes.tools(),
+            features: &setup.features,
             path: &setup.path,
             container: &setup.container,
             start: setup.start,
@@ -350,6 +409,7 @@ impl Track {
         let end = job.end(first);
         let mut cutter: Option<Cutter> = None;
         let mut cuts = Vec::new();
+        let mut pace = Pace::default();
         let broken = loop {
             let part = tokio::time::timeout(PATIENCE, reader.next())
                 .await
@@ -382,7 +442,13 @@ impl Track {
                 Err(error) => break Some(error),
             }
             self.deliver(number, &mut cuts)?;
-            self.wait_for_player(asked).await;
+            if self.wait_for_player(asked).await {
+                pace = Pace::default();
+            } else if let Some(made) =
+                cutter.as_ref().and_then(Cutter::reached_ms)
+            {
+                self.judge(number, &mut pace, made)?;
+            }
         };
         let status = child
             .wait()
@@ -507,14 +573,57 @@ impl Track {
     }
 
     /// Returns once the player is close enough for more to be useful.
-    /// Meanwhile FFmpeg waits for its pipe to be read.
-    async fn wait_for_player(&self, asked: &mut watch::Receiver<usize>) {
+    /// Meanwhile FFmpeg waits for its pipe to be read. Whether it had to.
+    async fn wait_for_player(
+        &self,
+        asked: &mut watch::Receiver<usize>,
+    ) -> bool {
+        let mut waited = false;
         loop {
             let wanted = *asked.borrow_and_update();
             if !self.is_far_ahead(wanted) || asked.changed().await.is_err() {
-                return;
+                return waited;
             }
+            waited = true;
         }
+    }
+
+    /// Ends a run that makes film more slowly than it is watched, if the
+    /// player has to wait for it and the machine could do better.
+    fn judge(
+        &self,
+        number: u64,
+        pace: &mut Pace,
+        made_ms: u64,
+    ) -> Result<(), TrackError> {
+        let Work::EncodePicture { track, target, .. } = &self.work else {
+            return Ok(());
+        };
+        let (since, from_ms) =
+            *pace.since.get_or_insert_with(|| (Instant::now(), made_ms));
+        let time = since.elapsed();
+        if time < JUDGED_OVER {
+            return Ok(());
+        }
+        let film = made_ms.saturating_sub(from_ms) as f64 / 1000.0;
+        let speed = film / time.as_secs_f64();
+        pace.since = None;
+        pace.slow = if speed < 1.0 { pace.slow + 1 } else { 0 };
+        if pace.slow < 2 {
+            return Ok(());
+        }
+        let state = self.state();
+        let own = state.run.as_ref().filter(|run| run.number == number);
+        let Some(run) = own else { return Ok(()) };
+        let waits = run.next <= *run.wanted.borrow() + 1;
+        let Setup { features, path, .. } = &*self.setup;
+        let better = run.busy.as_ref().is_some_and(|busy| {
+            busy.fell_behind(speed, features, path, track, target)
+        });
+        if waits && better {
+            return Err(TrackError::TooSlow);
+        }
+        Ok(())
     }
 
     fn is_far_ahead(&self, wanted: usize) -> bool {

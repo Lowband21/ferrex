@@ -28,6 +28,11 @@ ferrexctl init
 # Validate configuration and connectivity
 ferrexctl check
 
+# Try what this machine can convert video with, and say how to fix the rest.
+# Run it with the server's account and FFmpeg: another account may be allowed
+# to use a device that the server is not.
+ferrexctl hardware
+
 # Start the Ferrex stack (Postgres, Redis, server)
 ferrexctl stack up
 

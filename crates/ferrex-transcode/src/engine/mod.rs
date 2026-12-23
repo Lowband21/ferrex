@@ -16,6 +16,7 @@ mod track;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use fragments::count_samples;
 pub use grid::Grid;
 pub use session::{Asset, Saved, Session, SessionError, Source};
 pub use track::{Piece, TrackError};

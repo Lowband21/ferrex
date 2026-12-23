@@ -27,7 +27,7 @@ pub(crate) struct Probe<'a> {
 
 impl Probe<'_> {
     pub(crate) fn command(&self) -> Command {
-        let mut command = Tools::command(&self.tools.ffprobe);
+        let mut command = self.tools.ffprobe();
         if self.background {
             Tools::in_background(&mut command);
         }

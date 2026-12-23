@@ -1,68 +1,77 @@
 //! Converting on the processor.
 
-use super::{Recipe, words};
-use crate::plan::{VideoCodec, VideoTarget};
-use ferrex_model::playback::facts::{Transfer, VideoTrack};
+use super::{Pixels, Recipe, colours, curve, rate, recolours, words};
+use crate::{
+    plan::{VideoCodec, VideoTarget},
+    tools::Features,
+};
+use ferrex_model::playback::facts::{Chroma, Transfer, VideoTrack};
+
+pub(super) fn makes(
+    features: &Features,
+    source: &VideoTrack,
+    target: &VideoTarget,
+) -> bool {
+    let encoder = match target.codec {
+        VideoCodec::H264 => "libx264",
+        VideoCodec::Hevc => "libx265",
+    };
+    let colours = if !recolours(source, target) || features.has("tonemapx") {
+        true
+    } else {
+        // Common builds of FFmpeg cannot read Dolby Vision's own colours.
+        !source.needs_dolby_vision()
+            && features.has("zscale")
+            && features.has("tonemap")
+    };
+    features.has(encoder) && colours
+}
 
 /// Threads of a common server processor that a conversion keeps busy. Measured
 /// on a fast one and doubled: what each part costs grows with its pixels.
-pub(super) fn threads(source: &VideoTrack, target: &VideoTarget) -> f64 {
-    let megapixels = |width: u32, height: u32, rate: f64| {
-        f64::from(width) * f64::from(height) * rate / 1e6
-    };
-    let rate = source.frames_per_second().unwrap_or(25.0);
-    let read = megapixels(source.width, source.height, rate);
-    let written = megapixels(target.width, target.height, rate);
-    let mut cost = read * 0.008;
-    if source.is_hdr() && target.transfer == Transfer::Sdr {
-        cost += read * 0.004 + written * 0.078;
+pub(super) fn threads(features: &Features, work: Pixels) -> f64 {
+    // Grain and movement are most of the work of both codecs.
+    let (decoder, encoder) = if work.plain { (0.6, 0.12) } else { (1.0, 1.0) };
+    let mut cost = work.read * 0.016 * decoder;
+    if work.recolours {
+        let filter = if features.has("tonemapx") { 0.01 } else { 0.08 };
+        cost += work.written * filter;
     }
-    if source.interlaced {
-        cost += read * 0.012;
+    if work.interlaced {
+        cost += work.read * 0.012;
     }
-    cost += written
-        * match target.codec {
+    cost += work.written
+        * encoder
+        * match work.codec {
             VideoCodec::H264 => 0.026,
             VideoCodec::Hevc => 0.06,
         };
     cost * 2.0
 }
 
-pub(super) fn recipe(source: &VideoTrack, target: &VideoTarget) -> Recipe {
-    let mut filters = Vec::new();
-    if source.interlaced {
-        filters.push("bwdif=mode=send_frame:deint=all".to_owned());
-    }
-    let (width, height) = (target.width, target.height);
-    let tone_map = source.is_hdr() && target.transfer == Transfer::Sdr;
-    if tone_map {
-        // Smaller first, since the rest works on every pixel in floating
-        // point.
-        filters.push(format!(
-            "zscale=w={width}:h={height}:f=bicubic:t=linear:npl=203,\
-             format=gbrpf32le,tonemap=tonemap=mobius:desat=0,\
-             zscale=p=bt709:t=bt709:m=bt709:r=limited"
-        ));
-    } else {
-        filters.push(format!("scale=w={width}:h={height}:flags=bicubic"));
-    }
-    filters.push("setsar=1".into());
-    let format = if target.bit_depth > 8 {
-        "yuv420p10le"
-    } else {
-        "yuv420p"
-    };
-    filters.push(format!("format={format}"));
-    let rate = target.bit_rate;
+pub(super) fn recipe(
+    features: &Features,
+    source: &VideoTrack,
+    target: &VideoTarget,
+) -> Recipe {
+    let mut steps = vec![filters(features, source, target)];
+    steps.push("setsar=1".into());
+    steps.extend(colours::labels(source, target));
+    let level = target.level();
     let mut output = Vec::new();
     match target.codec {
         VideoCodec::H264 => {
             output.extend(words("-c:v libx264 -preset veryfast -crf 19"));
             output.extend(words("-profile:v high"));
+            output.extend(["-level".into(), level.to_string()]);
         }
         VideoCodec::Hevc => {
             output.extend(words("-c:v libx265 -preset superfast -crf 21"));
-            let mut settings = String::from("log-level=error:open-gop=0");
+            // It counts a level in tenths, and FFmpeg in thirtieths.
+            let mut settings = format!(
+                "log-level=error:open-gop=0:level-idc={}:high-tier=0",
+                level / 3
+            );
             if target.transfer != Transfer::Sdr {
                 settings += ":hdr-opt=1:repeat-headers=0";
             }
@@ -70,14 +79,72 @@ pub(super) fn recipe(source: &VideoTrack, target: &VideoTarget) -> Recipe {
             output.extend(words("-tag:v hvc1"));
         }
     }
-    output.extend(["-maxrate".into(), rate.to_string()]);
-    output.extend(["-bufsize".into(), (rate * 2).to_string()]);
+    // The rest of `rate` is a goal, and these encoders aim at a quality.
+    output.extend(rate(target).skip(2));
     // Keyframes come where they are asked for, and otherwise rarely. x265
     // would make one that cannot be entered soon after a change of scene.
     output.extend(words("-g 600 -forced-idr 1"));
     Recipe {
         input: Vec::new(),
-        filter: filters.join(","),
+        filter: steps.join(","),
         output,
     }
+}
+
+/// Everything between a decoder and an encoder, in the server's memory.
+pub(super) fn filters(
+    features: &Features,
+    source: &VideoTrack,
+    target: &VideoTarget,
+) -> String {
+    let mut steps = Vec::new();
+    if source.interlaced {
+        steps.push("bwdif=mode=send_frame:deint=all".to_owned());
+    }
+    let (width, height) = target.size();
+    // Smaller first, since what follows works on every pixel.
+    let mut scale =
+        format!("scale=w={width}:h={height}:flags=bicubic:out_range=tv");
+    if has_no_matrix(source) {
+        scale += ":out_color_matrix=bt709";
+    }
+    steps.push(scale);
+    if recolours(source, target) {
+        steps.push(recolour(features, target));
+    }
+    steps.push(format!("format={}", planar(target.bit_depth)));
+    steps.join(",")
+}
+
+/// Changes the colours of a picture that has its final size already.
+pub(super) fn recolour(features: &Features, target: &VideoTarget) -> String {
+    let last = planar(target.bit_depth);
+    if !features.has("tonemapx") {
+        return format!(
+            "zscale=t=linear:npl=203,format=gbrpf32le,\
+             tonemap=tonemap=mobius:desat=0,\
+             zscale=p=bt709:t=bt709:m=bt709:r=limited,format={last}"
+        );
+    }
+    let curve = curve(target);
+    format!("format=yuv420p10le,tonemapx={curve}:format={last}")
+}
+
+fn planar(bit_depth: u8) -> &'static str {
+    if bit_depth > 8 {
+        "yuv420p10le"
+    } else {
+        "yuv420p"
+    }
+}
+
+pub(super) fn is_full_range(source: &VideoTrack) -> bool {
+    source.color.range.as_deref() == Some("pc")
+        || source.pixel_format.starts_with("yuvj")
+}
+
+/// RGB and the like, which has to be given a matrix.
+fn has_no_matrix(source: &VideoTrack) -> bool {
+    source.chroma == Chroma::Other
+        || matches!(source.color.matrix.as_deref(), Some("gbr" | "rgb"))
 }

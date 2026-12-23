@@ -21,15 +21,15 @@ use ferrex_model::playback::plan::{
 };
 use ferrex_transcode::{
     answer::answer,
-    engine::{Asset, Saved, Session, SessionError, Source, TrackError},
-    hardware::Routes,
+    engine::{Asset, Saved, Session, Source, TrackError},
+    hardware::{Now, Routes},
     inspect::InspectError,
-    plan::{Situation, Stream, plan, qualities},
+    plan::{Situation, plan, qualities},
 };
 use sqlx::PgPool;
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -169,18 +169,22 @@ impl Playbacks {
             files: &[],
             request: &request,
         };
-        let plan = plan(&situation, &self.routes)
+        self.pause(&viewing, &request);
+        let now = self.routes.now(&viewing.path).await;
+        let plan = plan(&situation, &now)
             .map_err(|refused| OpenError::Unplayable(refused.reasons))?;
         let saved = match &plan.stream {
             Some(stream) => {
                 let start = request.position.unwrap_or(0.0).max(0.0) * 1000.0;
-                Some(self.start(
-                    id,
-                    &viewing,
-                    &known,
+                let session = Session::new(
+                    source(viewing.path.clone(), &known),
                     stream.clone(),
-                    start as u64,
-                )?)
+                    &now,
+                );
+                let session =
+                    session.map_err(|_| OpenError::Unplayable(vec![]))?;
+                session.prepare(start as u64);
+                Some(self.start(id, &viewing, session))
             }
             None => None,
         };
@@ -196,33 +200,27 @@ impl Playbacks {
         tracing::info!(playback = %id, media = %viewing.media,
             player = %plan.player, method = ?plan.method,
             reasons = ?plan.reasons, "playback opened");
-        let reduced = qualities(&situation, &self.routes);
+        let reduced = qualities(&situation, &now);
         Ok(answer(id, &situation, &plan, reduced, &address(id)))
     }
 
-    fn start(
-        &self,
-        id: Uuid,
-        viewing: &Viewing,
-        known: &Facts,
-        stream: Stream,
-        position_ms: u64,
-    ) -> Result<Saved, OpenError> {
-        let source = self.source(viewing.path.clone(), known);
-        let session = Session::new(source, stream, &self.routes)
-            .map_err(|_| OpenError::Unplayable(Vec::new()))?;
-        session.prepare(position_ms);
+    fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
         let saved = session.saved();
         self.keep(id, viewing.user, viewing.media, session, saved.clone());
-        Ok(saved)
+        saved
     }
 
-    fn source<'a>(&self, path: PathBuf, known: &'a Facts) -> Source<'a> {
-        Source {
-            tools: self.inspector.tools().clone(),
-            path,
-            facts: &known.facts,
-            keyframes: known.keyframes.as_ref(),
+    /// Stops converting what is about to be replaced, so that the new stream
+    /// can use the whole machine. It goes on if it is not replaced after all.
+    fn pause(&self, viewing: &Viewing, request: &PlaybackRequest) {
+        let old = request.replaces.and_then(|old| {
+            let live = lock(&self.live);
+            live.get(&old)
+                .filter(|one| one.user == viewing.user)
+                .cloned()
+        });
+        if let Some(old) = old {
+            old.session.rest(Duration::ZERO, FORGET_AFTER);
         }
     }
 
@@ -355,15 +353,14 @@ impl Playbacks {
             stream,
         } = stored;
         let known = self.inspector.facts(media_file_id, &path).await.ok()?;
-        let source = self.source(path, &known);
-        match Session::restore(source, stream.clone()) {
+        let now = self.routes.now(&path).await;
+        let source = source(path, &known);
+        match Session::restore(source, stream.clone(), &now) {
             Ok(session) => {
                 tracing::info!(playback = %id, "a stream goes on");
                 Some(self.keep(id, user_id, media_file_id, session, stream))
             }
-            Err(
-                error @ (SessionError::SourceChanged | SessionError::NoRoute),
-            ) => {
+            Err(error) => {
                 tracing::info!(playback = %id, %error, "a stream cannot go on");
                 None
             }
@@ -397,9 +394,8 @@ impl Playbacks {
         let devices = self.store.devices().await?;
         match devices.into_iter().find(|one| one.id == device) {
             Some(known) => {
-                coverage(&self.inspector, &self.routes, known.device)
-                    .await
-                    .map(Some)
+                let now = self.routes.now(Path::new("")).await.idle();
+                coverage(&self.inspector, now, known.device).await.map(Some)
             }
             None => Ok(None),
         }
@@ -448,6 +444,28 @@ pub fn spawn(
         }
         lock(&playbacks.live).clear();
     })
+}
+
+/// Finds out what this machine's hardware can do, unless the file at `known`
+/// says so already. Until then the processor converts.
+pub fn explore(
+    playbacks: &Playbacks,
+    known: PathBuf,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    let routes = playbacks.routes.clone();
+    tokio::spawn(async move {
+        let explore = routes.explore(&known);
+        shutdown.run_until_cancelled(explore).await;
+    })
+}
+
+fn source(path: PathBuf, known: &Facts) -> Source<'_> {
+    Source {
+        path,
+        facts: &known.facts,
+        keyframes: known.keyframes.as_ref(),
+    }
 }
 
 /// Where a player finds the parts of a stream, relative to the address of the

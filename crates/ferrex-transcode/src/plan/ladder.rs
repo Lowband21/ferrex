@@ -85,8 +85,13 @@ pub(super) fn full_rate(
             pixels / (f64::from(shown.0) * f64::from(shown.1)).max(1.0);
         bits as f64 * relative * smaller.clamp(0.05, 1.0).powf(0.75)
     });
+    let most = match codec {
+        VideoCodec::H264 => 60_000_000.0,
+        // Fits a level that every 4K screen decodes.
+        VideoCodec::Hevc => 32_000_000.0,
+    };
     rate.min(source.unwrap_or(f64::MAX))
-        .clamp(1_000_000.0, 60_000_000.0) as u64
+        .clamp(1_000_000.0, most) as u64
 }
 
 /// Steps between which a stream moves while a connection is slow. The rates

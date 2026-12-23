@@ -11,7 +11,7 @@ use ferrex_model::playback::{
     plan::{Method, PlaybackRequest, Quality, Reason},
 };
 use ferrex_transcode::{
-    hardware::Routes,
+    hardware::Now,
     plan::{Situation, plan},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -22,7 +22,7 @@ const LISTED: usize = 100;
 
 pub(super) async fn coverage(
     inspector: &Inspector,
-    routes: &Routes,
+    now: Now,
     device: Device,
 ) -> Result<PlaybackCoverage, MediaError> {
     let request = Arc::new(PlaybackRequest {
@@ -41,11 +41,11 @@ pub(super) async fn coverage(
         let films = inspector.store().films(after, BATCH).await?;
         let Some(last) = films.last() else { break };
         after = Some(last.media_file_id);
-        let (request, routes) = (Arc::clone(&request), routes.clone());
+        let (request, now) = (Arc::clone(&request), now.clone());
         // Takes a few tenths of a second for each batch.
         let counted = tokio::task::spawn_blocking(move || {
             for film in films {
-                count.add(film, &request, &routes);
+                count.add(film, &request, &now);
             }
             count
         });
@@ -69,7 +69,7 @@ struct Count {
 }
 
 impl Count {
-    fn add(&mut self, film: Film, request: &PlaybackRequest, routes: &Routes) {
+    fn add(&mut self, film: Film, request: &PlaybackRequest, now: &Now) {
         let planned = plan(
             &Situation {
                 facts: &film.facts,
@@ -77,7 +77,7 @@ impl Count {
                 files: &[],
                 request,
             },
-            routes,
+            now,
         );
         let coverage = &mut self.coverage;
         let (files, reasons) = match planned {

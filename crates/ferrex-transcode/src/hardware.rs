@@ -1,10 +1,35 @@
 //! The ways this machine can convert a picture.
+//!
+//! What a graphics driver claims and what it does are two things, so a device
+//! is only used for what it did right in a trial (see [`trial`]). A route that
+//! fails later is left out for a while, and the next best one takes over. One
+//! that turns out slower than its trial is given less to do.
 
+pub(crate) mod colours;
+pub mod devices;
+mod graphics;
+mod report;
 mod software;
+mod survey;
+mod trial;
 
-use crate::plan::{Converter, VideoTarget, inside};
-use ferrex_model::playback::facts::VideoTrack;
+pub use graphics::{Colours, Graphics};
+pub use survey::{Attempt, Examined, Outcome, Subject, Survey};
+pub use trial::Task;
+
+use crate::{
+    plan::{Converter, VideoCodec, VideoTarget, inside},
+    tools::{Features, ToolError, Tools},
+};
+use ferrex_model::playback::facts::{Transfer, VideoTrack};
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+use tokio::sync::OnceCell;
 
 /// One way of converting a picture, on one device.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -12,68 +37,13 @@ use serde::{Deserialize, Serialize};
 pub enum Route {
     /// The processor, with x264 and x265.
     Software,
-}
-
-/// The routes that work on this machine, the best first.
-#[derive(Debug, Clone, Default)]
-pub struct Routes {
-    routes: Vec<Route>,
-    /// Processor threads.
-    threads: usize,
-}
-
-/// Sizes to settle for when a machine is too slow for what is wanted.
-const SMALLER: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (854, 480)];
-
-impl Routes {
-    pub fn new(routes: Vec<Route>) -> Self {
-        let threads = std::thread::available_parallelism();
-        Self {
-            routes,
-            threads: threads.map_or(1, usize::from),
-        }
-    }
-
-    /// The best route that can make `target` from `source`.
-    pub fn choose(
-        &self,
-        source: &VideoTrack,
-        target: &VideoTarget,
-    ) -> Option<Route> {
-        let mut routes = self.routes.iter();
-        routes.find(|route| route.makes(source, target)).cloned()
-    }
-
-    fn keeps_up(&self, source: &VideoTrack, target: &VideoTarget) -> bool {
-        match self.choose(source, target) {
-            Some(Route::Software) => {
-                software::threads(source, target) <= self.threads as f64
-            }
-            None => false,
-        }
-    }
-}
-
-impl Converter for Routes {
-    fn convert(
-        &self,
-        source: &VideoTrack,
-        wanted: &VideoTarget,
-    ) -> Option<VideoTarget> {
-        if self.keeps_up(source, wanted) {
-            return Some(wanted.clone());
-        }
-        SMALLER
-            .into_iter()
-            .map(|size| wanted.shrunk(inside(wanted.size(), size)))
-            .find(|target| self.keeps_up(source, target))
-    }
+    Graphics(Graphics),
 }
 
 /// FFmpeg's arguments for converting a picture.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Recipe {
-    /// Before the input: how to decode it.
+    /// Before the input: which device to open and how to decode.
     pub input: Vec<String>,
     pub filter: String,
     /// The encoder and its settings.
@@ -81,23 +51,479 @@ pub(crate) struct Recipe {
 }
 
 impl Route {
-    fn makes(&self, source: &VideoTrack, target: &VideoTarget) -> bool {
-        match self {
-            // Dolby Vision's own colours need a graphics device.
-            Self::Software => {
-                !source.needs_dolby_vision() && target.burn.is_none()
+    fn makes(
+        &self,
+        features: &Features,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> bool {
+        // Drawing subtitles into a picture comes later.
+        target.burn.is_none()
+            && match self {
+                Self::Software => software::makes(features, source, target),
+                Self::Graphics(one) => one.makes(features, source, target),
             }
-        }
     }
 
     pub(crate) fn recipe(
         &self,
+        features: &Features,
         source: &VideoTrack,
         target: &VideoTarget,
     ) -> Recipe {
         match self {
-            Self::Software => software::recipe(source, target),
+            Self::Software => software::recipe(features, source, target),
+            Self::Graphics(one) => one.recipe(features, source, target),
         }
+    }
+}
+
+/// Whether colours change, rather than only size and codec: from HDR to SDR,
+/// or from Dolby Vision's own colours to any others.
+fn recolours(source: &VideoTrack, target: &VideoTarget) -> bool {
+    source.needs_dolby_vision()
+        || source.is_hdr() && target.transfer == Transfer::Sdr
+}
+
+/// A route and what it showed in its trial.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Unit {
+    pub route: Route,
+    /// How many times faster than the film it did each task. Tasks it failed
+    /// are missing.
+    pub speeds: BTreeMap<Task, f64>,
+}
+
+impl Unit {
+    /// The share of the device that a conversion keeps busy. `None` when it
+    /// cannot do it at all.
+    fn cost(
+        &self,
+        features: &Features,
+        threads: usize,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> Option<f64> {
+        if !self.route.makes(features, source, target) {
+            return None;
+        }
+        let wanted = Pixels::of(source, target);
+        if self.route == Route::Software {
+            let threads_for = |pixels| software::threads(features, pixels);
+            let task = if recolours(source, target) {
+                Task::Sdr
+            } else {
+                Task::H264
+            };
+            return Some(match self.speeds.get(&task) {
+                Some(speed) => {
+                    threads_for(wanted) / threads_for(task.pixels()) / speed
+                }
+                None => threads_for(wanted) / threads as f64,
+            });
+        }
+        let mut tasks = vec![match (target.codec, target.bit_depth) {
+            (VideoCodec::H264, _) => Task::H264,
+            (VideoCodec::Hevc, 8) => Task::Hevc,
+            (VideoCodec::Hevc, _) => Task::Hdr,
+        }];
+        if recolours(source, target) {
+            tasks.push(Task::Sdr);
+        }
+        if source.interlaced {
+            tasks.push(Task::Interlaced);
+        }
+        // Real films have grain and movement, which trials lack.
+        const HARDER: f64 = 1.25;
+        let mut most: f64 = 0.0;
+        for task in tasks {
+            let speed = self.speeds.get(&task)?;
+            let tried = task.pixels();
+            // Decoder and encoder work side by side; the slower one decides.
+            let share =
+                (wanted.read / tried.read).max(wanted.written / tried.written);
+            most = most.max(share / speed * HARDER);
+        }
+        Some(most)
+    }
+}
+
+/// What makes one conversion more work than another.
+#[derive(Debug, Clone, Copy)]
+struct Pixels {
+    /// Millions a second.
+    read: f64,
+    written: f64,
+    codec: VideoCodec,
+    recolours: bool,
+    interlaced: bool,
+    /// Nothing but flat colours.
+    plain: bool,
+}
+
+impl Pixels {
+    fn of(source: &VideoTrack, target: &VideoTarget) -> Self {
+        let rate = source.frames_per_second().unwrap_or(25.0);
+        let million = |width: u32, height: u32| {
+            f64::from(width) * f64::from(height) * rate / 1e6
+        };
+        Self {
+            read: million(source.width, source.height),
+            written: million(target.width, target.height),
+            codec: target.codec,
+            recolours: recolours(source, target),
+            interlaced: source.interlaced,
+            plain: false,
+        }
+    }
+}
+
+/// Every working route of this machine, shared by all conversions.
+#[derive(Debug, Clone)]
+pub struct Routes(Arc<Inner>);
+
+#[derive(Debug)]
+struct Inner {
+    tools: Tools,
+    features: OnceCell<Arc<Features>>,
+    /// Processor threads.
+    threads: usize,
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    /// The best first.
+    units: Vec<Unit>,
+    survey: Option<Arc<Survey>>,
+    /// Shares of devices that conversions keep busy now.
+    busy: HashMap<u64, (Route, f64)>,
+    next: u64,
+    failures: Vec<Failure>,
+    strains: HashMap<Route, Strain>,
+}
+
+impl State {
+    /// How many times longer than expected work takes on a route.
+    fn strain(&self, route: &Route) -> f64 {
+        let strain = self.strains.get(route);
+        let strain = strain.filter(|one| one.seen.elapsed() < STRAIN_LASTS);
+        strain.map_or(1.0, |one| one.times)
+    }
+}
+
+#[derive(Debug)]
+struct Failure {
+    route: Route,
+    path: PathBuf,
+    at: Instant,
+}
+
+/// What conversions taught about a route that its trial had not.
+#[derive(Debug)]
+struct Strain {
+    times: f64,
+    seen: Instant,
+}
+
+/// Something else may have kept the machine busy.
+const STRAIN_LASTS: Duration = Duration::from_secs(3600);
+
+/// A route that failed with a film is not tried with it again for this long.
+const FILM_AVOIDS_FOR: Duration = Duration::from_secs(3600);
+/// One that failed with several films in this time is not used for any.
+const ROUTE_RESTS_FOR: Duration = Duration::from_secs(600);
+
+/// How much of a device all its conversions together may keep busy. The rest
+/// lets a viewer's stream get ahead after a seek.
+const FULL: f64 = 0.8;
+
+impl Routes {
+    /// Starts with the processor alone. [`Self::explore`] finds the rest.
+    pub fn new(tools: Tools) -> Self {
+        let units = vec![Unit {
+            route: Route::Software,
+            speeds: BTreeMap::new(),
+        }];
+        Self(Arc::new(Inner {
+            tools,
+            features: OnceCell::new(),
+            threads: std::thread::available_parallelism()
+                .map_or(1, usize::from),
+            state: Mutex::new(State {
+                units,
+                ..State::default()
+            }),
+        }))
+    }
+
+    pub fn tools(&self) -> &Tools {
+        &self.0.tools
+    }
+
+    /// What the installed FFmpeg can do.
+    pub async fn features(&self) -> Result<Arc<Features>, ToolError> {
+        let read = || async { self.0.tools.features().await.map(Arc::new) };
+        self.0.features.get_or_try_init(read).await.cloned()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What was found out about this machine, once it has been.
+    pub fn survey(&self) -> Option<Arc<Survey>> {
+        self.state().survey.clone()
+    }
+
+    /// Whether any conversion is under way.
+    fn is_busy(&self) -> bool {
+        !self.state().busy.is_empty()
+    }
+
+    /// What this machine can do for `path` right now.
+    pub async fn now(&self, path: &Path) -> Now {
+        let features = self.features().await;
+        if let Err(error) = &features {
+            tracing::error!(%error, "nothing can be converted: FFmpeg does not run");
+        }
+        self.standing(features.ok(), path, None)
+    }
+
+    /// What this machine could do for `path` if the conversion with the number
+    /// `ended` made room.
+    fn standing(
+        &self,
+        features: Option<Arc<Features>>,
+        path: &Path,
+        ended: Option<u64>,
+    ) -> Now {
+        let mut state = self.state();
+        state
+            .failures
+            .retain(|one| one.at.elapsed() < FILM_AVOIDS_FOR);
+        let units = state.units.iter().filter(|unit| {
+            let failures = || {
+                let own = state.failures.iter();
+                own.filter(|one| one.route == unit.route)
+            };
+            let recent = failures()
+                .filter(|one| one.at.elapsed() < ROUTE_RESTS_FOR)
+                .map(|one| &one.path)
+                .collect::<std::collections::HashSet<_>>();
+            !failures().any(|one| one.path == path)
+                && (recent.len() < 2 || unit.route == Route::Software)
+        });
+        let units = units.map(|unit| {
+            let others = state.busy.iter().filter(|(number, one)| {
+                one.0 == unit.route && Some(**number) != ended
+            });
+            Standing {
+                unit: unit.clone(),
+                busy: others.map(|(_, one)| one.1).sum(),
+                strain: state.strain(&unit.route),
+            }
+        });
+        Now {
+            features,
+            units: units.collect(),
+            routes: self.clone(),
+        }
+    }
+
+    /// Notes that a route could not go on with a film.
+    pub(crate) fn failed(&self, route: &Route, path: &Path) {
+        self.state().failures.push(Failure {
+            route: route.clone(),
+            path: path.to_owned(),
+            at: Instant::now(),
+        });
+    }
+
+    /// Counts a conversion until the answer is dropped.
+    pub(crate) fn begin(
+        &self,
+        features: &Features,
+        route: &Route,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> Busy {
+        let mut state = self.state();
+        let unit = state.units.iter().find(|unit| unit.route == *route);
+        let cost = unit.and_then(|unit| {
+            unit.cost(features, self.0.threads, source, target)
+        });
+        let share = cost.unwrap_or(1.0) * state.strain(route);
+        let number = state.next;
+        state.next += 1;
+        state.busy.insert(number, (route.clone(), share));
+        Busy {
+            routes: self.clone(),
+            number,
+        }
+    }
+}
+
+/// A share of a device that is in use.
+#[derive(Debug)]
+pub(crate) struct Busy {
+    routes: Routes,
+    number: u64,
+}
+
+impl Busy {
+    /// Learns that a conversion runs at only `speed` times the film's own.
+    /// Whether the machine could do this film in time in some other way.
+    pub(crate) fn fell_behind(
+        &self,
+        speed: f64,
+        features: &Arc<Features>,
+        path: &Path,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> bool {
+        self.learn(speed.max(0.05));
+        let features = Some(Arc::clone(features));
+        let now = self.routes.standing(features, path, Some(self.number));
+        now.in_time(source, target).is_some()
+    }
+
+    fn learn(&self, speed: f64) {
+        let mut state = self.routes.state();
+        let state = &mut *state;
+        let Some((route, _)) = state.busy.get(&self.number).cloned() else {
+            return;
+        };
+        let shares = state.busy.values_mut().filter(|one| one.0 == route);
+        let mut shares = shares.map(|one| &mut one.1).collect::<Vec<_>>();
+        let expected = shares.iter().map(|share| **share).sum::<f64>();
+        let more = 1.0 / speed / expected;
+        if more <= 1.0 {
+            return;
+        }
+        for share in &mut shares {
+            **share *= more;
+        }
+        let times = state.strain(&route) * more;
+        tracing::warn!(
+            ?route,
+            speed,
+            times,
+            "converting takes longer than expected"
+        );
+        let seen = Instant::now();
+        state.strains.insert(route, Strain { times, seen });
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.routes.state().busy.remove(&self.number);
+    }
+}
+
+/// What a machine could do for one film at one moment.
+#[derive(Debug, Clone)]
+pub struct Now {
+    pub(crate) routes: Routes,
+    /// `None` when FFmpeg does not run.
+    pub(crate) features: Option<Arc<Features>>,
+    units: Vec<Standing>,
+}
+
+/// A route at one moment.
+#[derive(Debug, Clone)]
+struct Standing {
+    unit: Unit,
+    /// The share of it that is in use.
+    busy: f64,
+    strain: f64,
+}
+
+/// Sizes to settle for when a machine is too slow for what is wanted.
+const SMALLER: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (854, 480)];
+
+impl Now {
+    /// The same machine with nothing else to do.
+    pub fn idle(mut self) -> Self {
+        for one in &mut self.units {
+            (one.busy, one.strain) = (0.0, 1.0);
+        }
+        self
+    }
+
+    /// The best route that keeps up with `target`, and otherwise the one
+    /// that comes closest.
+    pub fn choose(
+        &self,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> Option<Route> {
+        let costs = self.costs(source, target).collect::<Vec<_>>();
+        let free = costs.iter().find(|(_, load)| *load <= FULL);
+        let least = || costs.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+        free.or_else(least).map(|(route, _)| (*route).clone())
+    }
+
+    /// Routes that can make `target`, and how busy each would then be.
+    fn costs(
+        &self,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> impl Iterator<Item = (&Route, f64)> {
+        let threads = self.routes.0.threads;
+        self.units.iter().filter_map(move |one| {
+            let features = self.features.as_ref()?;
+            let cost = one.unit.cost(features, threads, source, target)?;
+            Some((&one.unit.route, one.busy + cost * one.strain))
+        })
+    }
+
+    /// `wanted`, or the largest smaller picture that can be made in time.
+    fn in_time(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        let smaller = SMALLER.into_iter();
+        let smaller =
+            smaller.map(|size| wanted.shrunk(inside(wanted.size(), size)));
+        std::iter::once(wanted.clone())
+            .chain(smaller)
+            .find(|target| {
+                self.costs(source, target).any(|(_, load)| load <= FULL)
+            })
+    }
+}
+
+impl Converter for Now {
+    fn works(&self) -> bool {
+        self.features.is_some()
+    }
+
+    fn convert(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        let smallest = || {
+            // One bad hour is no reason to refuse a film.
+            let mut rested = self.clone();
+            rested.units.iter_mut().for_each(|one| one.strain = 1.0);
+            rested.in_time(source, wanted)?;
+            let [.., size] = SMALLER;
+            Some(wanted.shrunk(inside(wanted.size(), size)))
+        };
+        self.in_time(source, wanted).or_else(smallest)
+    }
+}
+
+/// Settings that Jellyfin's tone-mapping filters have in common.
+fn curve(target: &VideoTarget) -> &'static str {
+    if target.transfer == Transfer::Sdr {
+        "p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0"
+    } else {
+        "p=bt2020:t=smpte2084:m=bt2020:tonemap=none"
     }
 }
 
@@ -106,45 +532,180 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split_whitespace().map(String::from)
 }
 
+/// Bits per second an encoder aims at and may reach for a moment.
+fn rate(target: &VideoTarget) -> impl Iterator<Item = String> {
+    let (average, peak) = (target.bit_rate, target.peak_rate());
+    ["-b:v", "-maxrate", "-bufsize"]
+        .into_iter()
+        .zip([average, peak, peak * 2])
+        .flat_map(|(name, bits)| [name.to_owned(), bits.to_string()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::VideoCodec;
-    use ferrex_model::playback::facts::Transfer;
+    use devices::Device;
 
-    #[test]
-    fn a_slow_machine_settles_for_a_smaller_picture() {
-        let film = |codec: &str, width: u32, transfer: &str| -> VideoTrack {
-            serde_json::from_value(serde_json::json!({
-                "index": 0, "codec": codec, "width": width, "height": width * 9 / 16,
-                "bit_depth": 10, "chroma": "4:2:0", "pixel_format": "yuv420p10le",
-                "transfer": transfer, "frame_rate": [24000, 1001],
-            }))
-            .unwrap()
+    /// What a common build of FFmpeg has.
+    const COMMON: &str = "libx264 libx265 zscale tonemap";
+    const TESTED: [(Task, f64); 5] = [
+        (Task::H264, 8.0),
+        (Task::Hevc, 6.0),
+        (Task::Hdr, 2.0),
+        (Task::Sdr, 3.0),
+        (Task::Interlaced, 6.0),
+    ];
+
+    fn routes(threads: usize, units: Vec<Unit>) -> Routes {
+        Routes(Arc::new(Inner {
+            tools: Tools::new("ffmpeg", "ffprobe"),
+            features: OnceCell::from(Arc::new(Features::of(COMMON))),
+            threads,
+            state: Mutex::new(State {
+                units,
+                ..State::default()
+            }),
+        }))
+    }
+
+    fn processor() -> Unit {
+        Unit {
+            route: Route::Software,
+            speeds: BTreeMap::new(),
+        }
+    }
+
+    fn graphics(number: u32, speeds: &[(Task, f64)]) -> Unit {
+        let graphics = Graphics {
+            device: Device::Nvidia(number),
+            low_power: false,
+            colours: Colours::Device,
+            deinterlaces: true,
         };
-        let wanted = |width: u32| VideoTarget {
-            codec: VideoCodec::H264,
+        Unit {
+            route: Route::Graphics(graphics),
+            speeds: speeds.iter().copied().collect(),
+        }
+    }
+
+    fn film(codec: &str, width: u32, transfer: &str) -> VideoTrack {
+        serde_json::from_value(serde_json::json!({
+            "index": 0, "codec": codec, "width": width, "height": width * 9 / 16,
+            "bit_depth": 10, "chroma": "4:2:0", "pixel_format": "yuv420p10le",
+            "transfer": transfer, "frame_rate": [24000, 1001],
+        }))
+        .unwrap()
+    }
+
+    fn target(
+        codec: VideoCodec,
+        width: u32,
+        transfer: Transfer,
+    ) -> VideoTarget {
+        VideoTarget {
+            codec,
             width,
             height: width * 9 / 16,
-            transfer: Transfer::Sdr,
-            bit_depth: 8,
+            transfer,
+            bit_depth: if transfer == Transfer::Sdr { 8 } else { 10 },
             frame_rate: None,
             bit_rate: 12_000_000,
             burn: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_machine_settles_for_a_smaller_picture() {
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let cases = [
+            (8, film("hevc", 1920, "sdr"), Some(1080)),
+            (4, film("hevc", 1920, "sdr"), Some(720)),
+            (32, film("hevc", 3840, "pq"), Some(1080)),
+            (16, film("hevc", 3840, "pq"), Some(720)),
+            (2, film("hevc", 3840, "pq"), None),
+        ];
+        for (threads, film, height) in cases {
+            let now = routes(threads, vec![processor()]);
+            let now = now.now(Path::new("film")).await;
+            let made = now.convert(&film, &wanted).map(|one| one.height);
+            assert_eq!(made, height, "{threads} threads, {}", film.width);
+        }
+    }
+
+    #[tokio::test]
+    async fn work_moves_on_from_a_route_that_is_full_or_fails() {
+        let film = film("hevc", 3840, "pq");
+        let wanted = target(VideoCodec::Hevc, 3840, Transfer::Pq);
+        let (first, second) = (graphics(0, &TESTED), graphics(1, &TESTED));
+        let units = vec![first.clone(), second.clone(), processor()];
+        let routes = routes(4, units);
+        let path = Path::new("film");
+        let choose = async |path: &Path| {
+            let now = routes.now(path).await;
+            now.choose(&film, &wanted).unwrap()
         };
-        let height = |threads, film: &VideoTrack, width| {
-            let routes = Routes {
-                routes: vec![Route::Software],
-                threads,
+        assert_eq!(choose(path).await, first.route);
+
+        // Twice as fast as the film at best: no room for a second one.
+        let features = routes.features().await.unwrap();
+        let busy = routes.begin(&features, &first.route, &film, &wanted);
+        assert_eq!(choose(path).await, second.route);
+        drop(busy);
+        assert_eq!(choose(path).await, first.route);
+
+        // One film may be to blame for a failure, but not two.
+        routes.failed(&first.route, path);
+        assert_eq!(choose(path).await, second.route);
+        let other = Path::new("other");
+        assert_eq!(choose(other).await, first.route);
+        routes.failed(&first.route, other);
+        assert_eq!(choose(Path::new("third")).await, second.route);
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_falls_behind_is_given_less() {
+        let film = film("hevc", 1920, "sdr");
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let path = Path::new("film");
+        for (speed, helps, height) in [(0.9, true, 720), (0.05, false, 480)] {
+            let routes = routes(8, vec![processor()]);
+            let features = routes.features().await.unwrap();
+            let busy =
+                routes.begin(&features, &Route::Software, &film, &wanted);
+            let better =
+                busy.fell_behind(speed, &features, path, &film, &wanted);
+            assert_eq!(better, helps, "{speed}");
+            drop(busy);
+            // The next film starts with what was learnt.
+            let now = routes.now(Path::new("another")).await;
+            let made = now.convert(&film, &wanted).unwrap();
+            assert_eq!(made.height, height, "{speed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_is_not_used_for_what_it_did_wrong() {
+        let without = |task| {
+            let speeds = TESTED.iter().copied().filter(|one| one.0 != task);
+            graphics(0, &speeds.collect::<Vec<_>>())
+        };
+        let hdr = film("hevc", 3840, "pq");
+        let mut old = film("mpeg2video", 1920, "sdr");
+        old.interlaced = true;
+        let to_sdr = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let to_hdr = target(VideoCodec::Hevc, 3840, Transfer::Pq);
+        for (task, film, wanted) in [
+            (Task::Sdr, &hdr, &to_sdr),
+            (Task::Hdr, &hdr, &to_hdr),
+            (Task::Interlaced, &old, &to_sdr),
+        ] {
+            let chosen = async |unit: Unit| {
+                let routes = routes(64, vec![unit, processor()]);
+                let now = routes.now(Path::new("film")).await;
+                now.choose(film, wanted).unwrap()
             };
-            routes.convert(film, &wanted(width)).map(|one| one.height)
-        };
-        let hd = film("hevc", 1920, "sdr");
-        assert_eq!(height(8, &hd, 1920), Some(1080));
-        assert_eq!(height(3, &hd, 1920), Some(720));
-        let uhd = film("hevc", 3840, "pq");
-        assert_eq!(height(32, &uhd, 1920), Some(1080));
-        assert_eq!(height(12, &uhd, 1920), Some(720));
-        assert_eq!(height(2, &uhd, 1920), None);
+            assert_eq!(chosen(without(task)).await, Route::Software);
+            assert_ne!(chosen(graphics(0, &TESTED)).await, Route::Software);
+        }
     }
 }

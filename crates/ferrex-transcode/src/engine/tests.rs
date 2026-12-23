@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{
-    hardware::{Route, Routes},
+    hardware::{Now, Routes},
     inspect::{Effort, Inspection, inspect},
     plan::{
         AudioCodec, AudioForm, AudioTarget, Stream, VideoCodec, VideoForm,
@@ -25,6 +25,10 @@ use std::{
 
 fn tools() -> Tools {
     Tools::new("ffmpeg", "ffprobe")
+}
+
+async fn now() -> Now {
+    Routes::new(tools()).now(Path::new("film")).await
 }
 
 const SECONDS: u32 = 30;
@@ -103,7 +107,6 @@ const AAC: &[&str] = &["-c:a", "aac", "-b:a", "128k"];
 
 fn source<'a>(path: &Path, found: &'a Inspection) -> Source<'a> {
     Source {
-        tools: tools(),
         path: path.to_owned(),
         facts: &found.facts,
         keyframes: found.keyframes.as_ref(),
@@ -116,13 +119,14 @@ async fn session(
     audio: Option<AudioTarget>,
 ) -> (Inspection, Session) {
     let found = inspect(&tools(), path, Effort::Thorough).await.unwrap();
-    let session = open(path, &found, video, audio);
+    let session = open(path, &found, &now().await, video, audio);
     (found, session)
 }
 
 fn open(
     path: &Path,
     found: &Inspection,
+    now: &Now,
     video: VideoForm,
     audio: Option<AudioTarget>,
 ) -> Session {
@@ -135,8 +139,7 @@ fn open(
             encode: audio,
         }],
     };
-    let routes = Routes::new(vec![Route::Software]);
-    Session::new(source(path, found), stream, &routes).unwrap()
+    Session::new(source(path, found), stream, now).unwrap()
 }
 
 async fn head(session: &Session, track: &str) -> Bytes {
@@ -328,7 +331,8 @@ async fn a_conversion_keeps_time_across_runs() {
     let saved = serde_json::to_string(&session.saved()).unwrap();
     let saved = serde_json::from_str(&saved).unwrap();
     drop(session);
-    let session = Session::restore(source(&path, &found), saved).unwrap();
+    let source = source(&path, &found);
+    let session = Session::restore(source, saved, &now().await).unwrap();
     for n in (0..half).rev() {
         parts[n + 1] = piece(&session, "v0", n).await;
         sounds[n + 1] = piece(&session, "a0", n).await;
@@ -391,7 +395,8 @@ async fn pieces_that_would_not_fit_are_refused() {
     let smaller = ["-vf", "scale=320:180", "-c:v", "libx264", "-g", "60"];
     film(&path, &smaller, AAC);
     let saved = before.saved();
-    let after = Session::restore(source(&path, &found), saved).unwrap();
+    let source = source(&path, &found);
+    let after = Session::restore(source, saved, &now().await).unwrap();
     let name = "v0-1.m4s";
     let asset = after.asset(name, &|_| String::new()).await.unwrap();
     let Asset::Piece(piece) = asset else { panic!() };
@@ -464,18 +469,21 @@ async fn a_recording_starts_where_it_is_told_to() {
     let late = ["-output_ts_offset", "3601.013"];
     let rare = ["-c:v", "libx264", "-g", "125", "-sc_threshold", "0"];
     film.make(&path, &[&rare, AAC, &late].concat());
+    let now = now().await;
     let tools = tools();
     let mut found = inspect(&tools, &path, Effort::Thorough).await.unwrap();
-    let copy = || open(&path, &found, VideoForm::Copy, None);
+    let copy = || open(&path, &found, &now, VideoForm::Copy, None);
     let [pictures, sound] = every_start("copy", copy).await;
     assert_eq!(count(&pictures), 750);
     assert!(count(&sound).abs_diff(30 * 48_000 / 1024) <= 2);
-    let h264 = || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let h264 =
+        || open(&path, &found, &now, small(VideoCodec::H264), Some(STEREO));
     let [pictures, _] = every_start("indexed", h264).await;
     assert_eq!(count(&pictures), 750);
     // Someone watches before the file has been read to the end.
     found.keyframes = None;
-    let h264 = || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let h264 =
+        || open(&path, &found, &now, small(VideoCodec::H264), Some(STEREO));
     let [pictures, _] = every_start("not indexed", h264).await;
     assert_eq!(count(&pictures), 750);
 }
@@ -487,7 +495,7 @@ async fn odd_rates_and_starts_do_not_move_anything() {
     let directory = tempfile::tempdir().unwrap();
     let old = ["-c:v", "mpeg4", "-g", "240", "-c:a", "libmp3lame"];
     let late = ["-itsoffset", "0.015"];
-    let plain = [&H264[..], &["-c:a", "flac"]].concat();
+    let plain = [H264, &["-c:a", "flac"]].concat();
     for (name, rate, hertz, options, pictures) in [
         ("old.avi", "24000/1001", 44_100, &old[..], 720),
         ("ntsc.avi", "30000/1001", 32_000, &old, 900),
@@ -516,10 +524,11 @@ async fn odd_rates_and_starts_do_not_move_anything() {
         } else {
             film.make(&path, options);
         }
+        let now = now().await;
         let tools = tools();
         let found = inspect(&tools, &path, Effort::Thorough).await.unwrap();
         let h264 =
-            || open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+            || open(&path, &found, &now, small(VideoCodec::H264), Some(STEREO));
         let [seen, heard] = every_start(name, h264).await;
         assert!(count(&seen).abs_diff(pictures) <= 1, "{name}");
         // MP3 fills up its last block.
@@ -535,8 +544,10 @@ async fn a_change_of_scene_does_not_hide_the_start_of_a_piece() {
     let cuts = "negate=enable='between(t,3.5,7.5)+between(t,11.6,19.3)'";
     let rare = ["-vf", cuts, "-c:v", "libx264", "-g", "600"];
     film(&path, &[&rare[..], &["-sc_threshold", "0"]].concat(), AAC);
+    let now = now().await;
     let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
-    let hevc = || open(&path, &found, small(VideoCodec::Hevc), Some(STEREO));
+    let hevc =
+        || open(&path, &found, &now, small(VideoCodec::Hevc), Some(STEREO));
     let [pictures, _] = every_start("cuts", hevc).await;
     assert_eq!(count(&pictures), 720);
     assert!(pictures.len() > 5 && pictures.iter().all(|one| !one.is_empty()));
@@ -556,6 +567,7 @@ async fn a_track_that_ends_early_is_empty_from_there() {
             ..Film::default()
         };
         film.make(&path, &ac3);
+        let now = now().await;
         let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
         for (video, audio) in [
             (VideoForm::Copy, None),
@@ -565,7 +577,7 @@ async fn a_track_that_ends_early_is_empty_from_there() {
                 // Cut at its keyframes only, so the last piece begins early.
                 continue;
             }
-            let session = open(&path, &found, video, audio);
+            let session = open(&path, &found, &now, video, audio);
             let last = session.grid().len() - 1;
             // A player that opens the film near its end asks for this first.
             session.prepare(29_000);
@@ -643,9 +655,11 @@ async fn a_piece_does_not_take_in_the_rest_of_a_film() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
     film(&path, H264, AAC);
+    let now = now().await;
     let mut found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
     found.facts.duration = Some(10.0);
-    let session = open(&path, &found, small(VideoCodec::H264), Some(STEREO));
+    let session =
+        open(&path, &found, &now, small(VideoCodec::H264), Some(STEREO));
     let last = session.grid().len() - 1;
     assert!(last < 3);
     let end = samples(&piece(&session, "v0", last).await).await;
@@ -697,10 +711,10 @@ async fn a_playlist_says_what_each_track_needs() {
             other,
         ],
     };
+    let now = now().await;
     let main = |found: &Inspection| {
-        let routes = Routes::default();
         let source = source(&path, found);
-        let session = Session::new(source, stream.clone(), &routes).unwrap();
+        let session = Session::new(source, stream.clone(), &now).unwrap();
         session.main_playlist(&|name| format!("?{name}"))
     };
     let text = main(&found);

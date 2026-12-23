@@ -192,6 +192,18 @@ impl<R: AsyncRead + Unpin> Reader<R> {
     }
 }
 
+/// How many pictures or blocks of sound a stream holds.
+pub(crate) async fn count_samples(stream: &[u8]) -> Result<usize> {
+    let mut reader = Reader::new(stream);
+    let mut count = 0;
+    while let Some(part) = reader.next().await? {
+        if let Part::Samples(samples) = part {
+            count += samples.len();
+        }
+    }
+    Ok(count)
+}
+
 impl Fragment {
     fn fill(self, media: &Bytes) -> Result<Vec<Sample>> {
         self.samples

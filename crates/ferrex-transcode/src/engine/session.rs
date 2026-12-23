@@ -8,10 +8,9 @@ use super::{
     track::{Piece, Setup, Track, TrackError},
 };
 use crate::{
-    hardware::{Route, Routes},
+    hardware::{Now, Route},
     keyframes::KeyframeIndex,
     plan::{AudioForm, Stream, VideoCodec, VideoForm, VideoTarget},
-    tools::Tools,
 };
 use bytes::Bytes;
 use ferrex_model::playback::facts::{
@@ -77,7 +76,6 @@ pub enum Asset {
 /// What a stream is made from.
 #[derive(Debug)]
 pub struct Source<'a> {
-    pub tools: Tools,
     pub path: PathBuf,
     pub facts: &'a MediaFacts,
     pub keyframes: Option<&'a KeyframeIndex>,
@@ -89,47 +87,57 @@ pub enum SessionError {
     SourceChanged,
     #[error("no working way to convert this picture is left")]
     NoRoute,
+    #[error("FFmpeg does not run")]
+    NoTools,
 }
 
 impl Session {
     pub fn new(
         source: Source<'_>,
         stream: Stream,
-        routes: &Routes,
+        now: &Now,
+    ) -> Result<Self, SessionError> {
+        let video = source.facts.main_video();
+        let video = video.ok_or(SessionError::SourceChanged)?;
+        let routes = stream.video.iter().map(|form| match form {
+            VideoForm::Copy => Ok(None),
+            VideoForm::Encode(target) => {
+                let route = now.choose(video, target);
+                route.map(Some).ok_or(SessionError::NoRoute)
+            }
+        });
+        let routes = routes.collect::<Result<_, _>>()?;
+        Self::with_routes(source, stream, routes, now)
+    }
+
+    /// A stream whose pictures are converted in exactly these ways.
+    pub(crate) fn with_routes(
+        source: Source<'_>,
+        stream: Stream,
+        routes: Vec<Option<Route>>,
+        now: &Now,
     ) -> Result<Self, SessionError> {
         let facts = source.facts;
-        let video = facts.main_video().ok_or(SessionError::SourceChanged)?;
         let start = (facts.start * 1000.0).round() as u64;
         let keyframes = source.keyframes.map(|index| index.moved_back(start));
         let duration = facts.duration.unwrap_or(0.0) * 1000.0;
         let copied = stream.video.contains(&VideoForm::Copy);
-        let mut chosen = Vec::new();
-        for form in &stream.video {
-            chosen.push(match form {
-                VideoForm::Copy => None,
-                VideoForm::Encode(target) => Some(
-                    routes
-                        .choose(video, target)
-                        .ok_or(SessionError::NoRoute)?,
-                ),
-            });
-        }
         let saved = Saved {
             grid: Grid::new(duration as u64, keyframes.as_ref(), copied),
             heads: vec![None; stream.video.len() + stream.audio.len()],
-            routes: chosen,
+            routes,
             stream,
         };
-        Self::restore(source, saved)
+        Self::restore(source, saved, now)
     }
 
     /// Goes on with a stream that players already know.
     pub fn restore(
         source: Source<'_>,
         saved: Saved,
+        now: &Now,
     ) -> Result<Self, SessionError> {
         let Source {
-            tools,
             path,
             facts,
             keyframes,
@@ -143,8 +151,10 @@ impl Session {
         let video = facts.main_video().ok_or(SessionError::SourceChanged)?;
         let start = (facts.start * 1000.0).round() as u64;
         let keyframes = keyframes.map(|index| index.moved_back(start));
+        let features = now.features.clone().ok_or(SessionError::NoTools)?;
         let setup = Arc::new(Setup {
-            tools,
+            routes: now.routes.clone(),
+            features,
             path,
             container: facts.container.clone(),
             start: facts.start,
@@ -456,8 +466,7 @@ fn encode(
         supplemental: None,
         transfer: target.transfer,
         average: target.bit_rate,
-        // Encoders are allowed short bursts above their average.
-        peak: target.bit_rate * 3 / 2,
+        peak: target.peak_rate(),
     };
     let work = Work::EncodePicture {
         track: video.clone(),
