@@ -7,7 +7,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
-import java.io.IOException
 
 internal inline fun <reified T : Throwable> Throwable.playbackCause(): T? {
     var node: Throwable? = this
@@ -19,10 +18,13 @@ internal inline fun <reified T : Throwable> Throwable.playbackCause(): T? {
     return null
 }
 
+/** The server's own name for what it refused. */
+internal fun HttpDataSource.InvalidResponseCodeException.mediaError(): String? =
+    headerFields.entries.firstOrNull { it.key.equals("X-Media-Error", ignoreCase = true) }?.value?.firstOrNull()?.lowercase()
+
 internal fun Throwable.streamFailure(): PlaybackFailure {
     playbackCause<HttpDataSource.InvalidResponseCodeException>()?.let { error ->
-        val mediaError = error.headerFields.entries.firstOrNull { it.key.equals("X-Media-Error", ignoreCase = true) }?.value?.firstOrNull()
-        return PlaybackFailureMapper.fromHttpStatus(error.responseCode, error.responseMessage, mediaError)
+        return PlaybackFailureMapper.fromHttpStatus(error.responseCode, error.responseMessage, error.mediaError())
     }
     return if (playbackCause<java.net.SocketTimeoutException>() != null) PlaybackFailureMapper.timeout()
         else PlaybackFailureMapper.network()
@@ -51,7 +53,8 @@ internal fun PlaybackException.mediaFailure(): PlaybackFailure {
             if (video) PlaybackFailureKind.VideoDecoder else if (audio) PlaybackFailureKind.AudioDecoder else PlaybackFailureKind.Decoder,
             if (video) "The video decoder stopped$codec. Try playback again." else if (audio) "The audio decoder stopped$codec. Try playback again." else "The media decoder stopped. Try playback again.")
         in 5000..5999, in 7000..7999 -> PlaybackFailure(PlaybackFailureKind.Output, "The device could not open the media output. Try playback again.")
-        else -> if (playbackCause<IOException>() != null) streamFailure() else PlaybackFailureMapper.unknown()
+        // Anything else that cannot be read is wrong with the file, not with the way to the server.
+        else -> if (playbackCause<HttpDataSource.HttpDataSourceException>() != null) streamFailure() else PlaybackFailureMapper.unknown()
     }
 }
 

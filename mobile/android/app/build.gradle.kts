@@ -23,10 +23,6 @@ android {
         applicationId = "com.ferrex.android"
         minSdk = 28
         targetSdk = 35
-        // Empty in every normal/release build. Only an explicit developer build
-        // property enables experimental server negotiation for phone and TV.
-        val transcodeCapabilities = providers.gradleProperty("ferrexTranscodeCapabilities").orElse("").get()
-        buildConfigField("String", "EXPERIMENTAL_TRANSCODE_CAPABILITIES", "\"" + transcodeCapabilities.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
         // Release builds take both from the landing queue's version of the landed commit:
         // ferrexVersionCode is that version's rank, so it only ever increases.
         versionCode = providers.gradleProperty("ferrexVersionCode").orElse("1").get().toInt()

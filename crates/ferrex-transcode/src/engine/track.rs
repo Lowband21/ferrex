@@ -61,14 +61,18 @@ pub enum TrackError {
 
 const NOTHING: &str = "it wrote nothing";
 
-/// How long a run may take to produce anything while someone waits.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// How long a run may take to produce anything while someone waits. Less than
+/// any app waits, so that it hears what is wrong.
+const PATIENCE: Duration = Duration::from_secs(20);
 /// Media kept ahead of the player, whatever its length.
 const AHEAD_BYTES: usize = 96 << 20;
 /// Media kept behind it, for a player that asks again.
 const KEPT_BEHIND: usize = 2;
 /// The speed of a conversion is judged over this much time.
 const JUDGED_OVER: Duration = Duration::from_secs(10);
+/// A run that made this much film could have made the rest too. Something
+/// else must have ended it.
+const PROVEN_MS: u64 = 60_000;
 
 /// What all tracks of a stream share.
 #[derive(Debug)]
@@ -130,6 +134,8 @@ impl State {
 #[derive(Debug)]
 struct Run {
     number: u64,
+    /// The piece it began with.
+    first: usize,
     /// The piece it is working on.
     next: usize,
     wanted: watch::Sender<usize>,
@@ -292,14 +298,27 @@ impl Track {
 
     fn start_run(self: &Arc<Self>, state: &mut State, first: usize) {
         state.end_run(&TrackError::Abandoned);
+        self.begin_run(state, first, first);
+    }
+
+    /// Runs from piece `first` on, for a player that asked for `wanted`.
+    fn begin_run(
+        self: &Arc<Self>,
+        state: &mut State,
+        first: usize,
+        wanted: usize,
+    ) {
         // What was made for another part of the film only takes up memory.
         let grid = &self.setup.grid;
-        let last = grid.piece_at(grid.start_ms(first) + self.ahead_ms());
-        let near = first.saturating_sub(KEPT_BEHIND)..=last;
-        state.pieces.retain(|n, _| near.contains(n));
+        let near = first.min(wanted).saturating_sub(KEPT_BEHIND)
+            ..=grid.piece_at(grid.start_ms(first) + self.ahead_ms());
+        // Someone may be waiting for a piece that is not done.
+        state
+            .pieces
+            .retain(|n, piece| near.contains(n) || !piece.is_done());
         state.runs += 1;
         let number = state.runs;
-        let (wanted, asked) = watch::channel(first);
+        let (wanted, asked) = watch::channel(wanted);
         let Setup {
             routes, features, ..
         } = &*self.setup;
@@ -319,6 +338,7 @@ impl Track {
         });
         state.run = Some(Run {
             number,
+            first,
             next: first,
             wanted,
             task: task.abort_handle(),
@@ -341,27 +361,45 @@ impl Track {
         }
     }
 
-    fn run_ended(&self, number: u64, result: Result<(), TrackError>) {
+    fn run_ended(
+        self: &Arc<Self>,
+        number: u64,
+        result: Result<(), TrackError>,
+    ) {
         let mut state = self.state();
-        if state.run.as_ref().is_none_or(|run| run.number != number) {
-            return;
-        }
-        match result {
-            Ok(()) => state.end_run(&TrackError::NoSuchPiece),
-            Err(error) => {
-                tracing::warn!(%error, "a converted stream stopped");
-                if let Work::EncodePicture { route, .. } = &self.work
-                    && let TrackError::Start(_)
-                    | TrackError::Stopped(_)
-                    | TrackError::Stalled = &error
-                {
-                    let Setup { routes, film, .. } = &*self.setup;
-                    routes.failed(route, &film.path);
-                }
-                state.end_run(&error);
-                state.failure = Some(error);
+        let own = state.run.as_ref().filter(|run| run.number == number);
+        let Some(run) = own else { return };
+        let (first, next) = (run.first, run.next);
+        let wanted = *run.wanted.borrow();
+        let Setup {
+            routes, film, grid, ..
+        } = &*self.setup;
+        let error = match result {
+            Err(error) if next < grid.len() => error,
+            // What FFmpeg says after the last piece no longer matters.
+            _ => return state.end_run(&TrackError::NoSuchPiece),
+        };
+        tracing::warn!(%error, "a converted stream stopped");
+        let stopped = matches!(
+            error,
+            TrackError::Start(_) | TrackError::Stopped(_) | TrackError::Stalled
+        );
+        if stopped && grid.start_ms(next) - grid.start_ms(first) >= PROVEN_MS {
+            // Whoever reads the piece it was working on has to ask again.
+            // The others need not know.
+            let begun = |piece: &Arc<Piece>| piece.size() > 0;
+            if state.pieces.get(&next).is_some_and(begun)
+                && let Some(piece) = state.pieces.remove(&next)
+            {
+                piece.finish(Err(error));
             }
+            return self.begin_run(&mut state, next, wanted);
         }
+        if stopped && let Work::EncodePicture { route, .. } = &self.work {
+            routes.failed(route, &film.path);
+        }
+        state.end_run(&error);
+        state.failure = Some(error);
     }
 
     /// Ends its FFmpeg. The run itself keeps the track alive until then.

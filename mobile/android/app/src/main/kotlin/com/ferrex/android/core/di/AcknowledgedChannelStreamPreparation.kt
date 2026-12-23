@@ -8,8 +8,11 @@ import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.playback.FilmOpening
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PreparedPlayback
+import com.ferrex.android.core.playback.toHttp
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -62,13 +65,21 @@ internal class CapturedPlaybackStreamPreparation {
         if (!credentials.current()) return ApiResult.NetworkError("Playback preparation authority changed")
         val request = Request.Builder().url(origin.newBuilder().addPathSegments("api/v1/stream")
             .addPathSegment(route.targetMediaId).addPathSegment("ticket").build())
-            .header("Authorization", "Bearer ${credentials.bearer}").header("Accept", "application/json").get().build()
+            .header("Accept", "application/json").get().build()
         val scoped = client.newBuilder().addNetworkInterceptor { chain ->
             if (!credentials.current()) throw IOException("Playback preparation authority changed")
-            chain.proceed(chain.request()).also { credentials.answered(it.code) }
+            chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+                .also { credentials.answered(it.code) }
         }.build()
-        return suspendCancellableCoroutine { waiter ->
-            val call = scoped.newCall(request)
+        val film = currentCoroutineContext()[FilmOpening] ?: return ticket(scoped, request, origin, route, positionMs, credentials)
+        film.calls = { scoped.newCall(it.toHttp(origin)) }
+        return film.open(positionMs) { ticket(scoped, request, origin, route, positionMs, credentials) }
+    }
+
+    private suspend fun ticket(client: OkHttpClient, request: Request, origin: HttpUrl, route: PlaybackRouteContract,
+        positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> =
+        suspendCancellableCoroutine { waiter ->
+            val call = client.newCall(request)
             waiter.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) { waiter.resume(ApiResult.NetworkError("Playback stream authorization unavailable")) }
@@ -98,5 +109,4 @@ internal class CapturedPlaybackStreamPreparation {
                 }
             })
         }
-    }
 }

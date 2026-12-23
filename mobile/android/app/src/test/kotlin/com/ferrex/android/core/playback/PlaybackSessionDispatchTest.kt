@@ -9,6 +9,10 @@ import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.navigation.RouteRestoreBinding
+import com.ferrex.connectivity.FilmDevice
+import com.ferrex.connectivity.FilmLanguages
+import com.ferrex.connectivity.FilmPlaybackHandle
+import com.ferrex.connectivity.FilmScreen
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -74,6 +78,18 @@ class PlaybackSessionDispatchTest {
             if (status in setOf(401, 403) && auth.isCurrent(credential)) invalidated++ }, { committed++ }, dispatcher, { now }, targets)
     }
     private fun ticketResponse() = MockResponse().setBody("""{"status":"success","data":{"access_token":"ticket","expires_in":100}}""")
+
+    @Test fun aFilmIsAskedForWithTheLoginThatPlaybackWasAdmittedWith() = runTest {
+        val bound = dependencies(this, StandardTestDispatcher(testScheduler)).bind(route)!!
+        val request = FilmPlaybackHandle(fileId).request(FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u), FilmLanguages(null, null, null), 0u)
+        server.enqueue(MockResponse())
+        bound.filmCalls(request)!!.execute().close()
+        val sent = server.takeRequest()
+        assertEquals("POST /api/v1/stream/$fileId/playback", "${sent.method} ${sent.path}")
+        assertEquals("Bearer old", sent.getHeader("Authorization"))
+        login(other.url("/").toString(), "new", "another login")
+        assertNull(bound.filmCalls(request))
+    }
 
     @Test fun promotedFollowerConsumesItsOriginalTerminalReceiptExactlyOnce() = runTest {
         val dependencies = dependencies(this, StandardTestDispatcher(testScheduler))

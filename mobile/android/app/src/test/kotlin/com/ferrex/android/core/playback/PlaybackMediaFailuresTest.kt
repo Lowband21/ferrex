@@ -47,9 +47,13 @@ class PlaybackMediaFailuresTest {
         fun info(error: java.io.IOException, count: Int = 1) = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
             androidx.media3.exoplayer.source.LoadEventInfo(1, spec, 0),
             androidx.media3.exoplayer.source.MediaLoadData(C.DATA_TYPE_MEDIA), error, count)
-        fun http(status: Int) = HttpDataSource.InvalidResponseCodeException(status, "fixture", null, emptyMap(), spec, byteArrayOf())
+        fun http(status: Int, mediaError: String? = null) = HttpDataSource.InvalidResponseCodeException(status, "fixture", null,
+            mediaError?.let { mapOf("x-media-error" to listOf(it)) }.orEmpty(), spec, byteArrayOf())
         for (status in listOf(401, 403, 404, 410)) assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info(http(status))))
         assertTrue(policy.getRetryDelayMsFor(info(http(503), 2)) > 0)
+        // A stream that the server gave up on. Another one is the controller's business.
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info(http(503, "conversion-failed"))))
+        assertEquals("conversion-failed", telemetry.sample(0).failure?.mediaError)
         val direct = DataSpec.Builder().setUri("http://127.0.0.1:8000/__ferrex_connect/fixture/api/v1/stream/item").build()
         fun bridge(headers: Map<String, List<String>> = emptyMap()) =
             HttpDataSource.InvalidResponseCodeException(502, "unreachable", null, headers, direct, byteArrayOf())
@@ -64,6 +68,17 @@ class PlaybackMediaFailuresTest {
         assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(info(java.net.SocketTimeoutException(), 7)))
         assertEquals(7, telemetry.sample(0).retryCount)
         assertEquals(PlaybackFailureKind.Timeout, telemetry.sample(0).failure?.kind)
+    }
+
+    @Test fun aFileThatCannotBeReadIsNotAServerThatIsAway() {
+        val spec = DataSpec.Builder().setUri("https://example.test/media").build()
+        fun failure(cause: java.io.IOException) =
+            androidx.media3.common.PlaybackException("Source error", cause, androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED).mediaFailure()
+        assertTrue(failure(HttpDataSource.HttpDataSourceException(java.net.SocketException("reset"), spec,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED, HttpDataSource.HttpDataSourceException.TYPE_READ)).isAbsence)
+        val broken = failure(java.io.EOFException())
+        assertEquals(PlaybackFailureKind.Unknown, broken.kind)
+        assertFalse(broken.isAbsence)
     }
 
     @Test fun transferSamplesMeasureRealNetworkBytesAndClearRecoveredLoadErrors() {
@@ -115,6 +130,19 @@ class PlaybackMediaFailuresTest {
         val noSurface = VideoReadinessPolicy.reduce(VideoReadiness(), 0, true, true, true, false, false)
         assertEquals(PlaybackFailureKind.Output,
             VideoReadinessPolicy.reduce(noSurface.state, 20_000, true, true, true, false, false).failure?.kind)
+    }
+
+    @Test fun aFilmThatShouldPlayAndStandsStillHasFailed() {
+        val lost = PlaybackFailureMapper.fromHttpStatus(416, mediaError = "conversion-changed")
+        val still = StandstillPolicy.reduce(Standstill(), 0, true, 20_000, null).state
+        assertNull(StandstillPolicy.reduce(still, 2_999, true, 20_000, lost).failure)
+        assertEquals(lost, StandstillPolicy.reduce(still, 3_000, true, 20_000, lost).failure)
+        assertNull("The output may only be slow", StandstillPolicy.reduce(still, 14_999, true, 20_000, null).failure)
+        assertEquals(PlaybackFailureKind.Unknown, StandstillPolicy.reduce(still, 15_000, true, 20_000, null).failure?.kind)
+        assertNull("Paused or loading", StandstillPolicy.reduce(still, 60_000, false, 20_000, lost).failure)
+        val moved = StandstillPolicy.reduce(still, 60_000, true, 20_040, lost)
+        assertNull(moved.failure)
+        assertNull("Counted from the last movement", StandstillPolicy.reduce(moved.state, 62_000, true, 20_040, lost).failure)
     }
 
     @Test fun memoryClassCapsLeaveHeapHeadroomWithoutTimeOverSizePriority() {

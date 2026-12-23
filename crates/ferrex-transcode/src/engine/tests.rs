@@ -393,6 +393,85 @@ async fn a_stream_nobody_watches_stops_and_starts_again() {
     gone.await.expect("the run has ended");
 }
 
+/// An FFmpeg whose first conversion ends after so many bytes, and that lists
+/// all of them in a file next to it.
+fn dying(directory: &Path, after: usize) -> Tools {
+    let path = directory.join("ffmpeg");
+    let script = format!(
+        "#!/bin/sh\nPATH='{}'\ncase \"$*\" in *pipe:1*)\n\
+         echo \"$*\" >> \"$0.log\"\n\
+         if [ $(wc -l < \"$0.log\") = 1 ]; then\n\
+         ffmpeg \"$@\" | head -c {after}; exit 1\nfi;;\nesac\n\
+         exec ffmpeg \"$@\"\n",
+        std::env::var("PATH").unwrap()
+    );
+    // Written by a process of its own: one that another test starts now would
+    // inherit the open file, and nothing can run what is open for writing.
+    let written = Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$0\"; chmod +x \"$0\""])
+        .args([path.as_os_str(), script.as_ref()])
+        .status();
+    assert!(written.unwrap().success());
+    Tools::new(path, "ffprobe")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_converter_that_dies_after_a_while_is_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    let film = Film {
+        size: "160x90",
+        rate: "24",
+        seconds: [100; 2],
+        ..Film::default()
+    };
+    film.make(&path, &[H264, AAC].concat());
+    let form = small(VideoCodec::H264);
+    let (found, healthy) = session(&path, form.clone(), None).await;
+    let mut bytes = 0;
+    for n in 0..healthy.grid().piece_at(80_000) {
+        bytes += piece(&healthy, "v0", n).await.len();
+    }
+    // Once while the player keeps up with it, and once while the player is
+    // still far behind.
+    for behind in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("ffmpeg.log");
+        let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+        let routes = Routes::new(dying(directory.path(), bytes));
+        let now = routes.now(&path).await;
+        let session = open(&path, &found, &now, form.clone(), None);
+        let mut parts = vec![head(&session, "v0").await.to_vec()];
+        let ask = async |n: usize| {
+            let name = format!("v0-{n}.m4s");
+            match session.asset(&name, &|_| String::new()).await {
+                Ok(Asset::Piece(piece)) => Some(piece),
+                _ => None,
+            }
+        };
+        let mut cut_off = 0;
+        for n in 0..session.grid().len() {
+            // Players ask for the next one early.
+            let (own, _next) = (ask(n).await.unwrap(), ask(n + 1).await);
+            parts.push(match own.whole().await {
+                Ok(chunks) => chunks.concat(),
+                Err(_) => {
+                    cut_off += 1;
+                    piece(&session, "v0", n).await
+                }
+            });
+            while behind && n == 10 && runs() < 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        // Only whoever was reading at that moment notices anything.
+        assert!(cut_off <= 1, "{cut_off} pieces were cut off");
+        assert_eq!(runs(), 2);
+        let whole = write(directory.path(), "whole.mp4", &parts);
+        check_times(&packets(&whole), 2400, 1.0 / 24.0);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn pieces_that_would_not_fit_are_refused() {
     let directory = tempfile::tempdir().unwrap();
@@ -1141,8 +1220,19 @@ async fn a_playlist_says_what_each_track_needs() {
         session.main_playlist(&|name| format!("?{name}"))
     };
     let text = main(&found);
-    assert!(text.contains(",ac-3,mp4a.40.2\""), "{text}");
-    assert_eq!(text.matches("AUTOSELECT=YES").count(), 1, "{text}");
+    // Each soundtrack belongs to variants that name its codec alone.
+    for (group, codec, first) in
+        [("sound0", "ac-3", "YES"), ("sound1", "mp4a.40.2", "NO")]
+    {
+        let mut lines = text.lines();
+        let entry = format!("GROUP-ID=\"{group}\"");
+        let entry = lines.find(|line| line.contains(&entry)).unwrap();
+        assert!(entry.contains(&format!("DEFAULT={first}")), "{text}");
+        let variant = format!("AUDIO=\"{group}\"");
+        let variant = lines.find(|line| line.contains(&variant)).unwrap();
+        assert!(variant.contains(&format!(",{codec}\"")), "{text}");
+        assert_eq!(lines.next(), Some("?v0.m3u8"), "{text}");
+    }
     // Dolby Vision that nothing else can show, without any other label.
     let video = &mut found.facts.video[0];
     video.codec = "hevc".into();

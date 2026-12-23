@@ -177,6 +177,17 @@ class PlaybackSessionLifetimeTest {
         owner.finish()
     }
 
+    @Test fun aRetryAfterAFailedStartBeginsWhereTheFilmWasToBegin() = runTest(dispatcher) {
+        ticketFailure = true
+        val owner = owner(); owner.launch(route.copy(startPositionSeconds = 42.0, startOver = false)); runCurrent()
+        assertTrue(owner.state.value is PlaybackPlayerState.Error)
+        assertEquals("Nothing has played", 0L, players.single().position)
+        ticketFailure = false
+        owner.retry(owner.launchId); runCurrent()
+        assertEquals(42_000L, players.single().position)
+        owner.finish()
+    }
+
     @Test fun endedThenBackAndFinalStoreClearReportAndReleaseOnce() = runTest(dispatcher) {
         val owner = owner(); owner.launch(route); runCurrent()
         val player = players.single()

@@ -239,6 +239,8 @@ class FerrexPlaybackService : MediaLibraryService() {
         timeSkips.filter { commands.contains(it.command) }.forEach { add(sessionCommand(it)) }
     }.build()
 
+    private fun canPause(player: Player) = host?.let { it.notificationPlayer === player && it.notificationPauseCurrent } == true
+
     private fun commands(player: Player): Player.Commands {
         val owner = host
         val current = owner != null && owner.notificationPlayer === player && owner.notificationControlsCurrent
@@ -254,6 +256,8 @@ class FerrexPlaybackService : MediaLibraryService() {
             if (owner.remoteControlSelected && owner.captureRemoteNext(owner.controlGeneration) != null) {
                 builder.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
             }
+        } else if (canPause(player) && player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) {
+            builder.add(Player.COMMAND_PLAY_PAUSE)
         }
         return builder.build()
     }
@@ -262,8 +266,8 @@ class FerrexPlaybackService : MediaLibraryService() {
         val owner = host ?: return false
         val generation = owner.controlGeneration
         val launch = owner.launchId
-        fun current() = owner.notificationControlsCurrent && owner.notificationPlayer === expected &&
-            owner.controlGeneration == generation && owner.launchId == launch
+        fun current() = (if (control is PlaybackControl.SetPlaying) owner.notificationPauseCurrent else owner.notificationControlsCurrent) &&
+            owner.notificationPlayer === expected && owner.controlGeneration == generation && owner.launchId == launch
         if (!current()) return false
         if (owner.remoteControlSelected) {
             if (control == PlaybackControl.Next) {
@@ -285,6 +289,7 @@ class FerrexPlaybackService : MediaLibraryService() {
         val guarded = object : FencedPlaybackPlayer(
             player,
             canControl = { host?.notificationPlayer === player && host?.notificationControlsCurrent == true },
+            canPause = { canPause(player) },
             dispatch = { dispatch(player, it) },
             replay = { host?.takeIf { it.player === player && it.notificationPlayer === player }
                 ?.requestReplay(expectedPlayer = player) == true },

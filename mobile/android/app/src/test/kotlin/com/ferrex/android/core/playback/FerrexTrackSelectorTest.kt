@@ -10,6 +10,8 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
+import com.ferrex.connectivity.FilmStart
+import com.ferrex.connectivity.FilmSubtitleChoice
 import com.ferrex.presentation.core.AudioOutputFit
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +29,9 @@ class FerrexTrackSelectorTest {
             .setSampleRate(48_000).setLabel(label).setRoleFlags(roles).build())
     private fun subtitle(id: String, language: String) = TrackGroup(id,
         Format.Builder().setId(id).setSampleMimeType("application/x-subrip").setLanguage(language).build())
+    /** As Media3 numbers the tracks of merged sources, and one that only the server can draw. */
+    private fun drawn(source: Int, track: Int, language: String) = subtitle("$source:ferrex-drawn:track:$track", language)
+    private fun start(drawn: Int? = null) = FilmStart("media3", "?stream", null, emptyList(), emptyList(), drawn?.let { FilmSubtitleChoice.Track(it.toUInt()) })
     private fun capabilities(type: Int) = object : RendererCapabilities {
         override fun getName() = "test-$type"
         override fun getTrackType() = type
@@ -171,6 +176,88 @@ class FerrexTrackSelectorTest {
             assertEquals("ja" to "en-sub", select(selector, audio("ja", "ja", 2), text))
         } finally { selector.release() }
     }
+    @Test fun subtitlesInThePictureStayWithoutAnotherRequest() {
+        val selector = selector()
+        try {
+            val audio = audio("ja", "ja", 2)
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start(drawn = 4))
+            assertEquals("ja" to "2:ferrex-drawn:track:4", select(selector, audio, subtitle("0:text", "en"), drawn(1, 3, "en"), drawn(2, 4, "en")))
+            // Its own rules never lead to a track that takes one: the server has weighed those already.
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start())
+            assertEquals("ja" to null, select(selector, audio, drawn(1, 3, "en")))
+            assertEquals("ja" to "0:text", select(selector, audio, subtitle("0:text", "en"), drawn(1, 3, "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun anotherSoundtrackCanCallForSubtitlesThatTheServerDraws() {
+        val selector = selector()
+        try {
+            val japanese = audio("ja", "ja", 2)
+            val unnamed = audio("unnamed", null, 2)
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start())
+            assertEquals("unnamed" to null, select(selector, unnamed, japanese, drawn(1, 3, "en")))
+            selector.parameters = selector.buildUponParameters().setOverrideForType(TrackSelectionOverride(japanese, 0)).build()
+            assertEquals("ja" to "1:ferrex-drawn:track:3", select(selector, unnamed, japanese, drawn(1, 3, "en")))
+            assertEquals("ja" to "0:text", select(selector, unnamed, japanese, drawn(1, 3, "en"), subtitle("0:text", "en")))
+            // Of two alike, the one in the picture.
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start(drawn = 4))
+            assertEquals("ja" to "2:ferrex-drawn:track:4", select(selector, unnamed, japanese, drawn(1, 3, "en"), drawn(2, 4, "en")))
+            selector.parameters = selector.buildUponParameters().setOverrideForType(TrackSelectionOverride(unnamed, 0)).build()
+            assertEquals("unnamed" to null, select(selector, unnamed, japanese, drawn(2, 4, "en")))
+        } finally { selector.release() }
+    }
+
+    @Test fun aChosenSubtitleIsFoundAgainInAnotherFormOfTheFilm() {
+        val selector = selector()
+        try {
+            val audio = audio("en", "en", 2)
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start())
+            selector.parameters = selector.buildUponParameters()
+                .setOverrideForType(TrackSelectionOverride(drawn(1, 3, "de"), 0)).build()
+            assertEquals("en" to "2:ferrex-drawn:track:3", select(selector, audio, drawn(1, 5, "de"), drawn(2, 3, "de")))
+            // Off ends even what is in the picture.
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start(drawn = 3))
+            selector.parameters = selector.buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            assertEquals("en" to null, select(selector, audio, drawn(2, 3, "de")))
+        } finally { selector.release() }
+    }
+
+    @Test fun aChosenTrackIsFoundAgainWhereItsLanguageHasSeveral() {
+        val selector = selector()
+        try {
+            fun text(id: String, roles: Int = 0) = TrackGroup(id, Format.Builder().setId(id).setSampleMimeType("text/vtt")
+                .setLanguage("en").setRoleFlags(roles).build())
+            val described = C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null, start())
+            selector.parameters = selector.buildUponParameters()
+                .setOverrideForType(TrackSelectionOverride(audio("2", "en", 2, label = "Director's Commentary"), 0))
+                .setOverrideForType(TrackSelectionOverride(text("5", described), 0)).build()
+            assertEquals("commentary" to "described", select(selector, audio("film", "en", 2),
+                audio("cast", "en", 2, label = "Cast Commentary"), audio("commentary", "en", 2, label = "Director's Commentary"),
+                text("plain"), text("described", described)))
+            // Without a title, by its channels.
+            selector.parameters = selector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setOverrideForType(TrackSelectionOverride(audio("1", "en", 6), 0)).build()
+            assertEquals("surround" to null, select(selector, audio("stereo", "en", 2), audio("surround", "en", 6)))
+        } finally { selector.release() }
+    }
+
+    @Test fun theNoneOfThePhoneMenuTurnsAutomaticSubtitlesOff() {
+        val selector = selector()
+        try {
+            val text = subtitle("english", "en")
+            selector.prepare(PlaybackDefaults("en", null, "auto"), null)
+            assertEquals("ja" to "english", select(selector, audio("ja", "ja", 2), text))
+            // What Media3's own menu does for its "None" entry.
+            selector.parameters = selector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_FORCED.inv()).setPreferredTextLanguage(null).build()
+            assertEquals("ja" to null, select(selector, audio("ja", "ja", 2), text))
+            assertEquals("off", captureTrackIntent(selector.parameters, null, PlaybackDefaults("en", null, "auto")).subtitleMode)
+            selector.parameters = selector.buildUponParameters().setOverrideForType(TrackSelectionOverride(text, 0)).build()
+            assertEquals("ja" to "english", select(selector, audio("ja", "ja", 2), text))
+        } finally { selector.release() }
+    }
+
     @Test fun explicitTransferredSubtitleLanguageIsIndependentFromAudioLanguage() {
         val selector = selector()
         try {

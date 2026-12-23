@@ -54,6 +54,17 @@ class FerrexRenderersFactoryTest {
         assertTrue(platform.released)
     }
 
+    @Test fun theDolbyVisionOfADiscPlaysAsTheHdrPictureInsideIt() {
+        fun dolbyVision(codecs: String) = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs(codecs)
+            .setWidth(3840).setHeight(2160).build()
+        val disc = dolbyVision("dvhe.07.06")
+        assertEquals(MimeTypes.VIDEO_H265, disc.withoutSecondLayer { false }.sampleMimeType)
+        assertEquals("hvc1.2.4.L30.B0", disc.withoutSecondLayer { false }.codecs)
+        assertSame(disc, disc.withoutSecondLayer { true })
+        // Media3 falls back by itself for the first of these. The colours of the second only Dolby Vision knows.
+        for (codecs in listOf("dvhe.08.06", "dvhe.05.06")) dolbyVision(codecs).let { assertSame(it, it.withoutSecondLayer { false }) }
+    }
+
     @Test fun pgsSubtitlesStayRawUntilTheSelectedTrackIsDecoded() {
         val pgs = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_PGS).build()
         val srt = Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).build()

@@ -233,10 +233,10 @@ class Media3PlaybackDiagnostics : AnalyticsListener {
     }
 
     private fun Int.dataTypeName(): String = when (this) {
-        1 -> "MEDIA"
-        2 -> "MANIFEST"
-        3 -> "TIME_SYNC"
-        4 -> "DRM"
+        C.DATA_TYPE_MEDIA -> "MEDIA"
+        C.DATA_TYPE_MEDIA_INITIALIZATION -> "MEDIA_START"
+        C.DATA_TYPE_DRM -> "DRM"
+        C.DATA_TYPE_MANIFEST -> "MANIFEST"
         else -> "TYPE_$this"
     }
 

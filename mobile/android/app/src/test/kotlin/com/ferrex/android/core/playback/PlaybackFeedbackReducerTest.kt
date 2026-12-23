@@ -110,6 +110,7 @@ class PlaybackFeedbackReducerTest {
         val memory = PlaybackFeedbackMemory(0)
         val ticket = PlaybackFeedbackSignals(8000, wanted = true, preparing = true)
         assertEquals("Still connecting", PlaybackFeedbackReducer.reduce(memory, ticket).feedback.text)
+        assertEquals("Connection problem, retrying", PlaybackFeedbackReducer.reduce(memory, ticket.copy(reconnecting = true)).feedback.text)
         val retryWait = PlaybackFeedbackReducer.reduce(memory, ticket.copy(nowMs = 20_000, rendered = true))
         assertEquals(PlaybackFeedbackKind.Preparing, retryWait.feedback.kind)
         assertTrue(retryWait.feedback.retry)

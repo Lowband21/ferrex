@@ -256,6 +256,7 @@ impl Session {
         let sounds = self.sounds.iter().enumerate().map(|(n, sound)| {
             playlist::SoundEntry {
                 label: &sound.source.label,
+                codec: &sound.codec,
                 channels: sound.channels,
                 address: address(&format!("a{n}.m3u8")),
             }
@@ -273,17 +274,10 @@ impl Session {
         let pictures = order.into_iter().map(|n| {
             (&self.pictures[n].rendition, address(&format!("v{n}.m3u8")))
         });
-        let mut codecs = Vec::new();
-        for sound in &self.sounds {
-            if !codecs.contains(&sound.codec.as_str()) {
-                codecs.push(sound.codec.as_str());
-            }
-        }
         playlist::main(
             &sounds.collect::<Vec<_>>(),
             &texts.collect::<Vec<_>>(),
             pictures,
-            &codecs,
         )
     }
 

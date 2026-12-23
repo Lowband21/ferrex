@@ -3,20 +3,25 @@
 package com.ferrex.android.core.playback
 
 import android.content.Context
+import android.media.MediaCodecInfo.CodecProfileLevel
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
@@ -73,6 +78,19 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
                 }
                 return ready && super.shouldInitCodec(codecInfo)
             }
+
+            private fun decoded(format: Format) = format.withoutSecondLayer {
+                Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION in context.hdrTypes() &&
+                    mediaCodecSelector.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).any { decoder ->
+                        decoder.profileLevels.any { it.profile == CodecProfileLevel.DolbyVisionProfileDvheDtb }
+                    }
+            }
+            override fun supportsFormat(mediaCodecSelector: MediaCodecSelector, format: Format): Int =
+                super.supportsFormat(mediaCodecSelector, decoded(format))
+            override fun onInputFormatChanged(formatHolder: FormatHolder): DecoderReuseEvaluation? {
+                formatHolder.format = formatHolder.format?.let(::decoded)
+                return super.onInputFormatChanged(formatHolder)
+            }
         }
     }
 
@@ -112,6 +130,18 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
         out += subtitleRenderer(output, outputLooper)
     }
 }
+
+/**
+ * The HDR10 picture inside the Dolby Vision of a disc, profile 7. Every HEVC decoder plays it and skips the second
+ * layer. Media3 falls back to such a picture by itself in the other profiles that have one, but refuses this one on
+ * a device where [playsDolbyVision] is false.
+ */
+internal fun Format.withoutSecondLayer(playsDolbyVision: () -> Boolean): Format =
+    if (sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION ||
+        MediaCodecUtil.getCodecProfileAndLevel(this)?.first != CodecProfileLevel.DolbyVisionProfileDvheDtb ||
+        playsDolbyVision()) this
+    // Media3 checks the size as well, so the lowest level says enough.
+    else buildUpon().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs("hvc1.2.4.L30.B0").build()
 
 /**
  * Media3 parses subtitles while it extracts them. For PGS that PNG-encodes every display set of

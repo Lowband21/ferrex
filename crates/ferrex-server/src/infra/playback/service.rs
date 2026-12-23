@@ -27,7 +27,7 @@ use ferrex_model::playback::{
 use ferrex_transcode::{
     answer::{Addresses, answer},
     engine::{Asset, Saved, Session, Source, TrackError},
-    hardware::{Now, Routes},
+    hardware::Routes,
     inspect::InspectError,
     plan::{Situation, plan},
     subtitles::{self, Beside},
@@ -72,6 +72,8 @@ struct Live {
     user: Uuid,
     media: Uuid,
     session: Session,
+    /// Where it was opened, until its player asks for a part of it.
+    unplayed: Mutex<Option<Uuid>>,
     used: Mutex<Instant>,
     /// As it is in the database.
     saved: Mutex<Saved>,
@@ -183,6 +185,7 @@ impl Playbacks {
             request: &request,
         };
         self.pause(&viewing, &request);
+        self.end_unplayed(&viewing).await?;
         let now = self.routes.now(&viewing.path).await;
         let plan = plan(&situation, &now)
             .map_err(|refused| OpenError::Unplayable(refused.reasons))?;
@@ -218,8 +221,29 @@ impl Playbacks {
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
         let saved = session.saved();
-        self.keep(id, viewing.user, viewing.media, session, saved.clone());
+        let live =
+            self.keep(id, viewing.user, viewing.media, session, saved.clone());
+        *lock(&live.unplayed) = viewing.device;
         saved
+    }
+
+    /// Ends what this device asked for and never began to play. Its viewer
+    /// chose something else before the answer was there.
+    async fn end_unplayed(&self, viewing: &Viewing) -> Result<(), MediaError> {
+        let left = |one: &Live| {
+            (one.user, one.media) == (viewing.user, viewing.media)
+                && viewing.device.is_some()
+                && *lock(&one.unplayed) == viewing.device
+        };
+        let left: Vec<Uuid> = lock(&self.live)
+            .iter()
+            .filter(|(_, one)| left(one))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in left {
+            self.close(viewing.user, id).await?;
+        }
+        Ok(())
     }
 
     /// Stops converting what is about to be replaced, so that the new stream
@@ -248,6 +272,7 @@ impl Playbacks {
             user,
             media,
             session,
+            unplayed: Mutex::default(),
             used: Mutex::new(Instant::now()),
             saved: Mutex::new(saved),
         });
@@ -322,6 +347,7 @@ impl Playbacks {
             return Err(AssetError::Ended);
         }
         *lock(&live.used) = Instant::now();
+        *lock(&live.unplayed) = None;
         let asset = live
             .session
             .asset(name, &|name| Relative(id).asset(name))

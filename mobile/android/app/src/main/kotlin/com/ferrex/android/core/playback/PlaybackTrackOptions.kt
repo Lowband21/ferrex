@@ -77,11 +77,14 @@ object PlaybackTrackOptions {
         }
 
         var fallbackIndex = 0
+        val drawn = trackType == C.TRACK_TYPE_TEXT && groups.any { group -> group.tracks.any { addedSubtitle(it.formatId)?.drawn == true } }
         groups.forEach { group ->
             if (group.type != trackType) return@forEach
             group.tracks.forEach { track ->
                 val selected = !typeDisabled && track.selected
                 val supported = track.support == C.FORMAT_HANDLED
+                // The server lists these again, as ones that it can draw.
+                if (drawn && !supported) return@forEach
                 val selectable = selected || supported || track.isExceedsCapabilitiesAudio(trackType)
                 options += PlaybackTrackOption(
                     key = buildTrackOptionKey(trackType, group.groupIndex, track.trackIndex, group.groupKey, track.formatId),
@@ -126,7 +129,7 @@ object PlaybackTrackOptions {
             }
             C.TRACK_TYPE_TEXT -> {
                 parts += roleLabels(track, includeAudioRoles = false)
-                codecLabel(track)?.let(parts::add)
+                if (addedSubtitle(track.formatId)?.drawn == true) parts += "Needs conversion" else codecLabel(track)?.let(parts::add)
             }
         }
 

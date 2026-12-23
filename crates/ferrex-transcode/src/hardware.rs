@@ -314,7 +314,7 @@ impl Routes {
         state
             .failures
             .retain(|one| one.at.elapsed() < FILM_AVOIDS_FOR);
-        let units = state.units.iter().filter(|unit| {
+        let good = |unit: &&Unit| {
             let failures = || {
                 let own = state.failures.iter();
                 own.filter(|one| one.route == unit.route)
@@ -325,8 +325,13 @@ impl Routes {
                 .collect::<std::collections::HashSet<_>>();
             !failures().any(|one| one.path == path)
                 && (recent.len() < 2 || unit.route == Route::Software)
-        });
-        let units = units.map(|unit| {
+        };
+        let (mut units, others) =
+            state.units.iter().partition::<Vec<_>, _>(good);
+        // Without the processor, nothing might be left to try.
+        let last = others.into_iter();
+        units.extend(last.filter(|unit| unit.route == Route::Software));
+        let units = units.into_iter().map(|unit| {
             let others = state.busy.iter().filter(|(number, one)| {
                 one.0 == unit.route && Some(**number) != ended
             });
@@ -694,6 +699,11 @@ mod tests {
         assert_eq!(choose(other).await, first.route);
         routes.failed(&first.route, other);
         assert_eq!(choose(Path::new("third")).await, second.route);
+        // The processor is tried again when nothing else is left.
+        routes.failed(&Route::Software, path);
+        assert_eq!(choose(path).await, second.route);
+        routes.failed(&second.route, path);
+        assert_eq!(choose(path).await, Route::Software);
     }
 
     #[tokio::test]

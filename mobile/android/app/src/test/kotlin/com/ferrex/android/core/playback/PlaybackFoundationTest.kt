@@ -313,7 +313,7 @@ class PlaybackFoundationTest {
         controller.prepare()
         advanceUntilIdle()
 
-        assertEquals(listOf("logical-media-id"), resumeProvider.requests)
+        assertEquals("The fresh login may know the place", List(2) { "logical-media-id" }, resumeProvider.requests)
         assertEquals(1, transport.fetchCount)
         assertTrue(invalidations.isEmpty())
         assertTrue(controller.state.value is PlaybackPlayerState.Ready)

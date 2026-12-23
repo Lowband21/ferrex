@@ -13,6 +13,7 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     private val replay: () -> Boolean = { false },
     private val queueEnabled: (PlaybackControl) -> Boolean = { false },
     private val queueCurrent: () -> Boolean = canControl,
+    private val canPause: () -> Boolean = canControl,
 ) : ForwardingPlayer(source) {
     private val queueListeners = linkedSetOf<Player.Listener>()
     private var announcedCommands: Player.Commands? = null
@@ -38,9 +39,12 @@ internal open class FencedPlaybackPlayer(private val source: Player, private val
     }
     private fun submit(control: PlaybackControl) { if (canControl()) dispatch(control) }
     private fun replayEnded() = source.playbackState == Player.STATE_ENDED && replay()
-    override fun play() { if (!replayEnded()) submit(PlaybackControl.SetPlaying(true)) }
-    override fun pause() = submit(PlaybackControl.SetPlaying(false))
-    override fun setPlayWhenReady(playWhenReady: Boolean) { if (!playWhenReady || !replayEnded()) submit(PlaybackControl.SetPlaying(playWhenReady)) }
+    override fun play() = playWhenReady(true)
+    override fun pause() = playWhenReady(false)
+    override fun setPlayWhenReady(playWhenReady: Boolean) = playWhenReady(playWhenReady)
+    private fun playWhenReady(playing: Boolean) {
+        if ((!playing || !replayEnded()) && canPause()) dispatch(PlaybackControl.SetPlaying(playing))
+    }
     override fun seekToDefaultPosition() { if (!replayEnded()) submit(PlaybackControl.SeekDefault()) }
     override fun seekToDefaultPosition(mediaItemIndex: Int) {
         if (mediaItemIndex == source.currentMediaItemIndex && replayEnded()) return

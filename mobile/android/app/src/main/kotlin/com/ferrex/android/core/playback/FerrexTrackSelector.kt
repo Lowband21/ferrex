@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo
+import com.ferrex.connectivity.FilmStart
 import com.ferrex.presentation.core.*
 import com.ferrex.presentation.ffi.resolvePlaybackAudioRole
 import com.ferrex.presentation.ffi.selectPlaybackTracks
@@ -27,6 +28,7 @@ internal class FerrexTrackSelector(context: Context,
     private val output = AndroidAudioOutput(context.applicationContext)
     @Volatile private var defaults: PlaybackDefaults? = null
     @Volatile private var transferred: PlaybackTrackPreferences? = null
+    @Volatile private var film: FilmStart? = null
     private val manager = context.getSystemService(AudioManager::class.java)
     private val routeChanges = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = invalidate()
@@ -36,9 +38,10 @@ internal class FerrexTrackSelector(context: Context,
     private val spatializerChanges = if (Build.VERSION.SDK_INT >= 32) SpatializerChanges(manager, ::invalidate) else null
     init { manager.registerAudioDeviceCallback(routeChanges, Handler(Looper.getMainLooper())) }
 
-    fun prepare(defaults: PlaybackDefaults?, preferences: PlaybackTrackPreferences?) {
+    fun prepare(defaults: PlaybackDefaults?, preferences: PlaybackTrackPreferences?, film: FilmStart? = null) {
         this.defaults = defaults
         transferred = preferences
+        this.film = film
         invalidate()
     }
 
@@ -76,6 +79,35 @@ internal class FerrexTrackSelector(context: Context,
         fun manual(addresses: List<Address>): String? = addresses.firstOrNull { address ->
             params.overrides[address.group]?.trackIndices?.contains(address.track) == true
         }?.id
+        fun added(key: String?) = key?.let { text.firstOrNull { addedSubtitle(it.format.id)?.key == key } }
+        // The server chose by these same rules when it made what plays. Until the viewer changes the sound, its
+        // choice stands, and nothing else that it would have to draw takes part.
+        val drawn = added(film?.drawn?.key())
+        // Media3 forgets a choice when another form of the film groups its tracks differently.
+        fun before(type: Int): Format? = params.overrides.values.firstNotNullOfOrNull { one ->
+            one.trackIndices.firstOrNull()?.takeIf { one.type == type }?.let(one.mediaTrackGroup::getFormat)
+        }
+        fun List<Address>.closestTo(before: Format, purpose: (Format) -> Any) =
+            filter { it.playable && it.format.language == before.language && purpose(it.format) == purpose(before) }
+                .maxWithOrNull(compareBy<Address>({ it.format.label == before.label }, { it.format.channelCount == before.channelCount }))
+        val chosenAudio = manual(audio) ?: before(C.TRACK_TYPE_AUDIO)?.let { audio.closestTo(it, ::audioRole) }?.id
+        val chosenText = manual(text) ?: before(C.TRACK_TYPE_TEXT)?.let { chosen ->
+            added(addedSubtitle(chosen.id)?.key) ?: drawn ?: text.closestTo(chosen) {
+                (it.selectionFlags and C.SELECTION_FLAG_FORCED) to (it.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)
+            }
+        }?.id
+        val settled = params.overrides.values.none { it.type == C.TRACK_TYPE_AUDIO }
+        fun needsDrawing(one: Address) = addedSubtitle(one.format.id)?.drawn == true
+        fun alike(one: Address, other: Address) = one.format.language == other.format.language &&
+            (one.format.selectionFlags xor other.format.selectionFlags) and C.SELECTION_FLAG_FORCED == 0
+        val candidates = text.filter { one ->
+            one.id == chosenText || one == drawn || when {
+                settled -> !needsDrawing(one)
+                // Of several alike, the one in the picture already, or else one that Media3 shows by itself.
+                drawn != null && alike(one, drawn) -> false
+                else -> !needsDrawing(one) || text.none { it.playable && !needsDrawing(it) && alike(it, one) }
+            }
+        }
         // Group identities can change during a metadata refresh without a new prepare call.
         // Read semantic intent from the retained explicit overrides before remapping them.
         val preference = captureTrackIntent(params, transferred, null)
@@ -99,16 +131,16 @@ internal class FerrexTrackSelector(context: Context,
                 a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                 a.playable, audioRole(a.format), outputFit?.invoke(a.format) ?:
                     if (info.getRendererName(a.renderer) == "FfmpegAudioRenderer") output.pcmFit(a.format) else output.fit(a.format)) },
-            subtitles = text.map { a -> SelectionSubtitleTrack(a.id, a.format.language,
+            subtitles = candidates.map { a -> SelectionSubtitleTrack(a.id, a.format.language,
                 a.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
                 a.format.selectionFlags and C.SELECTION_FLAG_FORCED != 0,
                 a.format.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0, a.playable) },
             currentAudioId = audio.firstOrNull(::selected)?.id,
             currentSubtitleId = text.firstOrNull(::selected)?.id,
-            manualAudioId = manual(audio), manualSubtitleId = manual(text),
+            manualAudioId = chosenAudio, manualSubtitleId = chosenText ?: drawn?.id?.takeIf { settled },
             manualAudioLanguage = preference?.audioLanguage, manualSubtitleLanguage = preference?.subtitleLanguage,
             manualSubtitlesOff = C.TRACK_TYPE_TEXT in params.disabledTrackTypes ||
-                (manual(text) == null && (preference?.subtitleMode == "off" || preference?.subtitlesDisabled == true)),
+                (chosenText == null && (preference?.subtitleMode == "off" || preference?.subtitlesDisabled == true)),
         ))
         fun apply(type: Int, id: String?, addresses: List<Address>) {
             for (renderer in 0 until info.rendererCount) if (info.getRendererType(renderer) == type) definitions[renderer] = null

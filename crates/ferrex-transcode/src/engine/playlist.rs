@@ -23,6 +23,7 @@ pub(super) struct Rendition {
 
 pub(super) struct SoundEntry<'a> {
     pub label: &'a Label,
+    pub codec: &'a str,
     pub channels: u16,
     pub address: String,
 }
@@ -38,24 +39,39 @@ pub(super) fn main<'a>(
     sounds: &[SoundEntry<'a>],
     texts: &[TextEntry<'a>],
     pictures: impl Iterator<Item = (&'a Rendition, String)>,
-    sound_codecs: &[&str],
 ) -> String {
     let mut out = String::from(
         "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n",
     );
     let yes = |answer| if answer { "YES" } else { "NO" };
+    // One group for each codec. A player takes the codec of a soundtrack from
+    // the variants that name its group. With more than one there it has to
+    // open every soundtrack to find out, and all of them would be made.
+    let mut codecs = Vec::new();
+    for sound in sounds {
+        if !codecs.contains(&sound.codec) {
+            codecs.push(sound.codec);
+        }
+    }
     let named = names(sounds.iter().map(|sound| sound.label));
     for (n, (sound, name)) in sounds.iter().zip(named).enumerate() {
         // The first one plays unless the viewer picks another. A player that
         // may choose by itself goes by the language of the device.
         let first = yes(n == 0);
+        let group = codecs.iter().position(|codec| *codec == sound.codec);
         let _ = write!(
             out,
-            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"{name}\",\
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound{}\",NAME=\"{name}\",\
              DEFAULT={first},AUTOSELECT={first},CHANNELS=\"{}\"",
+            group.unwrap_or_default(),
             sound.channels,
         );
         language(&mut out, sound.label);
+        if sound.label.visual_impaired {
+            out.push_str(
+                ",CHARACTERISTICS=\"public.accessibility.describes-video\"",
+            );
+        }
         let _ = writeln!(out, ",URI=\"{}\"", sound.address);
     }
     let named = names(texts.iter().map(|text| text.label));
@@ -78,36 +94,55 @@ pub(super) fn main<'a>(
         let _ = writeln!(out, ",URI=\"{}\"", text.address);
     }
     for (picture, address) in pictures {
-        let _ = write!(
-            out,
-            "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},\
-             RESOLUTION={}x{}",
-            picture.peak.max(1),
-            picture.average.max(1),
-            picture.width,
-            picture.height,
-        );
-        // One name missing would be worse than none at all.
-        if !picture.codec.is_empty() {
-            let codecs = [&[picture.codec.as_str()], sound_codecs].concat();
-            let _ = write!(out, ",CODECS=\"{}\"", codecs.join(","));
+        let sounds = codecs.iter().copied().enumerate().map(Some);
+        let silent = codecs.is_empty().then_some(None);
+        for sound in sounds.chain(silent) {
+            variant(&mut out, picture, sound, !texts.is_empty());
+            let _ = writeln!(out, "\n{address}");
         }
-        if let Some(rate) = picture.frame_rate {
-            let _ = write!(out, ",FRAME-RATE={rate:.3}");
-        }
-        if let Some(codec) = &picture.supplemental {
-            let _ = write!(out, ",SUPPLEMENTAL-CODECS=\"{codec}\"");
-        }
-        let _ = write!(out, ",VIDEO-RANGE={}", video_range(picture.transfer));
-        if !sound_codecs.is_empty() {
-            out.push_str(",AUDIO=\"sound\"");
-        }
-        if !texts.is_empty() {
-            out.push_str(",SUBTITLES=\"text\"");
-        }
-        let _ = writeln!(out, "\n{address}");
     }
     out
+}
+
+/// A picture together with a group of soundtracks in one codec.
+fn variant(
+    out: &mut String,
+    picture: &Rendition,
+    sound: Option<(usize, &str)>,
+    texts: bool,
+) {
+    let _ = write!(
+        out,
+        "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},\
+         RESOLUTION={}x{}",
+        picture.peak.max(1),
+        picture.average.max(1),
+        picture.width,
+        picture.height,
+    );
+    // One name missing would be worse than none at all.
+    if !picture.codec.is_empty() {
+        let _ = write!(out, ",CODECS=\"{}", picture.codec);
+        if let Some((_, codec)) = sound {
+            let _ = write!(out, ",{codec}");
+        }
+        out.push('"');
+    }
+    if let Some(rate) = picture.frame_rate {
+        let _ = write!(out, ",FRAME-RATE={rate:.3}");
+    }
+    if let Some(codec) = &picture.supplemental {
+        let _ = write!(out, ",SUPPLEMENTAL-CODECS=\"{codec}\"");
+    }
+    let _ = write!(out, ",VIDEO-RANGE={}", video_range(picture.transfer));
+    // Apple's player lists captions that do not exist unless it is told so.
+    out.push_str(",CLOSED-CAPTIONS=NONE");
+    if let Some((group, _)) = sound {
+        let _ = write!(out, ",AUDIO=\"sound{group}\"");
+    }
+    if texts {
+        out.push_str(",SUBTITLES=\"text\"");
+    }
 }
 
 /// The pieces of one track, and what precedes them if anything does.
@@ -192,10 +227,11 @@ mod tests {
             [label("Main \"mix\""), label("Main \"mix\""), label("\"")];
         let sounds = labels.each_ref().map(|label| SoundEntry {
             label,
+            codec: "ac-3",
             channels: 2,
             address: "?a".into(),
         });
-        let text = main(&sounds, &[], std::iter::empty(), &[]);
+        let text = main(&sounds, &[], std::iter::empty());
         for name in ["Main  mix", "Main  mix 2", "Track 3"] {
             assert!(text.contains(&format!("NAME=\"{name}\"")), "{text}");
         }

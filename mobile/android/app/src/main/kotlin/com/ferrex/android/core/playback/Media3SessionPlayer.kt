@@ -9,8 +9,11 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.common.util.Util
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +21,8 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.math.roundToInt
 import okhttp3.OkHttpClient
 import com.ferrex.android.ui.player.unsupportedAudioWarning
+import com.ferrex.connectivity.FilmStart
+import com.ferrex.connectivity.FilmSubtitleChoice
 import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
@@ -33,7 +38,11 @@ internal interface SessionPlayer {
     val playing: Boolean
     fun signals(nowMs: Long): PlaybackFeedbackSignals? = null
     fun surfaceAttached(attached: Boolean) {}
+    /** Whether the app is on the screen. Otherwise nobody misses the picture. */
+    fun visible(visible: Boolean) {}
     fun prepare(playback: PreparedPlayback)
+    /** Back to the subtitles from before the last [Events.subtitlesShown] that was refused. */
+    fun restoreSubtitles() {}
     fun listen(events: Events)
     fun release()
     interface Events {
@@ -47,6 +56,8 @@ internal interface SessionPlayer {
         fun systemPaused() {}
         fun error(failure: PlaybackFailure)
         fun audioWarning(warning: String?)
+        /** Null for a track that the server did not name. False when the player cannot show [choice] in what it plays. */
+        fun subtitlesShown(choice: FilmSubtitleChoice?): Boolean = true
     }
 }
 
@@ -57,6 +68,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var preparedMediaId: String? = null
     private var playbackDefaults: PlaybackDefaults? = null
     private var startTrackPreferences: PlaybackTrackPreferences? = null
+    private var film: FilmStart? = null
+    private var shownSubtitles: androidx.media3.common.TrackSelectionParameters? = null
     private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
     private val baseStreaming = streaming
     private var connection: OkHttpClient? = null
@@ -83,7 +96,9 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var firstVideoFrame = false
     private var audioAdvancing = false
     private var surface = false
+    private var visible = true
     private var videoReadiness = VideoReadiness()
+    private var standstill = Standstill()
     private var droppedFrames = 0
     private var lastDiagnosticMs = 0L
     private val watchdog = object : Runnable {
@@ -170,39 +185,40 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         errorDelivered = false
         renderingObserved = false
         firstVideoFrame = false; audioAdvancing = false; hasVideo = false
-        videoReadiness = VideoReadiness(); droppedFrames = 0
+        videoReadiness = VideoReadiness(); standstill = Standstill(); droppedFrames = 0
         // Before the reset, so a stall this retry cuts short still reports what it received.
         SystemClock.elapsedRealtime().let { stalls.prepared(it, stallProbe(it)) }
         telemetry.reset()
         readiness.clear()
         retireConnection()
         val client = freshConnection().also { connection = it }
-        val dataSource = PlaybackStreamDataSource.Factory(client)
-            .setUserAgent("Ferrex-Android/0.1").setTransferListener(telemetry)
-        val stream = android.net.Uri.parse(playback.streamUrl)
-        val transcoded = stream.getQueryParameter("transcode_session") != null
-        var sourceUri = stream
-        if (transcoded) {
-            val token = requireNotNull(stream.getQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER))
-            dataSource.setDefaultRequestProperties(mapOf("Authorization" to "Bearer $token"))
-            sourceUri = stream.buildUpon().clearQuery().apply {
-                stream.queryParameterNames.filter { it != PLAYBACK_TICKET_QUERY_PARAMETER }.forEach { name ->
-                    stream.getQueryParameters(name).forEach { appendQueryParameter(name, it) }
-                }
-            }.build()
-        }
-        val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(sourceUri)
-            .apply { if (transcoded) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
+        film = playback.film
+        val original = android.net.Uri.parse(playback.streamUrl)
+        // The server names the parts of a film without a credential. The ticket goes along as a header.
+        val ticket = original.getQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER).orEmpty()
+        fun network() = PlaybackStreamDataSource.Factory(client).setUserAgent("Ferrex-Android/0.1")
+        fun parts() = network().setDefaultRequestProperties(mapOf("Authorization" to "Bearer $ticket"))
+        fun part(address: String) = original.buildUpon().encodedQuery(address.removePrefix("?")).build()
+        val stream = playback.film?.stream
+        val item = MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(if (stream == null) original else part(stream))
+            .apply { if (stream != null) setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8) }.build()
+        // Recordings say DTS with a number that American cable gives to something else. Media3 plays it when told to.
+        val extractors = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
         // Reaches the progressive extractors and HLS alike; PGS subtitles stay raw for the renderer.
-        val source = DefaultMediaSourceFactory(dataSource).setSubtitleParserFactory(ExtractionSubtitleParsers)
+        val main = DefaultMediaSourceFactory((if (stream == null) network() else parts()).setTransferListener(telemetry), extractors)
+            .setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
+        val added = playback.film?.addedSubtitles(parts(), ::part).orEmpty()
+        val source = if (added.isEmpty()) main else MergingMediaSource(main, *added.toTypedArray())
         handler.removeCallbacks(watchdog); handler.post(watchdog)
         // A new file cannot inherit a native group override from its predecessor. Retrying the
         // same file keeps explicit choices, including Off, while the policy remaps track groups.
         if (preparedMediaId != playback.route.targetMediaId) {
             startTrackPreferences = playback.trackPreferences
+            shownSubtitles = null
             media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setIgnoredTextSelectionFlags(0)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, playback.playbackDefaults == null && playback.trackPreferences?.subtitlesDisabled == true)
                 .setPreferredAudioLanguage(playback.trackPreferences?.audioLanguage ?: playback.playbackDefaults?.language)
                 .setPreferredTextLanguage(playback.trackPreferences?.subtitleLanguage ?: playback.playbackDefaults?.language)
@@ -211,7 +227,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         else startTrackPreferences = captureTrackIntent(media3.trackSelectionParameters, startTrackPreferences, null)
         playbackDefaults = playback.playbackDefaults
         preparedMediaId = playback.route.targetMediaId
-        selector.prepare(playback.playbackDefaults, startTrackPreferences)
+        selector.prepare(playback.playbackDefaults, startTrackPreferences, playback.film)
         media3.playWhenReady = playback.playWhenReady
         // Give the start with the source instead of seeking after prepare. Zero keeps the
         // window's default start position, as before.
@@ -266,7 +282,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
                 renderingObserved = if (hasVideo) firstVideoFrame else audioAdvancing && tracks.groups.isNotEmpty()
                 events.audioWarning(tracks.unsupportedAudioWarning())
-                tracks.unplayableTrackFailure()?.let(::deliverFailure)
+                tracks.unplayableTrackFailure()?.let(::deliverFailure) ?: reportSubtitles(tracks)
             }
             override fun onPlayerError(error: PlaybackException) {
                 if (errorDelivered) return
@@ -283,9 +299,30 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             }
         }.also(media3::addListener)
     }
+    private fun reportSubtitles(tracks: Tracks) {
+        val film = film ?: return
+        if (tracks.isEmpty || recoveringAudio) return
+        val shown = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        val choice = if (shown == null) FilmSubtitleChoice.Off
+            else film.choiceOf(shown.getTrackFormat((0 until shown.length).first(shown::isTrackSelected)))
+        if (callbacks?.subtitlesShown(choice) == true) shownSubtitles = media3.trackSelectionParameters
+    }
+    override fun restoreSubtitles() {
+        val before = shownSubtitles ?: return
+        media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, C.TRACK_TYPE_TEXT in before.disabledTrackTypes)
+            .setIgnoredTextSelectionFlags(before.ignoredTextSelectionFlags)
+            .apply { before.overrides.values.filter { it.type == C.TRACK_TYPE_TEXT }.forEach(::addOverride) }
+            .build()
+    }
     override fun surfaceAttached(attached: Boolean) {
         surface = attached
         if (!attached) videoReadiness = VideoReadiness()
+    }
+    override fun visible(visible: Boolean) {
+        this.visible = visible
+        videoReadiness = VideoReadiness()
     }
     override fun signals(nowMs: Long): PlaybackFeedbackSignals {
         val sample = telemetry.sample(nowMs)
@@ -324,11 +361,14 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         val now = SystemClock.elapsedRealtime()
         val ready = media3.playbackState == Player.STATE_READY
         val selectedVideo = media3.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
-        val readiness = VideoReadinessPolicy.reduce(videoReadiness, now, hasVideo, selectedVideo,
+        val readiness = VideoReadinessPolicy.reduce(videoReadiness, now, hasVideo && visible, selectedVideo,
             ready && !recoveringAudio, surface, firstVideoFrame,
             media3.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }?.getTrackFormat(0)?.codecLabel())
         videoReadiness = readiness.state
         readiness.failure?.let(::deliverFailure)
+        val still = StandstillPolicy.reduce(standstill, now, media3.isPlaying && !recoveringAudio, positionMs, telemetry.sample(now).failure)
+        standstill = still.state
+        still.failure?.let(::deliverFailure)
         if (now - lastDiagnosticMs >= 1_000) {
             lastDiagnosticMs = now
             val sample = signals(now)
@@ -409,8 +449,10 @@ internal fun captureTrackIntent(params: androidx.media3.common.TrackSelectionPar
         return override.trackIndices.firstOrNull()?.let { override.mediaTrackGroup.getFormat(it).language }
     }
     val textOverride = params.overrides.values.any { it.type == C.TRACK_TYPE_TEXT && it.trackIndices.isNotEmpty() }
+    // How the subtitle menu on phones, Media3's own, says "None".
+    val none = !textOverride && params.ignoredTextSelectionFlags == C.SELECTION_FLAG_FORCED.inv()
     val mode = when {
-        C.TRACK_TYPE_TEXT in params.disabledTrackTypes -> "off"
+        C.TRACK_TYPE_TEXT in params.disabledTrackTypes || none -> "off"
         textOverride -> "on"
         else -> transferred?.subtitleMode ?: when {
             transferred?.subtitlesDisabled == true -> "off"

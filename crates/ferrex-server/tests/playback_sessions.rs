@@ -272,13 +272,22 @@ async fn a_stream_is_delivered_and_outlives_the_server(
     let refused = second.get(&other, media, last).await;
     refused.assert_status(StatusCode::GONE);
 
-    // Another choice replaces the stream, and closing ends it.
+    // Another choice replaces the stream. It is made twice, and the app never
+    // hears of the first answer.
     request["replaces"] = json!(playback.session);
+    let unheard = opened(&second.open(&token, media, &request).await);
     let next = opened(&second.open(&token, media, &request).await);
-    let refused = second.get(&token, media, &main).await;
-    refused.assert_status(StatusCode::GONE);
-    assert_eq!(media_error(&refused), "playback-ended");
+    for gone in [&main, &unheard.stream.unwrap()] {
+        let refused = second.get(&token, media, gone).await;
+        refused.assert_status(StatusCode::GONE);
+        assert_eq!(media_error(&refused), "playback-ended");
+    }
+
+    // A stream that plays only ends when it is replaced or closed.
     let address = next.stream.unwrap();
+    second.get(&token, media, &address).await.assert_status_ok();
+    request["replaces"] = Value::Null;
+    opened(&second.open(&token, media, &request).await);
     second.get(&token, media, &address).await.assert_status_ok();
     let item =
         replace_param(v1::stream::PLAYBACK_ITEM, "{id}", media.to_string());

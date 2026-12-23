@@ -225,7 +225,7 @@ class AndroidOrdinaryPlaybackRootTest {
             val retained=requireNotNull(f.host.screenPlayer)
             f.observationStatus=503
             f.events.ended()
-            settle { f.records[issued.operationId]?.pending?.uncertain == true && f.host.activeRoute == null }
+            settleNow { f.records[issued.operationId]?.pending?.uncertain == true && f.host.activeRoute == null }
             val original = requireNotNull(f.records.getValue(issued.operationId).pending).body
             val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(original)
             assertEquals(OrdinaryTerminal.Eof, request.terminal)
@@ -249,6 +249,12 @@ class AndroidOrdinaryPlaybackRootTest {
 
     private suspend fun TestScope.settle(done: () -> Boolean) {
         repeat(400) { runCurrent();if(done()) return;withContext(Dispatchers.IO) {Thread.sleep(5)} }
+        fail("Identified queue transition did not settle")
+    }
+
+    /** Waits for the server while the virtual clock stands still, so that no automatic retry comes due. */
+    private fun TestScope.settleNow(done: () -> Boolean) {
+        repeat(400) { runCurrent();if(done()) return;Thread.sleep(5) }
         fail("Identified queue transition did not settle")
     }
 
@@ -494,7 +500,7 @@ class AndroidOrdinaryPlaybackRootTest {
             assertFalse(f.prepared.single().playWhenReady)
             assertNotNull(f.host.context as? ServiceIssuedPlaybackContext)
             assertEquals(com.ferrex.android.ui.player.PlaybackReturnSurface.Search, f.host.returnSurface)
-        } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
+        } finally { f.release.countDown(); f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
     }
 
     @Test fun systemRecentDiscoveryDoesNotStartAViewingAndAnExplicitPlayResumesItOnce() = runTest {
@@ -523,7 +529,7 @@ class AndroidOrdinaryPlaybackRootTest {
             assertTrue(f.prepared.single().playWhenReady)
             assertFalse(f.root.resumeForSystem { true })
             assertEquals(1, f.begins.size)
-        } finally { f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
+        } finally { f.release.countDown(); f.host.close(); f.server.shutdown(); f.placeFile.delete(); Dispatchers.resetMain() }
     }
 
     @Test fun savedPlayerFromPreviousLoginCannotReopenAfterSigningInAgainToSameAccount() = runTest {

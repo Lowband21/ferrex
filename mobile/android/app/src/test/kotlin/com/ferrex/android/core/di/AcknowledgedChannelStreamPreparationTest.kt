@@ -5,7 +5,12 @@ import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.clientcore.ClientCoreCorpus
+import com.ferrex.android.core.playback.FilmOpening
 import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.connectivity.FilmDevice
+import com.ferrex.connectivity.FilmPlaybackHandle
+import com.ferrex.connectivity.FilmScreen
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
@@ -56,6 +61,37 @@ class AcknowledgedChannelStreamPreparationTest {
             assertEquals("GET", server.takeRequest().method)
             assertEquals(CH_OPERATION, context.ticket.ticket.directive_id)
             assertEquals(CH_VIEWING, context.ticket.viewing_binding.viewing_id)
+        }
+    }
+
+    @Test fun aFilmIsAskedForWithTheCapturedAuthorityOnly() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(
+                    if (request.path!!.endsWith("/ticket")) """{"status":"success","data":{"access_token":"stream-only","expires_in":3600}}"""
+                    else ClientCoreCorpus.fixture("playback", "converted").bytes.decodeToString())
+            }
+            server.start()
+            val current = AtomicBoolean(true)
+            val context = ChannelPlaybackContext.Personal(channelBinding(server.url("/ferrex/").toString()), 3, 2, personalTicket())
+            val file = "a0000000-0000-0000-0000-000000000001"
+            val route = PlaybackRouteContract(file, CH_MEDIA, BrowseMediaType.Episode, 0.0, false,
+                MediaRouteArgs(BrowseMediaType.Episode, CH_MEDIA, CH_CHANNEL, BrowseSourceSurface.LibraryGrid).toRouteString())
+            val preparation = AcknowledgedChannelStreamPreparation { ChannelStreamCredentials("captured-authority") { current.get() } }
+            val film = FilmOpening(FilmPlaybackHandle(file)) { FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }
+
+            val prepared = withContext(film) { preparation.prepare(context, route, 1234) } as ApiResult.Success
+            assertNotNull(prepared.data.film?.stream)
+            val requests = List(2) { server.takeRequest() }
+            assertEquals(setOf("GET /ferrex/api/v1/stream/$file/ticket", "POST /ferrex/api/v1/stream/$file/playback"),
+                requests.map { "${it.method} ${it.path}" }.toSet())
+            assertTrue(requests.all { it.getHeader("Authorization") == "Bearer captured-authority" })
+            film.close()
+            assertEquals("DELETE", server.takeRequest(3, TimeUnit.SECONDS)?.method)
+            // Nothing leaves once the authority is gone.
+            current.set(false)
+            film.close()
+            assertNull(server.takeRequest(300, TimeUnit.MILLISECONDS))
         }
     }
 }

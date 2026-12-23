@@ -45,23 +45,36 @@ internal class AndroidAudioOutput(context: Context) {
             }
             if (passthrough) return AudioOutputFit.PASSTHROUGH
         }
-        if (Build.VERSION.SDK_INT >= 32) {
-            val spatializer = manager.spatializer
-            val pcm = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sampleRate).setChannelMask(mask).build()
-            if (spatializer.isEnabled && spatializer.isAvailable &&
-                runCatching { spatializer.canBeSpatialized(attributes, pcm) }.getOrDefault(false)) return AudioOutputFit.SPATIALIZED
-        }
+        if (spatializes(sampleRate, mask)) return AudioOutputFit.SPATIALIZED
         return routeFit(format.channelCount)
     }
 
+    /** Sound channels the listener can tell apart, and 2 where Android does not say. */
+    fun channels(): Int = maxOf(2, runCatching { pcmChannels() }.getOrNull() ?: 2,
+        if (runCatching { spatializes(48_000, AudioFormat.CHANNEL_OUT_5POINT1) }.getOrDefault(false)) 6 else 2)
+
+    private fun spatializes(sampleRate: Int, mask: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 32) return false
+        val spatializer = manager.spatializer
+        val pcm = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sampleRate).setChannelMask(mask).build()
+        return spatializer.isEnabled && spatializer.isAvailable &&
+            runCatching { spatializer.canBeSpatialized(attributes, pcm) }.getOrDefault(false)
+    }
+
     private fun routeFit(channels: Int): AudioOutputFit {
+        val capacity = pcmChannels() ?: return AudioOutputFit.UNKNOWN
+        return if (channels <= capacity) AudioOutputFit.NATIVE else AudioOutputFit.DOWNMIX
+    }
+
+    /** What every output in use plays without mixing channels together. Null where Android does not say. */
+    private fun pcmChannels(): Int? {
         val routed = if (Build.VERSION.SDK_INT >= 33)
             runCatching { manager.getAudioDevicesForAttributes(attributes) }.getOrDefault(emptyList())
         else manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList().takeIf { devices ->
             // Older systems expose connections, not routing: only infer stereo when every possible output is stereo.
             devices.isNotEmpty() && devices.all { stereoDevice(it.type) }
         }.orEmpty()
-        if (routed.isEmpty()) return AudioOutputFit.UNKNOWN
+        if (routed.isEmpty()) return null
         val counts = routed.map { device ->
             // channelCounts is a union across encodings: AC3 5.1 does not prove PCM 5.1.
             val pcm = if (Build.VERSION.SDK_INT >= 33) pcmChannelCapacity(device.audioProfiles.map {
@@ -69,9 +82,7 @@ internal class AndroidAudioOutput(context: Context) {
             }) else null
             if (stereoDevice(device.type)) pcm?.coerceAtMost(2) ?: 2 else pcm
         }
-        if (counts.any { it == null }) return AudioOutputFit.UNKNOWN
-        val capacity = counts.filterNotNull().minOrNull() ?: return AudioOutputFit.UNKNOWN
-        return if (channels <= capacity) AudioOutputFit.NATIVE else AudioOutputFit.DOWNMIX
+        return if (counts.any { it == null }) null else counts.filterNotNull().minOrNull()
     }
 }
 

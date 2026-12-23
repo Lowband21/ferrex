@@ -124,6 +124,7 @@ pub(super) struct Bench {
     /// Apart from those of viewers, who must not be put off by failures here.
     routes: Routes,
     directory: PathBuf,
+    patience: Duration,
 }
 
 impl Bench {
@@ -135,6 +136,7 @@ impl Bench {
         Ok(Self {
             routes: Routes::new(tools.clone()),
             directory,
+            patience: LONGEST,
         })
     }
 
@@ -186,7 +188,7 @@ impl Bench {
         let routes = vec![Some(route.clone())];
         let session = Session::with_routes(source, stream, routes, &now);
         let session = session.map_err(text)?;
-        let end = tokio::time::Instant::now() + LONGEST;
+        let end = tokio::time::Instant::now() + self.patience;
         let mut media = Vec::new();
         let mut chunks = Vec::new();
         let names = (0..session.grid().len()).map(|n| format!("v0-{n}.m4s"));
@@ -409,7 +411,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let tools = Tools::new("ffmpeg", "ffprobe");
         let place = directory.path().join("trial");
-        let bench = Bench::new(&tools, place).await.unwrap();
+        let mut bench = Bench::new(&tools, place).await.unwrap();
+        // All other tests run at the same time.
+        bench.patience = Duration::from_secs(300);
         (directory, bench)
     }
 

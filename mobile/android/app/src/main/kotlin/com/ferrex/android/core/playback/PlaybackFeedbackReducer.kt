@@ -4,6 +4,8 @@ package com.ferrex.android.core.playback
 data class PlaybackFeedbackSignals(
     val nowMs: Long,
     val preparing: Boolean = false,
+    /** Preparing again, as the server was lost. */
+    val reconnecting: Boolean = false,
     val rendered: Boolean = false,
     val wanted: Boolean = false,
     val playing: Boolean = false,
@@ -104,7 +106,11 @@ object PlaybackFeedbackReducer {
         if (input.preparing || !input.rendered && !input.ended && !input.buffering)
             return PlaybackFeedbackStep(memory, PlaybackFeedback(
                 PlaybackFeedbackKind.Preparing,
-                if (now - previous.startedAtMs >= 8_000) "Still connecting" else "Preparing playback",
+                when {
+                    input.reconnecting -> "Connection problem, retrying"
+                    now - previous.startedAtMs >= 8_000 -> "Still connecting"
+                    else -> "Preparing playback"
+                },
                 spinner = true, retry = now - previous.startedAtMs >= 20_000))
         return PlaybackFeedbackStep(memory, PlaybackFeedback())
     }

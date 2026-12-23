@@ -51,6 +51,8 @@ internal class PlaybackLoadErrorPolicy(private val telemetry: PlaybackStreamTele
         telemetry.loadFailure(info.exception, info.errorCount)
         val response = info.exception.playbackCause<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
         if (response?.responseCode in listOf(401, 403, 404, 410) || info.errorCount > 6) return C.TIME_UNSET
+        // The server makes no more of this stream. Only a new one helps.
+        if (response?.mediaError() in listOf("conversion-failed", "conversion-changed")) return C.TIME_UNSET
         val delay = super.getRetryDelayMsFor(info)
         // Keep Media3's immediate first retry, fatal verdicts and backoff on
         // extended outages. A brief route change should fit in the buffer.

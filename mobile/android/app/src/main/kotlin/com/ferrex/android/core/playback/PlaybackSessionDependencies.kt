@@ -119,17 +119,13 @@ internal class PlaybackSessionDependencies(
                 }.build()
         }
         val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")
-        val originalTicket = object : PlaybackTicketTransport {
+        val ticket = object : PlaybackTicketTransport {
             override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
                 val client = dispatchClient() ?: return rejected
                 val result = OkHttpPlaybackTicketTransport(client, config, ioDispatcher = ioDispatcher).fetchTicket(mediaId)
                 return if (current()) result else rejected
             }
         }
-        val ticket = if (com.ferrex.android.BuildConfig.EXPERIMENTAL_TRANSCODE_CAPABILITIES.isNotBlank()) {
-            ExperimentalTranscodeTransport(originalTicket, { dispatchClient() }, config,
-                com.ferrex.android.BuildConfig.EXPERIMENTAL_TRANSCODE_CAPABILITIES, processScope, ioDispatcher)
-        } else originalTicket
         val resume = object : PlaybackResumeProgressProvider {
             override suspend fun fetchResumeProgress(logicalMediaId: String): ApiResult<WatchMediaProgress?> {
                 val client = dispatchClient() ?: return rejected
@@ -197,6 +193,9 @@ internal class PlaybackSessionDependencies(
         var resumeNativeEnd: (() -> Boolean)? = null
         lateinit var session: BoundPlaybackSession
         session = BoundPlaybackSession(
+            // The server may have to read a file it has not seen before it can answer.
+            filmCalls = { request -> dispatchClient()?.newBuilder()?.callTimeout(10, TimeUnit.SECONDS)?.build()
+                ?.newCall(request.toHttp(config.requireUrl().toHttpUrl())) },
             ticket = ticket,
             streamUrl = urlFactory,
             resume = resume,
@@ -267,6 +266,8 @@ internal class BoundPlaybackSession(
     val queueStartCurrent: () -> Boolean = isCurrent,
     // Reuses a retained real EOF and its original progress receipt after authority returns.
     val resumeEnded: () -> Boolean = { false },
+    // For a session with its own ticket. A preparation source sends the film's requests itself.
+    val filmCalls: FilmCalls = { null },
 )
 
 

@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.connectivity.FilmStart
 
 sealed interface PlaybackPlayerState {
     data object Idle : PlaybackPlayerState
@@ -9,6 +10,8 @@ sealed interface PlaybackPlayerState {
         val message: String = "Preparing playback…",
         val retryAttempt: Int = 0,
         val maxRetryAttempts: Int = 0,
+        /** The server was lost, and the film goes on once it is back. */
+        val reconnecting: Boolean = false,
     ) : PlaybackPlayerState
 
     data class Ready(
@@ -33,12 +36,15 @@ data class PlaybackStartState(val playing: Boolean, val tracks: PlaybackTrackPre
 
 data class PreparedPlayback(
     val route: PlaybackRouteContract,
+    /** The original file with its ticket. What [film] names is relative to it. */
     val streamUrl: String,
     val startPositionMs: Long,
     val ticketExpiresInSeconds: Long,
     val playWhenReady: Boolean = true,
     val trackPreferences: PlaybackTrackPreferences? = null,
     val playbackDefaults: PlaybackDefaults? = null,
+    /** What the server said about this device and the film. Absent: the original, as it is. */
+    val film: FilmStart? = null,
 ) {
     val redactedStreamUrl: String = PlaybackDiagnosticLog.redact(streamUrl)
 }
@@ -72,9 +78,16 @@ data class PlaybackFailure(
     val httpStatusCode: Int? = null,
     val autoRetryable: Boolean = false,
     val userRetryable: Boolean = true,
+    /** The server's own name for what it refused, its `X-Media-Error`. */
+    val mediaError: String? = null,
 ) {
     val isAuthFailure: Boolean
         get() = kind == PlaybackFailureKind.Unauthorized || kind == PlaybackFailureKind.Forbidden
+
+    /** The server is away. Then nothing answers, or only a proxy or the app's own direct connection. */
+    val isAbsence: Boolean
+        get() = if (httpStatusCode == null) kind == PlaybackFailureKind.Network || kind == PlaybackFailureKind.Timeout
+            else mediaError == null && httpStatusCode in 502..504
 }
 
 enum class PlaybackFailureKind {
@@ -128,10 +141,21 @@ object PlaybackFailureMapper {
         )
     }
 
-    fun fromHttpStatus(statusCode: Int, message: String? = null, mediaError: String? = null): PlaybackFailure {
-        if (mediaError?.lowercase() == "file-inaccessible") return PlaybackFailure(
-            PlaybackFailureKind.InaccessibleFile, "The server cannot access this media file. Check the library storage and try again.",
-            httpStatusCode = statusCode, autoRetryable = false)
+    fun fromHttpStatus(statusCode: Int, message: String? = null, mediaError: String? = null): PlaybackFailure =
+        fromRefusal(statusCode, message, mediaError).copy(mediaError = mediaError)
+
+    private fun fromRefusal(statusCode: Int, message: String?, mediaError: String?): PlaybackFailure {
+        when (mediaError) {
+            "file-inaccessible" -> return PlaybackFailure(
+                PlaybackFailureKind.InaccessibleFile, "The server cannot access this media file. Check the library storage and try again.",
+                httpStatusCode = statusCode, autoRetryable = false)
+            "conversion-failed" -> return PlaybackFailure(
+                PlaybackFailureKind.Server, "The server could not convert this video. Try playback again.",
+                httpStatusCode = statusCode, autoRetryable = false)
+            "playback-ended", "conversion-changed" -> return PlaybackFailure(
+                PlaybackFailureKind.Unavailable, "The server ended this stream. Try playback again.",
+                httpStatusCode = statusCode, autoRetryable = false)
+        }
         return when (statusCode) {
         401 -> PlaybackFailure(
             kind = PlaybackFailureKind.Unauthorized,
@@ -159,6 +183,8 @@ object PlaybackFailureMapper {
             httpStatusCode = statusCode,
             autoRetryable = false,
         )
+        // The server knows no form of this video that the device could play, and says why.
+        422 -> unsupported(message?.takeIf { it.isNotBlank() } ?: "This device cannot play this video.").copy(httpStatusCode = statusCode)
         408, 429 -> PlaybackFailure(
             kind = PlaybackFailureKind.Timeout,
             message = "The stream timed out before playback could continue.",

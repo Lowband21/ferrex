@@ -41,6 +41,8 @@ internal class PlaybackSessionHost(
     private val requestService: () -> Boolean = { true },
     serviceReady: Boolean = true,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Asks the server how to play a launch's film. Without it every launch plays the original file. */
+    private val openFilm: (PlaybackRouteContract) -> FilmOpening? = { null },
 ) {
     private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
     var onLocalPlayerChanged: (Player?) -> Unit = {}
@@ -52,6 +54,8 @@ internal class PlaybackSessionHost(
     /** A room owns transport only. null delegates local tracks and volume to the ordinary player. */
     internal var partyControl: ((PlaybackControl) -> Boolean?)? = null
     internal var onPartyExit: () -> Unit = {}
+    /** An interruption ended with the same playback prepared again, under a new [nativeGeneration]. Gets the old one. */
+    internal var onPreparedAgain: (Long) -> Unit = {}
     internal var partyEndedLaunch: Long? = null
     internal fun partySpeed() = player?.playbackParameters?.speed ?: 1f
     internal fun partySkipMs(forward: Boolean): Long = player?.let {
@@ -99,6 +103,7 @@ internal class PlaybackSessionHost(
         appVisible = visible
         // UI/screen visibility does not own the prepared player or its bounded buffer.
         // Restore only after actual service loss, never merely after time in the background.
+        live?.player?.visible(visible)
         if (!visible) checkpointBackground()
         else if (retainedPausedRoute != null) onRestoreRetained()
         onPlaybackChanged()
@@ -112,7 +117,7 @@ internal class PlaybackSessionHost(
     }
     private fun savePlace(session: Live) {
         if (session.context is ChannelExecutionContext) return
-        activeRoute?.let { onPlaceChanged(it, session.player?.positionMs ?: it.initialStartPositionMs,
+        activeRoute?.let { onPlaceChanged(it, session.positionMs ?: it.initialStartPositionMs,
             session.player?.media3?.playWhenReady != true, null) }
     }
     fun surfaceAttached(id: Long, attached: Boolean) { live?.takeIf { it.id == id }?.player?.surfaceAttached(attached) }
@@ -222,6 +227,8 @@ internal class PlaybackSessionHost(
         else live?.let { !nativeObservationPending && !audioDecoderRecoveryPending && accepts(it.id) &&
             !transferSuspended &&
             (!it.terminalReported || it.context is ChannelExecutionContext || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
+    /** Also while the film reconnects: whether it plays once it is back is still up to the viewer. */
+    val notificationPauseCurrent get() = notificationControlsCurrent || !remoteSelected && live?.let(::reconnects) == true
     val remoteControlSelected get() = remoteSelected
 
 
@@ -292,7 +299,9 @@ internal class PlaybackSessionHost(
         var preparation = -1L
         var terminalReported = false
         var nativeEnd: NativePlaybackEnd? = null
-        val retryPositionMs get() = (context as? ChannelExecutionContext)?.interruptedEnd?.positionMs ?: player?.positionMs
+
+        /** Null before anything has played: only the launch knows where it is to begin. */
+        val positionMs get() = (context as? ChannelExecutionContext)?.interruptedEnd?.positionMs ?: player?.positionMs?.takeIf { preparation >= 0 }
     }
 
     fun launch(
@@ -381,6 +390,10 @@ internal class PlaybackSessionHost(
         val id = ++launchId
         if (reserved == null) rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
+        val film = openFilm(route)?.apply {
+            calls = dependencies.filmCalls
+            tracks = { live?.takeIf { it.id == id }?.player?.trackIntent ?: startState?.tracks }
+        }
         val controller = PlaybackController(
             route = route,
             ticketTransport = dependencies.ticket,
@@ -398,6 +411,9 @@ internal class PlaybackSessionHost(
             },
             onProgressCommitted = dependencies.onProgress,
             isCurrent = { live?.id == id && dependencies.isCurrent() },
+            film = film,
+            position = { live?.takeIf { it.id == id }?.positionMs },
+            clock = clock,
         )
         val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
         live = session
@@ -430,6 +446,7 @@ internal class PlaybackSessionHost(
             if (!accepts(id)) return@launch
             val player = reserved ?: makePlayer()
             session.player = player
+            player.visible(appVisible)
             player.media3?.let { actual ->
                 if (deviceVolumeKnown) {
                     val level = userLevel() * outputGain
@@ -510,6 +527,7 @@ internal class PlaybackSessionHost(
                         }
                         channel?.interruptedEnd = null
                         session.nativeEnd = end
+                        if (controller.stay()) player.restoreSubtitles()
                         // A real EOF can acknowledge a seek even while source
                         // retirement defers progression to the authority owner.
                         val reportEnd = !transferSuspended
@@ -535,6 +553,20 @@ internal class PlaybackSessionHost(
                 override fun audioWarning(warning: String?) {
                     if (accepts(id)) _audioWarning.value = warning
                 }
+                override fun subtitlesShown(choice: com.ferrex.connectivity.FilmSubtitleChoice?): Boolean {
+                    val opening = film?.takeIf { accepts(id) } ?: return true
+                    when (opening.choose(choice)) {
+                        true -> controller.change {
+                            player.restoreSubtitles()
+                            val problem = "These subtitles are not available right now."
+                            _controlProblem.value = problem
+                            scope.launch { delay(6_000); _controlProblem.compareAndSet(problem, null) }
+                        }
+                        false -> controller.stay()
+                        null -> Unit
+                    }
+                    return opening.settled == choice
+                }
             })
             launch {
                 controller.state.collect { state ->
@@ -551,11 +583,14 @@ internal class PlaybackSessionHost(
                             return@collect
                         }
                         session.preparation = state.preparationId
+                        val before = nativeGeneration
                         if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
+                        if (!first) onPreparedAgain(before)
                         val desired = session.startState
-                        val prepared = if (desired == null) state.prepared else state.prepared.copy(
-                            playWhenReady = if (first) desired.playing else player.media3?.playWhenReady ?: desired.playing,
-                            trackPreferences = desired.tracks.takeIf { first })
+                        // Later on, the player knows best whether the viewer wants it to play.
+                        val playing = if (first) desired?.playing else player.media3?.playWhenReady ?: desired?.playing
+                        val prepared = state.prepared.copy(playWhenReady = playing ?: state.prepared.playWhenReady,
+                            trackPreferences = if (desired == null) state.prepared.trackPreferences else desired.tracks.takeIf { first })
                         val dismissed = pauseOnPrepare === visit
                         if (dismissed) pauseOnPrepare = null
                         player.prepare(if (dismissed) prepared.copy(playWhenReady = false) else prepared)
@@ -580,6 +615,7 @@ internal class PlaybackSessionHost(
                     val failure = (state as? PlaybackPlayerState.Error)?.failure ?: (state as? PlaybackPlayerState.SessionInvalidated)?.failure
                     val nativeSignals = session.player?.signals(now)
                     val signals = nativeSignals?.copy(preparing = state is PlaybackPlayerState.Loading,
+                        reconnecting = (state as? PlaybackPlayerState.Loading)?.reconnecting == true,
                         wanted = if (state is PlaybackPlayerState.Loading && session.preparation < 0)
                             session.startState?.playing ?: true else nativeSignals.wanted, failure = failure)
                         ?: PlaybackFeedbackSignals(now, preparing = true, wanted = true, failure = failure)
@@ -587,7 +623,7 @@ internal class PlaybackSessionHost(
                     val step = PlaybackFeedbackReducer.reduce(feedbackMemory, signals)
                     feedbackMemory = step.memory
                     _feedback.value = step.feedback
-                    if (step.reconnect && accepts(id)) session.controller.retry(session.retryPositionMs)
+                    if (step.reconnect && accepts(id)) session.controller.prepare()
                     step.fail?.let { failure ->
                         if (accepts(id)) {
                             val position = session.player?.positionMs ?: 0
@@ -611,7 +647,7 @@ internal class PlaybackSessionHost(
         }
     }
     fun retry(id: Long) {
-        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.let { it.controller.retry(it.retryPositionMs) }
+        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.controller?.retry()
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null
@@ -722,13 +758,17 @@ internal class PlaybackSessionHost(
         }
     }
 
+    /** The film was interrupted and goes on by itself. A channel's own rules ask for a picture first. */
+    private fun reconnects(session: Live) = state.value is PlaybackPlayerState.Loading && session.preparation >= 0 && accepts(session.id) &&
+        session.context !is ChannelExecutionContext && !nativeObservationPending && !audioDecoderRecoveryPending && !transferSuspended
+
     private fun screenControls(session: Live, actual: Player): Player {
         val epoch = session.sourceEpoch
         fun currentSource() = live === session && session.sourceEpoch == epoch && session.player?.media3 === actual
-        return FencedPlaybackPlayer(actual, {
-            currentSource() && accepts(session.id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
-                (!session.terminalReported || session.context is ChannelExecutionContext || session.dependencies.preparationSource == null)
-        }, dispatch = { control -> dispatchControl(control, stillCurrent = {
+        fun ready() = currentSource() && accepts(session.id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
+            (!session.terminalReported || session.context is ChannelExecutionContext || session.dependencies.preparationSource == null)
+        return FencedPlaybackPlayer(actual, ::ready, canPause = { ready() || currentSource() && reconnects(session) },
+            dispatch = { control -> dispatchControl(control, stillCurrent = {
             currentSource() && (control == PlaybackControl.Previous || control == PlaybackControl.Next || control is PlaybackControl.QueueJump || accepts(session.id))
         }) }, replay = { if (currentSource()) requestReplay(session.id, actual) else false },
             queueEnabled = { queueBinding?.canSubmit(it) == true },

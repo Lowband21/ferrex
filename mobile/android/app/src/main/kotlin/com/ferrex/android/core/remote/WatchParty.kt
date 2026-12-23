@@ -222,6 +222,17 @@ internal class WatchParty(
         reduce(PartyInput.Browse)
     }
 
+    /** The film was interrupted, and is there again. It has to find the room's place anew. */
+    fun preparedAgain(before: Long) {
+        if (launch != host.launchId || generation != before) return
+        generation = null
+        val room = current ?: return
+        if (mutable.value.reconnecting) return
+        release(pause = false, keep = true)
+        follower = adapter.newPartyFollower(room.timeline)
+        waitingSince = nowUs()
+    }
+
     fun ended(end: NativePlaybackEnd) {
         if (launch == end.launch && end.generation == host.nativeGeneration && end.route == host.activeRoute) {
             host.partyEndedLaunch = end.launch

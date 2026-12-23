@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Looper
 import android.os.Handler
 import com.ferrex.android.core.playback.*
+import com.ferrex.connectivity.FilmPlaybackHandle
 import kotlinx.coroutines.flow.combine
 import okhttp3.OkHttpClient
 
@@ -25,6 +26,7 @@ internal object PlaybackServiceConnection {
         val app = context.applicationContext
         appContext = app
         this.dependencies = dependencies
+        val device = AndroidFilmDevice(app)
         return PlaybackSessionHost(
             bind = dependencies::bind,
             changes = combine(dependencies.sessions, dependencies.authorities) { session, authority -> session to authority },
@@ -33,6 +35,7 @@ internal object PlaybackServiceConnection {
             },
             serviceReady = false,
             clock = android.os.SystemClock::elapsedRealtime,
+            openFilm = { route -> runCatching { FilmPlaybackHandle(route.targetMediaId) }.getOrNull()?.let { FilmOpening(it, device::describe) } },
             requestService = {
                 try {
                     app.startService(Intent(app, FerrexPlaybackService::class.java)) != null

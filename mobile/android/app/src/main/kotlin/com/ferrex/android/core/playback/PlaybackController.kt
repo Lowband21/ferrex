@@ -2,6 +2,7 @@ package com.ferrex.android.core.playback
 
 import com.ferrex.presentation.ffi.resolvingCopy
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.mapSuccess
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -12,8 +13,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 private const val PLAYBACK_CONTROLLER_TAG = "PlaybackController"
+
+/** A film that has not gone on by itself after this long needs its viewer. */
+private const val LONGEST_INTERRUPTION_MS = 180_000L
 
 data class PlaybackRetryPolicy(
     val maxAutoRetries: Int = 2,
@@ -32,6 +38,11 @@ class PlaybackController(
     private val onProgressCommitted: () -> Unit = {},
     private val isCurrent: () -> Boolean = { true },
     private val preparationSource: PlaybackPreparationSource? = null,
+    /** Absent where nothing but the original file is ever played. */
+    private val film: FilmOpening? = null,
+    /** Where the viewer is, once something has played. */
+    private val position: () -> Long? = { null },
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
     val state: StateFlow<PlaybackPlayerState> = _state.asStateFlow()
@@ -40,45 +51,104 @@ class PlaybackController(
     private var preparationId = 0L
     private var workJob: Job? = null
     private var lastKnownPositionMs: Long = route.initialStartPositionMs
+
+    /** Whether [lastKnownPositionMs] is where the film begins or is, and not only where it began for want of an answer. */
+    private var placed = false
     private var autoRetryCount: Int = 0
     private var invalidatedSession: Boolean = false
     private var authRetryUsed = false
 
+    /** What stopped the film, until another stream of it is there. */
+    private var interruption: PlaybackFailure? = null
+
+    /** Since when the film has not gone on. */
+    private var stoppedAtMs: Long? = null
+
+    /** Loads the film: at first, and again from where it is. */
     fun prepare() {
         if (closed || !isCurrent()) return
         autoRetryCount = 0
         invalidatedSession = false
-        prepareInitial()
+        workJob?.cancel()
+        workJob = scope.launch { proceed() }
     }
 
-    fun retry(positionMs: Long? = null) {
-        if (positionMs != null) lastKnownPositionMs = positionMs.coerceAtLeast(0)
+    /** The viewer wants to try again. What has failed before may work by now. */
+    fun retry() {
         if (closed || !isCurrent()) return
-        autoRetryCount = 0
-        invalidatedSession = false
-        prepareFrom(lastKnownPositionMs)
+        film?.startOver()
+        stoppedAtMs = null
+        prepare()
+    }
+
+    /**
+     * Another stream of the same film, for subtitles that this one cannot show. Until the server has it the film
+     * plays on, and if the server refuses, nothing changes but what [refused] tells the viewer.
+     */
+    fun change(refused: (PlaybackFailure) -> Unit) {
+        if (closed || !isCurrent()) return
+        // The answer to a running request comes too early to know of the change.
+        if (_state.value !is PlaybackPlayerState.Ready) return prepare()
+        workJob?.cancel()
+        workJob = scope.launch {
+            val result = load(position() ?: lastKnownPositionMs) ?: return@launch
+            if (result is ApiResult.Success) publish(result.data)
+            else {
+                film?.kept()
+                refused(PlaybackFailureMapper.fromApiResult(result))
+            }
+        }
+    }
+
+    /** What plays is right after all. Whether a [change] was on its way. */
+    fun stay(): Boolean {
+        if (_state.value !is PlaybackPlayerState.Ready || workJob?.isActive != true) return false
+        workJob?.cancel()
+        film?.kept()
+        return true
     }
 
     fun close() {
-        ticketTransport?.close()
         closed = true
         workJob?.cancel()
         workJob = null
+        film?.close()
     }
 
     fun onPlaybackReady() {
         if (closed || !isCurrent()) return
+        stoppedAtMs = null
         PlaybackDiagnosticLog.debug(PLAYBACK_CONTROLLER_TAG, "Playback renderer reached READY")
     }
 
     fun onPlayerError(failure: PlaybackFailure, positionMs: Long) {
         if (closed || !isCurrent()) return
+        // The answer to a running request replaces what still plays.
+        if (film != null && _state.value is PlaybackPlayerState.Loading) return
+        if (_state.value is PlaybackPlayerState.Ready) workJob?.cancel()
         lastKnownPositionMs = positionMs.coerceAtLeast(0L)
         PlaybackDiagnosticLog.warn(
             PLAYBACK_CONTROLLER_TAG,
             "Playback error kind=${failure.kind} http=${failure.httpStatusCode ?: "none"} positionMs=$lastKnownPositionMs attempt=$autoRetryCount/${retryPolicy.maxAutoRetries}: ${failure.message}",
         )
-        handleFailure(failure, interruptedPlayback = true)
+        interruption = failure
+        if (!goOn(failure)) handleFailure(failure, interruptedPlayback = true)
+    }
+
+    /** Whether the film goes on by itself: in another form, or as it was once the server is back. */
+    private fun goOn(failure: PlaybackFailure): Boolean {
+        // Each try can take long where a server accepts connections and says nothing.
+        val since = stoppedAtMs ?: clock().also { stoppedAtMs = it }
+        if (clock() - since >= LONGEST_INTERRUPTION_MS) return false
+        val waitMs = film?.stopped(failure, lastKnownPositionMs) ?: return false
+        val waiting = if (failure.isAbsence) PlaybackPlayerState.Loading("Reconnecting…", reconnecting = true) else PlaybackPlayerState.Loading()
+        _state.value = waiting
+        workJob?.cancel()
+        workJob = scope.launch {
+            delay(waitMs)
+            if (!closed && isCurrent()) proceed(waiting)
+        }
+        return true
     }
 
     fun reportProgress(positionMs: Long, durationMs: Long) {
@@ -120,24 +190,11 @@ class PlaybackController(
         reportProgress(lastKnownPositionMs, durationMs)
     }
 
-    private fun prepareInitial() {
-        workJob?.cancel()
-        workJob = scope.launch {
-            if (preparationSource != null) {
-                prepareAuthoritative(null)
-            } else {
-                val positionMs = resolveInitialStartPosition() ?: return@launch
-                fetchTicketAndPublish(positionMs)
-            }
-        }
-    }
-
-    private fun prepareFrom(positionMs: Long) {
-        workJob?.cancel()
-        workJob = scope.launch {
-            if (preparationSource != null) prepareAuthoritative(positionMs.coerceAtLeast(0L))
-            else fetchTicketAndPublish(positionMs.coerceAtLeast(0L))
-        }
+    /** From where the film is. Before anything of it has played, that is up to the launch. */
+    private suspend fun proceed(waiting: PlaybackPlayerState.Loading? = null) {
+        val place = position() ?: lastKnownPositionMs.takeIf { placed }
+            ?: if (preparationSource != null) null else resolveInitialStartPosition() ?: return
+        prepareAt(place, waiting)
     }
 
     private suspend fun resolveInitialStartPosition(): Long? {
@@ -164,6 +221,7 @@ class PlaybackController(
         return when (result) {
             is ApiResult.Success -> {
                 lastKnownPositionMs = PlaybackStartPositionResolver.fromServerProgress(result.data)
+                placed = true
                 PlaybackDiagnosticLog.info(
                     PLAYBACK_CONTROLLER_TAG,
                     "Resolved server resume media=${route.logicalMediaId} positionMs=$lastKnownPositionMs",
@@ -172,7 +230,8 @@ class PlaybackController(
             }
             is ApiResult.HttpError -> {
                 val failure = PlaybackFailureMapper.fromHttpStatus(result.code, result.message)
-                if (failure.isAuthFailure) {
+                // Asked again with a fresh login, which may still know the place.
+                if (failure.isAuthFailure && !authRetryUsed) {
                     handleFailure(failure)
                     null
                 } else {
@@ -195,63 +254,73 @@ class PlaybackController(
         }
     }
 
-    private suspend fun fetchTicketAndPublish(positionMs: Long) {
-        _state.value = PlaybackPlayerState.Loading(
+    /** [waiting]: the film was interrupted, and this is what the viewer sees until it goes on. */
+    private suspend fun prepareAt(positionMs: Long?, waiting: PlaybackPlayerState.Loading? = null) {
+        _state.value = waiting ?: if (preparationSource != null) PlaybackPlayerState.Loading() else PlaybackPlayerState.Loading(
             retryAttempt = autoRetryCount,
             maxRetryAttempts = retryPolicy.maxAutoRetries,
         )
+        val result = load(positionMs) ?: return
+        if (result is ApiResult.Success) return publish(result.data)
+        val failure = PlaybackFailureMapper.fromApiResult(result)
+        if (waiting != null && goOn(failure)) return
+        // With no word from the server, the viewer reads what stopped the film.
+        val said = interruption?.message.takeIf { failure.isAbsence || failure.httpStatusCode == null }
+        // What the server refuses now can be due to what has failed here before. Trying again starts over.
+        handleFailure(failure.copy(message = said ?: failure.message,
+            userRetryable = failure.userRetryable || interruption?.userRetryable == true))
+    }
+
+    /** What to play from [positionMs] on. Null when nobody waits for it any more. */
+    private suspend fun load(positionMs: Long?): ApiResult<PreparedPlayback>? {
+        film?.begin()
+        val result = when {
+            preparationSource != null -> withContext(film ?: EmptyCoroutineContext) { preparationSource.prepare(positionMs) }
+            film != null -> film.open(positionMs ?: 0L) { fetchTicket(positionMs ?: 0L) }
+            else -> fetchTicket(positionMs ?: 0L)
+        }
+        currentCoroutineContext().ensureActive()
+        if (closed || !isCurrent()) return null
+        if (result is ApiResult.Success && result.data.route != route)
+            return ApiResult.HttpError(409, "Playback context changed during preparation.")
+        return result
+    }
+
+    private suspend fun fetchTicket(positionMs: Long): ApiResult<PreparedPlayback> {
         PlaybackDiagnosticLog.info(
             PLAYBACK_CONTROLLER_TAG,
             "Preparing ticketed playback media=${route.targetMediaId} positionMs=$positionMs attempt=$autoRetryCount/${retryPolicy.maxAutoRetries}",
         )
-
         val result = requireNotNull(ticketTransport).fetchTicket(route.targetMediaId)
-        currentCoroutineContext().ensureActive()
-        if (closed || !isCurrent()) return
-        when (result) {
-            is ApiResult.Success -> {
-                val streamUrl = try {
-                    requireNotNull(streamUrlFactory).streamUrl(route.targetMediaId, result.data)
-                } catch (e: IllegalArgumentException) {
-                    handleFailure(PlaybackFailureMapper.network(e.localizedMessage ?: "Invalid stream URL"))
-                    return
-                } catch (e: IllegalStateException) {
-                    handleFailure(PlaybackFailureMapper.network(e.localizedMessage ?: "Server URL is not configured"))
-                    return
-                }
-                val prepared = PreparedPlayback(
+        return try {
+            result.mapSuccess { ticket ->
+                PreparedPlayback(
                     route = route,
-                    streamUrl = streamUrl,
+                    streamUrl = requireNotNull(streamUrlFactory).streamUrl(route.targetMediaId, ticket),
                     startPositionMs = positionMs,
-                    ticketExpiresInSeconds = result.data.expiresInSeconds,
-                    playbackDefaults = result.data.playbackDefaults,
+                    ticketExpiresInSeconds = ticket.expiresInSeconds,
+                    playbackDefaults = ticket.playbackDefaults,
                 )
-                PlaybackDiagnosticLog.info(
-                    PLAYBACK_CONTROLLER_TAG,
-                    "Playback ready url=${prepared.redactedStreamUrl} start=${prepared.startPositionMs}ms ticketTtl=${prepared.ticketExpiresInSeconds}s",
-                )
-                _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
             }
-            else -> handleFailure(PlaybackFailureMapper.fromApiResult(result))
+        } catch (e: IllegalArgumentException) {
+            ApiResult.NetworkError(e.localizedMessage ?: "Invalid stream URL")
+        } catch (e: IllegalStateException) {
+            ApiResult.NetworkError(e.localizedMessage ?: "Server URL is not configured")
         }
     }
 
-    private suspend fun prepareAuthoritative(positionMs: Long?) {
-        _state.value = PlaybackPlayerState.Loading()
-        val result = requireNotNull(preparationSource).prepare(positionMs)
-        currentCoroutineContext().ensureActive()
-        if (closed || !isCurrent()) return
-        when (result) {
-            is ApiResult.Success -> {
-                if (result.data.route != route) {
-                    handleFailure(PlaybackFailureMapper.unknown("Playback context changed during preparation."))
-                    return
-                }
-                lastKnownPositionMs = result.data.startPositionMs
-                _state.value = PlaybackPlayerState.Ready(result.data, ++preparationId)
-            }
-            else -> handleFailure(PlaybackFailureMapper.fromApiResult(result))
-        }
+    private fun publish(answer: PreparedPlayback) {
+        // The film may have played on, or been moved, while the server prepared this.
+        val prepared = position()?.let { answer.copy(startPositionMs = it) } ?: answer
+        PlaybackDiagnosticLog.info(
+            PLAYBACK_CONTROLLER_TAG,
+            "Playback ready url=${prepared.redactedStreamUrl} start=${prepared.startPositionMs}ms ticketTtl=${prepared.ticketExpiresInSeconds}s",
+        )
+        lastKnownPositionMs = prepared.startPositionMs
+        placed = true
+        interruption = null
+        film?.replaced()
+        _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
     }
 
     private fun handleFailure(failure: PlaybackFailure, interruptedPlayback: Boolean = false) {
@@ -290,11 +359,11 @@ class PlaybackController(
                 message = "Reconnecting…",
                 retryAttempt = attempt,
                 maxRetryAttempts = retryPolicy.maxAutoRetries,
+                reconnecting = true,
             )
             delay(delayMs)
             if (closed || !isCurrent()) return@launch
-            if (preparationSource != null) prepareAuthoritative(lastKnownPositionMs)
-            else fetchTicketAndPublish(lastKnownPositionMs)
+            proceed()
         }
     }
 

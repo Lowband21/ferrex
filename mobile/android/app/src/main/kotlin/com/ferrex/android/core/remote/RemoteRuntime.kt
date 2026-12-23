@@ -88,6 +88,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         adapter.party = party
         host.partyControl = party::intercept
         host.onPartyExit = party::browse
+        host.onPreparedAgain = party::preparedAgain
         host.onOrdinarySourceSelection = { party.browse(); adapter.localSelection() }
         host.onOrdinaryDiscontinuity=adapter::discontinuity
         host.onNativePlaybackEnded = { end -> adapter.nativePlaybackEnded(end); party.ended(end) }
@@ -292,7 +293,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
         android.util.Log.d("FerrexRemote",value.toString())
     }
-    override fun close() { host.partyControl=null; host.onPartyExit={}; party.close(); adapter.party=null; host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
+    override fun close() { host.partyControl=null; host.onPartyExit={}; host.onPreparedAgain={}; party.close(); adapter.party=null; host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
 }
 
 /** Connected outputs that take media audio by default and report latency approximately. */

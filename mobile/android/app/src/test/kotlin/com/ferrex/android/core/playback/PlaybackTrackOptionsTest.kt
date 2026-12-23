@@ -159,6 +159,25 @@ class PlaybackTrackOptionsTest {
         assertFalse(summary.contains("access_token"))
     }
 
+    @Test
+    fun subtitlesTheServerDrawsTakeThePlaceOfThoseTheDeviceCannotShow() {
+        val unsupported = track(trackIndex = 0, language = "eng", sampleMimeType = "application/vobsub", support = C.FORMAT_UNSUPPORTED_TYPE)
+        val drawn = track(trackIndex = 0, language = "eng", sampleMimeType = "text/vtt", support = C.FORMAT_HANDLED)
+            .copy(formatId = "1:ferrex-drawn:track:4")
+        val native = trackGroup(groupIndex = 1, type = C.TRACK_TYPE_TEXT, tracks = listOf(unsupported))
+
+        val alone = PlaybackTrackOptions.buildOptions(listOf(native), C.TRACK_TYPE_TEXT)
+        assertEquals(listOf("Off", "English"), alone.map { it.title })
+        assertFalse(alone.last().selectable)
+
+        val options = PlaybackTrackOptions.buildOptions(listOf(native,
+            trackGroup(groupIndex = 2, type = C.TRACK_TYPE_TEXT, tracks = listOf(drawn))), C.TRACK_TYPE_TEXT)
+        assertEquals(listOf("Off", "English"), options.map { it.title })
+        assertEquals("Needs conversion", options.last().details)
+        assertEquals(2, options.last().groupIndex)
+        assertTrue(options.last().selectable)
+    }
+
     private fun trackGroup(
         groupIndex: Int,
         type: Int,

@@ -689,6 +689,52 @@ class RemoteAdapterCancellationTest {
         }
     }
 
+    @Test fun watchPartyGoesOnWhenTheFilmHadToBePreparedAgain() = runTest(dispatcher) {
+        val host = host(backgroundScope, native = true)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var now = 1_000_000L
+        val media = PartyMedia(id(), id(), false, "Movie", null)
+        val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+        val room = PartySnapshot(id(), media, null, null, screens(), true, false,
+            PlaybackTimeline(boot, 0u, 32_000_000u, 1_000_000), 3u, 4u)
+        val sent = mutableListOf<ClientFrame.Intent>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { now },
+            { error("No handoff") }, {}, { _, _ -> }, deviceState("guest", true, false, 1_000_000u, null),
+            sampleFacts = { OrdinaryPlaybackFacts(host.launchId, media.item, now, now, 0, 0,
+                false, true, false, true, 1f, 1f, null) })
+        val party = WatchParty(host, backgroundScope, { clock }, { now }, playerPort(host) { route },
+            { sent.add(it as ClientFrame.Intent) }, adapter)
+        host.partyControl = party::intercept
+        host.onPreparedAgain = party::preparedAgain
+        adapter.party = party
+        try {
+            party.welcome(boot, 1u)
+            party.join("ABC234")
+            party.receive(PartyEvent.Joined(sent.single().id, room))
+            runCurrent()
+            val player = made.single()
+            now += 30_000
+            adapter.sample(null)
+            assertEquals("Finds the others", 1, player.seekPositions.size)
+
+            player.events.error(PlaybackFailure(PlaybackFailureKind.VideoDecoder, "The video decoder stopped."))
+            host.retry(host.launchId); runCurrent()
+            assertEquals(2, player.preparations)
+            now += 30_000
+            party.tick()
+            adapter.sample(null)
+            assertTrue(party.active)
+            now += 30_000
+            adapter.sample(null)
+            assertEquals("Finds them again", 2, player.seekPositions.size)
+            assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(false)))
+            assertEquals(PartyRequest.Control(room.room, 3u, Action.Pause), (sent.last().intent as Intent.Party).request)
+        } finally {
+            party.close()
+            clock.close()
+        }
+    }
+
     @Test fun watchPartySystemPauseDuringCorrectionRetiresTheRemainingActionsOnThisScreen() = runTest(dispatcher) {
         val host = host(backgroundScope, native = true)
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
