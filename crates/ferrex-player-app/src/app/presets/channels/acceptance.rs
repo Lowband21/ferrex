@@ -88,6 +88,10 @@ pub(crate) fn acceptance_fixture_with_posters(
     };
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     crate::connection::testing::bind(&mut state);
+    // The collection seed belonged to the previous fixture account. Retain
+    // its populated catalogue under the verified channel owner so the next
+    // startup tick doesn't return the review to Home.
+    ferrex_player_ui::testing::preloaded_catalogue(&mut state);
     let device_id = iced::futures::executor::block_on(
         state.domains.auth.state.auth_service.current_device_id(),
     )

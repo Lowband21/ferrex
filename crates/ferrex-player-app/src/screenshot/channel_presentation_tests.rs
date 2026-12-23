@@ -267,11 +267,11 @@ fn native_channel_guide_recovers_the_exact_save_after_the_draft_is_gone() {
         );
         for step in ["inspect", "reopen"] {
             let steps = if state.interface_mode.is_tenfoot() {
-                use crate::common::focus::SpatialDirection::Down;
-                // The first visit starts at Refresh. Back should restore
-                // focus to the same save instead of the first guide row.
+                use crate::common::focus::SpatialDirection::Up;
+                // This empty guide opens on Build a lineup, just below the
+                // parked save. Back should restore focus to that save.
                 if step == "inspect" {
-                    vec![Step::move_focus(Down), I("type enter")]
+                    vec![Step::move_focus(Up), I("type enter")]
                 } else {
                     vec![I("type enter")]
                 }

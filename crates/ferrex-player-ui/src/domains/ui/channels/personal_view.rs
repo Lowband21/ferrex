@@ -157,10 +157,16 @@ impl<'a> Context<'a> {
         } else {
             size
         };
-        text(value)
-            .font(Font::DEFAULT)
+        let label = text(value)
             .size(self.root.domains.ui.state.size_provider.scale_font(size))
-            .color(self.palette.ink)
+            .color(self.palette.ink);
+        if self.root.interface_mode.is_tenfoot() {
+            label.font(Font::DEFAULT)
+        } else {
+            label
+                .font(Font::with_name("Inter"))
+                .shaping(text::Shaping::Advanced)
+        }
     }
     pub fn muted<'text>(
         self,
@@ -179,6 +185,22 @@ impl<'a> Context<'a> {
         let p = self.palette;
         let event = message.clone();
         let action_id = super::action_id(&event);
+        if !self.root.interface_mode.is_tenfoot() {
+            use crate::domains::ui::views::components::primitives::{
+                ControlRole, text_action,
+            };
+            return text_action(
+                &self.root.domains.ui.state.size_provider,
+                title,
+                action_id,
+                enabled.then_some(message),
+                if primary {
+                    ControlRole::Primary
+                } else {
+                    ControlRole::Secondary
+                },
+            );
+        }
         let label = self.label(title, 15.0);
         let label = if !enabled {
             label.color(Color { a: 0.45, ..p.muted })

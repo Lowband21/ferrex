@@ -62,11 +62,15 @@ fn label<'a>(
     value: impl iced::widget::text::IntoFragment<'a>,
     size: f32,
 ) -> iced::widget::Text<'a> {
-    // This scoped proportional face does not change the poster atlas or claim a
-    // font-family token conversion. Dimensions still follow the user's scale.
-    text(value)
-        .font(Font::DEFAULT)
-        .size(state.domains.ui.state.size_provider.scale_font(size))
+    let label =
+        text(value).size(state.domains.ui.state.size_provider.scale_font(size));
+    if state.interface_mode.is_tenfoot() {
+        label.font(Font::DEFAULT)
+    } else {
+        label
+            .font(Font::with_name("Inter"))
+            .shaping(text::Shaping::Advanced)
+    }
 }
 
 fn action<'a>(
@@ -77,6 +81,24 @@ fn action<'a>(
     enabled: bool,
     primary: bool,
 ) -> iced::widget::Button<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    if !state.interface_mode.is_tenfoot() {
+        use crate::domains::ui::views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        };
+        let role = if primary {
+            ControlRole::Primary
+        } else {
+            ControlRole::Secondary
+        };
+        return button(label(state, title, 14.))
+            .padding([sizes.scale(7.), sizes.scale(11.)])
+            .on_press_maybe(enabled.then(|| message.into()))
+            .style(
+                ControlStyle::desktop(sizes)
+                    .button(role, ControlState::default()),
+            );
+    }
     button(label(state, title, 14.0))
         .padding([7, 11])
         .on_press_maybe(enabled.then(|| message.into()))
@@ -528,7 +550,12 @@ fn finite_control_message<'a>(
         let scale = state.domains.ui.state.size_provider.scale;
         let id = format!("{scene}:{}", control.title);
         if control.primary {
-            let linear = p.accent.into_linear();
+            let fill = if state.interface_mode.is_tenfoot() {
+                p.accent
+            } else {
+                crate::domains::ui::views::components::primitives::control::desktop_primary(&state.domains.ui.state.size_provider)
+            };
+            let linear = fill.into_linear();
             let luminance =
                 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
             let color = if luminance > 0.179 {

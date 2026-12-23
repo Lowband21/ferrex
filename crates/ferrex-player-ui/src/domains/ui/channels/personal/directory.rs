@@ -9,11 +9,12 @@ use super::{
 use crate::domains::ui::{
     artwork::{self, Entity, Variant},
     channels::mark,
+    views::components::primitives::{ControlRole, ControlState, ControlStyle},
     widgets::keyboard_action::keyboard_action_with_id,
 };
 use ferrex_player_api::channels::ChannelPresetV1;
 use iced::{
-    Alignment, Border, Element, Font, Length, Theme,
+    Alignment, Element, Font, Length, Theme,
     widget::{
         button, column, container, progress_bar, row, scrollable, text_input,
     },
@@ -116,12 +117,17 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
     let text_scale = if remote { 1.5 } else { 1. };
     let density = if remote { 1.4 } else { 1. };
     let compact = c.bounds.width < c.scale(if remote { 720. } else { 540. });
+    let typeface = if remote {
+        Font::DEFAULT
+    } else {
+        Font::with_name("Inter")
+    };
     let mut labels = column![
         c.label(details(channel, info), 13. * text_scale)
             .color(if current { p.accent } else { p.muted }),
         c.label(&channel.title, 20. * text_scale).font(Font {
             weight: iced::font::Weight::Semibold,
-            ..Font::DEFAULT
+            ..typeface
         })
     ]
     .spacing(c.scale(4. * density))
@@ -189,8 +195,13 @@ pub(crate) fn programme_link<'a, M: Clone + 'static>(
         .on_press(event.clone())
         .style(move |_: &Theme, status| button::Style {
             text_color: p.ink,
-            background: (status == button::Status::Hovered)
-                .then_some(p.raised.into()),
+            background: match status {
+                button::Status::Hovered => Some(p.raised.into()),
+                button::Status::Pressed if !remote => {
+                    Some(p.accent.scale_alpha(0.18).into())
+                }
+                _ => None,
+            },
             border: iced::border::rounded(6.0),
             ..Default::default()
         });
@@ -277,18 +288,28 @@ fn entry<'a>(
     } else if sending {
         panel = panel.push(c.muted("Updating channel…", 14.));
     }
-    container(panel)
-        .padding(c.scale(12.))
-        .style(move |_| container::Style {
-            border: Border {
-                color: if current { p.accent } else { p.line },
-                width: if current { 1.5 } else { 0.7 },
-                radius: 12.0.into(),
-            },
-            ..p.panel(p.panel)
-        })
-        .width(Length::Fill)
-        .into()
+    let marker = container(
+        iced::widget::Space::new()
+            .width(c.scale(3.))
+            .height(c.scale(56.)),
+    )
+    .style(move |_| container::Style {
+        background: current.then_some(p.accent.into()),
+        border: iced::border::rounded(2.),
+        ..Default::default()
+    });
+    container(
+        row![marker, panel]
+            .spacing(c.scale(8.))
+            .align_y(Alignment::Center),
+    )
+    .padding(c.scale(12.))
+    .style(move |_| container::Style {
+        border: iced::border::rounded(c.scale(10.)),
+        ..p.panel(p.panel)
+    })
+    .width(Length::Fill)
+    .into()
 }
 
 fn starter<'a>(
@@ -441,7 +462,10 @@ pub(super) fn view<'a>(
             !guide.creating,
         ));
     }
-    let title = c.label("Channels", 28.);
+    let title = c.label("Channels", 28.).font(Font {
+        weight: iced::font::Weight::Semibold,
+        ..Font::with_name("Inter")
+    });
     let mut content = column![].width(Length::Fill).spacing(c.scale(15.));
     if c.bounds.width < c.scale(500.) {
         content = content.push(title).push(header.wrap());
@@ -508,11 +532,45 @@ pub(super) fn view<'a>(
                 .filter(|row| filter.includes(row))
                 .count();
             if count != 0 || filter == guide.filter || filter == Filter::All {
-                tabs = tabs.push(c.action(
-                    format!("{}  {count}", filter.label()),
-                    send(Action::Show(filter)),
-                    true,
-                    filter == guide.filter,
+                let active = filter == guide.filter;
+                let event = send(Action::Show(filter));
+                let id = super::action_id(&event);
+                // The check occupies the same width on every filter. Changing
+                // the selection must not move the next pointer target.
+                let label = row![
+                    c.label(format!("{}  {count}", filter.label()), 15.),
+                    crate::common::ui_utils::icon_text_with_size(
+                        lucide_icons::Icon::Check,
+                        c.scale(14.)
+                    )
+                    .color(if active {
+                        p.accent
+                    } else {
+                        iced::Color::TRANSPARENT
+                    }),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(c.scale(6.));
+                let tab = button(label)
+                    .padding([c.scale(8.), c.scale(12.)])
+                    .on_press(event.clone())
+                    .style(
+                        ControlStyle::new(
+                            &c.root.domains.ui.state.size_provider,
+                        )
+                        .button(
+                            ControlRole::Quiet,
+                            ControlState {
+                                selected: active,
+                                ..Default::default()
+                            },
+                        ),
+                    );
+                tabs = tabs.push(keyboard_action_with_id(
+                    tab,
+                    event,
+                    c.scale(1.),
+                    id,
                 ));
             }
         }
