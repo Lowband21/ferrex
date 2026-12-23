@@ -82,6 +82,8 @@ struct Script {
     refreshes: usize,
     /// A refresh is refused with 401.
     refuse_refresh: bool,
+    hold_identity:
+        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
     /// The next refresh answer's body is held until the test releases it.
     hold_refresh:
         Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
@@ -133,7 +135,11 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
         }
         v1::auth::LOGOUT => Reply::raw(204, String::new()),
         _ if request.bearer != bearer => Reply::error(401, "expired"),
-        v1::users::CURRENT => Reply::data(user()),
+        v1::users::CURRENT => {
+            let mut reply = Reply::data(user());
+            reply.body_gate = script.hold_identity.take();
+            reply
+        }
         v1::roles::MY_PERMISSIONS => Reply::data(permissions()),
         CONTENT_ACCESS_PATH => {
             if let Some(status) = script.refuse_access {
@@ -395,6 +401,45 @@ fn retry_at(state: &State) -> Option<u64> {
         }) => *next_retry_at_us,
         _ => None,
     }
+}
+
+#[tokio::test]
+async fn restore_overlaps_profile_reads_and_waits_for_both_before_access() {
+    let (release, held) = std::sync::mpsc::channel();
+    let mut host =
+        Host::new(move |s| s.hold_identity = Some((Default::default(), held)))
+            .await;
+    assert_eq!(
+        host.state.connection.connecting_step,
+        Some(ConnectingStep::StoredSession)
+    );
+    host.until("probe", |state| {
+        state.connection.connecting_step == Some(ConnectingStep::Server)
+    })
+    .await;
+    host.until("identity", |state| {
+        state.connection.connecting_step == Some(ConnectingStep::Account)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.arrived(v1::roles::MY_PERMISSIONS, 0).is_empty()
+            || host.arrived(v1::users::CURRENT, 0).is_empty()
+        {
+            host.turn().await;
+        }
+    })
+    .await
+    .expect("both requests start while the account reply is held");
+    assert!(host.arrived(CONTENT_ACCESS_PATH, 0).is_empty());
+    assert!(!host.state.connection.network_actions());
+    release.send(()).unwrap();
+    host.until("access", |state| {
+        state.connection.connecting_step == Some(ConnectingStep::Access)
+    })
+    .await;
+    host.until("ready", ready).await;
+    assert_eq!(host.state.connection.connecting_step, None);
+    assert_eq!(host.arrived(CONTENT_ACCESS_PATH, 0).len(), 1);
 }
 
 /// Excludes creating the fixture, including its first encrypted write. Time

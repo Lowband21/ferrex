@@ -130,11 +130,23 @@ impl std::fmt::Debug for AutomaticLogin {
     }
 }
 
+/// Only used for the initial wait. Recovery still shows the lifecycle's
+/// own status and actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectingStep {
+    StoredSession,
+    Server,
+    Account,
+    Renew,
+    Access,
+}
+
 /// The desktop's connection lifecycle and the native facts it is fed from.
 #[derive(Debug, Default)]
 pub struct ConnectionHost {
     pub(crate) controller: ConnectionLifecycle,
     pub(crate) view: Option<ConnectionView>,
+    pub(crate) connecting_step: Option<ConnectingStep>,
     pub(crate) wake_at_us: Option<u64>,
     /// `CLOCK_BOOTTIME - CLOCK_MONOTONIC` at the last ticker sample.
     pub(crate) gap_us: Option<u64>,
@@ -626,6 +638,9 @@ fn step_at(
     if let Some(view) = step.view {
         host.view = Some(view);
     }
+    if !matches!(host.state(), Some(ConnectionState::Connecting { .. })) {
+        host.connecting_step = None;
+    }
     host.wake_at_us = step.wake_at_us;
     // A verification the lifecycle accepted: keep its typed snapshot.
     if let (Some(ConnectionState::Ready { access, .. }), Some(verified)) =
@@ -698,6 +713,27 @@ fn execute(state: &mut State, effect: ConnectionEffect) -> DomainUpdateResult {
         && state.connection.ticking
     {
         state.connection.periodic = Some(*op);
+    }
+    if matches!(
+        state.connection.state(),
+        Some(ConnectionState::Connecting { .. })
+    ) {
+        state.connection.connecting_step = match &effect {
+            ConnectionEffect::ReadStoredSession { .. } => {
+                Some(ConnectingStep::StoredSession)
+            }
+            ConnectionEffect::ProbeServer { .. } => {
+                Some(ConnectingStep::Server)
+            }
+            ConnectionEffect::ValidateSession { .. } => {
+                Some(ConnectingStep::Account)
+            }
+            ConnectionEffect::Refresh { .. } => Some(ConnectingStep::Renew),
+            ConnectionEffect::VerifyAccess { .. } => {
+                Some(ConnectingStep::Access)
+            }
+            _ => state.connection.connecting_step,
+        };
     }
     // Test support answers requests itself, and binds the sessions it set
     // up without their native consequences.

@@ -387,7 +387,7 @@ async fn expired_restart_rotates_durably_and_second_restart_uses_rotated_refresh
         .collect();
     assert_eq!(
         authorized,
-        [0, 1, 1, 1, 2, 2]
+        [0, 0, 1, 1, 1, 1, 2, 2]
             .map(|generation| vec![format!("Bearer access-{generation}")])
     );
 }
@@ -399,7 +399,14 @@ async fn valid_restart_preserves_trust_without_refresh() {
     let fresh = manager(&tmp, &server.url);
     let stored = seed(&fresh, &server).await;
     let trust = stored.device_trust_expires_at;
+    let path = fresh.auth_storage().cache_path().clone();
+    let before = tokio::fs::read(&path).await.unwrap();
     fresh.apply_stored_auth(stored).await.unwrap();
+    assert_eq!(
+        tokio::fs::read(&path).await.unwrap(),
+        before,
+        "unchanged identity should not re-encrypt the cache"
+    );
     assert_eq!(reload(&fresh).await.device_trust_expires_at, trust);
     assert!(
         server
@@ -408,6 +415,32 @@ async fn valid_restart_preserves_trust_without_refresh() {
             .await
             .iter()
             .all(|r| r.path != v1::auth::REFRESH)
+    );
+}
+
+#[tokio::test]
+async fn restored_permissions_are_revalidated_and_changes_are_persisted() {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let mut stored = seed(&fresh, &server).await;
+    stored
+        .permissions
+        .as_mut()
+        .unwrap()
+        .permissions
+        .insert("removed".into(), true);
+    let fingerprint = fresh.device_auth_cache_fingerprint().await.unwrap();
+    fresh
+        .auth_storage()
+        .save_auth(&stored, &fingerprint)
+        .await
+        .unwrap();
+    fresh.apply_stored_auth(reload(&fresh).await).await.unwrap();
+    let restored = reload(&fresh).await;
+    assert_eq!(
+        restored.permissions.unwrap().permissions,
+        permissions(server.user.id).permissions
     );
 }
 

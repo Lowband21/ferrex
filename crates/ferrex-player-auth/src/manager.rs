@@ -44,6 +44,32 @@ pub use ferrex_player_api::auth::{
     PlayerAuthResult, SetPinRequest,
 };
 
+enum LoginCredentials<'a> {
+    New {
+        token: AuthToken,
+        remember: Option<bool>,
+        trust_expires_at: Option<DateTime<Utc>>,
+    },
+    Restored(&'a StoredAuth),
+}
+
+// Compare exactly what the cache serializes, including preferences and role
+// details. JSON object equality ignores iteration order in permission maps.
+// A serialization failure must take the normal save/error path.
+fn same_profile(
+    stored: &StoredAuth,
+    user: &User,
+    permissions: &UserPermissions,
+) -> bool {
+    matches!(
+        (
+            serde_json::to_value((&stored.user, &stored.permissions)),
+            serde_json::to_value((user, permissions)),
+        ),
+        (Ok(old), Ok(current)) if old == current
+    )
+}
+
 #[derive(Debug, Serialize)]
 struct RefreshTokenRequest {
     refresh_token: String,
@@ -819,10 +845,12 @@ impl AuthManager {
     ) -> AuthResult<(User, UserPermissions)> {
         let (user, permissions) = self.fetch_user_with_token(&token).await?;
         self.commit_login(
-            token,
-            requested_auto_login,
+            LoginCredentials::New {
+                token,
+                remember: requested_auto_login,
+                trust_expires_at,
+            },
             epoch,
-            trust_expires_at,
             user,
             permissions,
         )
@@ -831,15 +859,27 @@ impl AuthManager {
 
     async fn commit_login(
         &self,
-        token: AuthToken,
-        requested_auto_login: Option<bool>,
+        credentials: LoginCredentials<'_>,
         epoch: u64,
-        trust_expires_at: Option<DateTime<Utc>>,
         mut user: User,
         permissions: UserPermissions,
     ) -> AuthResult<(User, UserPermissions)> {
         let _guard = self.session_commit.lock().await;
         self.check_epoch(epoch)?;
+        let (token, requested_auto_login, trust_expires_at, restored) =
+            match credentials {
+                LoginCredentials::New {
+                    token,
+                    remember,
+                    trust_expires_at,
+                } => (token, remember, trust_expires_at, None),
+                LoginCredentials::Restored(stored) => (
+                    stored.token.clone(),
+                    None,
+                    stored.device_trust_expires_at,
+                    Some(stored),
+                ),
+            };
         *self.device_trust_expires_at.lock().await = trust_expires_at;
         self.api_client.set_token(Some(token.clone())).await;
         if let Some(device_session_id) = token.device_session_id
@@ -880,6 +920,19 @@ impl AuthManager {
         );
 
         if effective_auto_login {
+            // The token and trust deadline came from this encrypted record.
+            // Rotation has already saved its replacement before this readback.
+            // Only the validated identity or its on-disk representation can
+            // have changed. Keep the original timestamp on an unchanged read.
+            if let Some(stored) = restored
+                && stored.server_url == self.api_client.scope_key()
+                && stored.refresh_token.as_deref()
+                    == Some(token.refresh_token.as_str())
+                && same_profile(stored, &user, &permissions)
+                && self.auth_storage.has_cached_auth()
+            {
+                return Ok((user, permissions));
+            }
             if let Err(err) = self.save_current_auth_locked().await {
                 warn!(
                     "Failed to persist remembered authentication; disabling auto-login for this device: {}",
@@ -969,10 +1022,8 @@ impl AuthManager {
         match fetched {
             Ok((user, permissions)) => {
                 self.commit_login(
-                    stored.token,
-                    None,
+                    LoginCredentials::Restored(&stored),
                     epoch,
-                    stored.device_trust_expires_at,
                     user,
                     permissions,
                 )
@@ -1024,11 +1075,13 @@ impl AuthManager {
         &self,
         token: &AuthToken,
     ) -> AuthResult<(User, UserPermissions)> {
-        Ok((
-            self.fetch_api_data(v1::users::CURRENT, token).await?,
-            self.fetch_api_data(v1::roles::MY_PERMISSIONS, token)
-                .await?,
-        ))
+        // Both reads use the same captured bearer. Preserve identity-error
+        // precedence (in particular the single refresh after a 401).
+        let (user, permissions) = tokio::join!(
+            self.fetch_api_data(v1::users::CURRENT, token),
+            self.fetch_api_data(v1::roles::MY_PERMISSIONS, token),
+        );
+        Ok((user?, permissions?))
     }
 
     async fn fetch_api_data<T: DeserializeOwned>(

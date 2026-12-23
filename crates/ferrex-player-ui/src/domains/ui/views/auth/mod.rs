@@ -224,6 +224,10 @@ pub fn access_error_shown(state: &crate::state::State) -> bool {
 pub fn view_access_error(
     state: &crate::state::State,
 ) -> Element<'_, DomainMessage> {
+    if matches!(state.connection.state(), Some(ferrex_presentation::connection_lifecycle::ConnectionState::Connecting {..}))
+        && state.connection.actions().is_empty() {
+        return server_recovery::with_editor(state, loading_users::view_connecting(state));
+    }
     let sizes = &state.domains.ui.state.size_provider;
     server_recovery::with_editor(
         state,
