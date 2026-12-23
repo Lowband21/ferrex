@@ -1,0 +1,473 @@
+//! Lightweight, non-interactive stand-ins for the first screenful.
+//! No subscriptions, network work, synthetic progress or extra focus targets.
+use super::library_surface::{self, SurfaceGeometry, ViewMode};
+use crate::{
+    domains::ui::theme::MediaServerTheme,
+    infra::design_tokens::surfaces::SurfaceTokens, state::State,
+};
+use iced::{
+    Color, Element, Length, Point, Size,
+    widget::{canvas, column, container, text},
+};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Page {
+    Home,
+    Browse(ViewMode),
+    Collections,
+    Channels,
+}
+
+pub(crate) fn library<'a, M: 'a>(state: &State) -> Element<'a, M> {
+    use crate::domains::ui::shell_ui::Scope;
+    let page = match state.domains.ui.state.scope {
+        Scope::Home => Page::Home,
+        Scope::Collections => Page::Collections,
+        _ => {
+            let mode = library_surface::current_surface(state)
+                .map(|id| library_surface::retained(state).preferences.mode(id))
+                .unwrap_or(ViewMode::Posters);
+            Page::Browse(mode)
+        }
+    };
+    page_view(state, page)
+}
+
+pub(crate) fn page_view<'a, M: 'a>(
+    state: &State,
+    page: Page,
+) -> Element<'a, M> {
+    let label = match page {
+        Page::Home => "Loading Home…",
+        Page::Browse(_) => "Loading library…",
+        Page::Collections => "Loading collections…",
+        Page::Channels => "Loading channels…",
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let tokens = SurfaceTokens::from_sizes(sizes);
+    let status = text(label)
+        .size(sizes.font.body)
+        .color(tokens.secondary(MediaServerTheme::TEXT_SECONDARY));
+    // The two directories live inside a scrollable column. Give them a
+    // finite screenful even when their parent offers infinite vertical space.
+    let height = match page {
+        Page::Collections | Page::Channels => {
+            Length::Fixed((state.window_size.height - sizes.scale(200.)).max(
+                sizes.scale(if matches!(page, Page::Collections) {
+                    160.
+                } else {
+                    104.
+                }),
+            ))
+        }
+        _ => Length::Fill,
+    };
+    let body = column![
+        status,
+        canvas(Preview::new(state, page, None))
+            .width(Length::Fill)
+            .height(height)
+    ]
+    .spacing(sizes.scale(16.))
+    .width(Length::Fill);
+    match page {
+        Page::Home | Page::Browse(_) => {
+            let inset = library_surface::view::content_inset(
+                state.window_size.width,
+                sizes.scale,
+            );
+            container(body).padding([sizes.scale(20.), inset]).into()
+        }
+        Page::Collections | Page::Channels => body.into(),
+    }
+}
+
+pub(crate) fn card<'a, M: 'a>(
+    state: &State,
+    mode: ViewMode,
+    geometry: SurfaceGeometry,
+) -> Element<'a, M> {
+    canvas(Preview::new(state, Page::Browse(mode), Some(geometry)))
+        .width(geometry.card_width)
+        .height(geometry.card_height)
+        .into()
+}
+
+struct Preview {
+    page: Page,
+    tile: Option<SurfaceGeometry>,
+    scale: f32,
+    poster_slot: Size,
+    poster: Size,
+    poster_top: f32,
+    fill: Color,
+    ink: Color,
+    rails: Option<(SurfaceGeometry, SurfaceGeometry)>,
+    radius: f32,
+}
+
+impl Preview {
+    fn new(state: &State, page: Page, tile: Option<SurfaceGeometry>) -> Self {
+        let ui = &state.domains.ui.state;
+        let sizes = &ui.size_provider;
+        let layout = &ui.scaled_layout;
+        let tokens = SurfaceTokens::from_sizes(sizes);
+        let caption =
+            (library_surface::card_text::CAPTION_HEIGHT + 8.) * layout.scale;
+        Self {
+            page,
+            tile,
+            scale: sizes.scale,
+            poster_slot: Size::new(
+                layout.container_width,
+                layout.poster_total_height + 2. * layout.v_animation_padding,
+            ),
+            poster: Size::new(layout.poster_width, layout.poster_height),
+            poster_top: layout.v_animation_padding.min(
+                (layout.row_height - layout.poster_height - caption).max(0.),
+            ),
+            fill: tokens.surface_hover(MediaServerTheme::CARD_HOVER),
+            ink: tokens.border(MediaServerTheme::BORDER_COLOR),
+            rails: matches!(page, Page::Home).then(|| {
+                use crate::domains::ui::home_rows::view::layout_card_geometry;
+                (
+                    layout_card_geometry(state, true),
+                    layout_card_geometry(state, false),
+                )
+            }),
+            radius: tokens.card_radius(layout.corner_radius),
+        }
+    }
+}
+
+impl<M> canvas::Program<M> for Preview {
+    type State = ();
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        if bounds.width < 1. || bounds.height < 1. {
+            return vec![];
+        }
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let scale = self.scale;
+        let gap = 16. * scale;
+        let mut block = |x: f32, y: f32, w: f32, h: f32, color| {
+            let w = w.min(bounds.width - x);
+            let h = h.min(bounds.height - y);
+            if w > 0. && h > 0. {
+                frame.fill(
+                    &canvas::Path::rounded_rectangle(
+                        Point::new(x, y),
+                        Size::new(w, h),
+                        self.radius.min(w * 0.5).min(h * 0.5).into(),
+                    ),
+                    color,
+                );
+            }
+        };
+        match self.page {
+            Page::Channels | Page::Collections => {
+                let collection = matches!(self.page, Page::Collections);
+                let compact = !collection && bounds.width < 540. * scale;
+                let pad = if collection { 14. } else { 12. } * scale;
+                let cover = if collection {
+                    if bounds.width >= 560. * scale {
+                        120.
+                    } else {
+                        80.
+                    }
+                } else if compact {
+                    0.
+                } else {
+                    112.
+                } * scale;
+                let cover = cover.min(bounds.width * 0.32);
+                let height = if collection { cover * 1.5 } else { 76. * scale };
+                let x = if compact { pad } else { pad + cover + gap };
+                let w = (bounds.width - x - pad).min(560. * scale);
+                for i in 0..10 {
+                    let y = pad + i as f32 * (height + 2. * pad + gap);
+                    if y >= bounds.height
+                        || (i > 0 && y + height > bounds.height)
+                    {
+                        break;
+                    }
+                    block(pad, y, cover, height, self.fill);
+                    let lines = if collection { 74. } else { 36. } * scale;
+                    let start = y + ((height - lines) * 0.5).max(0.);
+                    block(
+                        x,
+                        start,
+                        w * [0.5, 0.66, 0.41][i % 3],
+                        13. * scale,
+                        self.ink,
+                    );
+                    block(
+                        x,
+                        start + 25. * scale,
+                        w * 0.36,
+                        9. * scale,
+                        self.fill,
+                    );
+                    if collection {
+                        block(
+                            x,
+                            start + 58. * scale,
+                            w * 0.82,
+                            9. * scale,
+                            self.fill,
+                        );
+                    }
+                }
+            }
+            Page::Home | Page::Browse(_) => {
+                let home = matches!(self.page, Page::Home);
+                let mode = if let Page::Browse(mode) = self.page {
+                    mode
+                } else {
+                    ViewMode::Posters
+                };
+                let grid = self.tile.unwrap_or_else(|| {
+                    SurfaceGeometry::new(
+                        mode,
+                        bounds.width,
+                        scale,
+                        self.poster_slot.width,
+                        self.poster_slot.height,
+                    )
+                });
+                let mut top = 0.;
+                let heading = if home { 40. * scale } else { 0. };
+                let rows = if self.tile.is_some() { 1 } else { 6 };
+                for r in 0..rows {
+                    let first = home && r == 0;
+                    let grid = self.rails.map_or(grid, |(resume, posters)| {
+                        if first { resume } else { posters }
+                    });
+                    let width = grid.card_width;
+                    let wide = first || mode == ViewMode::Wide;
+                    let art = if wide {
+                        (width * 0.41).clamp(130. * scale, 220. * scale)
+                    } else {
+                        self.poster.height
+                    };
+                    let columns = if self.tile.is_some() {
+                        1
+                    } else if home {
+                        (bounds.width / (width + grid.gap).max(1.))
+                            .ceil()
+                            .min(24.) as usize
+                    } else {
+                        grid.columns.min(24)
+                    };
+                    if top >= bounds.height {
+                        break;
+                    }
+                    if home {
+                        block(0., top, 165. * scale, 14. * scale, self.ink);
+                    }
+                    // Browse centers the full row, including the poster effect
+                    // margins. The first Home poster aligns with the heading.
+                    let row_width =
+                        columns as f32 * (width + grid.gap) - grid.gap;
+                    let left = if home {
+                        0.
+                    } else {
+                        ((bounds.width - row_width) * 0.5).max(0.)
+                    };
+                    for c in 0..columns {
+                        let x = left + c as f32 * (width + grid.gap);
+                        let y = top + heading;
+                        let title_width = [0.75, 0.52, 0.68][c % 3];
+                        if wide {
+                            let pad = 16. * scale;
+                            let poster = (76. * scale).min(width * 0.25);
+                            let label = x + pad + poster + 14. * scale;
+                            let available = (x + width - pad - label).max(0.);
+                            block(x, y, width, art, self.fill);
+                            block(
+                                x + pad,
+                                y + art - 30. * scale,
+                                poster,
+                                poster * 1.5,
+                                self.ink,
+                            );
+                            block(
+                                label,
+                                y + art + 20. * scale,
+                                available * title_width,
+                                15. * scale,
+                                self.ink,
+                            );
+                            block(
+                                label,
+                                y + art + 50. * scale,
+                                available * 0.56,
+                                10. * scale,
+                                self.fill,
+                            );
+                            if !first {
+                                for line in 0..3 {
+                                    let fraction =
+                                        if line == 2 { 0.65 } else { 1. };
+                                    block(
+                                        x + pad,
+                                        y + art
+                                            + (116. + 20. * line as f32)
+                                                * scale,
+                                        (width - 2. * pad) * fraction,
+                                        10. * scale,
+                                        self.fill,
+                                    );
+                                }
+                            }
+                        } else {
+                            let w = self.poster.width.min(width);
+                            let x =
+                                if home { x } else { x + (width - w) * 0.5 };
+                            let y = y + if home {
+                                4. * scale
+                            } else {
+                                self.poster_top
+                            };
+                            block(x, y, w, art, self.fill);
+                            block(
+                                x,
+                                y + art + 12. * scale,
+                                w * title_width,
+                                12. * scale,
+                                self.ink,
+                            );
+                            block(
+                                x,
+                                y + art + 35. * scale,
+                                w * 0.42,
+                                9. * scale,
+                                self.fill,
+                            );
+                        }
+                    }
+                    top += grid.row_height + heading;
+                }
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::messages::DomainMessage;
+    use iced::{
+        advanced::{Renderer as _, renderer},
+        mouse,
+    };
+    use iced_runtime::{UserInterface, user_interface};
+
+    /// Exercise production drawing both in a short window and with room for
+    /// multiple rows. Capture only the synthetic loading UI when requested.
+    #[tokio::test]
+    #[ignore = "explicit desktop loading preview, needs a headless renderer"]
+    async fn desktop_loading_previews() {
+        {
+            let mut fonts =
+                iced_wgpu::graphics::text::font_system().write().unwrap();
+            fonts.load_font(
+                include_bytes!(
+                    "../../../../../../design/assets/fonts/Inter.ttf"
+                )
+                .as_slice()
+                .into(),
+            );
+            fonts.load_font(lucide_icons::lucide_font_bytes().into());
+        }
+        let mut renderer=crate::domains::ui::home_rows::runtime::layout::tests::headless_renderer();
+        let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        state.domains.settings.display.reduce_poster_motion = true;
+        state.connection.connecting_step =
+            Some(crate::connection::ConnectingStep::Access);
+        let theme = MediaServerTheme::theme_for_state(&state, None);
+        let output =
+            std::env::var_os("FERREX_RENDER_DIR").map(std::path::PathBuf::from);
+        for (w, h) in [(320, 240), (960, 600)] {
+            let size = Size::new(w as f32, h as f32);
+            state.window_size = size;
+            for (name, view) in [
+                ("access", super::super::auth::view_connecting(&state)),
+                ("profiles", super::super::auth::view_loading_users(&state)),
+                ("home", page_view(&state, Page::Home)),
+                ("wide", page_view(&state, Page::Browse(ViewMode::Wide))),
+                (
+                    "posters",
+                    page_view(&state, Page::Browse(ViewMode::Posters)),
+                ),
+                ("collections", page_view(&state, Page::Collections)),
+                ("channels", page_view(&state, Page::Channels)),
+            ] {
+                renderer.reset(iced::Rectangle::with_size(size));
+                let mut ui = UserInterface::build(
+                    view,
+                    size,
+                    user_interface::Cache::default(),
+                    &mut renderer,
+                );
+                let mut messages = vec![];
+                let _ = ui.update(
+                    &[iced::Event::Window(
+                        iced::window::Event::RedrawRequested(
+                            std::time::Instant::now(),
+                        ),
+                    )],
+                    mouse::Cursor::Unavailable,
+                    &mut renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut messages,
+                );
+                assert!(messages.is_empty());
+                ui.draw(
+                    &mut renderer,
+                    &theme,
+                    &renderer::Style {
+                        text_color: Color::WHITE,
+                    },
+                    mouse::Cursor::Unavailable,
+                );
+                let pixels = renderer.screenshot(
+                    &iced_wgpu::graphics::Viewport::with_physical_size(
+                        Size::new(w, h),
+                        1.,
+                    ),
+                    MediaServerTheme::BACKGROUND,
+                );
+                assert_eq!(pixels.len(), (w * h * 4) as usize);
+                assert!(
+                    pixels
+                        .chunks_exact(4)
+                        .filter(|rgba| *rgba != &pixels[0..4])
+                        .count()
+                        > 100,
+                    "empty preview {name} at {w}x{h}"
+                );
+                if let Some(dir) = &output {
+                    image::save_buffer_with_format(
+                        dir.join(format!("{name}-{w}.png")),
+                        &pixels,
+                        w,
+                        h,
+                        image::ColorType::Rgba8,
+                        image::ImageFormat::Png,
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        assert!(state.image_service.get_next_request().is_none());
+    }
+}

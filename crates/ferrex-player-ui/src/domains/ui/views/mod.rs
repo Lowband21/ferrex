@@ -14,6 +14,7 @@ pub mod library_filter_panel;
 pub mod library_surface;
 pub mod loading;
 pub mod movies;
+pub(crate) mod placeholders;
 pub mod settings;
 pub mod tenfoot;
 pub mod toast_overlay;

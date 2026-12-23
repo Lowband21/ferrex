@@ -493,7 +493,12 @@ pub(super) fn view<'a>(
     }
     content = content.push(visual::errors(state, c));
     if loading && state.channels.is_empty() {
-        content = content.push(c.muted("Checking your channels…", 16.));
+        use crate::domains::ui::views::placeholders::{Page, page_view};
+        content = content.push(if c.root.interface_mode.is_tenfoot() {
+            c.muted("Checking your channels…", 16.).into()
+        } else {
+            page_view::<Message>(c.root, Page::Channels)
+        });
     }
     if !state.channels.is_empty() {
         if state.channels.len() >= 4 || !guide.query.is_empty() {

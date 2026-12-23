@@ -43,15 +43,22 @@ use iced::{
 
 pub fn content(state: &State) -> Element<'_, UiMessage> {
     let Some(snapshot) = runtime::layout::snapshot(state) else {
-        let error = state.domains.ui.state.home_rows.layout.error.as_deref();
-        let mut status =
-            column![text(error.unwrap_or("Loading Home…"))].spacing(12);
-        if error.is_some() {
-            status = status.push(button("Retry").on_press(
-                LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
-            ));
-        }
-        return container(status).padding(20).into();
+        let Some(error) =
+            state.domains.ui.state.home_rows.layout.error.as_deref()
+        else {
+            return crate::domains::ui::views::placeholders::library(state);
+        };
+        return container(
+            column![
+                text(error),
+                button("Retry").on_press(
+                    LibraryUiMessage::HomeRows(Message::RetryLayout).into()
+                )
+            ]
+            .spacing(12),
+        )
+        .padding(20)
+        .into();
     };
     let sizes = &state.domains.ui.state.size_provider;
     let layout = &state.domains.ui.state.scaled_layout;
@@ -379,7 +386,7 @@ pub(super) fn rail_inset(state: &State, kind: HomeRowKind) -> f32 {
 }
 
 /// Existing wide/reflection and portrait geometry, independently of Channels.
-pub(super) fn layout_card_geometry(
+pub(in crate::domains::ui) fn layout_card_geometry(
     state: &State,
     wide: bool,
 ) -> SurfaceGeometry {

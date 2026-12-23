@@ -61,7 +61,7 @@ pub fn visible_card<'a>(
         return if let Some(error) = error {
             iced::widget::column![iced::widget::text(error), iced::widget::button("Retry loading titles").on_press(crate::domains::ui::library_ui::LibraryUiMessage::CardSummaries(super::card_summaries::Message::Retry).into())].spacing(8).into()
         } else {
-            iced::widget::text("Loading title…").into()
+            super::super::placeholders::card(state, mode, geometry)
         };
     }
     let access = &state.domains.ui.state.repo_accessor;
@@ -79,7 +79,7 @@ pub fn visible_card<'a>(
     let Some(record) = record else {
         return if crate::domains::ui::library_ui::all_libraries::hydration::failed(state,media) {
             iced::widget::column![iced::widget::text("Title details unavailable"),iced::widget::button("Retry details").on_press(crate::domains::ui::library_ui::LibraryUiMessage::RetryAllLibraryReference(media).into())].spacing(8).into()
-        }else{iced::widget::text("Loading title details…").into()};
+        }else{super::super::placeholders::card(state,mode,geometry)};
     };
     // Detail/play/flip adapters still resolve a typed ID. Preserve the existing
     // fail-closed owner check when the legacy API cannot express a collision.

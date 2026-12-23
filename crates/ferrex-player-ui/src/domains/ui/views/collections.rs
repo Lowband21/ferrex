@@ -286,11 +286,8 @@ pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
         CollectionsLoadState::NotLoaded | CollectionsLoadState::Loading
             if summaries.is_empty() =>
         {
-            body.push(center_panel(
-                "Loading collections…",
-                "Getting the latest titles and artwork.",
-                None,
-                fonts,
+            body.push(super::placeholders::page_view(
+                state, super::placeholders::Page::Collections,
             ))
         }
         CollectionsLoadState::Empty => body.push(center_panel(

@@ -12,7 +12,7 @@ use crate::{domains::ui::library_ui::LibraryUiMessage, state::State};
 pub(crate) fn loading(
     state: &State,
 ) -> iced::Element<'_, crate::domains::ui::messages::UiMessage> {
-    use iced::widget::{button, column, container, text};
+    use iced::widget::{button, column, text};
     let error =
         error(state).or_else(|| card_summaries::capability_error(state));
     if let Some(error) = error {
@@ -25,6 +25,6 @@ pub(crate) fn loading(
         .spacing(12)
         .into()
     } else {
-        container(text("Loading title details…")).into()
+        super::super::placeholders::library(state)
     }
 }

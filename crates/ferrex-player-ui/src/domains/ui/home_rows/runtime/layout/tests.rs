@@ -1447,7 +1447,7 @@ fn build_home<'a>(
         }
     }
     let mut ui = iced_runtime::UserInterface::build(
-        crate::domains::ui::home_rows::view::content(state),
+        crate::domains::ui::views::library::view_library(state),
         state.window_size,
         iced_runtime::user_interface::Cache::default(),
         renderer,
@@ -1742,6 +1742,9 @@ async fn home_rows_view_build_timing() {
     }
     let settled = home_controls(&desktop, &mut renderer);
     assert!(settled > 0);
+    // Library metadata can be in flight when navigation returns to Home.
+    // Verify the enclosing library view as well as the retained rows.
+    desktop.loading = true;
     runtime::invalidate(&mut desktop);
     let refresh = home_controls(&desktop, &mut renderer);
     desktop.domains.ui.state.view = ViewState::Player;

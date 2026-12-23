@@ -21,37 +21,23 @@ use iced::{
     widget::{Space, button, column, container, row},
 };
 
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
-fn library_loading() -> Element<'static, UiMessage> {
-    // Note: This function returns 'static Element, so it cannot access state.
-    // Font sizes remain hardcoded here as semantic tokens require state access.
-    container(
-        column![
-            text("Media Library")
-                .size(28)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            Space::new().height(Length::Fixed(100.0)),
-            text("Loading library...")
-                .size(20)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        ]
-        .spacing(20)
-        .align_x(iced::Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(iced::alignment::Horizontal::Center)
-    .align_y(iced::alignment::Vertical::Center)
-    .padding(20)
-    .style(theme::Container::Default.style())
-    .into()
+fn waiting_for_library(state: &State) -> bool {
+    use crate::domains::ui::library_ui::{all_libraries, scoped_indices};
+    // Home and Collections own their loading and retry controls. Library
+    // metadata can still be in flight after the first usable page arrives.
+    // Indexed views handle missing results, empty indices and query failures
+    // themselves. In particular a failed query must keep its Retry control.
+    if library_surface::card_summaries::indexed_browse(state) {
+        return false;
+    }
+    let missing = match state.domains.ui.state.scope {
+        Scope::Collections | Scope::Home => false,
+        Scope::BrowseAll => all_libraries::applied(state).is_none(),
+        Scope::Library(id) => scoped_indices::applied(state, id).is_none(),
+    };
+    missing
+        && (state.loading
+            || !state.domains.ui.state.repo_accessor.is_initialized())
 }
 
 #[cfg_attr(
@@ -63,16 +49,8 @@ fn library_loading() -> Element<'static, UiMessage> {
     profiling::function
 )]
 pub fn view_library(state: &State) -> Element<'_, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-
-    // debug timing disabled in tests to simplify renderer unification
-
-    let is_collections_scope =
-        matches!(state.domains.ui.state.scope, Scope::Collections);
-
-    if state.loading && !is_collections_scope {
-        // Loading state
-        library_loading()
+    if waiting_for_library(state) {
+        library_surface::catalogue_bootstrap::loading(state)
     } else {
         // LEGACY: Error message if any
         let error_section: Element<UiMessage> =
@@ -94,79 +72,41 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                 container(Space::new().height(0)).into()
             };
 
-        if !is_collections_scope
-            && state.domains.ui.state.scope != Scope::Home
-            && !state.domains.ui.state.repo_accessor.is_initialized()
-        {
-            // Empty state
-            container(
-                column![
-                    error_section,
-                    Space::new().height(Length::Fill),
-                    container(
-                        column![
-                            text("No media files found")
-                                .size(fonts.body_lg)
-                                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                            Space::new().height(20),
-                            text("Click 'Scan Library' to find media files")
-                                .size(fonts.caption)
-                                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                        ]
-                        .align_x(iced::Alignment::Center)
-                        .spacing(10)
-                    )
-                    .align_x(iced::alignment::Horizontal::Center),
-                    Space::new().height(Length::Fill)
-                ]
-                .spacing(20)
-                .width(Length::Fill),
+        let library_content = match state.domains.ui.state.scope {
+            Scope::BrowseAll => browse_all(state),
+            Scope::Home => view_home_content(state),
+            Scope::Collections => view_collections(state),
+            Scope::Library(_) => library_results(state),
+        };
+
+        let filter_panel: Option<Element<UiMessage>> =
+            if state.domains.ui.state.show_filter_panel {
+                Some(library_filter_panel(state))
+            } else {
+                None
+            };
+
+        // Only non-scrolling content is inset. Results own a full-width
+        // viewport so its vertical scrollbar remains at the window edge.
+        let inset = desktop_content_inset(state);
+        let side_padding = iced::Padding::ZERO.left(inset).right(inset);
+        let mut main_col = if super::browse_controls::active(state) {
+            column![container(error_section).padding(side_padding)]
+        } else {
+            column![error_section]
+        };
+        if let Some(panel) = filter_panel {
+            main_col = main_col.push(container(panel).padding(side_padding));
+        }
+        main_col
+            .push(
+                container(library_content)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
             )
             .width(Length::Fill)
             .height(Length::Fill)
-            .align_x(iced::Alignment::Center)
-            .align_y(iced::Alignment::Center)
-            .style(theme::Container::Default.style())
             .into()
-        } else {
-            // Check display mode FIRST to ensure Curated mode always shows all content
-            let library_content = match state.domains.ui.state.scope {
-                Scope::BrowseAll => browse_all(state),
-                Scope::Home => view_home_content(state),
-                Scope::Collections => view_collections(state),
-                Scope::Library(_) => library_results(state),
-            };
-
-            let filter_panel: Option<Element<UiMessage>> =
-                if state.domains.ui.state.show_filter_panel {
-                    Some(library_filter_panel(state))
-                } else {
-                    None
-                };
-
-            // Only non-scrolling content is inset. Results own a full-width
-            // viewport so its vertical scrollbar remains at the window edge.
-            let inset = desktop_content_inset(state);
-            let side_padding = iced::Padding::ZERO.left(inset).right(inset);
-            let mut main_col = if super::browse_controls::active(state) {
-                column![container(error_section).padding(side_padding)]
-            } else {
-                column![error_section]
-            };
-            if let Some(panel) = filter_panel {
-                main_col =
-                    main_col.push(container(panel).padding(side_padding));
-            }
-            main_col
-                .push(
-                    container(library_content)
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        }
     }
 }
 
@@ -455,7 +395,7 @@ pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
 fn library_results(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::{library_ui::LibraryUiMessage, tabs::TabState};
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
-        return view_home_content(state);
+        return library_surface::catalogue_bootstrap::loading(state);
     };
     let id = SurfaceId::Library(tab.library_id);
     let mode = library_surface::retained(state).preferences.mode(id);
@@ -479,9 +419,7 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
             .center(Length::Fill)
             .into()
         } else {
-            container(text("Loading library…"))
-                .center(Length::Fill)
-                .into()
+            super::placeholders::library(state)
         };
     }
     let count = scoped.map_or(tab.cached_index_ids.len(), <[_]>::len);
@@ -686,7 +624,7 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                 .padding(24)
                 .into()
             } else {
-                container(text("Loading All libraries…")).padding(24).into()
+                super::placeholders::library(state)
             };
         };
         if !state.interface_mode.is_tenfoot()

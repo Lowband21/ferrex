@@ -20,6 +20,8 @@ use iced::Element;
 
 pub use components::*;
 pub use credential_entry::view_credential_entry;
+#[cfg(test)]
+pub(crate) use loading_users::view_connecting;
 pub use loading_users::view_loading_users;
 pub use pin_setup::view_pin_setup;
 pub use user_carousel::{
