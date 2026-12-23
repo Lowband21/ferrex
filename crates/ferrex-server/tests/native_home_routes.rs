@@ -2336,6 +2336,30 @@ async fn home_catalog_rows_project_mixed_sources_and_measure_warm_reads(
         assert_eq!(ep["release_date"], "2024-02-03", "{ep:#}");
         assert_eq!(ep["runtime_minutes"], 42, "{ep:#}");
     }
+
+    // Corrupt just the Movie version of a shared UUID. A request-wide lookup
+    // must not turn a card decode failure into failure of unrelated rows.
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('runtime','invalid') WHERE media_kind='movie' AND media_id=$1")
+        .bind(id(1)).execute(&pool).await?;
+    let response = get().await;
+    response.assert_status_ok();
+    let rows = home_items(&response.json());
+    let row = |key: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["row_key"] == key)
+            .unwrap()
+    };
+    assert_eq!(row("recently_added_movies")["state"], "unavailable");
+    assert_eq!(row("recently_added_movies")["items"], json!([]));
+    assert_eq!(row("recently_added_series")["state"], "ready");
+    assert_eq!(
+        home_item(&rows, "recently_added_series", &format!("series:{}", id(1)))
+            ["poster_iid"],
+        json!(art(3))
+    );
+
     Ok(())
 }
 

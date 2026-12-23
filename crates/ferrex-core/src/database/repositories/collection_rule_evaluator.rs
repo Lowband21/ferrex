@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,54 @@ use crate::database::repository_ports::collections::{
 };
 use crate::error::{MediaError, Result};
 
+/// Optional, potentially large predicate inputs. Sort, availability and the
+/// rendered member use only scalar columns. Full reads and text searches
+/// still exercise every subquery. The batch takes the union per media kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CandidateDetails {
+    overview: bool,
+    genres: bool,
+    keywords: bool,
+    actors: bool,
+    directors: bool,
+}
+
+impl CandidateDetails {
+    const ALL: Self = Self {
+        overview: true,
+        genres: true,
+        keywords: true,
+        actors: true,
+        directors: true,
+    };
+
+    fn include(&mut self, predicate: &CollectionRulePredicate) {
+        use CollectionRuleField as Field;
+        match predicate {
+            CollectionRulePredicate::All { clauses }
+            | CollectionRulePredicate::Any { clauses } => {
+                for clause in clauses {
+                    self.include(clause);
+                }
+            }
+            CollectionRulePredicate::Not { clause } => self.include(clause),
+            CollectionRulePredicate::Field { field, .. } => match field {
+                Field::SearchText => *self = Self::ALL,
+                Field::Overview => self.overview = true,
+                Field::Genre => self.genres = true,
+                Field::Keyword => self.keywords = true,
+                Field::ActorName => self.actors = true,
+                Field::DirectorName => self.directors = true,
+                Field::Person => {
+                    self.actors = true;
+                    self.directors = true;
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 struct MovieCandidateRow {
     id: Uuid,
@@ -46,12 +95,12 @@ struct MovieCandidateRow {
     file_size_bytes: i64,
     is_available: bool,
     tombstone_reason: Option<String>,
-    genres: Vec<String>,
-    keywords: Vec<String>,
-    actor_names: Vec<String>,
-    actor_tmdb_ids: Vec<i64>,
-    director_names: Vec<String>,
-    director_tmdb_ids: Vec<i64>,
+    genres: Option<Vec<String>>,
+    keywords: Option<Vec<String>>,
+    actor_names: Option<Vec<String>>,
+    actor_tmdb_ids: Option<Vec<i64>>,
+    director_names: Option<Vec<String>>,
+    director_tmdb_ids: Option<Vec<i64>>,
     watch_position: Option<f64>,
     watch_duration: Option<f64>,
     last_watched: Option<i64>,
@@ -80,12 +129,12 @@ struct EpisodeCandidateRow {
     file_size_bytes: i64,
     is_available: bool,
     tombstone_reason: Option<String>,
-    genres: Vec<String>,
-    keywords: Vec<String>,
-    actor_names: Vec<String>,
-    actor_tmdb_ids: Vec<i64>,
-    director_names: Vec<String>,
-    director_tmdb_ids: Vec<i64>,
+    genres: Option<Vec<String>>,
+    keywords: Option<Vec<String>>,
+    actor_names: Option<Vec<String>>,
+    actor_tmdb_ids: Option<Vec<i64>>,
+    director_names: Option<Vec<String>>,
+    director_tmdb_ids: Option<Vec<i64>>,
     watch_position: Option<f64>,
     watch_duration: Option<f64>,
     last_watched: Option<i64>,
@@ -113,12 +162,12 @@ struct SeriesCandidateRow {
     file_size_bytes: Option<i64>,
     is_available: bool,
     tombstone_reason: Option<String>,
-    genres: Vec<String>,
-    keywords: Vec<String>,
-    actor_names: Vec<String>,
-    actor_tmdb_ids: Vec<i64>,
-    director_names: Vec<String>,
-    director_tmdb_ids: Vec<i64>,
+    genres: Option<Vec<String>>,
+    keywords: Option<Vec<String>>,
+    actor_names: Option<Vec<String>>,
+    actor_tmdb_ids: Option<Vec<i64>>,
+    director_names: Option<Vec<String>>,
+    director_tmdb_ids: Option<Vec<i64>>,
     watch_position: Option<f64>,
     watch_duration: Option<f64>,
     last_watched: Option<i64>,
@@ -219,7 +268,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         let candidates = self
             .load_candidates(report.watch_user_ids.first().copied())
             .await?;
-        Self::finish_evaluation(normalized, report, candidates)
+        Self::finish_evaluation(normalized, report, &candidates)
     }
 
     /// One request-scoped authorized candidate read for a batch of collection rules.
@@ -243,31 +292,40 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 Ok(())
             };
             let needed = |kind| {
-                checked.iter().any(|(rule, _)| {
-                    media_type_may_match(&rule.predicate, kind)
-                })
+                let mut details = None;
+                for (rule, _) in &checked {
+                    if media_type_may_match(&rule.predicate, kind) {
+                        details
+                            .get_or_insert_with(CandidateDetails::default)
+                            .include(&rule.predicate);
+                    }
+                }
+                details
             };
             let account = Some(corpus.account_id());
-            if needed(CollectionMediaKind::Movie) {
+            if let Some(details) = needed(CollectionMediaKind::Movie) {
                 self.load_movie_candidates(
                     &mut connection,
                     account,
+                    details,
                     &mut accept,
                 )
                 .await?;
             }
-            if needed(CollectionMediaKind::Series) {
+            if let Some(details) = needed(CollectionMediaKind::Series) {
                 self.load_series_candidates(
                     &mut connection,
                     account,
+                    details,
                     &mut accept,
                 )
                 .await?;
             }
-            if needed(CollectionMediaKind::Episode) {
+            if let Some(details) = needed(CollectionMediaKind::Episode) {
                 self.load_episode_candidates(
                     &mut connection,
                     account,
+                    details,
                     &mut accept,
                 )
                 .await?;
@@ -276,14 +334,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         checked
             .into_iter()
             .map(|(rule, report)| {
-                let matched = candidates
-                    .iter()
-                    .filter(|candidate| {
-                        predicate_matches(&rule.predicate, candidate)
-                    })
-                    .cloned()
-                    .collect();
-                Self::finish_evaluation(rule, report, matched)
+                Self::finish_evaluation(rule, report, &candidates)
             })
             .collect()
     }
@@ -310,7 +361,11 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                             normalized.limit.window,
                             CollectionLimitWindow::All
                         ) {
-                            sort_candidates(&mut candidates, &normalized.sort);
+                            sort_candidates(
+                                &mut candidates,
+                                &normalized.sort,
+                                &normalized.limit,
+                            );
                             apply_limit(&mut candidates, &normalized.limit);
                         } else {
                             apply_limit_window(
@@ -329,7 +384,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             },
         )
         .await?;
-        Self::finish_evaluation(normalized, report, candidates)
+        Self::finish_evaluation(normalized, report, &candidates)
     }
 
     pub(super) fn checked_rule(
@@ -361,17 +416,19 @@ impl<'a> DynamicCollectionEvaluator<'a> {
     fn finish_evaluation(
         normalized: DynamicCollectionRule,
         report: CollectionRuleValidationReport,
-        candidates: Vec<DynamicCollectionCandidate>,
+        candidates: &[DynamicCollectionCandidate],
     ) -> Result<DynamicCollectionEvaluation> {
+        // Share the full records across rules. Only output members own
+        // another copy of their display fields.
         let mut matched = candidates
-            .into_iter()
+            .iter()
             .filter(|candidate| {
                 predicate_matches(&normalized.predicate, candidate)
             })
             .collect::<Vec<_>>();
 
         apply_limit_window(&mut matched, &normalized.limit);
-        sort_candidates(&mut matched, &normalized.sort);
+        sort_candidates(&mut matched, &normalized.sort, &normalized.limit);
         apply_limit(&mut matched, &normalized.limit);
 
         let mut items = Vec::with_capacity(matched.len());
@@ -400,14 +457,14 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 }),
                 order_key: order_key.clone(),
                 member: CollectionMember {
-                    item_key: candidate.item_key,
+                    item_key: candidate.item_key.clone(),
                     media_id: candidate.media_id,
                     media_type: candidate.media_type,
-                    title: candidate.title,
-                    subtitle: candidate.subtitle,
+                    title: candidate.title.clone(),
+                    subtitle: candidate.subtitle.clone(),
                     position,
                     sort_key: Some(order_key),
-                    availability: candidate.availability,
+                    availability: candidate.availability.clone(),
                     added_at: Some(candidate.added_at),
                     added_by: None,
                 },
@@ -462,12 +519,27 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         if self.corpus.is_some_and(|c| c.library_ids().is_empty()) {
             return Ok(());
         }
-        self.load_movie_candidates(connection, watch_user_id, accept)
-            .await?;
-        self.load_series_candidates(connection, watch_user_id, accept)
-            .await?;
-        self.load_episode_candidates(connection, watch_user_id, accept)
-            .await?;
+        self.load_movie_candidates(
+            connection,
+            watch_user_id,
+            CandidateDetails::ALL,
+            accept,
+        )
+        .await?;
+        self.load_series_candidates(
+            connection,
+            watch_user_id,
+            CandidateDetails::ALL,
+            accept,
+        )
+        .await?;
+        self.load_episode_candidates(
+            connection,
+            watch_user_id,
+            CandidateDetails::ALL,
+            accept,
+        )
+        .await?;
         Ok(())
     }
 
@@ -475,6 +547,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
+        details: CandidateDetails,
         accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
     ) -> Result<()> {
         let libraries = self
@@ -488,7 +561,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 mr.id,
                 mr.library_id,
                 mr.title::text AS "title!",
-                mm.overview AS "overview?",
+                CASE WHEN $4::boolean THEN mm.overview END AS "overview?",
                 mm.release_date AS "release_date?",
                 mr.discovered_at AS "discovered_at!",
                 mf.discovered_at AS "added_at!",
@@ -502,46 +575,46 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 mf.file_size AS "file_size_bytes!",
                 mf.is_available AS "is_available!",
                 mf.tombstone_reason AS "tombstone_reason?",
-                ARRAY(
+                CASE WHEN $5::boolean THEN ARRAY(
                     SELECT lower(mg.name)
                     FROM movie_genres mg
                     WHERE mg.movie_id = mr.id
                     ORDER BY lower(mg.name), mg.genre_id
-                ) AS "genres!",
-                ARRAY(
+                ) END AS "genres?",
+                CASE WHEN $6::boolean THEN ARRAY(
                     SELECT lower(mk.name)
                     FROM movie_keywords mk
                     WHERE mk.movie_id = mr.id
                     ORDER BY lower(mk.name), mk.keyword_id
-                ) AS "keywords!",
-                ARRAY(
+                ) END AS "keywords?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT lower(p.name)
                     FROM movie_cast mc
                     JOIN persons p ON p.id = mc.person_id
                     WHERE mc.movie_id = mr.id
                     ORDER BY lower(p.name), mc.person_tmdb_id
-                ) AS "actor_names!",
-                ARRAY(
+                ) END AS "actor_names?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT mc.person_tmdb_id
                     FROM movie_cast mc
                     WHERE mc.movie_id = mr.id
                     ORDER BY mc.person_tmdb_id
-                ) AS "actor_tmdb_ids!",
-                ARRAY(
+                ) END AS "actor_tmdb_ids?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT lower(p.name)
                     FROM movie_crew mc
                     JOIN persons p ON p.id = mc.person_id
                     WHERE mc.movie_id = mr.id
                       AND lower(mc.job) = 'director'
                     ORDER BY lower(p.name), mc.person_tmdb_id
-                ) AS "director_names!",
-                ARRAY(
+                ) END AS "director_names?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT mc.person_tmdb_id
                     FROM movie_crew mc
                     WHERE mc.movie_id = mr.id
                       AND lower(mc.job) = 'director'
                     ORDER BY mc.person_tmdb_id
-                ) AS "director_tmdb_ids!",
+                ) END AS "director_tmdb_ids?",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
                 CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
@@ -570,6 +643,11 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             movie_media_type,
             libraries.as_deref(),
+            details.overview,
+            details.genres,
+            details.keywords,
+            details.actors,
+            details.directors,
         );
         let mut rows = query.fetch(&mut *connection);
         while let Some(row) = rows.try_next().await? {
@@ -582,6 +660,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
+        details: CandidateDetails,
         accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
     ) -> Result<()> {
         let libraries = self
@@ -595,7 +674,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 s.id,
                 s.library_id,
                 s.title::text AS "title!",
-                sm.overview AS "overview?",
+                CASE WHEN $4::boolean THEN sm.overview END AS "overview?",
                 sm.first_air_date AS "release_date?",
                 s.discovered_at AS "discovered_at!",
                 s.discovered_at AS "added_at!",
@@ -613,46 +692,46 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                     WHEN availability.available_episode_count = 0 THEN 'series has no available episodes'
                     ELSE NULL
                 END AS "tombstone_reason?",
-                ARRAY(
+                CASE WHEN $5::boolean THEN ARRAY(
                     SELECT lower(sg.name)
                     FROM series_genres sg
                     WHERE sg.series_id = s.id
                     ORDER BY lower(sg.name), sg.genre_id
-                ) AS "genres!",
-                ARRAY(
+                ) END AS "genres?",
+                CASE WHEN $6::boolean THEN ARRAY(
                     SELECT lower(sk.name)
                     FROM series_keywords sk
                     WHERE sk.series_id = s.id
                     ORDER BY lower(sk.name), sk.keyword_id
-                ) AS "keywords!",
-                ARRAY(
+                ) END AS "keywords?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT lower(p.name)
                     FROM series_cast sc
                     JOIN persons p ON p.id = sc.person_id
                     WHERE sc.series_id = s.id
                     ORDER BY lower(p.name), sc.person_tmdb_id
-                ) AS "actor_names!",
-                ARRAY(
+                ) END AS "actor_names?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT sc.person_tmdb_id
                     FROM series_cast sc
                     WHERE sc.series_id = s.id
                     ORDER BY sc.person_tmdb_id
-                ) AS "actor_tmdb_ids!",
-                ARRAY(
+                ) END AS "actor_tmdb_ids?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT lower(p.name)
                     FROM series_crew sc
                     JOIN persons p ON p.id = sc.person_id
                     WHERE sc.series_id = s.id
                       AND lower(sc.job) = 'director'
                     ORDER BY lower(p.name), sc.person_tmdb_id
-                ) AS "director_names!",
-                ARRAY(
+                ) END AS "director_names?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT sc.person_tmdb_id
                     FROM series_crew sc
                     WHERE sc.series_id = s.id
                       AND lower(sc.job) = 'director'
                     ORDER BY sc.person_tmdb_id
-                ) AS "director_tmdb_ids!",
+                ) END AS "director_tmdb_ids?",
                 progress.position::double precision AS "watch_position?",
                 progress.duration::double precision AS "watch_duration?",
                 CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE activity.last_watched END AS "last_watched?",
@@ -731,6 +810,11 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             episode_media_type,
             libraries.as_deref(),
+            details.overview,
+            details.genres,
+            details.keywords,
+            details.actors,
+            details.directors,
         );
         let mut rows = query.fetch(&mut *connection);
         while let Some(row) = rows.try_next().await? {
@@ -743,6 +827,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
+        details: CandidateDetails,
         accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
     ) -> Result<()> {
         let libraries = self
@@ -757,7 +842,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 mf.library_id,
                 COALESCE(em.name, 'Episode ' || er.episode_number::text) AS "title!",
                 ('S' || er.season_number::text || ' E' || er.episode_number::text) AS "subtitle?",
-                em.overview AS "overview?",
+                CASE WHEN $4::boolean THEN em.overview END AS "overview?",
                 em.air_date AS "release_date?",
                 er.discovered_at AS "discovered_at!",
                 mf.discovered_at AS "added_at!",
@@ -771,19 +856,19 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 mf.file_size AS "file_size_bytes!",
                 mf.is_available AS "is_available!",
                 mf.tombstone_reason AS "tombstone_reason?",
-                ARRAY(
+                CASE WHEN $5::boolean THEN ARRAY(
                     SELECT lower(sg.name)
                     FROM series_genres sg
                     WHERE sg.series_id = er.series_id
                     ORDER BY lower(sg.name), sg.genre_id
-                ) AS "genres!",
-                ARRAY(
+                ) END AS "genres?",
+                CASE WHEN $6::boolean THEN ARRAY(
                     SELECT lower(ek.name)
                     FROM episode_keywords ek
                     WHERE ek.episode_id = er.id
                     ORDER BY lower(ek.name), ek.keyword_id
-                ) AS "keywords!",
-                ARRAY(
+                ) END AS "keywords?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT lower(actor.name)
                     FROM (
                         SELECT p.name, ec.person_tmdb_id
@@ -797,8 +882,8 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                         WHERE egs.episode_id = er.id
                     ) actor
                     ORDER BY lower(actor.name), actor.person_tmdb_id
-                ) AS "actor_names!",
-                ARRAY(
+                ) END AS "actor_names?",
+                CASE WHEN $7::boolean THEN ARRAY(
                     SELECT actor.person_tmdb_id
                     FROM (
                         SELECT ec.person_tmdb_id
@@ -810,22 +895,22 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                         WHERE egs.episode_id = er.id
                     ) actor
                     ORDER BY actor.person_tmdb_id
-                ) AS "actor_tmdb_ids!",
-                ARRAY(
+                ) END AS "actor_tmdb_ids?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT lower(p.name)
                     FROM episode_crew ec
                     JOIN persons p ON p.id = ec.person_id
                     WHERE ec.episode_id = er.id
                       AND lower(ec.job) = 'director'
                     ORDER BY lower(p.name), ec.person_tmdb_id
-                ) AS "director_names!",
-                ARRAY(
+                ) END AS "director_names?",
+                CASE WHEN $8::boolean THEN ARRAY(
                     SELECT ec.person_tmdb_id
                     FROM episode_crew ec
                     WHERE ec.episode_id = er.id
                       AND lower(ec.job) = 'director'
                     ORDER BY ec.person_tmdb_id
-                ) AS "director_tmdb_ids!",
+                ) END AS "director_tmdb_ids?",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
                 CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
@@ -855,6 +940,11 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             episode_media_type,
             libraries.as_deref(),
+            details.overview,
+            details.genres,
+            details.keywords,
+            details.actors,
+            details.directors,
         );
         let mut rows = query.fetch(&mut *connection);
         while let Some(row) = rows.try_next().await? {
@@ -903,12 +993,12 @@ fn movie_candidate_from_row(
         file_size_bytes: Some(row.file_size_bytes),
         is_available: row.is_available,
         tombstone_reason: row.tombstone_reason,
-        genres: row.genres,
-        keywords: row.keywords,
-        actor_names: row.actor_names,
-        actor_tmdb_ids: row.actor_tmdb_ids,
-        director_names: row.director_names,
-        director_tmdb_ids: row.director_tmdb_ids,
+        genres: row.genres.unwrap_or_default(),
+        keywords: row.keywords.unwrap_or_default(),
+        actor_names: row.actor_names.unwrap_or_default(),
+        actor_tmdb_ids: row.actor_tmdb_ids.unwrap_or_default(),
+        director_names: row.director_names.unwrap_or_default(),
+        director_tmdb_ids: row.director_tmdb_ids.unwrap_or_default(),
         watch_position: row.watch_position,
         watch_duration: row.watch_duration,
         last_watched: row.last_watched,
@@ -953,12 +1043,12 @@ fn series_candidate_from_row(
         file_size_bytes: row.file_size_bytes,
         is_available: row.is_available,
         tombstone_reason: row.tombstone_reason,
-        genres: row.genres,
-        keywords: row.keywords,
-        actor_names: row.actor_names,
-        actor_tmdb_ids: row.actor_tmdb_ids,
-        director_names: row.director_names,
-        director_tmdb_ids: row.director_tmdb_ids,
+        genres: row.genres.unwrap_or_default(),
+        keywords: row.keywords.unwrap_or_default(),
+        actor_names: row.actor_names.unwrap_or_default(),
+        actor_tmdb_ids: row.actor_tmdb_ids.unwrap_or_default(),
+        director_names: row.director_names.unwrap_or_default(),
+        director_tmdb_ids: row.director_tmdb_ids.unwrap_or_default(),
         watch_position: row.watch_position,
         watch_duration: row.watch_duration,
         last_watched: row.last_watched,
@@ -993,12 +1083,12 @@ fn episode_candidate_from_row(
         file_size_bytes: Some(row.file_size_bytes),
         is_available: row.is_available,
         tombstone_reason: row.tombstone_reason,
-        genres: row.genres,
-        keywords: row.keywords,
-        actor_names: row.actor_names,
-        actor_tmdb_ids: row.actor_tmdb_ids,
-        director_names: row.director_names,
-        director_tmdb_ids: row.director_tmdb_ids,
+        genres: row.genres.unwrap_or_default(),
+        keywords: row.keywords.unwrap_or_default(),
+        actor_names: row.actor_names.unwrap_or_default(),
+        actor_tmdb_ids: row.actor_tmdb_ids.unwrap_or_default(),
+        director_names: row.director_names.unwrap_or_default(),
+        director_tmdb_ids: row.director_tmdb_ids.unwrap_or_default(),
         watch_position: row.watch_position,
         watch_duration: row.watch_duration,
         last_watched: row.last_watched,
@@ -2068,47 +2158,71 @@ fn exists_matches(value: &CollectionRuleValue, exists: bool) -> bool {
     matches!(value, CollectionRuleValue::Boolean(expected) if exists == *expected)
 }
 
-fn apply_limit_window(
-    candidates: &mut Vec<DynamicCollectionCandidate>,
+fn apply_limit_window<T: Borrow<DynamicCollectionCandidate>>(
+    candidates: &mut Vec<T>,
     limit: &CollectionLimitPolicy,
 ) {
     if matches!(limit.window, CollectionLimitWindow::All) {
         return;
     }
-    sort_for_window(candidates, limit.window);
+    sort_for_window(candidates, limit);
     apply_limit(candidates, limit);
 }
 
-fn apply_limit(
-    candidates: &mut Vec<DynamicCollectionCandidate>,
+fn apply_limit<T: Borrow<DynamicCollectionCandidate>>(
+    candidates: &mut Vec<T>,
     limit: &CollectionLimitPolicy,
 ) {
-    if limit.max_items.is_none() && limit.per_media_type.is_none() {
-        return;
-    }
     let max_items = limit.max_items.unwrap_or(u32::MAX);
-    let per_media_type = limit.per_media_type.unwrap_or(u32::MAX);
+    let Some(per_media_type) = limit.per_media_type else {
+        candidates.truncate(max_items as usize);
+        return;
+    };
     let mut per_kind: HashMap<CollectionMediaKind, u32> = HashMap::new();
-    let mut kept = Vec::with_capacity(candidates.len());
-    for candidate in candidates.drain(..) {
-        if u32::try_from(kept.len()).unwrap_or(u32::MAX) >= max_items {
-            break;
+    let mut kept = 0;
+    candidates.retain(|candidate| {
+        if kept >= max_items {
+            return false;
         }
+        let candidate: &DynamicCollectionCandidate = candidate.borrow();
         let count = per_kind.entry(candidate.media_type).or_default();
         if *count >= per_media_type {
-            continue;
+            return false;
         }
         *count += 1;
-        kept.push(candidate);
-    }
-    *candidates = kept;
+        kept += 1;
+        true
+    });
 }
 
-fn sort_for_window(
-    candidates: &mut [DynamicCollectionCandidate],
-    window: CollectionLimitWindow,
+/// Both comparators end with the stable typed media key. Each candidate
+/// appears once per kind, so the same prefix survives partial selection.
+/// With per-kind quotas a prefix may not contain enough of the other kinds.
+fn sort_prefix<T: Borrow<DynamicCollectionCandidate>>(
+    candidates: &mut Vec<T>,
+    limit: &CollectionLimitPolicy,
+    compare: impl Fn(
+        &DynamicCollectionCandidate,
+        &DynamicCollectionCandidate,
+    ) -> Ordering,
 ) {
-    candidates.sort_by(|left, right| {
+    let by = |a: &T, b: &T| compare(a.borrow(), b.borrow());
+    if limit.per_media_type.is_none()
+        && let Some(max) = limit.max_items
+        && candidates.len() > max as usize
+    {
+        candidates.select_nth_unstable_by(max as usize, by);
+        candidates.truncate(max as usize);
+    }
+    candidates.sort_by(by);
+}
+
+fn sort_for_window<T: Borrow<DynamicCollectionCandidate>>(
+    candidates: &mut Vec<T>,
+    limit: &CollectionLimitPolicy,
+) {
+    let window = limit.window;
+    sort_prefix(candidates, limit, |left, right| {
         let ordering = match window {
             CollectionLimitWindow::All => Ordering::Equal,
             CollectionLimitWindow::Newest => compare_option_datetime(
@@ -2144,11 +2258,12 @@ fn sort_for_window(
     });
 }
 
-fn sort_candidates(
-    candidates: &mut [DynamicCollectionCandidate],
+fn sort_candidates<T: Borrow<DynamicCollectionCandidate>>(
+    candidates: &mut Vec<T>,
     sort: &CollectionSortPolicy,
+    limit: &CollectionLimitPolicy,
 ) {
-    candidates.sort_by(|left, right| {
+    sort_prefix(candidates, limit, |left, right| {
         for key in &sort.keys {
             let ordering = compare_sort_key(left, right, key);
             if ordering != Ordering::Equal {
@@ -2411,4 +2526,162 @@ fn format_rule_errors(
         .map(|error| format!("{}: {}", error.path, error.message))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn candidate(n: u32) -> DynamicCollectionCandidate {
+        let id = Uuid::from_u128(u128::from(n / 3 + 1));
+        let media_id = match n % 3 {
+            0 => MediaID::Movie(MovieID(id)),
+            1 => MediaID::Series(SeriesID(id)),
+            _ => MediaID::Episode(EpisodeID(id)),
+        };
+        let at =
+            DateTime::UNIX_EPOCH + chrono::Duration::days(i64::from(n % 5));
+        candidate_from_parts(CandidateParts {
+            media_type: CollectionMediaKind::from(&media_id),
+            media_id,
+            library_id: Uuid::nil(),
+            title: format!("Title {}", n % 4),
+            subtitle: None,
+            overview: None,
+            release_date: (n % 5 != 1).then_some(at.date_naive()),
+            added_at: at,
+            discovered_at: at,
+            updated_at: at,
+            created_at: (n % 4 != 1).then_some(at),
+            runtime_minutes: None,
+            rating: (n % 4 != 2).then_some(f64::from(n % 3)),
+            popularity: None,
+            content_rating: None,
+            tmdb_id: None,
+            file_size_bytes: None,
+            is_available: n % 7 != 3,
+            tombstone_reason: None,
+            genres: vec![],
+            keywords: vec![],
+            actor_names: vec![],
+            actor_tmdb_ids: vec![],
+            director_names: vec![],
+            director_tmdb_ids: vec![],
+            watch_position: None,
+            watch_duration: None,
+            last_watched: None,
+            completed_at: None,
+            watch_status: None,
+            global_watched: None,
+            global_any_watched: None,
+        })
+    }
+
+    #[test]
+    fn bounded_selection_keeps_the_same_order_as_full_sorts_for_ties_nulls_and_quotas()
+     {
+        use CollectionLimitWindow::*;
+        let source: Vec<_> = (0..137).rev().map(candidate).collect();
+        for window in [
+            All,
+            Newest,
+            Oldest,
+            RecentlyAdded,
+            RecentlyReleased,
+            RecentlyUpdated,
+        ] {
+            for (max_items, per_media_type) in [
+                (Some(1), None),
+                (Some(20), None),
+                (Some(10), Some(4)),
+                (None, Some(3)),
+                (Some(200), None),
+            ] {
+                let limit = CollectionLimitPolicy {
+                    window,
+                    max_items,
+                    per_media_type,
+                    ..Default::default()
+                };
+                let sort = CollectionSortPolicy {
+                    keys: vec![CollectionSortKey {
+                        field: CollectionSortField::Rating,
+                        direction: CollectionSortDirection::Desc,
+                        nulls: CollectionSortNulls::First,
+                        user_id: None,
+                    }],
+                    tie_breaker: CollectionSortTieBreaker::TitleThenStableKey,
+                    ..Default::default()
+                };
+                // Full sorting, then taking the first eligible items, is the
+                // reference even when the display sort reverses the window.
+                let mut expected: Vec<_> = source.iter().collect();
+                let unlimited = CollectionLimitPolicy {
+                    window,
+                    ..Default::default()
+                };
+                let cap = |items: &mut Vec<&DynamicCollectionCandidate>| {
+                    let mut counts = HashMap::<_, u32>::new();
+                    items.retain(|item| {
+                        let count = counts.entry(item.media_type).or_default();
+                        *count += 1;
+                        *count <= per_media_type.unwrap_or(u32::MAX)
+                    });
+                    if let Some(max) = max_items {
+                        items.truncate(max as usize);
+                    }
+                };
+                if window != All {
+                    sort_for_window(&mut expected, &unlimited);
+                    cap(&mut expected);
+                }
+                sort_candidates(&mut expected, &sort, &unlimited);
+                cap(&mut expected);
+                let mut actual: Vec<_> = source.iter().collect();
+                apply_limit_window(&mut actual, &limit);
+                sort_candidates(&mut actual, &sort, &limit);
+                apply_limit(&mut actual, &limit);
+                assert_eq!(
+                    actual.iter().map(|c| c.media_id).collect::<Vec<_>>(),
+                    expected.iter().map(|c| c.media_id).collect::<Vec<_>>(),
+                    "{limit:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nested_predicates_load_the_union_of_their_text_and_credit_inputs() {
+        use CollectionRuleField as Field;
+        use CollectionRulePredicate as Predicate;
+        let field = |field| Predicate::Field {
+            field,
+            operator: CollectionRuleOperator::Exists,
+            value: CollectionRuleValue::Boolean(true),
+        };
+        let mut details = CandidateDetails::default();
+        details.include(&Predicate::Any {
+            clauses: vec![
+                field(Field::Genre),
+                Predicate::Not {
+                    clause: Box::new(Predicate::All {
+                        clauses: vec![
+                            field(Field::Person),
+                            field(Field::Keyword),
+                        ],
+                    }),
+                },
+            ],
+        });
+        assert_eq!(
+            details,
+            CandidateDetails {
+                overview: false,
+                ..CandidateDetails::ALL
+            }
+        );
+        let mut search = CandidateDetails::default();
+        search.include(&field(Field::SearchText));
+        assert_eq!(search, CandidateDetails::ALL);
+    }
 }

@@ -28,7 +28,7 @@ use ferrex_core::{
         },
     },
     database::repositories::home::{
-        HomeChannelRead, HomeError, HomeRepository,
+        HomeChannelRead, HomeError, HomeMediaFields, HomeRepository,
     },
     domain::{
         content_access::AuthorizedCorpus,
@@ -70,6 +70,59 @@ fn error(e: HomeError) -> AppError {
     };
     AppError::new(status, e.to_string())
 }
+/// Request-local facts only. Each occurrence still owns its position, reason
+/// and subtitle. An invalid card belongs to the rows containing its typed ID.
+struct MemberFields {
+    allowed: HashSet<MediaID>,
+    cards: AppResult<HashMap<MediaID, AppResult<HomeMediaFields>>>,
+}
+
+impl MemberFields {
+    async fn read(
+        state: &AppState,
+        repo: &HomeRepository,
+        c: &AuthorizedCorpus,
+        ids: &[MediaID],
+    ) -> AppResult<Self> {
+        let allowed = state
+            .unit_of_work()
+            .content_access
+            .ensure_media_access_many(c, ids)
+            .await?;
+        let titles = allowed
+            .iter()
+            .copied()
+            .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
+            .collect::<Vec<_>>();
+        let cards = if titles.is_empty() {
+            Ok(HashMap::new())
+        } else {
+            repo.media_card_fields(&titles)
+                .await
+                .map(|fields| {
+                    fields
+                        .into_iter()
+                        .map(|(id, card)| (id, card.map_err(AppError::from)))
+                        .collect()
+                })
+                .map_err(error)
+        };
+        Ok(Self { allowed, cards })
+    }
+
+    fn card(&self, id: MediaID) -> AppResult<&HomeMediaFields> {
+        let copy_error =
+            |e: &AppError| AppError::new(e.status, e.message.clone());
+        self.cards
+            .as_ref()
+            .map_err(copy_error)?
+            .get(&id)
+            .ok_or_else(|| MediaError::NotFound("home_media_not_found".into()))?
+            .as_ref()
+            .map_err(copy_error)
+    }
+}
+
 /// Media and library access are checked here. Image IDs must still go
 /// through `authorize_home_art` before sending the assembled rows.
 async fn project(
@@ -78,29 +131,24 @@ async fn project(
     c: &AuthorizedCorpus,
     members: Vec<CollectionMember>,
     reason: &str,
+    shared: Option<&MemberFields>,
 ) -> AppResult<Vec<DiscoveryItem>> {
     let uow = state.unit_of_work();
-    // One statement resolves every Movie/Series member's card fields; Season
-    // and Episode members keep the full reference read. The walk below still
-    // visits members in order, so the first failure and its consequence (a
-    // conflict, or an unavailable row) are the ones the per-member reads
-    // produced. A failed batch surfaces at the first member that needed it.
-    // Use the same typed authority checks once per row. Awaiting media and
-    // both artwork permissions per card held up every later row on cold Home.
-    let ids: Vec<_> = members.iter().map(|member| member.media_id).collect();
-    let allowed = uow.content_access.ensure_media_access_many(c, &ids).await?;
-    let batched = ids
-        .into_iter()
-        .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
-        .collect::<Vec<_>>();
-    let mut fields = if batched.is_empty() {
-        Ok(HashMap::new())
-    } else {
-        repo.media_card_fields(&batched).await.map_err(error)
+    // Attached collections and individual reads keep their own projection.
+    // Visit members in order so access conflicts and per-card errors retain
+    // their precedence over errors later in the same row.
+    let own;
+    let fields = match shared {
+        Some(fields) => fields,
+        None => {
+            let ids = members.iter().map(|m| m.media_id).collect::<Vec<_>>();
+            own = MemberFields::read(state, repo, c, &ids).await?;
+            &own
+        }
     };
     let mut items = vec![];
     for member in members {
-        if !allowed.contains(&member.media_id) {
+        if !fields.allowed.contains(&member.media_id) {
             return Err(AppError::conflict("home_authority_changed"));
         }
         let mut item = DiscoveryItem::new(member.media_id, member.title);
@@ -108,30 +156,11 @@ async fn project(
         item.reason = Some(reason.into());
         let library = match member.media_id {
             MediaID::Movie(_) | MediaID::Series(_) => {
-                let resolved = match &mut fields {
-                    Ok(resolved) => resolved,
-                    Err(e) => {
-                        return Err(AppError::new(e.status, e.message.clone()));
-                    }
-                };
-                let card = match resolved.remove(&member.media_id) {
-                    Some(Ok(card)) => {
-                        // Keep a clone for a repeated member.
-                        resolved.insert(member.media_id, Ok(card.clone()));
-                        card
-                    }
-                    Some(Err(e)) => return Err(e.into()),
-                    None => {
-                        return Err(MediaError::NotFound(
-                            "home_media_not_found".into(),
-                        )
-                        .into());
-                    }
-                };
-                item.title = card.title;
+                let card = fields.card(member.media_id)?;
+                item.title = card.title.clone();
                 item.poster_iid = card.poster_iid;
                 item.backdrop_iid = card.backdrop_iid;
-                item.release_date = card.release_date;
+                item.release_date = card.release_date.clone();
                 item.runtime_minutes = card.runtime_minutes;
                 item.ratings = DiscoveryRatingSummary {
                     audience: card.vote_average,
@@ -400,6 +429,7 @@ pub async fn read(
         .map(|pref| pref.row_key.clone())
         .collect::<Vec<_>>();
     let mut evaluations = None;
+    let mut catalog_fields = None;
     let mut rows = vec![];
     let mut channel_slots = Vec::new();
     for pref in prefs {
@@ -511,9 +541,15 @@ pub async fn read(
                         evaluated_at: snapshot.evaluated_at,
                     });
                     if !pref.hidden {
-                        row.items =
-                            project(&state, &repo, &c, snapshot.items, "")
-                                .await?;
+                        row.items = project(
+                            &state,
+                            &repo,
+                            &c,
+                            snapshot.items,
+                            "",
+                            None,
+                        )
+                        .await?;
                     }
                 } else if resume {
                     let mut watch = state
@@ -539,6 +575,30 @@ pub async fn read(
                                 .await
                                 .map_err(error),
                         );
+                        // The evaluator bounds this set to visible catalog rows
+                        // times the negotiated limit. A failed shared query
+                        // falls back to individual rows under the same deadline.
+                        if let Some(Ok(rows)) = &evaluations
+                            && rows.len() > 1
+                        {
+                            let ids = rows
+                                .values()
+                                .flat_map(|(_, _, members)| {
+                                    members.iter().map(|m| m.media_id)
+                                })
+                                .collect::<Vec<_>>();
+                            match MemberFields::read(&state, &repo, &c, &ids)
+                                .await
+                            {
+                                Ok(fields) if fields.cards.is_ok() => {
+                                    catalog_fields = Some(fields)
+                                }
+                                Err(e) if e.status == StatusCode::CONFLICT => {
+                                    return Err(e);
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                     let (id, hash, members) = match evaluations
                         .as_mut()
@@ -567,6 +627,7 @@ pub async fn read(
                         &c,
                         members,
                         row.reason.as_deref().unwrap_or(""),
+                        catalog_fields.as_ref(),
                     )
                     .await?;
                 }
