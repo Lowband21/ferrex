@@ -1335,6 +1335,133 @@ fn global(item: watch::GlobalWatchItem) -> GlobalItem {
 }
 
 #[cfg(test)]
+mod directory_tests {
+    use super::*;
+    use ferrex_player_api::{
+        ApiClient,
+        adapters::ApiClientAdapter,
+        testing::http::{Http, Reply},
+    };
+    use std::time::{Duration, Instant};
+
+    fn directory_reply(path: &str) -> Reply {
+        match path.split('?').next().unwrap() {
+            "/api/v1/channels/capabilities" => {
+                Reply::data(wire::ChannelCapabilities {
+                    personal_channels: Some(wire::PersonalChannelsCapability {
+                        version: 1,
+                        definition_schema_version: 2,
+                        session_schema_version: 2,
+                        source_orders: vec![wire::SourceOrder::Ordered],
+                        turn_lengths: vec!["one_item".into()],
+                        collection_processing: vec![
+                            wire::CollectionProcessing::AfterEpisode,
+                        ],
+                        progress_policies: vec![
+                            ChannelProgressPolicy::Ordinary,
+                            ChannelProgressPolicy::Independent,
+                        ],
+                        independent_start: vec![
+                            wire::IndependentStart::Beginning,
+                            wire::IndependentStart::FromOrdinary,
+                        ],
+                        caught_up: vec![wire::CaughtUpBehavior::Wait],
+                        follow: true,
+                        identified_ordinary_viewings: true,
+                        manual_watch_commands: true,
+                        bulk_watch_commands: true,
+                        undo: true,
+                        max_sources: 50,
+                        max_turn_items: 50,
+                        max_forecast_items: 50,
+                        refresh_after_ms: 30000,
+                    }),
+                    ..Default::default()
+                })
+            }
+            "/api/v1/channels/standard-desktop/capabilities" => {
+                Reply::error(404, "unsupported")
+            }
+            "/api/v1/channels" => Reply::data(
+                (1..=20)
+                    .map(|i| {
+                        wire::ChannelDocument::Personal(
+                            wire::PersonalChannelDefinitionV2 {
+                                id: Uuid::from_u128(i),
+                                schema_version: 2,
+                                revision: 1,
+                                title: format!("Channel {i}"),
+                                archived: false,
+                                source_order: wire::SourceOrder::Ordered,
+                                turn_length: wire::TurnLength::OneItem,
+                                sources: vec![],
+                                follow_role: None,
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            "/api/v1/channel-mode" => {
+                Reply::data(wire::ChannelModeResponse::default())
+            }
+            _ => panic!("unexpected directory read"),
+        }
+    }
+
+    async fn client(http: &Http) -> Arc<ApiClient> {
+        let client = Arc::new(ApiClient::new(http.url.clone()));
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "fixture".into(),
+                refresh_token: "fixture".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        client
+    }
+
+    async fn directory(client: Arc<ApiClient>) -> PersonalResult<ReadResponse> {
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(client.clone()));
+        read(
+            client.personal_channel_api().unwrap(),
+            service.clone(),
+            Arc::new(SearchService::new(Some(service), None)),
+            ReadRequest::Directory,
+            Uuid::nil(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit desktop channel negotiation and directory profile"]
+    async fn first_display_profile_channels() {
+        for delay_ms in [0, 60] {
+            let http = Http::new(move |request| {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                directory_reply(&request.target)
+            });
+            for run in 0..5 {
+                let client = client(&http).await;
+                let start = Instant::now();
+                let result = directory(client).await.unwrap();
+                let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                assert!(
+                    matches!(result,ReadResponse::DirectoryStandard{channels,limits:Some(_),..} if channels.len()==20)
+                );
+                println!(
+                    "FIRST_DISPLAY channels delay_ms={delay_ms} run={run} data_ms={elapsed:.2}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod source_successor_tests {
     use super::*;
     fn collection(id: u128, title: &str) -> PickerItem {

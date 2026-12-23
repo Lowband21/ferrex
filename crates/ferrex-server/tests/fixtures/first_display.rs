@@ -1,0 +1,261 @@
+//! Opt-in wall time, payload and query-count profile of the personalized
+//! desktop routes. Run in isolation with --ignored --nocapture --test-threads=1.
+//! Seed, publication and timing are separate. No external server is used.
+use super::*;
+use axum::{
+    Extension,
+    extract::{Query, State},
+};
+use ferrex_core::{
+    api::types::collections::{CollectionPagination, ListCollectionsRequest},
+    database::{
+        repositories::home::HomeRepository,
+        repository_ports::collections::CollectionReadMode,
+    },
+    domain::home::CONTINUE_WATCHING,
+};
+use std::time::Instant;
+
+#[path = "statement_probe.rs"]
+mod statement_probe;
+
+fn ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "personalized Home and Collections profile on a private PostgreSQL fixture"]
+async fn first_display_profile(pool: PgPool) -> Result<()> {
+    statement_probe::install();
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "view-timing").await?;
+    let bearer = format!("Bearer {token}");
+    let libraries = home_fixture::Libraries::new();
+    let movies = std::env::var("FERREX_PROFILE_MOVIES")
+        .ok()
+        .map(|s| s.parse::<i32>())
+        .transpose()?
+        .unwrap_or(4000);
+    assert!((100..=45000).contains(&movies));
+    let shows = movies / 8;
+    home_fixture::seed(&pool, libraries, movies, shows, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
+    for library in [libraries.movies, libraries.series] {
+        sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+            .bind(owner).bind(library).execute(&pool).await?;
+    }
+    // Supply both normalized rule inputs and snapshot art. An empty cast or
+    // a missing image for every item hides a large part of the read cost.
+    sqlx::query(r#"INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt)
+        SELECT lpad(to_hex(500000+tmdb_id),32,'0')::uuid, 'poster','/'||tmdb_id||'.jpg',id,'movie',600,900,0,0
+        FROM movie_references WHERE library_id=$1"#).bind(libraries.movies).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO movie_metadata(movie_id, library_id, batch_id, tmdb_id, title, release_date, runtime, vote_average, overview,primary_poster_image_id)
+        SELECT id,library_id,batch_id,tmdb_id,title,date '2001-01-01'+(tmdb_id%2000)::int,
+        70+tmdb_id%60,5+tmdb_id%5,repeat('subject ',128),lpad(to_hex(500000+tmdb_id),32,'0')::uuid
+        FROM movie_references WHERE library_id=$1"#)
+        .bind(libraries.movies).execute(&pool).await?;
+    sqlx::raw_sql(r#"
+        UPDATE media_metadata_snapshots s SET payload=payload||jsonb_build_object('primary_poster_iid',m.primary_poster_image_id)
+        FROM movie_metadata m WHERE s.media_kind='movie' AND s.media_id=m.movie_id;
+        INSERT INTO movie_genres(movie_id,library_id,batch_id,genre_id,name)
+        SELECT movie_id,library_id,batch_id,28,'Action' FROM movie_metadata;
+        INSERT INTO movie_keywords(movie_id,library_id,batch_id,keyword_id,name)
+        SELECT movie_id,library_id,batch_id,n,'Subject '||n FROM movie_metadata CROSS JOIN generate_series(1,4) n;
+        INSERT INTO persons(id,tmdb_id,name)
+        SELECT lpad(to_hex(600000+n),32,'0')::uuid,n,'Performer '||n FROM generate_series(1,12) n;
+        INSERT INTO movie_cast(movie_id,library_id,batch_id,person_id,person_tmdb_id,"character",order_index)
+        SELECT m.movie_id,m.library_id,m.batch_id,p.id,p.tmdb_id,'Role '||p.tmdb_id,p.tmdb_id
+        FROM movie_metadata m CROSS JOIN persons p WHERE p.tmdb_id BETWEEN 1 AND 12;
+        ANALYZE persons; ANALYZE movie_cast; ANALYZE movie_keywords; ANALYZE movie_genres; ANALYZE tmdb_image_variants;
+    "#).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) SELECT $1,id,0,200,1000,500000+tmdb_id,500000+tmdb_id FROM movie_references WHERE library_id=$2 AND tmdb_id%10=0")
+        .bind(owner).bind(libraries.movies).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) SELECT $1,tmdb_series_id,1,1,200,1000,500000,false,id FROM episode_references WHERE episode_number=1 AND tmdb_series_id%10=0")
+        .bind(owner).execute(&pool).await?;
+    sqlx::raw_sql("ANALYZE movie_references; ANALYZE series; ANALYZE media_files; ANALYZE episode_references; ANALYZE movie_metadata; ANALYZE user_watch_progress; ANALYZE user_episode_state").execute(&pool).await?;
+    // A directory page with overlapping memberships exercises both menu
+    // counts and repeated cover selection alongside the dynamic shelves.
+    sqlx::query(r#"WITH shelves AS (
+        INSERT INTO collection_definitions(stable_key,title,owner_type,owner_user_id,kind,source,scope,visibility)
+        SELECT 'manual-'||n,'Shelf '||n,'user',$1,'manual','manual','user','private' FROM generate_series(1,24) n
+        RETURNING id
+    ) INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,title_snapshot,position_key)
+        SELECT s.id,'movie:'||m.movie_id,'movie',m.movie_id,m.title,m.tmdb_id
+        FROM shelves s CROSS JOIN movie_metadata m WHERE m.tmdb_id<=8"#).bind(owner).execute(&pool).await?;
+    let start = Instant::now();
+    home_fixture::refresh(&pool).await?;
+    println!(
+        "FIRST_DISPLAY movies={movies} series={shows} publish_ms={:.2}",
+        ms(start)
+    );
+    let catalog = Arc::new(HomeCatalog::production());
+    let repo = HomeRepository::new(pool.clone(), catalog.clone());
+    let uow = state.unit_of_work();
+    let c = uow.content_access.resolve_corpus(owner).await?;
+    let (revision, mut rows) = repo.preferences(&c).await?;
+    let visible = [
+        CONTINUE_WATCHING,
+        "recently_added_movies",
+        "recently_released_movies",
+        "audience_rating_picks",
+        "continue_series",
+        "unwatched_series",
+        "recently_added_series",
+        "movies_up_to_90",
+        "comedy_series",
+    ];
+    for row in &mut rows {
+        row.hidden = !visible.contains(&row.row_key.as_str());
+    }
+    repo.layout(
+        &c,
+        HomeLayoutRequest {
+            schema_version: 1,
+            mutation_id: Uuid::now_v7(),
+            expected_revision: revision,
+            expected_catalog_revision: catalog.revision().to_owned(),
+            rows,
+            suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+        },
+    )
+    .await?;
+    let source = "/api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1";
+    // The first HTTP response includes cold definition and shelf registration.
+    let start = Instant::now();
+    let first = server
+        .get(source)
+        .add_header("authorization", &bearer)
+        .await;
+    first.assert_status_ok();
+    println!(
+        "FIRST_DISPLAY home_first_http_ms={:.2} bytes={}",
+        ms(start),
+        first.as_bytes().len()
+    );
+    for run in 0..7 {
+        let start = Instant::now();
+        let (home, queries) = statement_probe::count(home::read(
+            State(state.clone()),
+            Extension(c.clone()),
+            Extension(catalog.clone()),
+            Query(HomeQuery {
+                include_hidden: true,
+                limit: Some(20),
+                sources_version: Some(2),
+                channel_resume_version: Some(1),
+            }),
+        ))
+        .await;
+        let elapsed = ms(start);
+        let response =
+            home.map_err(|e| anyhow::anyhow!("{e:?}"))?.0.data.unwrap();
+        assert_eq!(
+            response.rows.iter().filter(|r| !r.hidden).count(),
+            visible.len()
+        );
+        let unavailable = response
+            .rows
+            .iter()
+            .filter(|r| r.state == HomeRowState::Unavailable)
+            .count();
+        let cards = response.rows.iter().map(|r| r.items.len()).sum::<usize>();
+        let start = Instant::now();
+        let _ = repo.snapshot_for_display(&c, true).await?;
+        let layout = ms(start);
+        let start = Instant::now();
+        uow.watch_status
+            .get_continue_watching_authorized(&c, 20)
+            .await?;
+        let resume = ms(start);
+        let start = Instant::now();
+        repo.evaluate_many(&c, &visible[1..], 20).await?;
+        let rules = ms(start);
+        let start = Instant::now();
+        let (collections, list_queries) = statement_probe::count(
+            uow.collections.authorized(&c)?.list_collections(
+                ListCollectionsRequest {
+                    page: CollectionPagination {
+                        cursor: None,
+                        limit: 50,
+                    },
+                    include_item_counts: true,
+                    ..Default::default()
+                },
+                CollectionReadMode::Normal,
+            ),
+        )
+        .await;
+        let list = ms(start);
+        let collections = collections?;
+        assert!(collections.collections.len() >= 24);
+        println!(
+            "FIRST_DISPLAY run={run} home_ms={elapsed:.2} queries={queries} cards={cards} unavailable={unavailable} snapshot_ms={layout:.2} resume_ms={resume:.2} rules_ms={rules:.2} collections_ms={list:.2} listed={} list_queries={list_queries}",
+            collections.collections.len()
+        );
+    }
+    for run in 0..5 {
+        for (name, path) in [
+            ("home", source),
+            (
+                "collections",
+                "/api/v1/collections?limit=50&include_item_counts=true",
+            ),
+            ("native_caps", v1::native::CAPABILITIES),
+            ("guide_caps", "/api/v1/channels/capabilities"),
+            (
+                "desktop_caps",
+                "/api/v1/channels/standard-desktop/capabilities?version=1",
+            ),
+            (
+                "definitions",
+                "/api/v1/channels?personal_channels_version=1&collection_source_version=1",
+            ),
+            (
+                "mode",
+                "/api/v1/channel-mode?personal_channels_version=1&collection_source_version=1",
+            ),
+        ] {
+            let start = Instant::now();
+            let result =
+                server.get(path).add_header("authorization", &bearer).await;
+            println!(
+                "FIRST_DISPLAY run={run} route={name} ms={:.2} bytes={} status={}",
+                ms(start),
+                result.as_bytes().len(),
+                result.status_code()
+            );
+            result.assert_status_ok();
+        }
+        let start = Instant::now();
+        let result=server.post(v1::libraries::ALL_INDICES).add_header("authorization",&bearer)
+            .json(&json!({"schema_version":1,"request_id":Uuid::now_v7(),"filters":{"genres":[],"sort":"title","order":"ascending"},"expected":null})).await;
+        let index = ms(start);
+        result.assert_status_ok();
+        let start = Instant::now();
+        let data = result.json::<ApiResponse<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>>().data.unwrap();
+        let decode = ms(start);
+        let ids = data
+            .items
+            .iter()
+            .take(30)
+            .map(|item| item.media_id)
+            .collect::<Vec<_>>();
+        let start = Instant::now();
+        let cards=server.post(v1::media::RESOLVE_CARDS).add_header("authorization",&bearer)
+            .json(&json!({"schema_version":1,"request_id":Uuid::now_v7(),"media_ids":ids,"expected":data.stamp})).await;
+        cards.assert_status_ok();
+        println!(
+            "FIRST_DISPLAY run={run} index_ms={index:.2} index_bytes={} decode_ms={decode:.2} first_30_cards_ms={:.2} card_bytes={}",
+            result.as_bytes().len(),
+            ms(start),
+            cards.as_bytes().len()
+        );
+    }
+    Ok(())
+}

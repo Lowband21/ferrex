@@ -2338,3 +2338,6 @@ async fn home_catalog_rows_project_mixed_sources_and_measure_warm_reads(
     }
     Ok(())
 }
+
+#[path = "fixtures/first_display.rs"]
+mod first_display;

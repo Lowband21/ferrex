@@ -125,6 +125,14 @@ pub(crate) async fn fixture_transport(
     configure: impl FnOnce(&mut HomeResponse),
     routes: Vec<ResponseRoute>,
 ) -> (Box<State>, std::thread::JoinHandle<()>) {
+    fixture_before_home_read(configure, routes, |_| {}).await
+}
+
+async fn fixture_before_home_read(
+    configure: impl FnOnce(&mut HomeResponse),
+    routes: Vec<ResponseRoute>,
+    before: impl FnOnce(&mut State),
+) -> (Box<State>, std::thread::JoinHandle<()>) {
     let identity = TestApiService::new("http://127.0.0.1:9");
     let user = identity.fetch_current_user().await.unwrap();
     let permissions = identity.fetch_my_permissions().await.unwrap();
@@ -269,6 +277,7 @@ pub(crate) async fn fixture_transport(
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
+    before(&mut state);
     let task = reconcile(&mut state);
     if let Some(mut stream) = iced_runtime::task::into_stream(task) {
         while let Some(iced_runtime::Action::Output(DomainMessage::Ui(
@@ -1202,6 +1211,135 @@ fn timing_summary(name: &str, mut samples: Vec<Duration>) {
     );
 }
 
+/// Count real Details controls in the native tree, independently of the
+/// retained layout and the last viewport report. A slot alone is not a card.
+fn home_controls(state: &State, renderer: &mut iced::Renderer) -> usize {
+    use iced::advanced::widget::Operation;
+    struct Cards {
+        expected: std::collections::HashSet<iced::widget::Id>,
+        count: usize,
+    }
+    impl Operation for Cards {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn custom(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            _: iced::Rectangle,
+            _: &mut dyn std::any::Any,
+        ) {
+            if id.is_some_and(|id| self.expected.contains(id)) {
+                self.count += 1;
+            }
+        }
+    }
+    let mut ui = iced_runtime::UserInterface::build(
+        crate::domains::ui::home_rows::view::content(state),
+        state.window_size,
+        iced_runtime::user_interface::Cache::default(),
+        renderer,
+    );
+    let snapshot = snapshot(state).expect("current Home");
+    let expected = visible_rows(state)
+        .flat_map(|row| snapshot.occurrences(row))
+        .map(|(key, _)| {
+            iced::widget::Id::from(format!(
+                "desktop-home-details:{}",
+                key.presentation_id()
+            ))
+        })
+        .collect();
+    let mut cards = Cards { expected, count: 0 };
+    ui.operate(renderer, &mut cards);
+    cards.count
+}
+
+/// Cold, authorized desktop host through HTTP, admission, first layout,
+/// viewport receipt and first image request. Supply a known local RGBA tile to
+/// measure a populated card independently of an image server or disk cache.
+#[tokio::test]
+#[ignore = "explicit desktop Home first-window profile, requires a headless renderer"]
+async fn home_rows_view_build_timing_cold() {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage, tabs::TabId,
+        windows::WindowKind,
+    };
+    use std::time::Instant;
+    let size = iced::Size::new(1920., 1080.);
+    let mut renderer = headless_renderer();
+    for run in 0..7 {
+        let mut start = Instant::now();
+        let (mut state, server) = fixture_before_home_read(
+            |wire| {
+                six_by_forty(wire);
+                for row in &mut wire.rows {
+                    row.items.truncate(20);
+                }
+            },
+            vec![],
+            |state| {
+                state
+                    .windows
+                    .set(WindowKind::Main, iced::window::Id::unique());
+                state.window_size = size;
+                state.interface_mode = crate::state::InterfaceMode::Desktop;
+                state.tab_manager.get_or_create_tab(TabId::Home);
+                state.tab_manager.set_active_tab(TabId::Home);
+                start = Instant::now();
+            },
+        )
+        .await;
+        let ms = || start.elapsed().as_secs_f64() * 1000.;
+        let data = ms();
+        assert_eq!(snapshot(&state).unwrap().wire().rows.len(), 6);
+        let first = home_controls(&state, &mut renderer);
+        let first_layout = ms();
+        for message in build_and_deliver(
+            crate::domains::ui::home_rows::view::content(&state),
+            &mut renderer,
+            size,
+            iced::mouse::Cursor::Unavailable,
+            &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                Instant::now(),
+            ))],
+        ) {
+            if let UiMessage::Library(LibraryUiMessage::HomeRows(message)) =
+                message
+            {
+                drop(runtime::update(&mut state, message));
+            }
+        }
+        let visible = desktop_visible(&state).len();
+        let request = state
+            .image_service
+            .get_next_request()
+            .expect("first image demand");
+        let art = ms();
+        let bytes = 180 * 270 * 4;
+        state.image_service.mark_loaded(
+            &request,
+            iced::widget::image::Handle::from_rgba(
+                180,
+                270,
+                vec![128u8; bytes],
+            ),
+            bytes as u64,
+        );
+        let settled = home_controls(&state, &mut renderer);
+        let populated = ms();
+        assert!(
+            settled > 0
+                && visible > 0
+                && state.image_service.is_loaded(&request)
+        );
+        println!(
+            "FIRST_DISPLAY home_cold run={run} data_ms={data:.2} first_layout_ms={first_layout:.2} controls={first} first_art_request_ms={art:.2} local_tile_layout_ms={populated:.2} measured_controls={settled} visible={visible}"
+        );
+        server.join().unwrap();
+    }
+}
+
 /// Before/after evidence for the Home row lane. Run in a release-like profile:
 /// `cargo test --profile priority -p ferrex-player-ui home_rows_view_build_timing -- --ignored --nocapture`.
 #[tokio::test]
@@ -1366,4 +1504,33 @@ async fn home_rows_view_build_timing() {
         samples.push(start.elapsed());
     }
     timing_summary("desktop_cursor_moved_event", samples);
+    drop(ui);
+
+    // Warm resident handles isolate mounting a card from a network image load.
+    let images = image_demands(&desktop);
+    for request in &images {
+        desktop.image_service.mark_loaded(
+            request,
+            iced::widget::image::Handle::from_rgba(1, 1, vec![128u8; 4]),
+            4,
+        );
+    }
+    let settled = home_controls(&desktop, &mut renderer);
+    assert!(settled > 0);
+    runtime::invalidate(&mut desktop);
+    let refresh = home_controls(&desktop, &mut renderer);
+    desktop.domains.ui.state.view = ViewState::Player;
+    assert!(begin(&mut desktop).is_none());
+    desktop.domains.ui.state.view = ViewState::Library;
+    assert!(begin(&mut desktop).is_some());
+    runtime::initialize(&mut desktop);
+    let returning = home_controls(&desktop, &mut renderer);
+    let retained = images
+        .iter()
+        .filter(|r| desktop.image_service.is_loaded(r))
+        .count();
+    println!(
+        "FIRST_DISPLAY home_controls settled={settled} refresh={refresh} returning={returning} resident={retained}/{}",
+        images.len()
+    );
 }

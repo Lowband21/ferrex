@@ -3396,6 +3396,95 @@ mod landing_tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "explicit first visible page and complete directory profile"]
+    async fn first_display_profile_collections() {
+        use ferrex_core::api::types::collections::ListCollectionsResponse;
+        use ferrex_player_api::{
+            ApiClient,
+            adapters::ApiClientAdapter,
+            testing::http::{Http, Reply},
+        };
+        use futures::StreamExt;
+        use std::time::{Duration, Instant};
+
+        let (_, detail) = editor_fixture().await;
+        for delay_ms in [0, 60] {
+            let template = detail.summary.clone();
+            let http = Http::new(move |request| {
+                let offset = if request.target.contains("cursor=100") {
+                    100
+                } else if request.target.contains("cursor=50") {
+                    50
+                } else {
+                    0
+                };
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                Reply::data(ListCollectionsResponse {
+                    collections: (offset..offset + 50)
+                        .map(|i| {
+                            let mut summary = template.clone();
+                            summary.identity.id =
+                                CollectionId(Uuid::from_u128(1000 + i));
+                            summary.title = format!("Collection {i}");
+                            summary
+                        })
+                        .collect(),
+                    page: CollectionPageInfo {
+                        next_cursor: (offset < 100)
+                            .then(|| (offset + 50).to_string()),
+                        total: 150,
+                        limit: 50,
+                    },
+                })
+            });
+            for run in 0..5 {
+                let (mut state, _) = editor_fixture().await;
+                state.api_service = Arc::new(ApiClientAdapter::new(Arc::new(
+                    ApiClient::new(http.url.clone()),
+                )));
+                let mut tasks = Vec::new();
+                let mut first_ms = None;
+                let start = Instant::now();
+                tasks.push(start_collections_refresh(&mut state));
+                while let Some(task) = tasks.pop() {
+                    let Some(mut stream) =
+                        iced_runtime::task::into_stream(task)
+                    else {
+                        continue;
+                    };
+                    while let Some(action) = stream.next().await {
+                        if let iced_runtime::Action::Output(
+                            DomainMessage::Ui(UiMessage::Collections(msg)),
+                        ) = action
+                        {
+                            tasks.push(
+                                update_collections_ui(&mut state, msg).task,
+                            );
+                            if !collections_tab_mut(&mut state)
+                                .summaries
+                                .is_empty()
+                            {
+                                first_ms.get_or_insert_with(|| {
+                                    start.elapsed().as_secs_f64() * 1000.
+                                });
+                            }
+                        }
+                    }
+                }
+                let total_ms = start.elapsed().as_secs_f64() * 1000.;
+                assert_eq!(
+                    collections_tab_mut(&mut state).summaries.len(),
+                    150
+                );
+                println!(
+                    "FIRST_DISPLAY collections delay_ms={delay_ms} run={run} first_ms={:.2} complete_ms={total_ms:.2}",
+                    first_ms.unwrap()
+                );
+            }
+        }
+    }
+
     async fn editor_fixture() -> (State, CollectionDetail) {
         let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
         let summary = api

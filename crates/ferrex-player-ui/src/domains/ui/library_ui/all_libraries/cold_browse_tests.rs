@@ -179,6 +179,7 @@ fn normalized_home_fixture_query(
     Some(query)
 }
 struct HttpFixture {
+    body_bytes: Arc<AtomicU64>,
     url: String,
     calls: Calls,
     /// What the server answers for content access.
@@ -215,6 +216,8 @@ impl HttpFixture {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let calls = Calls::default();
         let ledger = calls.clone();
+        let body_bytes = Arc::new(AtomicU64::new(0));
+        let sent = body_bytes.clone();
         let access = Arc::new(std::sync::Mutex::new(grant.clone()));
         let answer = access.clone();
         let stop = Arc::new(AtomicBool::new(false));
@@ -379,6 +382,7 @@ impl HttpFixture {
                         .unwrap()
                     };
                     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                    sent.fetch_add(body.len() as u64, Ordering::Relaxed);
                     socket.write_all(&body).unwrap();
                     continue;
                 }
@@ -428,6 +432,7 @@ impl HttpFixture {
                     let body =
                         rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap();
                     write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                    sent.fetch_add(body.len() as u64, Ordering::Relaxed);
                     socket.write_all(&body).unwrap();
                     continue;
                 }
@@ -438,6 +443,7 @@ impl HttpFixture {
                         rkyv::to_bytes::<rkyv::rancor::Error>(&libraries)
                             .unwrap();
                     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                    sent.fetch_add(body.len() as u64, Ordering::Relaxed);
                     let _ = socket.write_all(&body);
                     continue;
                 }
@@ -701,11 +707,13 @@ impl HttpFixture {
                     },
                 );
                 write!(socket,"HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                sent.fetch_add(body.len() as u64, Ordering::Relaxed);
                 let _ = socket.write_all(&body);
             }
         });
         Self {
             url,
+            body_bytes,
             access,
             calls,
             stop,
@@ -763,6 +771,13 @@ async fn fixture_with_libraries(
     movie_count: u64,
     movie_library_count: usize,
 ) -> (State, HttpFixture, Vec<Library>) {
+    fixture_with_metadata(movie_count, movie_library_count, 0).await
+}
+async fn fixture_with_metadata(
+    movie_count: u64,
+    movie_library_count: usize,
+    overview_bytes: usize,
+) -> (State, HttpFixture, Vec<Library>) {
     let stub = TestApiService::new("fixture");
     let user = stub.fetch_current_user().await.unwrap();
     let mut libraries = (0..movie_library_count)
@@ -783,11 +798,15 @@ async fn fixture_with_libraries(
     };
     let mut movies: Vec<Media> = (1..=movie_count)
         .map(|i| {
-            Media::Movie(Box::new(movie_reference(
+            let mut reference = movie_reference(
                 libraries[i as usize % movie_library_count].id,
                 MovieBatchId::new(1).unwrap(),
                 i,
-            )))
+            );
+            if overview_bytes > 0 {
+                reference.details.overview = Some("x".repeat(overview_bytes));
+            }
+            Media::Movie(Box::new(reference))
         })
         .collect();
     movies.extend((1..=40).map(|i| {
@@ -1968,4 +1987,104 @@ async fn bulk_selection_reuses_a_valid_retained_series_bundle_without_rich_reads
             .all(|(path, _)| !path.contains("references:resolve")
                 && !path.contains("series-bundles"))
     );
+}
+
+/// Same local service, catalog and action on both modes. Setup has published
+/// metadata and capabilities, but no index, title, image or archive is cached.
+#[tokio::test]
+#[ignore = "explicit Browse first-window and first-action profile"]
+async fn first_display_profile_browse() {
+    use std::time::Instant;
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        for run in 0..7 {
+            let (mut state, server, libraries) =
+                fixture_with_metadata(4000, 2, 1024).await;
+            metadata(&mut state, libraries).await;
+            capabilities(&mut state).await;
+            library_surface::retained_mut(&mut state).preferences.browse = mode;
+            server.rich.store(true, Ordering::SeqCst);
+            server.calls.lock().unwrap().clear();
+            server.body_bytes.store(0, Ordering::Relaxed);
+            let start = Instant::now();
+            let mut reducer_us = 0;
+            for _ in 0..4 {
+                let tasks = Task::batch([
+                    catalogue_bootstrap::reconcile(&mut state),
+                    card_summaries::ensure_browse(&mut state),
+                    reconcile(&mut state),
+                ]);
+                let responses = startup_outputs(tasks).await;
+                if responses.is_empty() {
+                    break;
+                }
+                let before = Instant::now();
+                for message in responses {
+                    drop(apply(&mut state, message));
+                }
+                reducer_us += before.elapsed().as_micros();
+                if applied(&state).is_some_and(|index| {
+                    let first = index.index.movies[0];
+                    card_summaries::lookup(
+                        &state,
+                        first.media_id,
+                        Some(first.library_id),
+                    )
+                    .is_some_and(|card| card.summary.is_some())
+                }) {
+                    break;
+                }
+            }
+            let ready_ms = start.elapsed().as_secs_f64() * 1000.;
+            let key = applied(&state).unwrap().index.movies[0];
+            assert!(
+                card_summaries::lookup(
+                    &state,
+                    key.media_id,
+                    Some(key.library_id)
+                )
+                .unwrap()
+                .summary
+                .is_some()
+            );
+            let bytes = server.body_bytes.load(Ordering::Relaxed);
+            let (calls, archives) = {
+                let requests = server.calls.lock().unwrap();
+                (
+                    requests.len(),
+                    requests
+                        .iter()
+                        .filter(|(path, _)| {
+                            path.ends_with("/movie-batches")
+                                || path.ends_with("/series-bundles")
+                        })
+                        .count(),
+                )
+            };
+            let start = Instant::now();
+            let task = browse_actions::update(
+                &mut state,
+                browse_actions::Message::Start(
+                    key,
+                    browse_actions::Action::Details,
+                ),
+            )
+            .task;
+            if !matches!(
+                state.domains.ui.state.view,
+                ViewState::MovieDetail { .. }
+            ) {
+                let message = output(task).await;
+                drop(apply(&mut state, message));
+            }
+            assert!(matches!(
+                state.domains.ui.state.view,
+                ViewState::MovieDetail { .. }
+            ));
+            println!(
+                "FIRST_DISPLAY browse {mode:?} run={run} data_ms={ready_ms:.2} reducer_us={reducer_us} requests={calls} archives={archives} bytes={bytes} details_ms={:.2} details_bytes={}",
+                start.elapsed().as_secs_f64() * 1000.,
+                server.body_bytes.load(Ordering::Relaxed) - bytes
+            );
+        }
+    }
 }

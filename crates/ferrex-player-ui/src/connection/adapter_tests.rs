@@ -29,7 +29,8 @@ use std::sync::{Arc, Mutex};
 const SERVER_ID: uuid::Uuid = uuid::Uuid::from_u128(0xc0de_0001);
 
 fn user() -> User {
-    let now = chrono::Utc::now();
+    // A restored profile and its server readback have the same timestamps.
+    let now = chrono::DateTime::UNIX_EPOCH;
     let mut user = User {
         id: uuid::Uuid::from_u128(0xc0de_0002),
         username: "viewer".into(),
@@ -71,6 +72,8 @@ fn token(access: &str) -> AuthToken {
 /// it as they go.
 #[derive(Default)]
 struct Script {
+    /// One server delay per independent HTTP request in the startup profile.
+    response_delay: Duration,
     /// The server is down: every request goes unanswered.
     down: bool,
     /// The access token the server accepts; any other bearer gets 401.
@@ -197,7 +200,14 @@ impl Host {
         let script = Arc::new(Mutex::new(script));
         let http = {
             let script = script.clone();
-            Http::new(move |request| answer(&script, request))
+            Http::new(move |request| {
+                let response = answer(&script, request);
+                let delay = script.lock().unwrap().response_delay;
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                response
+            })
         };
         let mut state = Box::new(State::new(http.url.clone()));
         let api = ApiClient::new(http.url.clone());
@@ -384,6 +394,34 @@ fn retry_at(state: &State) -> Option<u64> {
             next_retry_at_us, ..
         }) => *next_retry_at_us,
         _ => None,
+    }
+}
+
+/// Excludes creating the fixture, including its first encrypted write. Time
+/// from the very first poll of the desktop host through its Ready transition.
+/// Keep production dependencies optimized when timing the storage path.
+#[tokio::test]
+#[ignore = "explicit saved-session and network delay profile"]
+async fn first_display_profile_connection() {
+    for delay_ms in [0, 60] {
+        for run in 0..5 {
+            let mut host = Host::new(|script| {
+                script.response_delay = Duration::from_millis(delay_ms);
+            })
+            .await;
+            let start = host_clock::suspend_inclusive_us();
+            host.until("Ready", ready).await;
+            let elapsed = host_clock::suspend_inclusive_us() - start;
+            let at = |path| (host.arrived(path, 0)[0].at_us - start) / 1000;
+            println!(
+                "FIRST_DISPLAY connect delay_ms={delay_ms} run={run} probe_at_ms={} user_at_ms={} permissions_at_ms={} verify_at_ms={} ready_ms={}",
+                at(v1::setup::STATUS),
+                at(v1::users::CURRENT),
+                at(v1::roles::MY_PERMISSIONS),
+                at(CONTENT_ACCESS_PATH),
+                elapsed / 1000,
+            );
+        }
     }
 }
 
