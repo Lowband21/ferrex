@@ -327,8 +327,21 @@ fn from_full(
         }),
     })
 }
+// A collection can open over Home or either Browse grid. The shell keeps
+// that scope for Back. The collection owns its member reads and can use a
+// qualified local record regardless of the return destination.
+fn card_scope(state: &State) -> Scope {
+    if matches!(
+        state.domains.ui.state.view,
+        ViewState::CollectionDetail { .. }
+    ) {
+        Scope::Collections
+    } else {
+        state.domains.ui.state.scope
+    }
+}
 fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
-    match state.domains.ui.state.scope {
+    match card_scope(state) {
         Scope::BrowseAll => all_libraries::applied(state).map(|a| &a.stamp),
         Scope::Library(id) => {
             scoped_indices::applied(state, id).map(|a| &a.stamp)
@@ -371,7 +384,7 @@ pub fn lookup(
             },
         );
     }
-    if state.domains.ui.state.scope == Scope::Home {
+    if card_scope(state) == Scope::Home {
         return None;
     }
     from_full(state, id, expected)

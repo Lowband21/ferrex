@@ -137,6 +137,28 @@ pub(crate) struct CollectionAsyncState {
     account: Option<CollectionAccount>,
     requests: HashMap<CollectionOperation, Uuid>,
     metadata_reload: HashSet<CollectionId>,
+    directory: Option<DirectoryRead>,
+}
+
+/// Empty directories publish pages immediately. A refresh of an existing
+/// directory keeps the old ordered list intact until its replacement is
+/// complete. Each page is its own generation- and account-guarded request.
+#[derive(Debug, Default)]
+struct DirectoryRead {
+    cursors: HashSet<String>,
+    replacement: Option<Vec<CollectionSummary>>,
+}
+impl DirectoryRead {
+    fn advance(
+        &mut self,
+        page: &CollectionPageInfo,
+    ) -> Result<Option<String>, String> {
+        match page.next_cursor.as_ref() {
+            None => Ok(None),
+            Some(cursor) if !cursor.is_empty() && self.cursors.insert(cursor.clone()) => Ok(Some(cursor.clone())),
+            Some(_) => Err("The server repeated a collections page. Retry to refresh the list.".into()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -464,38 +486,42 @@ impl CollectionsMessage {
 pub async fn load_collection_summaries(
     api_service: Arc<dyn ApiService>,
 ) -> Result<CollectionListPayload, String> {
+    let mut read = DirectoryRead::default();
     let mut summaries = Vec::new();
     let mut cursor = None;
-    let mut last_page: CollectionPageInfo;
-    let page_limit =
-        DEFAULT_COLLECTION_PAGE_LIMIT.min(MAX_COLLECTION_PAGE_LIMIT);
-
     loop {
-        let response = api_service
-            .list_collections(ListCollectionsRequest {
-                page: CollectionPagination {
-                    cursor: cursor.clone(),
-                    limit: page_limit,
-                },
-                include_archived: false,
-                include_item_counts: true,
-                ..ListCollectionsRequest::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-
-        cursor = response.page.next_cursor.clone();
-        last_page = response.page;
-        summaries.extend(response.collections);
-
+        let payload = load_directory_page(api_service.clone(), cursor).await?;
+        cursor = read.advance(&payload.page)?;
+        summaries.extend(payload.summaries);
         if cursor.is_none() {
-            break;
+            return Ok(CollectionListPayload {
+                summaries,
+                page: payload.page,
+            });
         }
     }
+}
 
+async fn load_directory_page(
+    api_service: Arc<dyn ApiService>,
+    cursor: Option<String>,
+) -> Result<CollectionListPayload, String> {
+    let response = api_service
+        .list_collections(ListCollectionsRequest {
+            page: CollectionPagination {
+                cursor,
+                limit: DEFAULT_COLLECTION_PAGE_LIMIT
+                    .min(MAX_COLLECTION_PAGE_LIMIT),
+            },
+            include_archived: false,
+            include_item_counts: true,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(CollectionListPayload {
-        summaries,
-        page: last_page,
+        summaries: response.collections,
+        page: response.page,
     })
 }
 
@@ -1430,8 +1456,9 @@ pub fn update_collections_ui(
                 requests.remove(&CollectionOperation::Detail(id));
                 requests.remove(&CollectionOperation::Items(id));
                 if invalidated_list {
-                    collections_tab_mut(state).load_state =
-                        CollectionsLoadState::NotLoaded;
+                    let tab = collections_tab_mut(state);
+                    tab.async_state.directory = None;
+                    tab.load_state = CollectionsLoadState::NotLoaded;
                 }
             }
             update_collections_ui(state, *completion)
@@ -1440,10 +1467,40 @@ pub fn update_collections_ui(
             DomainUpdateResult::task(start_collections_refresh(state))
         }
         CollectionsMessage::Loaded(result) => {
-            let loaded = result.is_ok();
             let tab = collections_tab_mut(state);
+            let mut read = tab.async_state.directory.take();
+            let result = result.and_then(|page| {
+                let next = match &mut read {
+                    Some(read) => read.advance(&page.page)?,
+                    None => None,
+                };
+                Ok((page, next))
+            });
+            let loaded = result.is_ok();
             match result {
-                Ok(payload) => tab.mark_loaded(payload.summaries, payload.page),
+                Ok((mut payload, next)) => {
+                    if let Some(mut read) = read {
+                        let summaries = read
+                            .replacement
+                            .as_mut()
+                            .unwrap_or(&mut tab.summaries);
+                        summaries.append(&mut payload.summaries);
+                        if let Some(cursor) = next {
+                            if read.replacement.is_none() {
+                                tab.page = Some(payload.page);
+                            }
+                            tab.async_state.directory = Some(read);
+                            return DomainUpdateResult::task(
+                                request_directory_page(state, Some(cursor)),
+                            );
+                        }
+                        payload.summaries =
+                            read.replacement.unwrap_or_else(|| {
+                                std::mem::take(&mut tab.summaries)
+                            });
+                    }
+                    tab.mark_loaded(payload.summaries, payload.page);
+                }
                 Err(message) => tab.mark_error(message),
             }
             // Refresh also reconciles an open detail against the new directory
@@ -1844,6 +1901,17 @@ fn handle_create_completed(
                     tab.load_state = CollectionsLoadState::Loaded;
                 }
                 tab.mark_detail_loaded(detail);
+                // A concurrent list was ordered before this create. Drop
+                // its cursor and keep the new shelf visible on return.
+                if tab
+                    .async_state
+                    .requests
+                    .remove(&CollectionOperation::List)
+                    .is_some()
+                {
+                    tab.async_state.directory = None;
+                    tab.load_state = CollectionsLoadState::NotLoaded;
+                }
             }
             open_collection_detail(state, collection_id)
         }
@@ -2390,13 +2458,24 @@ pub fn ensure_collections_loaded(state: &mut State) -> Task<DomainMessage> {
 
 pub fn start_collections_refresh(state: &mut State) -> Task<DomainMessage> {
     sync_collection_account(state);
-    collections_tab_mut(state).mark_loading();
-    let api_service = state.api_service.clone();
+    let tab = collections_tab_mut(state);
+    tab.mark_loading();
+    tab.async_state.directory = Some(DirectoryRead {
+        replacement: (!tab.summaries.is_empty()).then(Vec::new),
+        ..Default::default()
+    });
+    request_directory_page(state, None)
+}
 
+fn request_directory_page(
+    state: &mut State,
+    cursor: Option<String>,
+) -> Task<DomainMessage> {
+    let api_service = state.api_service.clone();
     guarded_collection_task(
         state,
         CollectionOperation::List,
-        Task::perform(load_collection_summaries(api_service), |result| {
+        Task::perform(load_directory_page(api_service, cursor), |result| {
             DomainMessage::Ui(CollectionsMessage::Loaded(result).into())
         }),
     )
@@ -3622,6 +3701,98 @@ mod landing_tests {
             ),
         );
         assert_eq!(collections_tab(&state).unwrap().edit_forms[&id], before);
+    }
+
+    fn current_page_request(state: &State) -> CollectionRequest {
+        let tab = collections_tab(state).unwrap();
+        CollectionRequest {
+            operation: CollectionOperation::List,
+            generation: tab.async_state.requests[&CollectionOperation::List],
+            account: collection_account(state),
+        }
+    }
+
+    fn respond_page(
+        state: &mut State,
+        request: CollectionRequest,
+        row: CollectionSummary,
+        next: Option<&str>,
+    ) {
+        drop(update_collections_ui(
+            state,
+            completed(
+                request,
+                CollectionsMessage::Loaded(Ok(CollectionListPayload {
+                    summaries: vec![row],
+                    page: CollectionPageInfo {
+                        total: 2,
+                        limit: 1,
+                        next_cursor: next.map(str::to_owned),
+                    },
+                })),
+            ),
+        ));
+    }
+
+    #[tokio::test]
+    async fn first_collection_page_is_usable_while_a_late_page_or_retry_cannot_roll_it_back()
+     {
+        let (mut state, detail) = editor_fixture().await;
+        let first = detail.summary;
+        let mut second = first.clone();
+        second.identity.id = CollectionId(Uuid::new_v4());
+        second.title = "Second shelf".into();
+        collections_tab_mut(&mut state).summaries.clear();
+        drop(start_collections_refresh(&mut state));
+        let a = current_page_request(&state);
+        respond_page(&mut state, a.clone(), first.clone(), Some("next"));
+        let tab = collections_tab(&state).unwrap();
+        assert!(tab.load_state.is_loading());
+        assert_eq!(tab.summaries, std::slice::from_ref(&first));
+        let b = current_page_request(&state);
+        respond_page(&mut state, a, second.clone(), None);
+        assert_eq!(
+            collections_tab(&state).unwrap().summaries,
+            std::slice::from_ref(&first)
+        );
+        respond_page(&mut state, b, second.clone(), Some("next"));
+        let tab = collections_tab(&state).unwrap();
+        assert!(matches!(tab.load_state, CollectionsLoadState::Error(_)));
+        assert_eq!(tab.summaries, std::slice::from_ref(&first));
+        drop(start_collections_refresh(&mut state));
+        let a = current_page_request(&state);
+        respond_page(&mut state, a, second.clone(), Some("next"));
+        assert_eq!(
+            collections_tab(&state).unwrap().summaries,
+            std::slice::from_ref(&first)
+        );
+        let b = current_page_request(&state);
+        respond_page(&mut state, b, first.clone(), None);
+        assert_eq!(
+            collections_tab(&state).unwrap().summaries,
+            vec![second, first]
+        );
+        assert!(matches!(
+            collections_tab(&state).unwrap().load_state,
+            CollectionsLoadState::Loaded
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_retired_directory_cannot_publish_a_late_page_into_another_session()
+     {
+        let (mut state, detail) = editor_fixture().await;
+        collections_tab_mut(&mut state).summaries.clear();
+        drop(start_collections_refresh(&mut state));
+        let a = current_page_request(&state);
+        respond_page(&mut state, a, detail.summary.clone(), Some("last"));
+        let last = current_page_request(&state);
+        reset_collection_session(&mut state);
+        drop(start_collections_refresh(&mut state));
+        let current = current_page_request(&state);
+        respond_page(&mut state, last, detail.summary, None);
+        assert!(collections_tab(&state).unwrap().summaries.is_empty());
+        assert_eq!(current_page_request(&state).generation, current.generation);
     }
 
     #[tokio::test]

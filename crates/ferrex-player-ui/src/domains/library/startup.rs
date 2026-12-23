@@ -177,7 +177,12 @@ fn needs_rich(state: &State) -> bool {
         return true;
     }
     match state.domains.ui.state.view {
-        ViewState::Channels => true,
+        // The desktop directory gets titles, guide facts and positions from
+        // Channels. Only finite editing and ten-foot still use the local catalogue.
+        ViewState::Channels => {
+            state.interface_mode.is_tenfoot()
+                || state.domains.ui.state.channels.personal_finite
+        }
         ViewState::Library => match state.domains.ui.state.scope {
             Scope::Home => true,
             Scope::BrowseAll => {

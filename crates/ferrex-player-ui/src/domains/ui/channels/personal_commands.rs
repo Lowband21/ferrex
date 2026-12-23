@@ -361,19 +361,19 @@ async fn read(
             };
             let ready =
                 capabilities.personal_channels.as_ref().and_then(limits);
-            let standard = if ready.is_some() {
-                api.standard_desktop_capabilities().await.unwrap_or(None)
-            } else {
-                None
-            };
             let mut following_channel = None;
             let mut ambiguous_following = false;
             // A failure to read optional play positions must not prevent
             // finding or editing a definition. The board re-reads on open.
             let mut facts = super::guide::GuideFacts::new();
-            let channels = if ready.is_some() {
-                let (definitions, mode) =
-                    futures::join!(api.list(), api.mode());
+            let (channels, standard) = if ready.is_some() {
+                // These reads all use the same negotiated personal API. Optional
+                // editor features and play positions have independent fallbacks.
+                let (definitions, mode, standard) = futures::join!(
+                    api.list(),
+                    api.mode(),
+                    api.standard_desktop_capabilities()
+                );
                 let rows = definitions?
                     .into_iter()
                     .map(|d| match d {
@@ -442,7 +442,7 @@ async fn read(
                         }
                     }
                 }
-                rows
+                (rows, standard.unwrap_or(None))
             } else {
                 let (definitions, mode) = futures::join!(
                     service.list_channels(),
@@ -474,7 +474,7 @@ async fn read(
                         }
                     }
                 }
-                rows
+                (rows, None)
             };
             if ambiguous_following {
                 return Err(protocol(false));
@@ -1343,6 +1343,51 @@ mod directory_tests {
         testing::http::{Http, Reply},
     };
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn directory_reads_start_before_optional_features_are_known() {
+        let (release, held) = std::sync::mpsc::channel();
+        let held = std::sync::Mutex::new(Some(held));
+        let (send, mut started) = tokio::sync::mpsc::unbounded_channel();
+        let http = Http::new(move |request| {
+            let path = request.target.split('?').next().unwrap();
+            let mut reply = directory_reply(path);
+            if path.ends_with("/standard-desktop/capabilities") {
+                reply.body_gate = Some((
+                    Default::default(),
+                    held.lock().unwrap().take().unwrap(),
+                ));
+            }
+            if path != "/api/v1/channels/capabilities" {
+                send.send(path.to_owned()).unwrap();
+            }
+            reply
+        });
+        let read = directory(client(&http).await);
+        let unblock = async {
+            let mut paths = Vec::new();
+            for _ in 0..3 {
+                paths.push(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        started.recv(),
+                    )
+                    .await
+                    .expect(
+                        "directory reads must overlap optional capabilities",
+                    )
+                    .unwrap(),
+                );
+            }
+            release.send(()).unwrap();
+            assert!(paths.iter().any(|p| p == "/api/v1/channels"));
+            assert!(paths.iter().any(|p| p == "/api/v1/channel-mode"));
+        };
+        let (result, ()) = tokio::join!(read, unblock);
+        assert!(matches!(result.unwrap(), ReadResponse::DirectoryStandard {
+            channels, limits: Some(_), standard: None, ..
+        } if channels.len() == 20));
+    }
 
     fn directory_reply(path: &str) -> Reply {
         match path.split('?').next().unwrap() {

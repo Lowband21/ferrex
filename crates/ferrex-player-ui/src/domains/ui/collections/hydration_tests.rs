@@ -1076,6 +1076,11 @@ async fn real_shared_summary_consumer_keeps_cold_and_full_actions_separate() {
         };
         drop(cards::update(&mut state, message));
         assert_eq!(cards::support(&state), Some(true));
+        // Opening a collection from Home keeps Home as the return scope.
+        // Its visit-only display policy must not force another request here.
+        state.domains.ui.state.scope =
+            crate::domains::ui::shell_ui::Scope::Home;
+        assert_eq!(lookup(&state, original.members[0].media_id), full);
         let presentation = collections::presentation_changed(&mut state);
         if full {
             assert!(iced_runtime::task::into_stream(presentation).is_none());

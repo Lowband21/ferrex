@@ -1654,7 +1654,13 @@ async fn canonical_consumers_and_explicit_unsupported_compatibility_prepare_comp
         assert_no_rich(&server.calls);
         server.rich.store(true, Ordering::SeqCst);
         match consumer {
-            "channels" => state.domains.ui.state.view = ViewState::Channels,
+            "channels" => {
+                state.domains.ui.state.view = ViewState::Channels;
+                let idle = catalogue_bootstrap::reconcile(&mut state);
+                assert!(startup_outputs(idle).await.is_empty());
+                assert_no_rich(&server.calls);
+                state.domains.ui.state.channels.personal_finite = true;
+            }
             "all-posters" => {
                 library_surface::retained_mut(&mut state).preferences.browse =
                     ViewMode::Posters
