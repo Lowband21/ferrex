@@ -31,6 +31,8 @@ use std::{
 /// A stream one viewer watches.
 #[derive(Debug)]
 pub struct Session {
+    /// What its conversions are counted under.
+    number: u64,
     stream: Stream,
     grid: Grid,
     pictures: Vec<Picture>,
@@ -38,6 +40,8 @@ pub struct Session {
     texts: Vec<Text>,
     /// The piece asked for last, on any track.
     near: AtomicUsize,
+    /// The picture asked for last.
+    picture: AtomicUsize,
 }
 
 /// What it takes to go on with a stream after a restart, while a player still
@@ -168,7 +172,9 @@ impl Session {
         let start = (facts.start * 1000.0).round() as u64;
         let keyframes = keyframes.map(|index| index.moved_back(start));
         let features = now.features.clone().ok_or(SessionError::NoTools)?;
+        let number = now.routes.stream();
         let setup = Arc::new(Setup {
+            stream: number,
             routes: now.routes.clone(),
             features,
             film,
@@ -214,6 +220,8 @@ impl Session {
             });
         }
         Ok(Self {
+            number,
+            picture: AtomicUsize::new(stream.first),
             stream,
             grid,
             pictures,
@@ -236,6 +244,11 @@ impl Session {
             routes: routes.collect(),
             heads: self.tracks().map(|track| track.mark()).collect(),
         }
+    }
+
+    /// Names it to [`Routes`](crate::hardware::Routes).
+    pub fn number(&self) -> u64 {
+        self.number
     }
 
     /// Whether this is such a stream, and in order.
@@ -326,13 +339,16 @@ impl Session {
                 Ok(Asset::Head(bytes))
             }
             _ => {
-                let n = piece_number(rest, ".m4s");
-                let n = n.ok_or(TrackError::NoSuchPiece)?;
-                if let Some(look) = track.look(n).await? {
+                let near = piece_number(rest, ".m4s");
+                let near = near.ok_or(TrackError::NoSuchPiece)?;
+                if let Some(look) = track.look(near).await? {
                     return Ok(Asset::Piece(look));
                 }
-                let piece = track.piece(n)?;
-                self.near.store(n, Ordering::Relaxed);
+                let piece = track.piece(near)?;
+                self.near.store(near, Ordering::Relaxed);
+                if kind == b'v' {
+                    self.picture.store(n, Ordering::Relaxed);
+                }
                 Ok(Asset::Piece(piece))
             }
         }
@@ -376,6 +392,17 @@ impl Session {
 
     pub fn grid(&self) -> &Grid {
         &self.grid
+    }
+
+    /// The picture its player gets now, by its place in the stream's plan.
+    pub fn picture(&self) -> usize {
+        self.picture.load(Ordering::Relaxed)
+    }
+
+    /// How many times faster than the film that picture is being converted,
+    /// if it is.
+    pub fn speed(&self) -> Option<f64> {
+        self.pictures.get(self.picture())?.track.speed()
     }
 }
 

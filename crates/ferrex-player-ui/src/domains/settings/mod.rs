@@ -9,6 +9,7 @@ pub mod messages;
 pub mod persistence;
 pub mod scan_intents;
 pub mod sections;
+pub mod server_playback;
 pub mod state;
 pub mod subtitles;
 pub mod update;

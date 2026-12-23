@@ -299,6 +299,20 @@ pub fn subscription_with_keyboard(
         );
     }
 
+    if crate::domains::settings::server_playback::is_shown(state) {
+        subscriptions.push(iced::time::every(Duration::from_secs(4)).map(
+            |_| {
+                use crate::domains::{
+                    settings::{server_playback, workspace},
+                    ui::settings_ui::SettingsUiMessage,
+                };
+                let tick = server_playback::Message::Tick;
+                let tick = workspace::Message::Playback(tick);
+                DomainMessage::Ui(SettingsUiMessage::Workspace(tick).into())
+            },
+        ));
+    }
+
     // Toast expiry subscription - tick every 100ms when toasts are active
     if state.domains.ui.state.toast_manager.has_toasts() {
         subscriptions.push(

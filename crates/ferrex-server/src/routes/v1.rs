@@ -756,6 +756,18 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         .route(v1::admin::STATS, get(admin_handlers::get_admin_stats))
         .route(MEDIA_ROOT_BROWSER, get(media_root::browse_media_root))
         .route(
+            v1::admin::playback::ACTIVITY,
+            get(crate::handlers::admin::playback::activity),
+        )
+        .route(
+            v1::admin::playback::LIMITS,
+            put(crate::handlers::admin::playback::limit),
+        )
+        .route(
+            v1::admin::playback::TEST,
+            post(crate::handlers::admin::playback::test),
+        )
+        .route(
             v1::admin::playback::DEVICES,
             get(crate::handlers::admin::playback::devices),
         )

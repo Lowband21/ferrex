@@ -5,13 +5,17 @@ use crate::{
     state::State,
 };
 use ferrex_core::{
-    api::types::{
-        content_access::UpdateContentAccessRequest,
-        discovery_settings::{
-            DiscoveryModelOverride, DiscoveryModelSettingsResponse,
-            DiscoveryModelSettingsUpdate,
+    api::{
+        routes::v1,
+        types::{
+            content_access::UpdateContentAccessRequest,
+            discovery_settings::{
+                DiscoveryModelOverride, DiscoveryModelSettingsResponse,
+                DiscoveryModelSettingsUpdate,
+            },
+            playback::PlaybackActivity,
+            users_admin::{CreateUserRequest, UpdateUserRequest},
         },
-        users_admin::{CreateUserRequest, UpdateUserRequest},
     },
     domain::users::rbac::{OverridePermissionRequest, Role, UserPermissions},
     domain::users::user::{UserSession, UserUpdateRequest},
@@ -24,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 static NEXT_REQUEST: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
-fn next_request() -> u64 {
+pub(super) fn next_request() -> u64 {
     NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 pub const POLICY_GROUPS: [(&str, &str); 4] = [
@@ -47,6 +51,7 @@ pub enum Route {
     Permissions(Uuid),
     Sessions(Option<Uuid>),
     Devices,
+    Playback,
     Policy,
     Discovery,
 }
@@ -164,6 +169,7 @@ pub enum Action {
 #[derive(Clone)]
 pub enum Message {
     Scan(super::scan_intents::controls::Message),
+    Playback(super::server_playback::Message),
     Open(Route),
     OpenSection(SettingsSection, Route),
     Scrolled(ViewportScope, f32),
@@ -199,6 +205,7 @@ pub struct Loaded {
     pub libraries: Vec<Value>,
     pub trusted: Vec<Value>,
     pub current_device_session_id: Option<Uuid>,
+    pub playback: Option<PlaybackActivity>,
 }
 impl Loaded {
     pub fn device(&self, id: Uuid) -> Option<&Value> {
@@ -229,6 +236,7 @@ pub struct Outcome {
 pub struct Workspace {
     pub performance_scroll_y: f32,
     pub scans: super::scan_intents::controls::Controls,
+    pub playback: super::server_playback::Page,
     pub route: Route,
     pub stack: Vec<ReturnPoint>,
     pub viewport: Option<Viewport>,
@@ -574,6 +582,9 @@ fn update_with_entry(
     if let Message::Scan(message) = msg {
         return super::scan_intents::controls::update(state, message);
     }
+    if let Message::Playback(message) = msg {
+        return super::server_playback::update(state, message);
+    }
     let leaving_workspace = matches!(&msg, Message::Back)
         && !state.domains.settings.workspace.busy
         && state.domains.settings.workspace.stack.is_empty();
@@ -722,7 +733,9 @@ fn update_inner(
     let section = state.domains.settings.current_section;
     let w = &mut state.domains.settings.workspace;
     match msg {
-        Message::Scan(_) => unreachable!("scan controls own their messages"),
+        Message::Scan(_) | Message::Playback(_) => {
+            unreachable!("these controls own their messages")
+        }
 
         Message::Loaded(g, result) if g == w.generation => {
             w.busy = false;
@@ -1069,6 +1082,9 @@ async fn read(
             out.data = get(&s, "/api/v1/auth/device/list").await?;
             out.trusted = get(&s, "/api/v1/auth/device/trusted").await?;
             out.current_device_session_id = current_device;
+        }
+        Route::Playback => {
+            out.playback = Some(get(&s, v1::admin::playback::ACTIVITY).await?);
         }
         Route::Policy => {
             if !broad {

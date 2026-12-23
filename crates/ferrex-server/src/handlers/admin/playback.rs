@@ -5,14 +5,55 @@ use crate::infra::{
     errors::{AppError, AppResult},
 };
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
 };
-use ferrex_core::api::types::{
-    ApiResponse,
-    playback::{PlaybackCoverage, PlaybackDevice},
+use ferrex_core::{
+    api::types::{
+        ApiResponse,
+        playback::{
+            ConversionLimits, PlaybackActivity, PlaybackCoverage,
+            PlaybackDevice,
+        },
+    },
+    domain::users::user::User,
 };
 use uuid::Uuid;
+
+/// Who watches what, what the server does for them, and with what.
+pub async fn activity(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
+    let activity = state.playbacks().activity(user.id).await?;
+    Ok(Json(ApiResponse::success(activity)))
+}
+
+/// Limits what is converted from now on. Films that play go on as they are.
+pub async fn limit(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(limits): Json<ConversionLimits>,
+) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
+    if !limits.is_valid() {
+        return Err(AppError::bad_request("These limits make no sense"));
+    }
+    state.playbacks().limit(limits, user.id).await?;
+    activity(State(state), Extension(user)).await
+}
+
+/// Tries once more what this machine can convert with.
+pub async fn test(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
+    if !state.playbacks().test_again() {
+        return Err(AppError::conflict(
+            "A film is being converted. Test again when it is over.",
+        ));
+    }
+    activity(State(state), Extension(user)).await
+}
 
 /// Devices whose abilities are known, the last seen first.
 pub async fn devices(

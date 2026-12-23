@@ -8,11 +8,13 @@ use super::{
 };
 use chrono::{Duration as Interval, Utc};
 use ferrex_core::{
-    api::types::playback::PlaybackCoverage,
+    api::types::playback::{
+        ConversionLimits, PlaybackActivity, PlaybackCoverage, Watching,
+    },
     database::repositories::{
         media_inspections::Facts,
         playbacks::{
-            KnownDevice, NewPlayback, Playbacks as Store, StoredStream,
+            KnownDevice, NewPlayback, Playbacks as Store, StoredStream, Viewer,
         },
     },
     error::MediaError,
@@ -25,7 +27,7 @@ use ferrex_model::playback::{
     },
 };
 use ferrex_transcode::{
-    answer::{Addresses, answer},
+    answer::{Addresses, answer, summary},
     engine::{Asset, Saved, Session, Source, TrackError},
     hardware::Routes,
     inspect::InspectError,
@@ -34,12 +36,12 @@ use ferrex_transcode::{
 };
 use sqlx::PgPool;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use tokio::task::JoinHandle;
+use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use url::form_urlencoded::byte_serialize;
 use uuid::Uuid;
@@ -53,14 +55,25 @@ const FORGET_AFTER: Duration = Duration::from_secs(600);
 const KEEP_FOR: Interval = Interval::hours(24);
 /// Streams one account can have open. The one used longest ago makes room.
 const STREAMS_PER_USER: usize = 8;
+/// A player that loaded nothing for so long has not only filled its buffer.
+const AWAY_AFTER: Duration = Duration::from_secs(120);
+/// The same, once its device plays something else.
+const LEFT_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct Playbacks {
     inspector: Arc<Inspector>,
     store: Store,
     routes: Routes,
+    /// The file with what was found out about this machine's hardware.
+    survey: PathBuf,
+    /// Someone wants to know it anew.
+    retest: watch::Sender<bool>,
     documents: Documents,
+    /// Whoever holds it decides how one film is played, or by which limits.
+    deciding: tokio::sync::Mutex<()>,
     live: Mutex<HashMap<Uuid, Arc<Live>>>,
+    originals: Mutex<HashMap<Viewer, Load>>,
     /// A player asks for picture and sound at once. The first of them brings
     /// a stream back after a restart, and the other waits for it.
     restoring: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
@@ -69,8 +82,7 @@ pub struct Playbacks {
 /// A converted stream with someone watching.
 #[derive(Debug)]
 struct Live {
-    user: Uuid,
-    media: Uuid,
+    viewer: Viewer,
     session: Session,
     /// Where it was opened, until its player asks for a part of it.
     unplayed: Mutex<Option<Uuid>>,
@@ -85,6 +97,40 @@ impl Live {
     }
 }
 
+/// How an original is being loaded.
+#[derive(Debug)]
+struct Load {
+    /// Responses its player still reads.
+    open: usize,
+    /// When it last stopped to read one.
+    used: Instant,
+    /// Its app has said that the viewer left.
+    over: bool,
+}
+
+impl Load {
+    fn goes_on(&self) -> bool {
+        !self.over && (self.open > 0 || self.used.elapsed() < AWAY_AFTER)
+    }
+}
+
+/// A response with an original that its player still reads.
+#[derive(Debug)]
+pub struct Loading {
+    playbacks: Arc<Playbacks>,
+    viewer: Viewer,
+}
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        let mut originals = lock(&self.playbacks.originals);
+        if let Some(load) = originals.get_mut(&self.viewer) {
+            load.open -= 1;
+            load.used = Instant::now();
+        }
+    }
+}
+
 /// Who wants to watch, and what.
 #[derive(Debug, Clone)]
 pub struct Viewing {
@@ -94,6 +140,16 @@ pub struct Viewing {
     pub path: PathBuf,
     /// What they usually hear and read.
     pub defaults: PlaybackDefaults,
+}
+
+impl Viewing {
+    fn viewer(&self) -> Viewer {
+        Viewer {
+            user_id: self.user,
+            device_session_id: self.device,
+            media_file_id: self.media,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -127,14 +183,19 @@ impl Playbacks {
     pub fn new(
         inspector: Arc<Inspector>,
         routes: Routes,
+        survey: PathBuf,
         pool: PgPool,
     ) -> Self {
         Self {
             inspector,
             store: Store::new(pool),
             routes,
+            survey,
+            retest: watch::Sender::new(false),
             documents: Documents::new(),
+            deciding: tokio::sync::Mutex::default(),
             live: Mutex::default(),
+            originals: Mutex::default(),
             restoring: Mutex::default(),
         }
     }
@@ -184,17 +245,29 @@ impl Playbacks {
             defaults: &viewing.defaults,
             request: &request,
         };
-        let old = self.pause(&viewing, &request);
+        let old = self.replaced(&viewing, &request).await?;
         self.end_unplayed(&viewing, request.replaces).await?;
-        let now = self.routes.now(&viewing.path).await;
+        self.rest_what_was_left(&viewing, request.replaces);
+        // One after the other. Two at once would both take the last place.
+        let turn = self.deciding.lock().await;
+        let number = old.as_ref().map(|(_, old)| old.session.number());
+        let mut now = self.routes.now_without(number, &viewing.path).await;
+        let same = |one: &Live| one.viewer.media_file_id == viewing.media;
+        if old.as_ref().is_some_and(|(_, old)| same(old)) {
+            now = now.going_on();
+        }
         let plan = plan(&situation, &now)
             .map_err(|refused| OpenError::Unplayable(refused.reasons))?;
-        if let (Some(stream), Some((id, old))) = (&plan.stream, old)
+        if let (Some(stream), Some((id, old))) = (&plan.stream, &old)
             && request.still_playing
-            && old.media == viewing.media
+            && same(old)
             && old.session.is(stream)
         {
-            return Ok(answer(id, &situation, &plan, &now, &Relative(id)));
+            return Ok(answer(*id, &situation, &plan, &now, &Relative(*id)));
+        }
+        if let Some((_, old)) = old {
+            // It makes room, and goes on if it is not replaced after all.
+            old.session.rest(Duration::ZERO, FORGET_AFTER);
         }
         let saved = match &plan.stream {
             Some(stream) => {
@@ -211,6 +284,7 @@ impl Playbacks {
             }
             None => None,
         };
+        drop(turn);
         let added = self
             .add(id, &viewing, &request, Some(&plan), saved.as_ref())
             .await;
@@ -228,8 +302,7 @@ impl Playbacks {
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
         let saved = session.saved();
-        let live =
-            self.keep(id, viewing.user, viewing.media, session, saved.clone());
+        let live = self.keep(id, viewing.viewer(), session, saved.clone());
         *lock(&live.unplayed) = viewing.device;
         saved
     }
@@ -243,7 +316,8 @@ impl Playbacks {
         replaced: Option<Uuid>,
     ) -> Result<(), MediaError> {
         let left = |one: &Live| {
-            (one.user, one.media) == (viewing.user, viewing.media)
+            one.viewer.user_id == viewing.user
+                && one.viewer.media_file_id == viewing.media
                 && viewing.device.is_some()
                 && *lock(&one.unplayed) == viewing.device
         };
@@ -253,43 +327,56 @@ impl Playbacks {
             .map(|(id, _)| *id)
             .collect();
         for id in left {
-            self.close(viewing.user, id).await?;
+            self.end(viewing.user, id).await?;
         }
         Ok(())
     }
 
-    /// Stops converting what is about to be replaced, so that the new stream
-    /// can use the whole machine. It goes on if it is not replaced after all.
-    fn pause(
+    /// The stream that a new one takes over from.
+    async fn replaced(
         &self,
         viewing: &Viewing,
         request: &PlaybackRequest,
-    ) -> Option<(Uuid, Arc<Live>)> {
-        let id = request.replaces?;
-        let old = lock(&self.live).get(&id).cloned();
-        let old = old.filter(|one| one.user == viewing.user)?;
-        old.session.rest(Duration::ZERO, FORGET_AFTER);
-        Some((id, old))
+    ) -> Result<Option<(Uuid, Arc<Live>)>, MediaError> {
+        let Some(id) = request.replaces else {
+            return Ok(None);
+        };
+        let old = self.live(id).await?;
+        let old = old.filter(|one| one.viewer.user_id == viewing.user);
+        Ok(old.map(|old| (id, old)))
+    }
+
+    /// An app that was ended cannot say what it leaves behind. That makes room
+    /// for what the same device opens next.
+    fn rest_what_was_left(&self, viewing: &Viewing, replaced: Option<Uuid>) {
+        for (id, one) in lock(&self.live).iter() {
+            let left = one.viewer.user_id == viewing.user
+                && one.viewer.device_session_id == viewing.device
+                && viewing.device.is_some()
+                && Some(*id) != replaced;
+            if left {
+                one.session.rest(LEFT_AFTER, FORGET_AFTER);
+            }
+        }
     }
 
     fn keep(
         &self,
         id: Uuid,
-        user: Uuid,
-        media: Uuid,
+        viewer: Viewer,
         session: Session,
         saved: Saved,
     ) -> Arc<Live> {
         let new = Arc::new(Live {
-            user,
-            media,
+            viewer,
             session,
             unplayed: Mutex::default(),
             used: Mutex::new(Instant::now()),
             saved: Mutex::new(saved),
         });
         let mut live = lock(&self.live);
-        let own = live.iter().filter(|(_, one)| one.user == user);
+        let user = |one: &Live| one.viewer.user_id == viewer.user_id;
+        let own = live.iter().filter(|(_, one)| user(one));
         if own.clone().count() >= STREAMS_PER_USER
             && let Some((oldest, _)) = own.max_by_key(|(_, one)| one.idle())
         {
@@ -324,23 +411,37 @@ impl Playbacks {
     /// Ends the playback a new one takes over from.
     async fn replace(&self, viewing: &Viewing, request: &PlaybackRequest) {
         if let Some(old) = request.replaces
-            && let Err(error) = self.close(viewing.user, old).await
+            && let Err(error) = self.end(viewing.user, old).await
         {
             // It ends by itself once nobody asks for it.
             tracing::warn!(playback = %old, %error, "a playback was not closed");
         }
     }
 
-    /// Ends a playback. Whether this user had one by that name.
+    /// Ends a playback that its viewer has left. Whether this user had one by
+    /// that name.
     pub async fn close(
         &self,
         user: Uuid,
         id: Uuid,
     ) -> Result<bool, MediaError> {
+        let viewer = self.end(user, id).await?;
+        let mut originals = lock(&self.originals);
+        if let Some(load) = viewer.and_then(|one| originals.get_mut(&one)) {
+            load.over = true;
+        }
+        Ok(viewer.is_some())
+    }
+
+    async fn end(
+        &self,
+        user: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Viewer>, MediaError> {
         // In this order: a request in between would bring it back.
         let ended = self.store.end(id, user).await?;
         let mut live = lock(&self.live);
-        if live.get(&id).is_some_and(|one| one.user == user) {
+        if live.get(&id).is_some_and(|one| one.viewer.user_id == user) {
             live.remove(&id);
         }
         Ok(ended)
@@ -355,7 +456,7 @@ impl Playbacks {
         name: &str,
     ) -> Result<Asset, AssetError> {
         let live = self.live(id).await?.ok_or(AssetError::Ended)?;
-        if live.user != user || live.media != media {
+        if live.viewer.user_id != user || live.viewer.media_file_id != media {
             return Err(AssetError::Ended);
         }
         *lock(&live.used) = Instant::now();
@@ -398,10 +499,16 @@ impl Playbacks {
     ) -> Option<Arc<Live>> {
         let StoredStream {
             user_id,
+            device_session_id,
             media_file_id,
             path,
             stream,
         } = stored;
+        let viewer = Viewer {
+            user_id,
+            device_session_id,
+            media_file_id,
+        };
         let known = self.inspector.facts(media_file_id, &path).await.ok()?;
         let now = self.routes.now(&path).await;
         let files = beside(&path).await;
@@ -409,7 +516,7 @@ impl Playbacks {
         match Session::restore(source, stream.clone(), &now) {
             Ok(session) => {
                 tracing::info!(playback = %id, "a stream goes on");
-                Some(self.keep(id, user_id, media_file_id, session, stream))
+                Some(self.keep(id, viewer, session, stream))
             }
             Err(error) => {
                 tracing::info!(playback = %id, %error, "a stream cannot go on");
@@ -466,8 +573,116 @@ impl Playbacks {
         }
     }
 
+    /// Counts someone who loads an original until the answer is dropped.
+    pub fn loads(self: &Arc<Self>, viewer: Viewer) -> Loading {
+        let mut originals = lock(&self.originals);
+        let load = originals.entry(viewer).or_insert(Load {
+            open: 0,
+            used: Instant::now(),
+            over: false,
+        });
+        load.open += 1;
+        load.over = false;
+        Loading {
+            playbacks: Arc::clone(self),
+            viewer,
+        }
+    }
+
+    /// Who watches what now, what is done for them, and with what, as far as
+    /// `reader` may know.
+    pub async fn activity(
+        &self,
+        reader: Uuid,
+    ) -> Result<PlaybackActivity, MediaError> {
+        let viewers = self.viewers();
+        let asked = viewers.iter().map(|(viewer, stream)| {
+            (*viewer, stream.as_ref().map(|(id, _)| *id))
+        });
+        let asked = asked.collect::<Vec<_>>();
+        let watched = self.store.watched(&asked, reader).await?;
+        let watching = watched.into_iter().map(|(n, one)| {
+            let stream = viewers[n].1.as_ref().map(|(_, live)| &live.session);
+            let picture = stream.map_or(0, Session::picture);
+            let facts = one.facts.as_ref();
+            let told = summary(one.plan.as_ref(), facts, picture);
+            Watching {
+                user: one.user,
+                device: one.device,
+                platform: one.platform,
+                title: one.title,
+                position: one.position,
+                duration: facts.and_then(|facts| facts.duration),
+                plays: told.plays,
+                converted: told.converted,
+                why: told.why,
+                speed: stream.and_then(Session::speed),
+                bit_rate: told.bit_rate,
+            }
+        });
+        Ok(PlaybackActivity {
+            watching: watching.collect(),
+            conversions: self.routes.conversions() as u32,
+            room: self.routes.room(),
+            converters: self.routes.converters(),
+            testing: *self.retest.borrow() || self.routes.is_testing(),
+            limits: self.routes.limits(),
+        })
+    }
+
+    /// Who is watching, with the stream that plays unless it is the original.
+    fn viewers(&self) -> Vec<(Viewer, Option<(Uuid, Arc<Live>)>)> {
+        let mut viewers = BTreeMap::new();
+        for (viewer, load) in lock(&self.originals).iter() {
+            if load.goes_on() {
+                viewers.insert(*viewer, None);
+            }
+        }
+        // An app that plays a stream may load a little of the original too, to
+        // measure the connection. If it has two streams, the newer one plays.
+        let mut streams = Vec::new();
+        for (id, one) in lock(&self.live).iter() {
+            if one.idle() < AWAY_AFTER {
+                streams.push((*id, Arc::clone(one)));
+            }
+        }
+        streams.sort_by_key(|(id, _)| *id);
+        let streams = streams.into_iter();
+        viewers.extend(streams.map(|one| (one.1.viewer, Some(one))));
+        viewers.into_iter().collect()
+    }
+
+    /// Sets what may be converted for films that are opened from now on.
+    pub async fn limit(
+        &self,
+        limits: ConversionLimits,
+        by: Uuid,
+    ) -> Result<(), MediaError> {
+        let _turn = self.deciding.lock().await;
+        self.store.set_limits(&limits, by).await?;
+        self.routes.limit(limits);
+        Ok(())
+    }
+
+    /// Goes by the limits that were set before the server started.
+    pub async fn restore_limits(&self) -> Result<(), MediaError> {
+        self.routes.limit(self.store.limits().await?);
+        Ok(())
+    }
+
+    /// Has the hardware tried once more. Not while it is in use: both would be
+    /// slowed down.
+    pub fn test_again(&self) -> bool {
+        let free = self.routes.conversions() == 0;
+        if free {
+            self.retest.send_replace(true);
+        }
+        free
+    }
+
     /// Stops and forgets what nobody is watching.
     async fn tidy(&self) {
+        lock(&self.originals).retain(|_, load| load.open > 0 || load.goes_on());
         let mut used = Vec::new();
         lock(&self.live).retain(|id, live| {
             live.session.rest(STOP_AFTER, FORGET_AFTER);
@@ -511,17 +726,31 @@ pub fn spawn(
     })
 }
 
-/// Finds out what this machine's hardware can do, unless the file at `known`
-/// says so already. Until then the processor converts.
+/// Finds out what this machine's hardware can do, unless that is known
+/// already, and again whenever someone asks for it. Until it is known the
+/// processor converts.
 pub fn explore(
-    playbacks: &Playbacks,
-    known: PathBuf,
+    playbacks: Arc<Playbacks>,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
-    let routes = playbacks.routes.clone();
     tokio::spawn(async move {
-        let explore = routes.explore(&known);
-        shutdown.run_until_cancelled(explore).await;
+        let Playbacks {
+            routes,
+            survey,
+            retest,
+            ..
+        } = &*playbacks;
+        let explore = async {
+            routes.explore(survey).await;
+            let mut asked = retest.subscribe();
+            while asked.wait_for(|asked| *asked).await.is_ok() {
+                routes.explore_again(survey).await;
+                retest.send_replace(false);
+            }
+        };
+        if shutdown.run_until_cancelled(explore).await.is_none() {
+            Routes::leave_off(survey).await;
+        }
     })
 }
 

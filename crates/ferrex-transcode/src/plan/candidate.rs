@@ -50,8 +50,8 @@ pub(super) struct Candidate {
     player: String,
     stream: Option<Stream>,
     subtitle: Option<Shown>,
-    /// The server had to settle for a smaller picture.
-    slow_server: bool,
+    /// Why the server had to settle for a smaller picture.
+    settled: Option<ReasonKind>,
 }
 
 /// Longest stretch of film a stream may hold in one piece. Players wait for
@@ -117,7 +117,7 @@ impl Context<'_> {
             player: self.player.name.clone(),
             stream: None,
             subtitle: shown,
-            slow_server: false,
+            settled: None,
         })
     }
 
@@ -151,7 +151,7 @@ impl Context<'_> {
             found.extend(self.stream(support, copy, range, subtitle, server));
         }
         for shown in burned.then_some(shown).into_iter().chain([bare]) {
-            for wanted in self.targets(support, &shown) {
+            for wanted in self.targets(support, &shown, server) {
                 let video = self.selection.video;
                 let Some(target) = server.convert(video, &wanted) else {
                     continue;
@@ -164,28 +164,44 @@ impl Context<'_> {
                 } else {
                     Range::High
                 };
-                let slow_server = target.height < wanted.height;
+                let settled = (target.height < wanted.height).then(|| {
+                    let alone = server.convert_alone(video, &wanted);
+                    let more =
+                        alone.is_some_and(|one| one.height > target.height);
+                    busy_or_slow(more)
+                });
                 let form = VideoForm::Encode(target);
                 let candidate =
                     self.stream(support, form, range, shown.clone(), server);
-                found.extend(
-                    candidate.map(|one| Candidate { slow_server, ..one }),
-                );
+                found.extend(candidate.map(|one| Candidate { settled, ..one }));
             }
         }
         found
     }
 
-    /// Whether the player takes what could be made of the film, if only this
-    /// server made it in time.
-    pub(super) fn needs_a_faster(&self, server: &dyn Converter) -> bool {
-        let Some(support) = self.player.stream.as_ref() else {
-            return false;
-        };
-        let targets = self.targets(support, &None);
+    /// Why the server makes nothing of the film, if the player would take it.
+    pub(super) fn waits_for(
+        &self,
+        server: &dyn Converter,
+    ) -> Option<ReasonKind> {
+        let support = self.player.stream.as_ref()?;
+        let targets = self.targets(support, &None, server);
+        if targets.is_empty() {
+            return None;
+        }
+        if !server.works() {
+            return Some(ReasonKind::ServerOff);
+        }
         let video = self.selection.video;
-        let mut made = targets.iter().map(|one| server.convert(video, one));
-        server.works() && !targets.is_empty() && made.all(|one| one.is_none())
+        if targets
+            .iter()
+            .any(|one| server.convert(video, one).is_some())
+        {
+            return None;
+        }
+        let mut alone =
+            targets.iter().map(|one| server.convert_alone(video, one));
+        Some(busy_or_slow(alone.any(|one| one.is_some())))
     }
 
     fn stream(
@@ -278,7 +294,7 @@ impl Context<'_> {
                 one_variant: !support.adaptive,
             }),
             subtitle,
-            slow_server: false,
+            settled: None,
         })
     }
 
@@ -313,6 +329,7 @@ impl Context<'_> {
         &self,
         support: &StreamSupport,
         shown: &Option<Shown>,
+        server: &dyn Converter,
     ) -> Vec<VideoTarget> {
         let video = self.selection.video;
         let failures = self
@@ -334,6 +351,7 @@ impl Context<'_> {
             size if plainest => ladder::inside(size, (1920, 1080)),
             size => size,
         };
+        let size = ladder::inside(size, server.largest());
         let mut targets = Vec::new();
         let mut add = |codec: VideoCodec, transfer, bit_depth| {
             let fitting = fit::largest(
@@ -491,6 +509,7 @@ impl Context<'_> {
         }
         let picture = self.picture_size(target.burn.is_some());
         let size = ladder::for_screen(picture, self.device.screen);
+        let size = ladder::inside(size, server.largest());
         let steps = ladder::steps(video.display_size(), facts.bit_rate);
         let steps = steps.filter(|step| !forbidden(Some(step.bit_rate)));
         let steps = steps.map(|limits| {
@@ -666,6 +685,12 @@ pub(super) fn file_format(
 }
 
 impl Candidate {
+    /// Whether this is more than the viewer wants, or than the connection
+    /// carries.
+    pub(super) fn is_too_much(&self) -> bool {
+        self.loss.unwanted || self.loss.stalls
+    }
+
     pub(super) fn into_plan(
         self,
         situation: &Situation<'_>,
@@ -682,7 +707,9 @@ impl Candidate {
             let rate = situation.facts.bit_rate;
             let slow = limits.sendable.is_some_and(|most| above(rate, most));
             if slow && !self.loss.stalls {
-                reasons.push(because(ReasonKind::Connection, None));
+                let carried = situation.request.connection.map(names::rate);
+                let carried = carried.as_deref();
+                reasons.push(because(ReasonKind::Connection, carried));
             }
             let originals = || {
                 others
@@ -703,9 +730,7 @@ impl Candidate {
                 .find(|(order, _)| *order == self.loss.order)
                 .map(|(_, reasons)| reasons.as_slice());
             reasons.extend(own.unwrap_or_default().iter().cloned());
-            if self.slow_server {
-                reasons.push(because(ReasonKind::ServerSpeed, None));
-            }
+            reasons.extend(self.settled.map(|kind| because(kind, None)));
         }
         debug_assert!(situation.request.device.players.len() > self.loss.order);
         Plan {
@@ -721,6 +746,15 @@ impl Candidate {
 
 fn by(shown: &Option<Shown>) -> Option<ShownBy> {
     shown.as_ref().map(|one| one.by)
+}
+
+/// Whether other films or the server itself are to blame.
+fn busy_or_slow(alone_does_better: bool) -> ReasonKind {
+    if alone_does_better {
+        ReasonKind::ServerBusy
+    } else {
+        ReasonKind::ServerSpeed
+    }
 }
 
 fn because(kind: ReasonKind, detail: Option<&str>) -> Reason {

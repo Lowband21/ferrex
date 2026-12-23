@@ -22,6 +22,7 @@ use crate::{
 
 pub mod device_management;
 pub mod sections;
+mod server_playback;
 pub mod sidebar;
 pub mod workspace;
 

@@ -22,10 +22,13 @@ use crate::{
     plan::{Converter, VideoCodec, VideoTarget, inside},
     tools::{Features, ToolError, Tools},
 };
-use ferrex_model::playback::facts::{Transfer, VideoTrack};
+use ferrex_model::playback::{
+    conversion::ConversionLimits,
+    facts::{Transfer, VideoTrack},
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -111,9 +114,26 @@ impl Unit {
             return None;
         }
         let wanted = Pixels::of(source, target);
+        let encoding = match (target.codec, target.bit_depth) {
+            (VideoCodec::H264, _) => Task::H264,
+            (VideoCodec::Hevc, 8) => Task::Hevc,
+            (VideoCodec::Hevc, _) => Task::Hdr,
+        };
+        self.share(features, threads, encoding, wanted)
+    }
+
+    /// The same for a picture of so much work that is encoded as in
+    /// `encoding`.
+    fn share(
+        &self,
+        features: &Features,
+        threads: usize,
+        encoding: Task,
+        wanted: Pixels,
+    ) -> Option<f64> {
         if self.route == Route::Software {
             let threads_for = |pixels| software::threads(features, pixels);
-            let task = if recolours(source, target) {
+            let task = if wanted.recolours {
                 Task::Sdr
             } else {
                 Task::H264
@@ -125,15 +145,11 @@ impl Unit {
                 None => threads_for(wanted) / threads as f64,
             });
         }
-        let mut tasks = vec![match (target.codec, target.bit_depth) {
-            (VideoCodec::H264, _) => Task::H264,
-            (VideoCodec::Hevc, 8) => Task::Hevc,
-            (VideoCodec::Hevc, _) => Task::Hdr,
-        }];
-        if recolours(source, target) {
+        let mut tasks = vec![encoding];
+        if wanted.recolours {
             tasks.push(Task::Sdr);
         }
-        if source.interlaced {
+        if wanted.interlaced {
             tasks.push(Task::Interlaced);
         }
         if wanted.av1 && self.speeds.contains_key(&Task::Av1) {
@@ -213,15 +229,44 @@ struct Inner {
 struct State {
     /// The best first.
     units: Vec<Unit>,
+    /// Why nothing can be converted at all.
+    trouble: Option<String>,
     survey: Option<Arc<Survey>>,
-    /// Shares of devices that conversions keep busy now.
-    busy: HashMap<u64, (Route, f64)>,
+    /// The hardware is being tried.
+    testing: bool,
+    limits: ConversionLimits,
+    busy: HashMap<u64, Running>,
     next: u64,
     failures: Vec<Failure>,
     strains: HashMap<Route, Strain>,
 }
 
+/// A conversion under way.
+#[derive(Debug)]
+struct Running {
+    /// The stream it is for. A player that changes to another quality has two
+    /// of them running for a moment.
+    stream: u64,
+    route: Route,
+    /// The share of the device that it keeps busy.
+    share: f64,
+}
+
+/// How many streams these conversions are for.
+fn streams<'a>(running: impl Iterator<Item = &'a Running>) -> usize {
+    running.map(|one| one.stream).collect::<HashSet<_>>().len()
+}
+
 impl State {
+    /// Whether a route failed with several films lately.
+    fn rests(&self, route: &Route) -> bool {
+        let recent = self.failures.iter().filter(|one| {
+            one.route == *route && one.at.elapsed() < ROUTE_RESTS_FOR
+        });
+        let films = recent.map(|one| &one.path).collect::<HashSet<_>>();
+        films.len() > 1 && *route != Route::Software
+    }
+
     /// How many times longer than expected work takes on a route.
     fn strain(&self, route: &Route) -> f64 {
         let strain = self.strains.get(route);
@@ -282,7 +327,10 @@ impl Routes {
     /// What the installed FFmpeg can do.
     pub async fn features(&self) -> Result<Arc<Features>, ToolError> {
         let read = || async { self.0.tools.features().await.map(Arc::new) };
-        self.0.features.get_or_try_init(read).await.cloned()
+        let features = self.0.features.get_or_try_init(read).await.cloned();
+        let trouble = features.as_ref().err().map(report::trouble);
+        self.state().trouble = trouble;
+        features
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -294,62 +342,83 @@ impl Routes {
         self.state().survey.clone()
     }
 
-    /// Whether any conversion is under way.
-    fn is_busy(&self) -> bool {
-        !self.state().busy.is_empty()
+    /// How many pictures are being converted now, each for one stream.
+    pub fn conversions(&self) -> usize {
+        streams(self.state().busy.values())
+    }
+
+    pub fn limits(&self) -> ConversionLimits {
+        self.state().limits
+    }
+
+    /// For films that are opened from now on.
+    pub fn limit(&self, limits: ConversionLimits) {
+        self.state().limits = limits;
+    }
+
+    /// A number for a new stream.
+    pub(crate) fn stream(&self) -> u64 {
+        let mut state = self.state();
+        state.next += 1;
+        state.next
     }
 
     /// What this machine can do for `path` right now.
     pub async fn now(&self, path: &Path) -> Now {
+        self.now_without(None, path).await
+    }
+
+    /// The same, once the stream with the number `ended` has made room.
+    pub async fn now_without(&self, ended: Option<u64>, path: &Path) -> Now {
         let features = self.features().await;
         if let Err(error) = &features {
             tracing::error!(%error, "nothing can be converted");
         }
-        self.standing(features.ok(), path, None)
+        let ends = |_, one: &Running| Some(one.stream) == ended;
+        self.standing(features.ok(), path, &ends)
     }
 
-    /// What this machine could do for `path` if the conversion with the number
-    /// `ended` made room.
+    /// What this machine could do for `path` if some conversions, each given
+    /// with its number, made room.
     fn standing(
         &self,
         features: Option<Arc<Features>>,
         path: &Path,
-        ended: Option<u64>,
+        ends: &dyn Fn(u64, &Running) -> bool,
     ) -> Now {
         let mut state = self.state();
         state
             .failures
             .retain(|one| one.at.elapsed() < FILM_AVOIDS_FOR);
         let good = |unit: &&Unit| {
-            let failures = || {
-                let own = state.failures.iter();
-                own.filter(|one| one.route == unit.route)
-            };
-            let recent = failures()
-                .filter(|one| one.at.elapsed() < ROUTE_RESTS_FOR)
-                .map(|one| &one.path)
-                .collect::<std::collections::HashSet<_>>();
-            !failures().any(|one| one.path == path)
-                && (recent.len() < 2 || unit.route == Route::Software)
+            let mut failures = state.failures.iter();
+            let fails =
+                failures.any(|one| one.route == unit.route && one.path == path);
+            !fails && !state.rests(&unit.route)
         };
         let (mut units, others) =
             state.units.iter().partition::<Vec<_>, _>(good);
         // Without the processor, nothing might be left to try.
         let last = others.into_iter();
         units.extend(last.filter(|unit| unit.route == Route::Software));
+        let others = || {
+            let all = state.busy.iter();
+            all.filter(|(number, one)| !ends(**number, one))
+                .map(|(_, one)| one)
+        };
         let units = units.into_iter().map(|unit| {
-            let others = state.busy.iter().filter(|(number, one)| {
-                one.0 == unit.route && Some(**number) != ended
-            });
+            let same = others().filter(|one| one.route == unit.route);
             Standing {
                 unit: unit.clone(),
-                busy: others.map(|(_, one)| one.1).sum(),
+                busy: same.map(|one| one.share).sum(),
                 strain: state.strain(&unit.route),
             }
         });
         Now {
             features,
             units: units.collect(),
+            others: streams(others()),
+            limits: state.limits,
             routes: self.clone(),
         }
     }
@@ -363,9 +432,10 @@ impl Routes {
         });
     }
 
-    /// Counts a conversion until the answer is dropped.
+    /// Counts a conversion for a stream until the answer is dropped.
     pub(crate) fn begin(
         &self,
+        stream: u64,
         features: &Features,
         route: &Route,
         source: &VideoTrack,
@@ -379,7 +449,13 @@ impl Routes {
         let share = cost.unwrap_or(1.0) * state.strain(route);
         let number = state.next;
         state.next += 1;
-        state.busy.insert(number, (route.clone(), share));
+        let route = route.clone();
+        let running = Running {
+            stream,
+            route,
+            share,
+        };
+        state.busy.insert(number, running);
         Busy {
             routes: self.clone(),
             number,
@@ -407,18 +483,20 @@ impl Busy {
     ) -> bool {
         self.learn(speed.max(0.05));
         let features = Some(Arc::clone(features));
-        let now = self.routes.standing(features, path, Some(self.number));
+        let own = |number, _: &Running| number == self.number;
+        let now = self.routes.standing(features, path, &own);
         now.in_time(source, target).is_some()
     }
 
     fn learn(&self, speed: f64) {
         let mut state = self.routes.state();
         let state = &mut *state;
-        let Some((route, _)) = state.busy.get(&self.number).cloned() else {
+        let Some(own) = state.busy.get(&self.number) else {
             return;
         };
-        let shares = state.busy.values_mut().filter(|one| one.0 == route);
-        let mut shares = shares.map(|one| &mut one.1).collect::<Vec<_>>();
+        let route = own.route.clone();
+        let shares = state.busy.values_mut().filter(|one| one.route == route);
+        let mut shares = shares.map(|one| &mut one.share).collect::<Vec<_>>();
         let expected = shares.iter().map(|share| **share).sum::<f64>();
         let more = 1.0 / speed / expected;
         if more <= 1.0 {
@@ -452,6 +530,9 @@ pub struct Now {
     /// `None` when FFmpeg does not run.
     pub(crate) features: Option<Arc<Features>>,
     units: Vec<Standing>,
+    /// Streams whose picture is converted.
+    others: usize,
+    limits: ConversionLimits,
 }
 
 /// A route at one moment.
@@ -472,6 +553,17 @@ impl Now {
         for one in &mut self.units {
             (one.busy, one.strain) = (0.0, 1.0);
         }
+        self.others = 0;
+        self
+    }
+
+    /// The same machine for a film that plays already. That goes on, even if
+    /// the owner has turned converting off since. It may get smaller.
+    pub fn going_on(mut self) -> Self {
+        self.limits = ConversionLimits {
+            largest: self.limits.largest,
+            ..ConversionLimits::default()
+        };
         self
     }
 
@@ -521,7 +613,12 @@ impl Now {
 
 impl Converter for Now {
     fn works(&self) -> bool {
-        self.features.is_some()
+        self.features.is_some() && self.limits.convert
+    }
+
+    fn largest(&self) -> (u32, u32) {
+        let limits = self.limits.largest.limits();
+        limits.map_or((u32::MAX, u32::MAX), |one| (one.width, one.height))
     }
 
     fn draws(&self) -> bool {
@@ -533,6 +630,10 @@ impl Converter for Now {
         source: &VideoTrack,
         wanted: &VideoTarget,
     ) -> Option<VideoTarget> {
+        let most = self.limits.at_once.map_or(usize::MAX, |most| most as usize);
+        if self.others >= most {
+            return None;
+        }
         let smallest = || {
             // One bad hour is no reason to refuse a film.
             let mut rested = self.clone();
@@ -542,6 +643,14 @@ impl Converter for Now {
             Some(wanted.shrunk(inside(wanted.size(), size)))
         };
         self.in_time(source, wanted).or_else(smallest)
+    }
+
+    fn convert_alone(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        self.clone().idle().convert(source, wanted)
     }
 }
 
@@ -571,6 +680,7 @@ fn rate(target: &VideoTarget) -> impl Iterator<Item = String> {
 mod tests {
     use super::*;
     use devices::Device;
+    use ferrex_model::playback::plan::Quality;
 
     /// What a common build of FFmpeg has.
     const COMMON: &str = "libx264 libx265 zscale tonemap";
@@ -695,7 +805,7 @@ mod tests {
 
         // Twice as fast as the film at best: no room for a second one.
         let features = routes.features().await.unwrap();
-        let busy = routes.begin(&features, &first.route, &film, &wanted);
+        let busy = routes.begin(0, &features, &first.route, &film, &wanted);
         assert_eq!(choose(path).await, second.route);
         drop(busy);
         assert_eq!(choose(path).await, first.route);
@@ -723,7 +833,7 @@ mod tests {
             let routes = routes(8, vec![processor()]);
             let features = routes.features().await.unwrap();
             let busy =
-                routes.begin(&features, &Route::Software, &film, &wanted);
+                routes.begin(0, &features, &Route::Software, &film, &wanted);
             let better =
                 busy.fell_behind(speed, &features, path, &film, &wanted);
             assert_eq!(better, helps, "{speed}");
@@ -755,6 +865,48 @@ mod tests {
             assert!(!decodes("av1", colours, false));
             assert!(decodes("av1", colours, true));
         }
+    }
+
+    #[tokio::test]
+    async fn the_owner_sets_the_limits() {
+        let film = film("hevc", 1920, "sdr");
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let unit = graphics(0, &TESTED);
+        let routes = routes(8, vec![unit.clone(), processor()]);
+        let features = routes.features().await.unwrap();
+        // 5 of them on the card, and one more on the processor.
+        assert_eq!(routes.room(), 6);
+
+        routes.limit(ConversionLimits {
+            at_once: Some(1),
+            largest: Quality::P720,
+            ..ConversionLimits::default()
+        });
+        let now = async || routes.now(Path::new("film")).await;
+        let made = |now: Now| now.convert(&film, &wanted).is_some();
+        assert!(made(now().await));
+        assert_eq!(now().await.largest(), (1280, 720));
+        let stream = routes.stream();
+        let begin =
+            || routes.begin(stream, &features, &unit.route, &film, &wanted);
+        // One player that changes from one quality to another.
+        let busy = [begin(), begin()];
+        assert_eq!(routes.conversions(), 1);
+        assert!(!made(now().await));
+        assert!(now().await.convert_alone(&film, &wanted).is_some());
+        // Unless that stream ends for this one, or this film plays already.
+        let path = Path::new("film");
+        assert!(made(routes.now_without(Some(stream), path).await));
+        assert!(made(now().await.going_on()));
+        assert_eq!(now().await.going_on().largest(), (1280, 720));
+        drop(busy);
+        assert!(made(now().await));
+
+        routes.limit(ConversionLimits {
+            convert: false,
+            ..ConversionLimits::default()
+        });
+        assert!(!now().await.works());
     }
 
     #[tokio::test]

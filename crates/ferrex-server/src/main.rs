@@ -1289,9 +1289,9 @@ where
         Arc::clone(state.playbacks()),
         shutdown.child_token(),
     );
+    state.playbacks().restore_limits().await?;
     let hardware = ferrex_server::infra::playback::service::explore(
-        state.playbacks(),
-        config.transcode_cache_dir().join("hardware.json"),
+        Arc::clone(state.playbacks()),
         shutdown.child_token(),
     );
     let remote = context.remote();

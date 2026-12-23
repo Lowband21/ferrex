@@ -517,6 +517,7 @@ final class PlayerFailureTests: XCTestCase {
             (.tooSlow, .tooSlow),
             (.streamFailed, .unplayable(detail: "MKV")),
             (.unsupported("This device cannot play AC-4 sound"), .refused("This device cannot play AC-4 sound")),
+            (.busy("The server is busy"), .ended("The server is busy")),
             (.renewalFailed, .failed),
         ]
         for (error, expected) in cases {

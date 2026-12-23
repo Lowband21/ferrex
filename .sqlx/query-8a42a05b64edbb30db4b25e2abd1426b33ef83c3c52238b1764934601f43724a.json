@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT p.user_id, p.device_session_id, p.media_file_id,\n                   p.stream AS \"stream!\", mf.file_path\n            FROM playbacks p\n            JOIN media_files mf ON mf.id = p.media_file_id\n            WHERE p.id = $1 AND p.stream IS NOT NULL AND mf.is_available\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_file_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "stream!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "file_path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "8a42a05b64edbb30db4b25e2abd1426b33ef83c3c52238b1764934601f43724a"
+}

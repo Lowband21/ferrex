@@ -25,7 +25,7 @@ use ferrex_api_types::{
         names,
         plan::{
             Attempt, LEAST_BIT_RATE, Method, Part, Playback, PlaybackRequest,
-            SubtitleDelivery, SubtitleOutput,
+            Reason, ReasonKind, SubtitleDelivery, SubtitleOutput,
         },
     },
 };
@@ -129,6 +129,7 @@ pub struct FilmPlayback {
     current: Option<Current>,
     /// What plays has come to a stop. Another request has to get it going.
     stopped: bool,
+    busy: bool,
     stop: Option<Stop>,
     /// When the app last said something, by its own clock.
     seen_ms: u64,
@@ -163,6 +164,9 @@ pub(crate) struct Current {
     pub method: Method,
     /// The one that was asked for.
     quality: FilmQuality,
+    /// The server makes nothing of the film right now, although that was
+    /// wanted.
+    refused: bool,
     /// The viewer allowed that much of it.
     limit: Option<u64>,
     from_ms: u64,
@@ -323,6 +327,7 @@ impl FilmPlayback {
             asked: Asked::default(),
             current: None,
             stopped: false,
+            busy: false,
             stop: None,
             seen_ms: 0,
         })
@@ -392,11 +397,16 @@ impl FilmPlayback {
         body: &[u8],
     ) -> FilmAnswer {
         self.asked_at = None;
+        self.busy = false;
         match read(status, retry_after, body) {
             Ok(mut current) => {
                 let Asked { quality, terms, .. } = self.asked;
                 current.from_ms = self.asked.position_ms;
-                current.quality = quality;
+                current.quality = if current.refused {
+                    self.give_up_quality()
+                } else {
+                    quality
+                };
                 current.limit = terms.limit;
                 let player = current.start.player.as_ref();
                 let mut adaptive = self.asked.adaptive.iter();
@@ -422,7 +432,8 @@ impl FilmPlayback {
                 self.keep_quality();
                 self.settle(true);
                 self.stopped |= ends;
-                let message = refusal(body);
+                let (message, busy) = refusal(body);
+                self.busy = busy;
                 FilmAnswer::Unplayable { message, ends }
             }
             Err(_) => {
@@ -441,6 +452,7 @@ impl FilmPlayback {
     /// the app wants to wait.
     pub fn unanswered(&mut self) -> FilmAnswer {
         self.asked_at = None;
+        self.busy = false;
         self.lost.begin(self.seen_ms, LOST_PAUSE_MS);
         self.play_original(true)
     }
@@ -474,6 +486,7 @@ impl FilmPlayback {
             session: None,
             method: Method::Original,
             quality: self.asked.quality,
+            refused: false,
             limit: None,
             from_ms: 0,
             start: FilmStart::default(),
@@ -504,6 +517,26 @@ impl FilmPlayback {
             self.quality =
                 still_chosen(current.quality, current.limit, self.limit);
         }
+    }
+
+    /// The server cannot make the film any smaller now. The viewer can choose
+    /// that again later, so it does not count as chosen. Returns what does.
+    fn give_up_quality(&mut self) -> FilmQuality {
+        let asked = self.asked.quality;
+        if asked.limits().is_none() {
+            return asked;
+        }
+        let current = self.current.as_ref().filter(|_| !self.stopped);
+        let before = match current {
+            Some(current) if current.quality == FilmQuality::Original => {
+                FilmQuality::Original
+            }
+            _ => FilmQuality::Auto,
+        };
+        if self.quality == asked {
+            self.quality = before;
+        }
+        before
     }
 
     fn play(&mut self, mut current: Current) -> FilmAnswer {
@@ -614,6 +647,12 @@ impl FilmPlayback {
         let seen = self.connection.seen(self.seen_ms);
         self.quality == FilmQuality::Auto
             && seen.is_some_and(|speed| speed < LEAST_BIT_RATE)
+    }
+
+    /// Whether the server refused the film only because it has too much to do.
+    /// Another try may succeed.
+    pub fn busy(&self) -> bool {
+        self.busy
     }
 
     /// The qualities to choose from. `size` is that of the picture on the
@@ -838,7 +877,15 @@ fn remade(status: u16, media_error: Option<&str>) -> bool {
 struct File {
     bit_rate: Option<u64>,
     #[serde(default)]
+    video: Vec<Picture>,
+    #[serde(default)]
     audio: Vec<Soundtrack>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Picture {
+    width: u32,
+    height: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -859,6 +906,16 @@ pub(crate) fn read(
     }
     let file = answer.source.as_ref();
     let original = file.and_then(|file| file.bit_rate);
+    let picture = file.and_then(|file| file.video.first());
+    let refused = answer.method != Method::VideoConverted
+        && answer.reasons.iter().any(|one| {
+            matches!(
+                one.kind,
+                ReasonKind::ServerSpeed
+                    | ReasonKind::ServerBusy
+                    | ReasonKind::ServerOff
+            )
+        });
     let video = answer.video.filter(|video| !video.original);
     let load = Load {
         // Sound takes about a tenth of the picture.
@@ -875,6 +932,7 @@ pub(crate) fn read(
     let offer = Offer {
         qualities: answer.qualities,
         original: answer.original,
+        height: picture.map(|one| names::lines((one.width, one.height))),
         bit_rate: original,
         lines: made.map(names::lines),
     };
@@ -923,6 +981,7 @@ pub(crate) fn read(
         session: Some(answer.session),
         method: answer.method,
         quality: FilmQuality::Auto,
+        refused,
         limit: None,
         from_ms: 0,
         start,
@@ -968,12 +1027,16 @@ fn is_query(address: &str) -> bool {
             .all(|byte| byte.is_ascii_graphic() && byte != b'#')
 }
 
-/// The sentence a refusal carries. Unlike other errors it names nothing but
-/// formats.
-fn refusal(body: &[u8]) -> String {
+/// The sentence a refusal carries, and whether the server is only busy. Unlike
+/// other errors it names nothing but formats.
+fn refusal(body: &[u8]) -> (String, bool) {
     let body = serde_json::from_slice::<ApiResponse<serde_json::Value>>(body);
-    body.ok()
-        .and_then(|body| body.error)
+    let (error, data) = body.map_or((None, None), |it| (it.error, it.data));
+    let reasons = data.as_ref().and_then(|data| data.get("reasons"));
+    let reasons = reasons.and_then(|it| Vec::<Reason>::deserialize(it).ok());
+    let busy = |one: &Reason| one.kind == ReasonKind::ServerBusy;
+    let message = error
         .filter(|message| feature::present(message, 1024))
-        .unwrap_or_else(|| "This device cannot play this video".into())
+        .unwrap_or_else(|| "This device cannot play this video".into());
+    (message, reasons.is_some_and(|all| all.iter().any(busy)))
 }

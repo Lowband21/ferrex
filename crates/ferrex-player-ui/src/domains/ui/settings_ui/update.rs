@@ -44,7 +44,7 @@ pub fn update_settings_ui(
             use crate::domains::settings::{SettingsSection, workspace::{self,Route}};
             if state.domains.settings.workspace.busy { return DomainUpdateResult::task(Task::none()); }
             select_section(state, section);
-            let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Policy),SettingsSection::Devices=>Some(Route::Devices),_=>None };
+            let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Playback),SettingsSection::Devices=>Some(Route::Devices),_=>None };
             if let Some(route)=account_route { return workspace::enter(state,route); }
             let scroll = workspace::begin_root_section(state);
             if section==SettingsSection::Libraries { return DomainUpdateResult::task(Task::batch([Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll])); }

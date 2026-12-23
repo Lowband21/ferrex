@@ -4,7 +4,10 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use ferrex_model::playback::{device::Device, plan::PlaybackRequest};
+use ferrex_model::playback::{
+    conversion::ConversionLimits, device::Device, facts::MediaFacts,
+    plan::PlaybackRequest,
+};
 use ferrex_transcode::{engine::Saved, plan::Plan};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -32,6 +35,7 @@ pub struct NewPlayback<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredStream {
     pub user_id: Uuid,
+    pub device_session_id: Option<Uuid>,
     pub media_file_id: Uuid,
     pub path: PathBuf,
     pub stream: Saved,
@@ -45,6 +49,27 @@ pub struct KnownDevice {
     pub platform: Option<String>,
     pub seen_at: DateTime<Utc>,
     pub device: Device,
+}
+
+/// Someone who loads a film now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Viewer {
+    pub user_id: Uuid,
+    pub device_session_id: Option<Uuid>,
+    pub media_file_id: Uuid,
+}
+
+/// The same in words, with what the server decided for them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watched {
+    pub user: String,
+    pub device: Option<String>,
+    pub platform: Option<String>,
+    pub title: String,
+    /// Where they were in the film when their app last told, in seconds.
+    pub position: Option<f64>,
+    pub plan: Option<Plan>,
+    pub facts: Option<MediaFacts>,
 }
 
 impl Playbacks {
@@ -93,8 +118,8 @@ impl Playbacks {
     pub async fn stream(&self, id: Uuid) -> Result<Option<StoredStream>> {
         let row = sqlx::query!(
             r#"
-            SELECT p.user_id, p.media_file_id, p.stream AS "stream!",
-                   mf.file_path
+            SELECT p.user_id, p.device_session_id, p.media_file_id,
+                   p.stream AS "stream!", mf.file_path
             FROM playbacks p
             JOIN media_files mf ON mf.id = p.media_file_id
             WHERE p.id = $1 AND p.stream IS NOT NULL AND mf.is_available
@@ -106,6 +131,7 @@ impl Playbacks {
         Ok(row.and_then(|row| {
             Some(StoredStream {
                 user_id: row.user_id,
+                device_session_id: row.device_session_id,
                 media_file_id: row.media_file_id,
                 path: PathBuf::from(row.file_path),
                 stream: serde_json::from_value(row.stream).ok()?,
@@ -135,22 +161,144 @@ impl Playbacks {
         Ok(())
     }
 
-    /// Whether there was such a playback of this user.
-    pub async fn end(&self, id: Uuid, user_id: Uuid) -> Result<bool> {
-        let ended = sqlx::query!(
-            "DELETE FROM playbacks WHERE id = $1 AND user_id = $2",
+    /// Who was watching, if there was such a playback of this user.
+    pub async fn end(&self, id: Uuid, user_id: Uuid) -> Result<Option<Viewer>> {
+        let ended = sqlx::query_as!(
+            Viewer,
+            r#"
+            DELETE FROM playbacks
+            WHERE id = $1 AND user_id = $2
+            RETURNING user_id, device_session_id, media_file_id
+            "#,
             id,
             user_id
         )
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        Ok(ended.rows_affected() > 0)
+        Ok(ended)
     }
 
     pub async fn forget_unused_since(&self, time: DateTime<Utc>) -> Result<()> {
         sqlx::query!("DELETE FROM playbacks WHERE used_at < $1", time)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// What each of these watches, by its place in the list. A stream is
+    /// known by its playback, and the original by who plays it where. What
+    /// `reader` cannot see in the library is left out.
+    pub async fn watched(
+        &self,
+        viewers: &[(Viewer, Option<Uuid>)],
+        reader: Uuid,
+    ) -> Result<Vec<(usize, Watched)>> {
+        let users = viewers.iter().map(|(one, _)| one.user_id);
+        let users = users.collect::<Vec<_>>();
+        let devices = viewers.iter().map(|(one, _)| one.device_session_id);
+        let devices = devices.collect::<Vec<_>>();
+        let files = viewers.iter().map(|(one, _)| one.media_file_id);
+        let files = files.collect::<Vec<_>>();
+        let streams = viewers.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let rows = sqlx::query!(
+            r#"
+            SELECT w.n AS "n!", u.display_name,
+                   d.device_name AS "device_name?", d.platform,
+                   COALESCE(m.title, s.title, mf.filename) AS "title!",
+                   e.season_number AS "season?",
+                   e.episode_number AS "episode?",
+                   (
+                       SELECT position::float8
+                       FROM user_watch_progress
+                       WHERE user_id = w.user_id
+                         AND media_uuid IN (mf.id, mf.media_id)
+                       ORDER BY updated_at DESC
+                       LIMIT 1
+                   ) AS position,
+                   (
+                       SELECT plan
+                       FROM playbacks p
+                       WHERE p.id = w.stream_id
+                          OR w.stream_id IS NULL
+                         AND p.stream IS NULL
+                         AND p.user_id = w.user_id
+                         AND p.media_file_id = w.file_id
+                         AND p.device_session_id IS NOT DISTINCT FROM w.device_id
+                       ORDER BY p.opened_at DESC
+                       LIMIT 1
+                   ) AS plan,
+                   i.facts
+            FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[])
+                WITH ORDINALITY AS w(user_id, device_id, file_id, stream_id, n)
+            JOIN users u ON u.id = w.user_id
+            JOIN media_files mf ON mf.id = w.file_id
+            LEFT JOIN auth_device_sessions d ON d.id = w.device_id
+            LEFT JOIN movie_references m ON m.id = mf.media_id
+            LEFT JOIN episode_references e ON e.id = mf.media_id
+            LEFT JOIN series s ON s.id = e.series_id
+            LEFT JOIN media_inspections i ON i.media_file_id = mf.id
+            WHERE ferrex.content_account_can_read_library($5, mf.library_id)
+            ORDER BY w.n
+            "#,
+            &users,
+            &devices as &[Option<Uuid>],
+            &files,
+            &streams as &[Option<Uuid>],
+            reader,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let watched = rows.into_iter().map(|row| {
+            let plan = row.plan.map(serde_json::from_value::<Option<Plan>>);
+            let facts = row.facts.map(serde_json::from_value);
+            let title = match (row.season, row.episode) {
+                (Some(season), Some(episode)) => {
+                    format!("{} S{season:02}E{episode:02}", row.title)
+                }
+                _ => row.title,
+            };
+            let watched = Watched {
+                user: row.display_name,
+                device: row.device_name,
+                platform: row.platform,
+                title,
+                position: row.position,
+                plan: plan.and_then(|plan| plan.ok().flatten()),
+                facts: facts.and_then(|facts| facts.ok()),
+            };
+            (row.n as usize - 1, watched)
+        });
+        Ok(watched.collect())
+    }
+
+    /// What the server may convert. The defaults if nobody ever chose.
+    pub async fn limits(&self) -> Result<ConversionLimits> {
+        let row = sqlx::query_scalar!("SELECT limits FROM conversion_limits")
+            .fetch_optional(&self.pool)
+            .await?;
+        let limits = row.map(serde_json::from_value).transpose()?;
+        Ok(limits.unwrap_or_default())
+    }
+
+    pub async fn set_limits(
+        &self,
+        limits: &ConversionLimits,
+        user_id: Uuid,
+    ) -> Result<()> {
+        sqlx::query!(
+            r#"
+            INSERT INTO conversion_limits (limits, updated_by)
+            VALUES ($1, $2)
+            ON CONFLICT (singleton) DO UPDATE SET
+                limits = EXCLUDED.limits,
+                updated_at = now(),
+                updated_by = EXCLUDED.updated_by
+            "#,
+            serde_json::to_value(limits)?,
+            user_id,
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

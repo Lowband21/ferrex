@@ -1,6 +1,7 @@
 //! What an app is told to play, and when it asks again.
 use super::*;
 use crate::wire_contract::roots::playback::{MEDIA, converted, original};
+use ferrex_api_types::types::playback::plan::Reason;
 use serde_json::{Value, json};
 
 const NOW: FilmRecovery = FilmRecovery::Ask { after_seconds: 0 };
@@ -134,14 +135,26 @@ fn a_refusal_says_why() {
     });
     let mut film = film();
     ask(&mut film, 0);
-    let answer = film.answered(422, None, body.to_string().as_bytes());
+    let refused = film.answered(422, None, body.to_string().as_bytes());
     let message = sentence.to_owned();
     let ends = false;
-    assert_eq!(answer, FilmAnswer::Unplayable { message, ends });
+    assert_eq!(refused, FilmAnswer::Unplayable { message, ends });
     assert!(matches!(
         film.answered(422, None, b"<html>"),
         FilmAnswer::Unplayable { message, .. } if !message.is_empty()
     ));
+    assert!(!film.busy());
+
+    let body = json!({
+        "status": "error",
+        "data": {"reasons": [{"kind": "video_codec"}, {"kind": "server_busy"}]},
+        "error": "The server is busy",
+    });
+    film.answered(422, None, body.to_string().as_bytes());
+    assert!(film.busy());
+    ask(&mut film, 0);
+    answer(&mut film, &original());
+    assert!(!film.busy());
 }
 
 #[test]
@@ -793,6 +806,40 @@ fn a_quality_that_the_server_does_not_give_is_not_chosen() {
     ask(&mut film, 0);
     assert_eq!(film.unanswered(), nothing);
     assert_eq!(ask(&mut film, 0)["quality"], "480p");
+}
+
+#[test]
+fn a_quality_that_the_server_cannot_make_now_can_be_chosen_again() {
+    use FilmQuality::{Auto, Original, P720, P1080};
+    let busy = Playback {
+        note: Some("The server is busy with other films".into()),
+        reasons: vec![Reason {
+            kind: ReasonKind::ServerBusy,
+            detail: None,
+        }],
+        ..original()
+    };
+    for (before, left) in [(Auto, Auto), (Original, Original), (P1080, Auto)] {
+        let mut film = film();
+        ask(&mut film, 0);
+        answer(&mut film, &original());
+        film.choose_quality(before);
+        ask(&mut film, 0);
+        answer(&mut film, &original());
+        for _ in 0..2 {
+            assert!(film.choose_quality(P720));
+            assert_eq!(ask(&mut film, 0)["quality"], "720p");
+            answer(&mut film, &busy);
+            assert_eq!(film.quality(), left);
+            assert_eq!(film.note(), busy.note);
+        }
+        // Another one was chosen before the answer came.
+        assert!(film.choose_quality(P720));
+        ask(&mut film, 0);
+        assert!(film.choose_quality(P1080));
+        answer(&mut film, &busy);
+        assert_eq!(film.quality(), P1080);
+    }
 }
 
 #[test]

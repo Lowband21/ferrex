@@ -95,12 +95,14 @@ impl AppState {
     ) -> Self {
         let ffmpeg = &context.config().ffmpeg;
         let pool = context.postgres().pool().clone();
+        let cache = context.config().transcode_cache_dir();
         let tools = Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path)
-            .with_cache(context.config().transcode_cache_dir().join("drivers"));
+            .with_cache(cache.join("drivers"));
         let inspector = Arc::new(Inspector::new(tools.clone(), pool.clone()));
         let playbacks = Arc::new(Playbacks::new(
             Arc::clone(&inspector),
             Routes::new(tools),
+            cache.join("hardware.json"),
             pool,
         ));
         Self {

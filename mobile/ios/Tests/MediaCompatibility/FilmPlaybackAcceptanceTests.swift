@@ -56,6 +56,14 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         } catch PlaybackTransportError.unsupported(let message) { XCTAssertEqual(message, sentence) }
         XCTAssertEqual(server.owner.playbackStop, .refused(sentence, again: false))
         XCTAssertEqual(server.connection.tickets, 1)
+
+        // It may have time for the film later.
+        server.answers = [server.refuses(sentence, busy: true)]
+        do {
+            try await server.play()
+            XCTFail("A refused film played")
+        } catch PlaybackTransportError.busy(let message) { XCTAssertEqual(message, sentence) }
+        XCTAssertEqual(server.owner.playbackStop, .refused(sentence, again: true))
     }
 
     /// The phone leaves its Wi-Fi while the film is on its way, or in the middle of it.
@@ -564,8 +572,10 @@ private final class FilmServer {
                                localEngine: true, primaryRefused: false)))
     }
 
-    func refuses(_ sentence: String) -> NativeResponse {
-        NativeResponse(status: 422, body: try! JSONSerialization.data(withJSONObject: ["status": "error", "error": sentence]))
+    func refuses(_ sentence: String, busy: Bool = false) -> NativeResponse {
+        let reasons = busy ? [["kind": "server_busy"]] : []
+        return NativeResponse(status: 422, body: try! JSONSerialization.data(withJSONObject: [
+            "status": "error", "error": sentence, "data": ["reasons": reasons]]))
     }
 
     /// English subtitles that the stream or the file brings.

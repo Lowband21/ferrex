@@ -422,6 +422,9 @@ pub mod v1 {
             v1_path!("/admin/media/root-browser");
 
         pub mod playback {
+            pub const ACTIVITY: &str = v1_path!("/admin/playback");
+            pub const LIMITS: &str = v1_path!("/admin/playback/limits");
+            pub const TEST: &str = v1_path!("/admin/playback/test");
             pub const DEVICES: &str = v1_path!("/admin/playback/devices");
             pub const COVERAGE: &str =
                 v1_path!("/admin/playback/devices/{device}/coverage");

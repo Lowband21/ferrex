@@ -53,6 +53,8 @@ pub(super) struct Offer {
     pub qualities: Vec<FilmQuality>,
     /// What the original is.
     pub original: Option<String>,
+    /// Lines of its picture.
+    pub height: Option<u32>,
     /// Bits a second of the original.
     pub bit_rate: Option<u64>,
     /// Lines of the picture that the server makes. Absent for the original.
@@ -80,9 +82,12 @@ impl Offer {
         let original = self.bit_rate.unwrap_or(most).max(1);
         let lines = self.lines.map(|made| size.map_or(made, names::lines));
         let plays = lines.and_then(|lines| {
-            let nearest = steps
-                .iter()
-                .min_by_key(|(_, height, _)| height.abs_diff(lines))?;
+            let whole = self.height.map(|own| (FilmQuality::Original, own));
+            let reduced = steps.iter().map(|one| (one.0, one.1));
+            // Of two alike the first: what is made anew is not the original.
+            let nearest = reduced
+                .chain(whole)
+                .min_by_key(|(_, height)| height.abs_diff(lines))?;
             Some(nearest.0)
         });
         let plays = plays.unwrap_or(FilmQuality::Original);
@@ -182,6 +187,7 @@ mod tests {
                 FilmQuality::P480,
             ],
             original: Some("4K HDR".into()),
+            height: Some(2160),
             bit_rate,
             lines: None,
         }
@@ -221,6 +227,28 @@ mod tests {
         let scale = offer.scale(Some((1280, 536)), None, FilmQuality::P1080);
         assert!(scale.steps[1].plays);
         assert_eq!(scale.chosen, FilmQuality::P1080);
+    }
+
+    #[test]
+    fn a_film_made_anew_in_full_is_not_shown_as_a_smaller_one() {
+        let all = offer(None).qualities;
+        // Smaller qualities that would take more than the original are not
+        // offered.
+        for (height, offered, plays) in [(720, 1, 1), (1080, 3, 2)] {
+            let mut qualities = vec![FilmQuality::Original];
+            qualities.extend(&all[all.len() - offered..]);
+            let offer = Offer {
+                qualities,
+                height: Some(height),
+                lines: Some(height),
+                ..offer(Some(12_000_000))
+            };
+            let scale = offer.scale(None, None, FilmQuality::Auto);
+            let steps = scale.steps.iter().map(|step| step.plays);
+            let shown = steps.enumerate().filter(|(_, plays)| *plays);
+            let shown = shown.map(|(n, _)| n).collect::<Vec<_>>();
+            assert_eq!(shown, [plays], "{height}: {scale:?}");
+        }
     }
 
     #[test]

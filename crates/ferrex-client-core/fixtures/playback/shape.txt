@@ -23,7 +23,7 @@ $.data.qualities[]  string  enum Quality(unit): original 2160p 1080p 720p 480p a
 $.data.reasons  array  optional  null:fails
 $.data.reasons[]  object  unknown-key:ignored
 $.data.reasons[].detail  string  optional  null:ok
-$.data.reasons[].kind  string  required  null:fails  enum ReasonKind(unit): container video_codec video_profile video_size frame_rate bit_depth chroma bit_rate hdr keeps_hdr interlaced audio_codec audio_channels subtitles connection data_limit quality failed server_speed unknown  unknown-variant:ignored
+$.data.reasons[].kind  string  required  null:fails  enum ReasonKind(unit): container video_codec video_profile video_size frame_rate bit_depth chroma bit_rate hdr keeps_hdr interlaced audio_codec audio_channels subtitles connection data_limit quality failed server_speed server_busy server_off unknown  unknown-variant:ignored
 $.data.session  string  uuid  required  null:fails
 $.data.source  object  optional  null:ok  unknown-key:ignored  opaque: what the file holds, of which apps read the soundtracks
 $.data.stream  string  checked  optional  null:ok

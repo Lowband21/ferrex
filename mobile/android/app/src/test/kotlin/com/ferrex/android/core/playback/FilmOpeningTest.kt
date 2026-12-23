@@ -135,11 +135,19 @@ class FilmOpeningTest {
 
     @Test fun aFilmThatNothingHerePlaysSaysWhyInTheServersWords() = runTest {
         answer(422, """{"status":"error","error":"This device cannot play AC-4 sound"}""")
+        answer(422, """{"status":"error","data":{"reasons":[{"kind":"server_busy"}]},"error":"The server is busy"}""")
         val controller = controller(film())
         controller.prepare()
         advanceUntilIdle()
         assertEquals("This device cannot play AC-4 sound", controller.failure.message)
+        assertFalse(controller.failure.userRetryable)
         assertEquals(1, requests.size)
+
+        // It may have time for the film later.
+        controller.prepare()
+        advanceUntilIdle()
+        assertEquals("The server is busy", controller.failure.message)
+        assertTrue(controller.failure.userRetryable)
     }
 
     @Test fun aDecoderThatGivesUpLeadsToAnotherFormAtTheSamePlace() = runTest {

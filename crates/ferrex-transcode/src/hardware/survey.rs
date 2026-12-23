@@ -85,12 +85,78 @@ impl Attempt {
     fn is(&self, task: Task, route: &Route) -> bool {
         self.task == task && self.route == *route
     }
+
+    /// Whether the server or the whole machine stopped during this, or may
+    /// have.
+    pub(super) fn was_fatal(&self) -> bool {
+        match &self.outcome {
+            Outcome::Started { .. } => true,
+            Outcome::Failed(why) => why == FATAL,
+            Outcome::Speed(_) => false,
+        }
+    }
+}
+
+pub(super) const FATAL: &str = "everything stopped during this";
+
+/// While this exists, the hardware is being tried.
+struct Testing<'a>(&'a Routes);
+
+impl<'a> Testing<'a> {
+    /// `None` when somebody does that already.
+    fn begin(routes: &'a Routes) -> Option<Self> {
+        let already = std::mem::replace(&mut routes.state().testing, true);
+        (!already).then_some(Self(routes))
+    }
+}
+
+impl Drop for Testing<'_> {
+    fn drop(&mut self) {
+        self.0.state().testing = false;
+    }
 }
 
 impl Routes {
+    pub fn is_testing(&self) -> bool {
+        self.state().testing
+    }
+
     /// Tries every device of this machine and uses those that work. What is
     /// known already, from the file at `known`, is not tried again.
     pub async fn explore(&self, known: &Path) {
+        self.examine(known, |_| true).await;
+    }
+
+    /// Tries everything once more, in case a driver or a permission is there
+    /// now. Only what took the server or the whole machine down is not.
+    pub async fn explore_again(&self, known: &Path) {
+        {
+            let mut state = self.state();
+            state.failures.clear();
+            state.strains.clear();
+        }
+        self.examine(known, Attempt::was_fatal).await;
+    }
+
+    /// To be called when the server ended [`Self::explore`] early because it
+    /// stops as it should. That is not the fault of what was being tried.
+    pub async fn leave_off(known: &Path) {
+        let Some(mut survey) = read(known).await else {
+            return;
+        };
+        for one in &mut survey.examined {
+            one.attempts.retain_mut(|one| match &mut one.outcome {
+                Outcome::Started { again, .. } => std::mem::take(again),
+                Outcome::Speed(_) | Outcome::Failed(_) => true,
+            });
+        }
+        write(known, &survey).await;
+    }
+
+    async fn examine(&self, known: &Path, keep: fn(&Attempt) -> bool) {
+        let Some(_testing) = Testing::begin(self) else {
+            return;
+        };
         let features = match self.features().await {
             Ok(features) => features,
             Err(error) => {
@@ -107,12 +173,13 @@ impl Routes {
                 return;
             }
         };
-        let earlier = tokio::fs::read(known).await.ok();
-        let earlier = earlier
-            .and_then(|text| serde_json::from_slice::<Survey>(&text).ok())
-            .filter(|one| one.version == VERSION)
+        let mut earlier = read(known)
+            .await
             .filter(|one| one.ffmpeg == features.version)
             .unwrap_or_default();
+        for one in &mut earlier.examined {
+            one.attempts.retain(keep);
+        }
         let mut surveyor = Surveyor {
             routes: self,
             bench,
@@ -134,26 +201,31 @@ impl Routes {
         let threads = self.0.threads;
         surveyor.add(Subject::Processor { threads }, None, &earlier);
 
+        let before = self.state().units.clone();
         let mut units = Vec::new();
         for n in 0..surveyor.survey.examined.len() {
-            let unit = match surveyor.survey.examined[n].subject.clone() {
-                Subject::Processor { .. } => surveyor.processor(n).await,
+            units.extend(match surveyor.survey.examined[n].subject.clone() {
+                Subject::Processor { .. } => Some(surveyor.processor(n).await),
                 Subject::Graphics(found) => {
                     let unit = surveyor.graphics(n, &found).await;
                     report(&surveyor.survey.examined[n], unit.as_ref());
-                    let Some(unit) = unit else { continue };
                     unit
                 }
-            };
-            units.push(unit);
-            // Viewers need not wait until everything has been tried.
-            self.use_these(&units, &surveyor.survey);
+            });
+            // Viewers need not wait until everything has been tried. What is
+            // tried once more goes on as before until its turn comes.
+            let untried = &surveyor.survey.examined[n + 1..];
+            let mut usable = units.clone();
+            let left = before.iter().filter(|unit| {
+                untried.iter().any(|one| one.is_about(&unit.route))
+            });
+            usable.extend(left.cloned());
+            self.use_these(usable, &surveyor.survey);
         }
         let _ = tokio::fs::remove_dir_all(place).await;
     }
 
-    fn use_these(&self, units: &[Unit], survey: &Survey) {
-        let mut units = units.to_vec();
+    fn use_these(&self, mut units: Vec<Unit>, survey: &Survey) {
         if units.iter().all(|unit| unit.route != Route::Software) {
             units.push(Unit {
                 route: Route::Software,
@@ -344,8 +416,8 @@ impl Surveyor<'_> {
             Some(Outcome::Started { boot, again })
                 if *again || *boot != self.boot =>
             {
-                let why = "everything stopped during this".to_owned();
-                self.note(n, task, route, Outcome::Failed(why)).await;
+                let why = Outcome::Failed(FATAL.to_owned());
+                self.note(n, task, route, why).await;
                 return None;
             }
             Some(Outcome::Started { .. }) => true,
@@ -383,17 +455,28 @@ impl Surveyor<'_> {
             route: route.clone(),
             outcome,
         });
-        let write = async {
-            let text = serde_json::to_vec_pretty(&self.survey)?;
-            let new: PathBuf = self.file.with_extension("new");
-            let mut file = tokio::fs::File::create(&new).await?;
-            file.write_all(&text).await?;
-            file.sync_all().await?;
-            tokio::fs::rename(&new, self.file).await
-        };
-        if let Err(error) = write.await {
-            tracing::warn!(%error, "what was learnt will be forgotten");
-        }
+        write(self.file, &self.survey).await;
+    }
+}
+
+/// What an earlier survey left at `known`.
+async fn read(known: &Path) -> Option<Survey> {
+    let text = tokio::fs::read(known).await.ok()?;
+    let survey = serde_json::from_slice::<Survey>(&text).ok()?;
+    (survey.version == VERSION).then_some(survey)
+}
+
+async fn write(known: &Path, survey: &Survey) {
+    let write = async {
+        let text = serde_json::to_vec_pretty(survey)?;
+        let new: PathBuf = known.with_extension("new");
+        let mut file = tokio::fs::File::create(&new).await?;
+        file.write_all(&text).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&new, known).await
+    };
+    if let Err(error) = write.await {
+        tracing::warn!(%error, "what was learnt will be forgotten");
     }
 }
 
@@ -402,7 +485,7 @@ impl Surveyor<'_> {
 async fn wait_for_quiet(routes: &Routes) {
     const LONGEST: Duration = Duration::from_secs(600);
     let start = Instant::now();
-    while routes.is_busy() && start.elapsed() < LONGEST {
+    while routes.conversions() > 0 && start.elapsed() < LONGEST {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
@@ -473,6 +556,23 @@ mod tests {
         let is_speed = |one: &Attempt| matches!(one.outcome, Outcome::Speed(_));
         assert!(found.iter().all(is_speed), "{found:?}");
 
+        // A server that stopped as it should made nothing worse.
+        let count = found.len();
+        for (again, left) in [(false, count - 1), (true, count)] {
+            let mut survey = survey.clone();
+            let found = processor(&mut survey);
+            found[1].outcome = Outcome::Started {
+                boot: boot(),
+                again,
+            };
+            std::fs::write(&known, serde_json::to_vec(&survey).unwrap())
+                .unwrap();
+            Routes::leave_off(&known).await;
+            let mut survey = read(&known).await.unwrap();
+            assert_eq!(processor(&mut survey).len(), left);
+        }
+
+        let found = processor(&mut survey);
         found[0].outcome = Outcome::Speed(123.0);
         let earlier = Some("an earlier one".to_owned());
         for (boot, again, tried) in [

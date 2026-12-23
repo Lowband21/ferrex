@@ -387,6 +387,12 @@ impl FilmPlaybackHandle {
         self.film().too_slow()
     }
 
+    /// Whether the server refused the film only because it has too much to do.
+    /// Another try may succeed.
+    pub fn busy(&self) -> bool {
+        self.film().busy()
+    }
+
     /// The qualities to choose from, along a line of a thousand parts. `width`
     /// and `height` are those of the picture on the screen, and `speed` the
     /// bits a second that the app itself has seen the connection carry.

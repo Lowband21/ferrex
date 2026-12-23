@@ -101,6 +101,8 @@ final class NativeFilm {
     var note: String? { playback.note() }
     /// The connection carries less than the least that the server makes of a film.
     var tooSlow: Bool { playback.tooSlow() }
+    /// The server refused the film only because it has too much to do.
+    var busy: Bool { playback.busy() }
 
     /// `own` are the player's soundtracks, and `size` is that of its picture.
     func view(_ own: [NativePlaybackTrack], size: CGSize) -> NativeFilmView {

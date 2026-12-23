@@ -28,6 +28,8 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
     /// Nothing on this device shows the file, in whatever form. The server's
     /// sentence for the viewer, which names formats only.
     case unsupported(String)
+    /// The same, but only because the server has too much to do to convert it.
+    case busy(String)
 }
 
 /// A ticket source throws this when the server could not be asked: no answer,
@@ -234,6 +236,7 @@ private final class Scale: StayingRequests, URLSessionDataDelegate, @unchecked S
     private let limit: Duration
     private let lock = NSLock()
     private var answer: CheckedContinuation<Weight?, Never>?
+    private var asked = ContinuousClock.now
     private var began: ContinuousClock.Instant?
     private var skipped = 0
     private var bytes: UInt64 = 0
@@ -246,7 +249,10 @@ private final class Scale: StayingRequests, URLSessionDataDelegate, @unchecked S
 
     func weigh(_ task: URLSessionDataTask) async -> Weight? {
         await withCheckedContinuation { answer in
-            lock.withLock { self.answer = answer }
+            lock.withLock {
+                self.answer = answer
+                asked = .now
+            }
             task.resume()
         }
     }
@@ -274,8 +280,12 @@ private final class Scale: StayingRequests, URLSessionDataDelegate, @unchecked S
         let (answer, weight) = lock.withLock { () -> (CheckedContinuation<Weight?, Never>?, Weight?) in
             defer { self.answer = nil }
             guard let since else { return (self.answer, nil) }
-            let took = since.duration(to: .now).components
-            return (self.answer, (bytes, UInt64(took.seconds) * 1000 + UInt64(took.attoseconds / 1_000_000_000_000_000)))
+            // A fast connection can hand over everything in one go, and leave next to nothing to weigh after the first
+            // bytes. Then all of it counts, from the moment it was asked for.
+            let atOnce = error == nil && bytes < UInt64(skipped) / 4
+            let took = (atOnce ? asked : since).duration(to: .now).components
+            return (self.answer, (atOnce ? bytes + UInt64(skipped) : bytes,
+                                  UInt64(took.seconds) * 1000 + UInt64(took.attoseconds / 1_000_000_000_000_000)))
         }
         answer?.resume(returning: weight)
     }

@@ -81,6 +81,9 @@ class FilmOpening internal constructor(
     @Volatile internal var ends = false
         private set
 
+    /** The server refused the film only because it has too much to do. */
+    internal val busy: Boolean get() = film.busy()
+
     /** Another film, opened after this one. What this one showed about the connection still holds. */
     internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, device)
 

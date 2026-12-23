@@ -2227,12 +2227,12 @@ public final class NativeAuthorityOwner {
         }
         // What the viewer has seen some of can be played.
         let played = film?.played == true, lost = lost || played
-        let tooSlow = film?.tooSlow == true
-        if let message { playbackStop = .refused(message, again: played) }
+        let tooSlow = film?.tooSlow == true, busy = film?.busy == true
+        if let message { playbackStop = .refused(message, again: played || busy) }
         else { playbackStop = lost ? .streamFailed : .unplayable(engine: engine) }
         endFilm()
         notify("This file cannot be played on this device")
-        if let message { return .unsupported(message) }
+        if let message { return busy ? .busy(message) : .unsupported(message) }
         return lost ? (tooSlow ? .tooSlow : .ticketUnavailable) : .streamFailed
     }
 

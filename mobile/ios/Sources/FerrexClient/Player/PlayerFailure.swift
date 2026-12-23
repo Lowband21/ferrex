@@ -9,7 +9,8 @@ enum PlayerFailure: Hashable, Sendable {
     /// Rust's launch gate or play intent refused, or the server knows of
     /// nothing here that shows the file, with their copy.
     case refused(String)
-    /// The server does not have a film go on that has played, with its copy.
+    /// The server does not have a film go on that has played, or has too much
+    /// to do for another one, with its copy.
     case ended(String)
     /// A system proxy or VPN is on while the direct route is in use.
     case proxyIsolation
@@ -86,6 +87,7 @@ enum PlayerFailure: Hashable, Sendable {
         case PlaybackTransportError.tooSlow: self = .tooSlow
         case PlaybackTransportError.streamFailed: self = .unplayable(detail: detail)
         case PlaybackTransportError.unsupported(let message): self = .refused(message)
+        case PlaybackTransportError.busy(let message): self = .ended(message)
         case PlaybackTransportError.staleAuthority, is CancellationError: return nil
         default: self = .failed
         }

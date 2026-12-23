@@ -303,6 +303,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         Route::Permissions(_) => "Permission overrides".into(),
         Route::Sessions(_) => "Sessions".into(),
         Route::Devices => "Devices".into(),
+        Route::Playback => "Playback".into(),
         Route::Policy => "Server security".into(),
         Route::Discovery => "Discovery model".into(),
     };
@@ -323,11 +324,21 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     .shaping(text::Shaping::Advanced)
                     .width(Length::Fill)
             )
-            .push(action(state, "Refresh", Message::Refresh))
+            .push(
+                // That page refreshes itself.
+                (w.route != Route::Playback).then(|| action(
+                    state,
+                    "Refresh",
+                    Message::Refresh
+                ))
+            )
     ]
     .spacing(sizes.spacing.md)
     .padding(sizes.scale(12.))
-    .max_width(sizes.scale(820.));
+    .max_width(sizes.scale(match w.route {
+        Route::Playback => super::server_playback::MAX_WIDTH,
+        _ => 820.,
+    }));
     // Fixed feedback slots prevent an asynchronous status/error from moving
     // the form's widget-tree position and losing input focus.
     let mut feedback = Vec::new();
@@ -362,11 +373,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
         );
     }
-    if matches!(w.route, Route::Policy | Route::Discovery)
+    if matches!(w.route, Route::Playback | Route::Policy | Route::Discovery)
         && workspace::broad_admin(state)
     {
         c = c.push(
             row![
+                action(state, "Playback", Message::Open(Route::Playback)),
                 action(state, "Security", Message::Open(Route::Policy)),
                 action(state, "Discovery", Message::Open(Route::Discovery)),
             ]
@@ -829,6 +841,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     ));
                 }
             }
+        }
+        Route::Playback => {
+            let now = w.loaded.playback.as_ref();
+            c = c.push(now.map(|now| super::server_playback::view(state, now)));
         }
         Route::Policy => {
             c = c.push(

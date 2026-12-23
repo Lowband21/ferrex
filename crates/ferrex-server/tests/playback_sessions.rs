@@ -5,7 +5,10 @@ use anyhow::Result;
 use axum::{Router, http::StatusCode};
 use axum_test::{TestRequest, TestResponse, TestServer};
 use ferrex_core::{
-    api::routes::{utils::replace_param, v1},
+    api::{
+        routes::{utils::replace_param, v1},
+        types::playback::PlaybackActivity,
+    },
     domain::users::user::User,
 };
 use ferrex_model::playback::{
@@ -15,6 +18,7 @@ use ferrex_model::playback::{
 use ferrex_server::infra::{
     app_state::AppState, playback::service, startup::NoopStartupHooks,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, path::Path, process::Command, sync::Arc};
@@ -107,6 +111,33 @@ impl Server {
             .get(&format!("{path}{address}"))
             .add_header("Authorization", format!("Bearer {token}"))
     }
+
+    async fn close(&self, token: &str, media: Uuid, playback: Uuid) {
+        let path = v1::stream::PLAYBACK_ITEM;
+        let path = replace_param(path, "{id}", media.to_string());
+        let path = replace_param(&path, "{playback}", playback.to_string());
+        let closed = self
+            .http
+            .delete(&path)
+            .add_header("Authorization", format!("Bearer {token}"))
+            .await;
+        closed.assert_status(StatusCode::NO_CONTENT);
+    }
+
+    async fn activity(&self, token: &str) -> TestResponse {
+        self.http
+            .get(v1::admin::playback::ACTIVITY)
+            .add_header("Authorization", format!("Bearer {token}"))
+            .await
+    }
+
+    async fn limit(&self, token: &str, limits: &Value) -> TestResponse {
+        self.http
+            .put(v1::admin::playback::LIMITS)
+            .add_header("Authorization", format!("Bearer {token}"))
+            .json(limits)
+            .await
+    }
 }
 
 /// The picture is numbered and the sound is Dolby Digital 5.1. The same words
@@ -172,6 +203,10 @@ fn television(sound: &str, stream: bool) -> Value {
 }
 
 fn opened(response: &TestResponse) -> Playback {
+    data(response)
+}
+
+fn data<T: DeserializeOwned>(response: &TestResponse) -> T {
     response.assert_status_ok();
     serde_json::from_value(response.json::<Value>()["data"].clone()).unwrap()
 }
@@ -290,15 +325,7 @@ async fn a_stream_is_delivered_and_outlives_the_server(
     request["replaces"] = Value::Null;
     opened(&second.open(&token, media, &request).await);
     second.get(&token, media, &address).await.assert_status_ok();
-    let item =
-        replace_param(v1::stream::PLAYBACK_ITEM, "{id}", media.to_string());
-    let item = replace_param(&item, "{playback}", next.session.to_string());
-    let closed = second
-        .http
-        .delete(&item)
-        .add_header("Authorization", format!("Bearer {token}"))
-        .await;
-    closed.assert_status(StatusCode::NO_CONTENT);
+    second.close(&token, media, next.session).await;
     let refused = second.get(&token, media, &address).await;
     refused.assert_status(StatusCode::GONE);
     Ok(())
@@ -450,5 +477,100 @@ async fn what_cannot_be_played_is_explained(pool: PgPool) -> Result<()> {
     refused.assert_status(StatusCode::FORBIDDEN);
     stop.cancel();
     worker.await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_owner_sees_who_watches_what_and_sets_limits(
+    pool: PgPool,
+) -> Result<()> {
+    let films = tempfile::tempdir()?;
+    let path = films.path().join("film.mkv");
+    film(&path);
+    let media = add_film(&pool, &path).await;
+    let first = server(&pool).await?;
+    let viewer = first.login("viewer").await?;
+    let owner = first.login("owner").await?;
+    let id =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+            .fetch_one(&pool)
+            .await?;
+    let rbac = &first.state.unit_of_work().rbac;
+    let roles = rbac.get_all_roles().await?;
+    let admin = roles.iter().find(|role| role.name == "admin").unwrap();
+    rbac.assign_user_role(id, admin.id, id).await?;
+    let refused = first.activity(&viewer).await;
+    refused.assert_status(StatusCode::FORBIDDEN);
+    let now: PlaybackActivity = data(&first.activity(&owner).await);
+    assert_eq!((now.watching, now.conversions), (vec![], 0));
+
+    // Whoever loads the original watches it, until the app says otherwise.
+    let original = television("ac3", true);
+    let playback = opened(&first.open(&viewer, media, &original).await);
+    let part = first.get(&viewer, media, "?");
+    let part = part.add_header("Range", "bytes=0-9").await;
+    part.assert_status(StatusCode::PARTIAL_CONTENT);
+    let now: PlaybackActivity = data(&first.activity(&owner).await);
+    assert_eq!(now.watching.len(), 1);
+    let one = &now.watching[0];
+    assert_eq!((&*one.user, &*one.title), ("viewer", "film.mkv"));
+    assert_eq!(one.device.as_deref(), Some("viewer's television"));
+    assert_eq!((&*one.plays, &one.why), ("Original", &None));
+    assert_eq!(one.duration.map(f64::round), Some(20.0));
+    first.close(&viewer, media, playback.session).await;
+    let now: PlaybackActivity = data(&first.activity(&owner).await);
+    assert_eq!(now.watching, []);
+
+    // A device that lacks the sound gets a stream.
+    let stream = television("aac", true);
+    let mut playback = opened(&first.open(&viewer, media, &stream).await);
+    let now: PlaybackActivity = data(&first.activity(&owner).await);
+    assert_eq!(now.watching.len(), 1);
+    let one = &now.watching[0];
+    assert_eq!((&*one.plays, one.converted), ("Sound converted", false));
+    let why = "Dolby Digital 5.1 cannot be played there";
+    assert_eq!(one.why.as_deref(), Some(why));
+
+    // Whoever sees only a part of the library still looks after the server,
+    // but does not learn what is watched from the rest.
+    sqlx::query(
+        "UPDATE account_content_policies SET all_libraries = false \
+         WHERE account_id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await?;
+    let now: PlaybackActivity = data(&first.activity(&owner).await);
+    assert_eq!(now.watching, []);
+
+    // Without converting it cannot play the film. What plays goes on.
+    for wrong in [json!({"at_once": 0}), json!({"largest": "auto"})] {
+        let refused = first.limit(&owner, &wrong).await;
+        refused.assert_status(StatusCode::BAD_REQUEST);
+    }
+    let off = json!({"convert": false, "largest": "1080p"});
+    first
+        .limit(&viewer, &off)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let now: PlaybackActivity = data(&first.limit(&owner, &off).await);
+    assert!(!now.limits.convert);
+    let address = playback.stream.take().unwrap();
+    first.get(&viewer, media, &address).await.assert_status_ok();
+    let second = server(&pool).await?;
+    second.state.playbacks().restore_limits().await?;
+    let limits = second.state.playbacks().activity(id).await?.limits;
+    assert_eq!(limits, now.limits);
+    let mut again = stream.clone();
+    again["replaces"] = json!(playback.session);
+    let goes_on = opened(&second.open(&viewer, media, &again).await);
+    assert!(goes_on.stream.is_some());
+    let refused = second.open(&viewer, media, &stream).await;
+    refused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused.json::<Value>()["error"],
+        "This device cannot play this video: Dolby Digital 5.1 cannot be \
+         played here, and the server does not convert films"
+    );
     Ok(())
 }

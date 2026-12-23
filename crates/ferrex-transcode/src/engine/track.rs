@@ -88,6 +88,8 @@ const PROVEN_MS: u64 = 60_000;
 /// What all tracks of a stream share.
 #[derive(Debug)]
 pub(crate) struct Setup {
+    /// The stream's number, for `routes`.
+    pub stream: u64,
     pub routes: Routes,
     pub features: Arc<Features>,
     pub film: Arc<Film>,
@@ -156,6 +158,8 @@ struct Run {
     wanted: watch::Sender<usize>,
     task: AbortHandle,
     busy: Option<Busy>,
+    /// How many times faster than the film it is, once that shows.
+    speed: Option<f64>,
 }
 
 impl Drop for Run {
@@ -165,12 +169,36 @@ impl Drop for Run {
     }
 }
 
-/// Since when FFmpeg has not had to wait, and where in the film it was then.
+/// How fast FFmpeg makes film.
 #[derive(Debug, Default)]
 struct Pace {
+    /// Since when it has not had to wait, and where in the film it was then.
     since: Option<(Instant, u64)>,
     /// How often in a row it was slower than the film.
     slow: u32,
+    /// All it did without waiting: the time, and the film in milliseconds.
+    done: (Duration, u64),
+}
+
+impl Pace {
+    /// Counts what was done until `now`, with the film made up to `made_ms`.
+    /// Returns how many times faster than the film that was.
+    fn count(&mut self, now: Instant, made_ms: u64) -> f64 {
+        let (since, from_ms) = self.since.take().unwrap_or((now, made_ms));
+        let (time, film) = (now - since, made_ms.saturating_sub(from_ms));
+        self.done.0 += time;
+        self.done.1 += film;
+        times_faster(film, time)
+    }
+
+    fn speed(&self) -> Option<f64> {
+        let (time, film) = self.done;
+        (time >= Duration::from_secs(1)).then(|| times_faster(film, time))
+    }
+}
+
+fn times_faster(film_ms: u64, time: Duration) -> f64 {
+    film_ms as f64 / 1000.0 / time.as_secs_f64().max(0.001)
 }
 
 /// How one FFmpeg of a run ended.
@@ -384,14 +412,17 @@ impl Track {
         let number = state.runs;
         let (wanted, asked) = watch::channel(wanted);
         let Setup {
-            routes, features, ..
+            stream,
+            routes,
+            features,
+            ..
         } = &*self.setup;
         let busy = match &self.work {
             Work::EncodePicture {
                 track,
                 target,
                 route,
-            } => Some(routes.begin(features, route, track, target)),
+            } => Some(routes.begin(*stream, features, route, track, target)),
             _ => None,
         };
         let track = Arc::clone(self);
@@ -407,6 +438,7 @@ impl Track {
             wanted,
             task: task.abort_handle(),
             busy,
+            speed: None,
         });
     }
 
@@ -609,12 +641,11 @@ impl Track {
                 Err(error) => break Some(error),
             }
             self.deliver(number, &mut cuts)?;
-            if self.wait_for_player(asked).await {
-                pace = Pace::default();
-            } else if let Some(made) =
-                cutter.as_ref().and_then(Cutter::reached_ms)
-            {
-                self.judge(number, &mut pace, made)?;
+            let made = cutter.as_ref().and_then(Cutter::reached_ms);
+            let now = Instant::now();
+            let waited = self.wait_for_player(asked).await;
+            if let Some(made) = made {
+                self.judge(number, &mut pace, now, made, waited)?;
             }
         };
         let status = child
@@ -792,32 +823,33 @@ impl Track {
     }
 
     /// Ends a run that makes film more slowly than it is watched, if the
-    /// player has to wait for it and the machine could do better.
+    /// player has to wait for it and the machine could do better. The film was
+    /// made up to `made_ms` by `now`, and then the run may have `waited`.
     fn judge(
         &self,
         number: u64,
         pace: &mut Pace,
+        now: Instant,
         made_ms: u64,
+        waited: bool,
     ) -> Result<(), TrackError> {
         let Work::EncodePicture { track, target, .. } = &self.work else {
             return Ok(());
         };
-        let (since, from_ms) =
-            *pace.since.get_or_insert_with(|| (Instant::now(), made_ms));
-        let time = since.elapsed();
-        if time < JUDGED_OVER {
+        let (since, _) = *pace.since.get_or_insert((now, made_ms));
+        if !waited && now - since < JUDGED_OVER {
             return Ok(());
         }
-        let film = made_ms.saturating_sub(from_ms) as f64 / 1000.0;
-        let speed = film / time.as_secs_f64();
-        pace.since = None;
-        pace.slow = if speed < 1.0 { pace.slow + 1 } else { 0 };
+        let speed = pace.count(now, made_ms);
+        let slow = !waited && speed < 1.0;
+        pace.slow = if slow { pace.slow + 1 } else { 0 };
+        let mut state = self.state();
+        let own = state.run.as_mut().filter(|run| run.number == number);
+        let Some(run) = own else { return Ok(()) };
+        run.speed = pace.speed();
         if pace.slow < 2 {
             return Ok(());
         }
-        let state = self.state();
-        let own = state.run.as_ref().filter(|run| run.number == number);
-        let Some(run) = own else { return Ok(()) };
         let waits = run.next <= *run.wanted.borrow() + 1;
         let Setup { features, film, .. } = &*self.setup;
         let better = run.busy.as_ref().is_some_and(|busy| {
@@ -859,6 +891,11 @@ impl Track {
     /// Why the last run ended, unless something was made since.
     pub(crate) fn failure(&self) -> Option<TrackError> {
         self.state().failure.clone()
+    }
+
+    /// How many times faster than the film it is being made, if it is.
+    pub(crate) fn speed(&self) -> Option<f64> {
+        self.state().run.as_ref()?.speed
     }
 
     pub(crate) fn work(&self) -> &Work {

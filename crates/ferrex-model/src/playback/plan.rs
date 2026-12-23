@@ -186,6 +186,10 @@ pub enum ReasonKind {
     Failed,
     /// The server cannot convert this at full size fast enough.
     ServerSpeed,
+    /// It could, but does so for others now.
+    ServerBusy,
+    /// The server converts nothing: it is set so, or has no FFmpeg.
+    ServerOff,
     /// From a newer server.
     #[serde(other)]
     Unknown,

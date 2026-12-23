@@ -324,9 +324,11 @@ class PlaybackController(
         if (waiting != null && goOn(failure)) return
         // With no word from the server, the viewer reads what stopped the film.
         val said = interruption?.message.takeIf { failure.isAbsence || failure.httpStatusCode == null }
+        val busy = film?.busy == true
         // What the server refuses now can be due to what has failed here before. Trying again starts over.
         handleFailure(failure.copy(message = said ?: failure.message,
-            userRetryable = failure.userRetryable || interruption?.userRetryable == true))
+            kind = if (busy) PlaybackFailureKind.Unavailable else failure.kind,
+            userRetryable = failure.userRetryable || interruption?.userRetryable == true || busy))
     }
 
     /** What to play from [positionMs] on. Null when nobody waits for it any more. */

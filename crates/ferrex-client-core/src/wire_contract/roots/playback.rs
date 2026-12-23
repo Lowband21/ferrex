@@ -100,6 +100,8 @@ fn reasons() -> Enum {
         Quality,
         Failed,
         ServerSpeed,
+        ServerBusy,
+        ServerOff,
         Unknown,
     )
 }

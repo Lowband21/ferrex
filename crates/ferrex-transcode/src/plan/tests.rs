@@ -15,11 +15,28 @@ enum Server {
     Plain,
     /// Keeps up with this many lines.
     Slow(u32),
+    /// The same while others watch, and with anything when nobody does.
+    Busy(u32),
     /// Only repackages.
     Idle,
+    /// Does not even do that.
+    Off,
+    /// May make nothing larger than HD.
+    Limited,
 }
 
 impl Converter for Server {
+    fn works(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    fn largest(&self) -> (u32, u32) {
+        match self {
+            Self::Limited => (1920, 1080),
+            _ => (u32::MAX, u32::MAX),
+        }
+    }
+
     fn draws(&self) -> bool {
         matches!(self, Self::Fast | Self::Slow(_))
     }
@@ -30,13 +47,24 @@ impl Converter for Server {
         wanted: &VideoTarget,
     ) -> Option<VideoTarget> {
         match self {
-            Self::Fast => Some(wanted.clone()),
+            Self::Fast | Self::Limited => Some(wanted.clone()),
             Self::Plain => wanted.burn.is_none().then(|| wanted.clone()),
-            Self::Slow(lines) => {
+            Self::Idle | Self::Off | Self::Busy(0) => None,
+            Self::Slow(lines) | Self::Busy(lines) => {
                 let most = (lines * 16 / 9, *lines);
                 Some(wanted.shrunk(inside(wanted.size(), most)))
             }
-            Self::Idle => None,
+        }
+    }
+
+    fn convert_alone(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        match self {
+            Self::Busy(_) => Some(wanted.clone()),
+            _ => self.convert(source, wanted),
         }
     }
 }
@@ -932,6 +960,9 @@ fn a_chosen_quality_is_what_arrives() {
     assert_eq!(offered(Server::Fast), [P2160, P1080, P720, P480]);
     assert_eq!(offered(Server::Slow(720)), [P720, P480]);
     assert_eq!(offered(Server::Idle), []);
+    // A film that others watch now ends some time.
+    assert_eq!(offered(Server::Busy(0)), [P2160, P1080, P720, P480]);
+    assert_eq!(offered(Server::Off), []);
 }
 
 #[test]
@@ -1043,18 +1074,80 @@ fn a_film_without_an_end_is_only_played_as_it_is() {
 }
 
 #[test]
-fn a_refusal_says_whether_a_faster_server_would_help() {
+fn a_refusal_says_what_the_server_has_to_do_with_it() {
     let av1 = film(|facts| facts.video[0].codec = "av1".into());
-    let why = |device| {
-        let refused = answer_from(&Server::Idle, &av1, &asks(device));
+    let why = |server, device| {
+        let refused = answer_from(&server, &av1, &asks(device));
         let reasons = refused.unwrap_err().reasons.into_iter();
         reasons.map(|one| one.kind).collect::<Vec<_>>()
     };
     let mut device = basic();
     let codec = ReasonKind::VideoCodec;
-    assert_eq!(why(device.clone()), [codec, ReasonKind::ServerSpeed]);
+    for (server, fault) in [
+        (Server::Idle, ReasonKind::ServerSpeed),
+        (Server::Busy(0), ReasonKind::ServerBusy),
+        (Server::Off, ReasonKind::ServerOff),
+    ] {
+        assert_eq!(why(server, device.clone()), [codec, fault]);
+    }
     device.players[0].stream = None;
-    assert_eq!(why(device), [codec]);
+    assert_eq!(why(Server::Idle, device), [codec]);
+}
+
+#[test]
+fn the_viewer_hears_why_nothing_smaller_comes() {
+    let facts = film(uhd);
+    let mut chosen = asks(desktop());
+    chosen.quality = Quality::P720;
+    let mut slow = asks(desktop());
+    slow.connection = Some(4_000_000);
+    for request in [chosen, slow] {
+        for (server, fault) in [
+            (Server::Idle, ReasonKind::ServerSpeed),
+            (Server::Busy(0), ReasonKind::ServerBusy),
+            (Server::Off, ReasonKind::ServerOff),
+        ] {
+            let plan = answer_from(&server, &facts, &request).unwrap();
+            assert_eq!(plan.method, Method::Original);
+            assert_eq!(kinds(&plan), [fault]);
+        }
+    }
+    // Nothing is missing where nothing smaller was wanted.
+    let plan = answer_from(&Server::Busy(0), &facts, &asks(desktop()));
+    assert_eq!(kinds(&plan.unwrap()), []);
+}
+
+#[test]
+fn a_smaller_picture_is_the_fault_of_whoever_makes_it_so() {
+    let facts = film(|facts| {
+        uhd(facts);
+        facts.video[0].codec = "av1".into();
+    });
+    let mut request = asks(iphone());
+    request.device.screen = Screen {
+        width: 3840,
+        height: 2160,
+    };
+    let made = |server| {
+        let plan = answer_from(&server, &facts, &request).unwrap();
+        (encoded(&plan).height, kinds(&plan).pop().unwrap())
+    };
+    assert_eq!(made(Server::Slow(720)), (720, ReasonKind::ServerSpeed));
+    assert_eq!(made(Server::Busy(720)), (720, ReasonKind::ServerBusy));
+    // The server's owner wants it so.
+    assert_eq!(made(Server::Limited), (1080, ReasonKind::VideoCodec));
+
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts: &facts,
+        keyframes: Some(&keyframes),
+        files: &[],
+        defaults: &german(),
+        request: &request,
+    };
+    let choices = |server| qualities(&situation, &server);
+    assert_eq!(choices(Server::Fast), Quality::REDUCED);
+    assert_eq!(choices(Server::Limited), Quality::REDUCED[1..]);
 }
 
 #[test]

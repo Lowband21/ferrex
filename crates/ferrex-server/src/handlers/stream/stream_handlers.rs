@@ -6,6 +6,7 @@ use axum::{
 };
 use chrono::Utc;
 use ferrex_core::api::types::ApiResponse;
+use ferrex_core::database::repositories::playbacks::Viewer;
 use ferrex_core::database::repository_ports::media_files::PlaybackMediaSource;
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::{
@@ -19,6 +20,7 @@ use ferrex_model::{
     VideoMediaType,
     playback::{defaults::PlaybackDefaults, device::SubtitleFormat},
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde::Serialize;
 use std::io::ErrorKind;
@@ -440,13 +442,26 @@ pub async fn stream_with_progress_handler(
         PlaybackHttpError::from_open_error(&e)
     })?;
 
+    let loading = state.playbacks().loads(Viewer {
+        user_id: validated.user_id,
+        device_session_id: validated.device_session_id,
+        media_file_id: media_id,
+    });
+    // They watch for as long as they read the answer.
+    let counted = |body| {
+        let body = guard(body).into_data_stream().map(move |part| {
+            let _ = &loading;
+            part
+        });
+        axum::body::Body::from_stream(body)
+    };
     FileDelivery {
         media_id,
         file,
         content_type,
         expected_size: media_file.size,
     }
-    .respond(&state, &headers, guard)
+    .respond(&state, &headers, counted)
     .await
 }
 

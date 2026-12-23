@@ -104,7 +104,7 @@ pub fn answer(
         player: plan.player.clone(),
         method: plan.method,
         stream: plan.stream.as_ref().map(|_| addresses.asset("main.m3u8")),
-        note: note(plan.method, video.as_ref()),
+        note: note(plan, video.as_ref()),
         details: details(facts, plan, video.as_ref()),
         reasons: plan.reasons.clone(),
         source: Some(facts.clone()),
@@ -146,9 +146,15 @@ fn subtitles(
     outputs.collect()
 }
 
-/// What the viewer gets in place of the original.
-fn note(method: Method, video: Option<&VideoOutput>) -> Option<String> {
-    Some(match method {
+/// What the viewer gets in place of the original, or why they get no less.
+fn note(plan: &Plan, video: Option<&VideoOutput>) -> Option<String> {
+    let mut faults = plan.reasons.iter().filter_map(fault);
+    if plan.method != Method::VideoConverted
+        && let Some(fault) = faults.next()
+    {
+        return Some(capital(fault));
+    }
+    Some(match plan.method {
         Method::Original => return None,
         Method::Repackaged => "Original picture and sound".into(),
         Method::AudioConverted => "Sound converted".into(),
@@ -198,7 +204,8 @@ fn details(
         ShownBy::Picture => Some("Drawn into the picture".to_owned()),
         ShownBy::Nobody => Some("Cannot be shown here".to_owned()),
     });
-    let why = plan.reasons.iter().filter_map(because);
+    let why = plan.reasons.iter();
+    let why = why.filter_map(|one| because(one, Listener::Viewer));
     let why = why.map(|why| capital(&why)).collect::<Vec<_>>();
     let player = match plan.player.as_str() {
         "avplayer" => "AVPlayer",
@@ -257,36 +264,134 @@ fn about_sound(form: &AudioForm, track: &AudioTrack) -> String {
     }
 }
 
+/// What plays, in words for whoever looks after the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// `Original`, `1080p HDR`, `Sound converted`.
+    pub plays: String,
+    /// Whether the picture is converted.
+    pub converted: bool,
+    /// `TrueHD cannot be played there`.
+    pub why: Option<String>,
+    pub bit_rate: Option<u64>,
+}
+
+/// Says what plays by this plan. Without one it is the original. `picture` is
+/// the one its player gets, by its place in the plan.
+pub fn summary(
+    plan: Option<&Plan>,
+    facts: Option<&MediaFacts>,
+    picture: usize,
+) -> Summary {
+    let rate = facts.and_then(|facts| facts.bit_rate);
+    let why = plan.and_then(|plan| {
+        let why = plan.reasons.iter();
+        let why = why.filter_map(|one| because(one, Listener::Owner));
+        let why = why.collect::<Vec<_>>().join(", ");
+        (!why.is_empty()).then(|| capital(&why))
+    });
+    let Some((plan, stream)) =
+        plan.and_then(|plan| Some((plan, plan.stream.as_ref()?)))
+    else {
+        return Summary {
+            plays: "Original".into(),
+            why,
+            bit_rate: rate,
+            ..Summary::default()
+        };
+    };
+    let (plays, picture) = match stream.video.get(picture) {
+        Some(VideoForm::Encode(target)) => {
+            let size = (target.width, target.height);
+            let size = names::size(names::lines(size));
+            let hdr = target.transfer != Transfer::Sdr;
+            let range = if hdr { " HDR" } else { "" };
+            (Some(format!("{size}{range}")), Some(target.bit_rate))
+        }
+        _ => {
+            let video = facts.and_then(MediaFacts::main_video);
+            (None, video.and_then(|video| video.bit_rate).or(rate))
+        }
+    };
+    let sound = stream.audio.first().and_then(|form| match form.encode {
+        Some(target) => Some(target.bit_rate.into()),
+        None => {
+            let mut tracks = facts?.audio.iter();
+            tracks.find(|one| one.index == form.track)?.bit_rate
+        }
+    });
+    Summary {
+        converted: plays.is_some(),
+        plays: plays.unwrap_or_else(|| match plan.method {
+            Method::AudioConverted => "Sound converted".into(),
+            _ => "Repackaged".into(),
+        }),
+        why,
+        bit_rate: picture.map(|rate| rate + sound.unwrap_or(0)),
+    }
+}
+
+/// What keeps the server from making something of the film.
+fn fault(reason: &Reason) -> Option<&'static str> {
+    Some(match reason.kind {
+        ReasonKind::ServerSpeed => "the server cannot convert it in time",
+        ReasonKind::ServerBusy => "the server is busy with other films",
+        ReasonKind::ServerOff => "the server does not convert films",
+        _ => return None,
+    })
+}
+
 /// Why nothing plays this file here, in words for the viewer.
 pub fn refusal(reasons: &[Reason]) -> String {
-    let find = |kind| reasons.iter().find(|one| one.kind == kind);
-    let about_the_file = |one: &&Reason| {
-        !matches!(one.kind, ReasonKind::DataLimit | ReasonKind::ServerSpeed)
-    };
-    let why = reasons.iter().filter(about_the_file).filter_map(because);
+    let limit = |one: &&Reason| one.kind == ReasonKind::DataLimit;
+    let about_the_file = |one: &&Reason| fault(one).is_none() && !limit(one);
+    let why = reasons.iter().filter(about_the_file);
+    let why = why.filter_map(|one| because(one, Listener::Viewer));
     let why = why.collect::<Vec<_>>();
-    if let (Some(cost), []) = (find(ReasonKind::DataLimit), &why[..]) {
+    let server = reasons.iter().find_map(fault);
+    if let (Some(cost), []) = (reasons.iter().find(limit), &why[..]) {
         let rate = cost.detail.as_deref().unwrap_or("too much");
+        let server = server.unwrap_or("the server cannot make it smaller");
         return format!(
             "This video takes {rate}. That is more than your data limit, and \
-             the server cannot make it smaller"
+             {server}"
         );
+    }
+    if reasons.iter().any(|one| one.kind == ReasonKind::ServerBusy) {
+        return "This device needs the server to convert this video, and the \
+                server is busy with other films. Try again later."
+            .into();
     }
     let mut text = String::from("This device cannot play this video");
     if !why.is_empty() {
         text += ": ";
         text += &why.join(", ");
     }
-    if find(ReasonKind::ServerSpeed).is_some() {
-        text += ", and the server cannot convert it in time";
+    if let Some(server) = server {
+        text += ", and ";
+        text += server;
     }
     text
 }
 
-fn because(reason: &Reason) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listener {
+    Viewer,
+    /// Whoever looks after the server, somewhere else.
+    Owner,
+}
+
+fn because(reason: &Reason, to: Listener) -> Option<String> {
+    let (here, device, limit) = match to {
+        Listener::Viewer => ("here", "this device", "your data limit"),
+        Listener::Owner => ("there", "the device", "the viewer's data limit"),
+    };
     let detail = reason.detail.as_deref();
     let not_played = |what: &str| {
-        Some(format!("{} cannot be played here", detail.unwrap_or(what)))
+        Some(format!(
+            "{} cannot be played {here}",
+            detail.unwrap_or(what)
+        ))
     };
     let text = match reason.kind {
         ReasonKind::Container => return not_played("this kind of file"),
@@ -296,7 +401,7 @@ fn because(reason: &Reason) -> Option<String> {
         | ReasonKind::Chroma => return not_played("this form of video"),
         ReasonKind::VideoSize | ReasonKind::FrameRate | ReasonKind::BitRate => {
             return Some(format!(
-                "{} is too much for this device",
+                "{} is too much for {device}",
                 detail.unwrap_or("the picture")
             ));
         }
@@ -304,26 +409,32 @@ fn because(reason: &Reason) -> Option<String> {
         ReasonKind::AudioCodec => return not_played("this kind of sound"),
         ReasonKind::AudioChannels => {
             return Some(format!(
-                "{} sound is too much for this device",
+                "{} sound is too much for {device}",
                 detail.unwrap_or("surround")
             ));
         }
         ReasonKind::KeepsHdr => "this keeps the HDR picture",
         ReasonKind::Interlaced => "the original is interlaced",
-        ReasonKind::Subtitles => {
-            "these subtitles have to be drawn into the picture"
-        }
-        ReasonKind::Connection => "the connection is too slow for the original",
+        ReasonKind::Subtitles => "subtitles have to be drawn into the picture",
+        ReasonKind::Connection => match detail {
+            Some(rate) => {
+                return Some(format!("the connection carries only {rate}"));
+            }
+            None => "the connection is too slow for the original",
+        },
         ReasonKind::DataLimit => {
             return Some(format!(
-                "the original takes {}, more than your data limit",
+                "the original takes {}, more than {limit}",
                 detail.unwrap_or("too much")
             ));
         }
+        ReasonKind::Quality if to == Listener::Owner => "chosen by the viewer",
         // The viewer knows.
         ReasonKind::Quality | ReasonKind::Unknown => return None,
         ReasonKind::Failed => "the original did not play",
         ReasonKind::ServerSpeed => "the server cannot convert more in time",
+        ReasonKind::ServerBusy => "the server is busy with other films",
+        ReasonKind::ServerOff => "the server does not convert films",
     };
     Some(text.to_owned())
 }
@@ -533,6 +644,23 @@ mod tests {
         assert_eq!(told.audio[0].name, "en");
         assert_eq!(told.qualities[0], Quality::Original);
         assert_eq!(told.qualities[1..], Quality::REDUCED);
+        let short = |plan: Option<&Plan>| {
+            let told = summary(plan, Some(&facts), 0);
+            (told.plays, told.why, told.bit_rate)
+        };
+        assert_eq!(
+            short(Some(&plan)),
+            (
+                "Sound converted".into(),
+                Some(
+                    "MKV cannot be played there, \
+                     DTS-HD MA cannot be played there"
+                        .into()
+                ),
+                Some(30_768_000)
+            )
+        );
+        assert_eq!(short(None), ("Original".into(), None, Some(30_000_000)));
 
         plan.method = Method::VideoConverted;
         plan.reasons[1] = reason(ReasonKind::VideoCodec, "AV1");
@@ -553,6 +681,8 @@ mod tests {
             by: ShownBy::Picture,
         });
         let told = tell(&plan);
+        let (plays, _, rate) = short(Some(&plan));
+        assert_eq!((plays.as_str(), rate), ("1080p HDR", Some(9_768_000)));
         assert_eq!(told.note.unwrap(), "Converted to 1080p HDR");
         let limits = "MKV cannot be played here\nAV1 cannot be played here";
         assert_eq!(
@@ -574,9 +704,20 @@ mod tests {
         plan.reasons.push(reason(ReasonKind::DataLimit, "30 Mb/s"));
         assert_eq!(refusal(&plan.reasons[1..]), slow);
         assert_eq!(
-            refusal(&plan.reasons[2..]),
+            refusal(&plan.reasons[3..]),
             "This video takes 30 Mb/s. That is more than your data limit, \
              and the server cannot make it smaller"
+        );
+        plan.reasons.push(reason(ReasonKind::ServerBusy, ""));
+        assert_eq!(
+            refusal(&plan.reasons[3..]),
+            "This video takes 30 Mb/s. That is more than your data limit, \
+             and the server is busy with other films"
+        );
+        assert_eq!(
+            refusal(&plan.reasons[1..]),
+            "This device needs the server to convert this video, and the \
+             server is busy with other films. Try again later."
         );
     }
 }

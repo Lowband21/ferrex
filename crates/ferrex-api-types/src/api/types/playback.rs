@@ -1,6 +1,9 @@
 //! What administrators can see about playback.
 
 use chrono::{DateTime, Utc};
+pub use ferrex_model::playback::conversion::{
+    ConversionLimits, ConverterStatus,
+};
 use ferrex_model::playback::plan::{Reason, ReasonKind};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,6 +16,48 @@ pub struct PlaybackDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     pub seen_at: DateTime<Utc>,
+}
+
+/// Who watches what, and what the server does for them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackActivity {
+    pub watching: Vec<Watching>,
+    /// Films whose picture is converted now.
+    pub conversions: u32,
+    /// About how many the server manages at the same time.
+    pub room: u32,
+    pub converters: Vec<ConverterStatus>,
+    /// The converters are being tried, and what is said about them may change.
+    pub testing: bool,
+    pub limits: ConversionLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Watching {
+    pub user: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    pub title: String,
+    /// In seconds, as the app last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// `Original`, `1080p HDR`, `Sound converted`.
+    pub plays: String,
+    /// Whether the picture is converted.
+    pub converted: bool,
+    /// `TrueHD cannot be played there`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// How many times faster than the film the picture is converted now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Bits a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<u64>,
 }
 
 /// How the films of the library would play on one device.

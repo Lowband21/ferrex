@@ -72,6 +72,11 @@ pub trait Converter {
         true
     }
 
+    /// The width and height of the largest picture it may make.
+    fn largest(&self) -> (u32, u32) {
+        (u32::MAX, u32::MAX)
+    }
+
     /// Whether it can draw subtitles into a picture.
     fn draws(&self) -> bool {
         false
@@ -84,6 +89,15 @@ pub trait Converter {
         source: &VideoTrack,
         wanted: &VideoTarget,
     ) -> Option<VideoTarget>;
+
+    /// The same if it had nothing else to do.
+    fn convert_alone(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        self.convert(source, wanted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -392,35 +406,65 @@ pub fn plan(
         }
         candidates.extend(context.streams(server));
     }
+    let fault = || {
+        let kind = players().find_map(|one| one.waits_for(server));
+        kind.map(|kind| Reason { kind, detail: None })
+    };
     let Some(best) = candidates.iter().min_by_key(|one| one.loss) else {
         let mut reasons = refused
             .into_iter()
             .min_by_key(|(_, reasons)| reasons.len())
             .map(|(_, reasons)| reasons)
             .unwrap_or_default();
-        if players().any(|one| one.needs_a_faster(server)) {
-            reasons.push(Reason {
-                kind: ReasonKind::ServerSpeed,
-                detail: None,
-            });
-        }
+        reasons.extend(fault());
         return Err(Unplayable { reasons });
     };
-    Ok(best.clone().into_plan(
+    let mut plan = best.clone().into_plan(
         situation,
         selection,
         limits,
         &candidates,
         &refused,
-    ))
+    );
+    if best.is_too_much() {
+        plan.reasons.extend(fault());
+    }
+    Ok(plan)
+}
+
+/// The same server with nothing else to do.
+struct Alone<'a>(&'a dyn Converter);
+
+impl Converter for Alone<'_> {
+    fn works(&self) -> bool {
+        self.0.works()
+    }
+
+    fn largest(&self) -> (u32, u32) {
+        self.0.largest()
+    }
+
+    fn draws(&self) -> bool {
+        self.0.draws()
+    }
+
+    fn convert(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        self.0.convert_alone(source, wanted)
+    }
 }
 
 /// The qualities a viewer can choose instead of the original: those this
-/// server can make for this device in time.
+/// server can make for this device in time. What it is too busy for now it may
+/// have room for when they choose.
 pub fn qualities(
     situation: &Situation<'_>,
     server: &dyn Converter,
 ) -> Vec<Quality> {
+    let server = &Alone(server);
     let facts = situation.facts;
     let Some(video) = facts.main_video() else {
         return Vec::new();
@@ -436,14 +480,21 @@ pub fn qualities(
             ..*situation
         };
         plan(&situation, server).is_ok_and(|plan| {
-            let slow = |one: &Reason| one.kind == ReasonKind::ServerSpeed;
+            let less = |one: &Reason| {
+                let kinds = [ReasonKind::ServerSpeed, ReasonKind::ServerBusy];
+                kinds.contains(&one.kind)
+            };
             plan.method == Method::VideoConverted
-                && !plan.reasons.iter().any(slow)
+                && !plan.reasons.iter().any(less)
         })
     };
-    let mut choices = ladder::choices(video.display_size(), facts.bit_rate);
-    choices.retain(possible);
-    choices
+    let (_, most) = server.largest();
+    let allowed = |quality: &Quality| {
+        quality.limits().is_some_and(|limits| limits.height <= most)
+    };
+    let choices = ladder::choices(video.display_size(), facts.bit_rate);
+    let choices = choices.into_iter().filter(allowed).filter(possible);
+    choices.collect()
 }
 
 /// How an app gets subtitles on the screen while something else plays.

@@ -143,6 +143,18 @@ final class PlaybackCookieLeaseTests: XCTestCase {
         XCTAssertNil(player.currentItem)
     }
 
+    /// The first bytes do not count, unless there are no others.
+    @MainActor
+    func testWhatAFastConnectionHandsOverInOneGoIsMeasuredToo() async throws {
+        let origin = try AuthenticatedPlaybackFixture(bytes: Data(count: 600_000))
+        defer { origin.stop() }
+        let url = try await origin.start()
+        let ticket = try await PlaybackCookieTicketLoader.load(authorizedRequest: origin.ticketRequest(stream: url), streamURL: url)
+        let lease = try PlaybackCookieLease(ticket: ticket, mediaID: origin.mediaID, url: url, requestStartedAt: Date(), elapsed: .zero)
+        let found = await lease.measure(500_000, within: .milliseconds(2500))
+        XCTAssertGreaterThan(try XCTUnwrap(found).bytes, 0)
+    }
+
     #endif
 
 }
