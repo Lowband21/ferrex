@@ -17,7 +17,7 @@ pub fn visible_card<'a>(
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
 ) -> Element<'a, UiMessage> {
-    if mode == ViewMode::Wide {
+    if mode == ViewMode::Wide || super::card_summaries::indexed_browse(state) {
         if let Some(card) = super::card_summaries::lookup(
             state,
             media.media_id,
@@ -29,6 +29,11 @@ pub fn visible_card<'a>(
             else {
                 return iced::widget::text("Title unavailable").into();
             };
+            if mode == ViewMode::Posters {
+                return super::super::grid::summary_poster(
+                    state, media, summary, priority,
+                );
+            }
             return super::super::library::card_with_priority(
                 state,
                 LibraryCard {

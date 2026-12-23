@@ -278,11 +278,21 @@ async fn summary_requests_are_bounded_and_complete_stamp_change_hides_old_cards(
 
 #[tokio::test]
 async fn scrolling_a_large_index_keeps_only_bounded_summary_payloads() {
+    for mode in [
+        super::super::ViewMode::Wide,
+        super::super::ViewMode::Posters,
+    ] {
+        scroll_index(mode).await;
+    }
+}
+
+async fn scroll_index(mode: super::super::ViewMode) {
     let mut state = fixture(400).await;
     capability(&mut state, true);
+    super::super::retained_mut(&mut state).preferences.browse = mode;
     let geometry = super::super::super::library::geometry(
         &state,
-        super::super::ViewMode::Wide,
+        mode,
         state.window_size.width,
     );
     let mut disclosed = HashSet::new();

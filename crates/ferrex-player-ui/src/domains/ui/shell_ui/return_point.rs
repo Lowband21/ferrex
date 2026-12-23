@@ -15,7 +15,35 @@ pub(crate) struct LibraryPresentationReturn {
 }
 impl LibraryPresentationReturn {
     pub(crate) fn capture(state: &crate::state::State) -> Self {
-        let surface = super::super::views::tenfoot::library_surface_id(state)
+        use super::super::views::{
+            library_surface::{self, SurfaceId, ViewMode},
+            tenfoot,
+        };
+        let surface = tenfoot::library_surface_id(state)
+            .or_else(|| {
+                if state.interface_mode.is_tenfoot()
+                    || !matches!(
+                        state.domains.ui.state.view,
+                        ViewState::Library
+                    )
+                {
+                    return None;
+                }
+                match library_surface::current_surface(state)? {
+                    SurfaceId::BrowseAll => Some(SurfaceId::BrowseAll),
+                    id @ SurfaceId::Library(_)
+                        if library_surface::card_summaries::indexed_browse(
+                            state,
+                        ) || library_surface::retained(state)
+                            .preferences
+                            .mode(id)
+                            == ViewMode::Wide =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                }
+            })
             .and_then(|id| {
                 super::super::views::library_surface::retained(state)
                     .surfaces

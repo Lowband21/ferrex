@@ -77,6 +77,11 @@ fn accepted(state: &State, key: MediaKey) -> Option<Uuid> {
                     .any(|g| g.contains(&key))
                     .then_some(index.request);
             }
+            // Once the scoped index owns this grid, an old local query
+            // cannot stand in for an index that is still being refreshed.
+            if library_surface::card_summaries::indexed_browse(state) {
+                return None;
+            }
             let TabState::Library(tab) =
                 state.tab_manager.get_tab(TabId::Library(id))?
             else {
@@ -94,6 +99,62 @@ fn accepted(state: &State, key: MediaKey) -> Option<Uuid> {
         _ => None,
     }
 }
+/// A menu can outlive a filter, library or mode change. Match the whole
+/// typed poster identity against the current server index before dispatch.
+pub(crate) fn poster_message(
+    state: &State,
+    poster: &crate::infra::shader_widgets::poster::PosterInstanceKey,
+    button: crate::domains::ui::menu::MenuButton,
+) -> Option<crate::domains::ui::messages::UiMessage> {
+    use crate::domains::ui::{
+        bulk_watch,
+        menu::MenuButton,
+        views::{
+            library_surface::{SurfaceId, card_summaries},
+            tenfoot::browse,
+        },
+    };
+    if !matches!(state.domains.ui.state.view, ViewState::Library)
+        || !card_summaries::indexed_browse(state)
+    {
+        return None;
+    }
+    let (id, index) = match state.domains.ui.state.scope {
+        Scope::BrowseAll => {
+            (SurfaceId::BrowseAll, &all_libraries::applied(state)?.index)
+        }
+        Scope::Library(id) => (
+            SurfaceId::Library(id),
+            &scoped_indices::applied(state, id)?.index,
+        ),
+        _ => return None,
+    };
+    if library_surface::retained(state).preferences.mode(id)
+        != ViewMode::Posters
+    {
+        return None;
+    }
+    let media = index.groups().into_iter().flatten().copied().find(|key| {
+        key.media_id.as_uuid() == &poster.media_id
+            && browse::poster_key(*key) == *poster
+    })?;
+    let card =
+        card_summaries::lookup(state, media.media_id, Some(media.library_id))?;
+    if card.library_id != Some(media.library_id) || card.summary.is_none() {
+        return None;
+    }
+    let action = match button {
+        MenuButton::Details => Action::Details,
+        MenuButton::Play => Action::Play,
+        MenuButton::Save => Action::Save,
+        MenuButton::Watched => {
+            return Some(bulk_watch::Message::Choose(media.media_id).into());
+        }
+        MenuButton::Edit => return None,
+    };
+    Some(LibraryUiMessage::BrowseAction(Message::Start(media, action)).into())
+}
+
 fn full(state: &State, key: MediaKey) -> bool {
     let Some(authority) =
         ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))

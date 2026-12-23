@@ -347,21 +347,7 @@ pub fn movie_reference_card_with_layout<'a>(
     // Create instance key for menu state lookup
     let instance_key =
         PosterInstanceKey::new(movie_id.to_uuid(), carousel_key.cloned());
-    let (face, rotation_override) = if let Some(menu_state) =
-        state.domains.ui.state.poster_menu_states.get(&instance_key)
-    {
-        (menu_state.face_from_angle(), Some(menu_state.angle))
-    } else if state.domains.ui.state.poster_menu_open.as_ref()
-        == Some(&instance_key)
-    {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    img = img.face(face);
-    if let Some(rot) = rotation_override {
-        img = img.rotation_y(rot);
-    }
+    img = menu_face(state, &instance_key, img);
 
     poster_card(
         state,
@@ -578,21 +564,7 @@ pub fn series_reference_card_with_layout<'a>(
     // Create instance key for menu state lookup
     let instance_key =
         PosterInstanceKey::new(series_id.to_uuid(), carousel_key.cloned());
-    let (face, rotation_override) = if let Some(menu_state) =
-        state.domains.ui.state.poster_menu_states.get(&instance_key)
-    {
-        (menu_state.face_from_angle(), Some(menu_state.angle))
-    } else if state.domains.ui.state.poster_menu_open.as_ref()
-        == Some(&instance_key)
-    {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    img = img.face(face);
-    if let Some(rot) = rotation_override {
-        img = img.rotation_y(rot);
-    }
+    img = menu_face(state, &instance_key, img);
 
     poster_card(
         state,
@@ -721,6 +693,124 @@ pub fn season_reference_card_with_state<'a, Season: MaybeYoked>(
 // NOTE: Removed stale episode card builder that used an outdated image_for API
 */
 
+fn menu_face(
+    state: &State,
+    instance_key: &PosterInstanceKey,
+    mut img: ImageFor,
+) -> ImageFor {
+    let (face, rotation_override) = if let Some(menu_state) =
+        state.domains.ui.state.poster_menu_states.get(instance_key)
+    {
+        (menu_state.face_from_angle(), Some(menu_state.angle))
+    } else if state.domains.ui.state.poster_menu_open.as_ref()
+        == Some(instance_key)
+    {
+        (PosterFace::Back, Some(std::f32::consts::PI))
+    } else {
+        (PosterFace::Front, None)
+    };
+    img = img.face(face);
+    if let Some(rot) = rotation_override {
+        img = img.rotation_y(rot);
+    }
+    img
+}
+
+/// An indexed poster needs only the authorized card. Clicks and the menu
+/// carry a qualified identity into the same preparation path as Wide cards.
+pub(crate) fn summary_poster<'a>(
+    state: &'a State,
+    media: crate::domains::ui::views::library_surface::MediaKey,
+    summary: ferrex_core::api::types::media_cards::MediaCardSummary,
+    priority: Priority,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::{
+        bulk_watch,
+        library_ui::{
+            LibraryUiMessage,
+            browse_actions::{Action, Message},
+        },
+        views::tenfoot::browse,
+    };
+    let key = browse::poster_key(media);
+    let (icon, metadata) = match media.media_id {
+        MediaID::Movie(_) => (
+            lucide_icons::Icon::Film,
+            summary
+                .year
+                .map(|year| year.to_string())
+                .unwrap_or_default(),
+        ),
+        MediaID::Series(_) => (
+            lucide_icons::Icon::Tv,
+            match (summary.available_seasons, summary.number_of_seasons) {
+                (Some(available), Some(total)) if available != total => {
+                    format!("{available} of {total} seasons")
+                }
+                (_, Some(1)) => "1 season".into(),
+                (_, Some(total)) if total > 0 => format!("{total} seasons"),
+                _ => "Series".into(),
+            },
+        ),
+        _ => return iced::widget::text("Title unavailable").into(),
+    };
+    let ui = &state.domains.ui.state;
+    let grid = ui.scaled_layout;
+    let action = |kind| {
+        UiMessage::from(LibraryUiMessage::BrowseAction(Message::Start(
+            media, kind,
+        )))
+    };
+    let mut image = image_for(key.media_id)
+        .item_identity(
+            key.item_identity.clone().expect("qualified Browse poster"),
+        )
+        .iid(summary.poster_iid)
+        .skip_request(summary.poster_iid.is_none())
+        .request_size(ImageSize::Poster(
+            state.domains.settings.display.library_poster_quality,
+        ))
+        .display_size(grid.poster_width, grid.poster_height)
+        .radius(grid.corner_radius)
+        .animation_behavior(AnimationBehavior::default())
+        .placeholder(icon)
+        .priority(priority)
+        .is_hovered(ui.hovered_media_id.as_ref() == Some(&key))
+        .hover_scale_enabled(false)
+        .on_play(action(Action::Play))
+        .on_click(action(Action::Details));
+    if let Some(color) = summary
+        .theme_color
+        .as_deref()
+        .and_then(|v| parse_hex_color(v).ok())
+    {
+        image = image.theme_color(color).progress_color(color);
+    }
+    if matches!(media.media_id, MediaID::Movie(_))
+        && let Some(progress) = state
+            .domains
+            .media
+            .state
+            .get_watch_state()
+            .as_ref()
+            .and_then(|watch| watch.get_watch_progress(&key.media_id))
+    {
+        image = image.progress(progress.as_percentage());
+    }
+    let content = poster_card(
+        state,
+        PosterCardLayout {
+            geometry: grid,
+            caption: true,
+        },
+        menu_face(state, &key, image),
+        key,
+        action(Action::Details),
+        || (summary.title, metadata),
+    );
+    bulk_watch::selected_border(state, media.media_id, content)
+}
+
 /// The virtual grid owns a fixed stride. The native caption remains
 /// actionable even while the poster image is still loading.
 fn poster_card<'a>(
@@ -754,10 +844,16 @@ fn poster_card<'a>(
         image_with_hover(image.tight_bounds().reduce_motion(
             state.domains.settings.display.reduce_poster_motion,
         ));
-    let target = iced::widget::Id::from(format!(
-        "poster-details-{}-{:?}",
-        instance.media_id, instance.carousel_key
-    ));
+    // Movie and series IDs can coincide on an All grid. Indexed cards
+    // already carry the library and typed media ID used for menu actions.
+    let target =
+        iced::widget::Id::from(match instance.item_identity.as_deref() {
+            Some(id) => format!("poster-details-{id}"),
+            None => format!(
+                "poster-details-{}-{:?}",
+                instance.media_id, instance.carousel_key
+            ),
+        });
     let caption_space = (card_text::CAPTION_HEIGHT + 8.) * grid.scale;
     let top = grid
         .v_animation_padding

@@ -880,9 +880,15 @@ fn assert_no_rich(calls: &Calls) {
     );
 }
 #[tokio::test]
-async fn cold_all_wide_has_only_metadata_index_and_bounded_summary_reads_before_clicked_details()
- {
+async fn cold_all_prepares_only_the_clicked_identity_in_both_layouts() {
+    for mode in [ViewMode::Wide, ViewMode::Posters] {
+        cold_all_before_clicked_details(mode).await;
+    }
+}
+
+async fn cold_all_before_clicked_details(mode: ViewMode) {
     let (mut state, server, libraries) = fixture().await;
+    library_surface::retained_mut(&mut state).preferences.browse = mode;
     metadata(&mut state, libraries).await;
     assert!(
         iced_runtime::task::into_stream(catalogue_bootstrap::reconcile(
@@ -962,14 +968,25 @@ async fn cold_all_wide_has_only_metadata_index_and_bounded_summary_reads_before_
     assert!(!catalogue_bootstrap::rich_ready(&state));
 }
 #[tokio::test]
-async fn cold_individual_wide_uses_scoped_order_and_accepted_save_query_without_full_catalogue()
- {
+async fn cold_individual_order_and_accepted_save_query_need_no_archives() {
+    for mode in [ViewMode::Wide, ViewMode::Posters] {
+        cold_individual_order_and_save(mode).await;
+    }
+}
+
+async fn cold_individual_order_and_save(mode: ViewMode) {
     let (mut state, server, libraries) = fixture().await;
     let id = libraries[0].id;
     metadata(&mut state, libraries).await;
     capabilities(&mut state).await;
     state.domains.ui.state.scope = Scope::Library(id);
     state.tab_manager.set_active_tab(TabId::Library(id));
+    library_surface::retained_mut(&mut state).preferences.browse = mode;
+    assert!(
+        startup_outputs(catalogue_bootstrap::reconcile(&mut state))
+            .await
+            .is_empty()
+    );
     let message = output(scoped_indices::reconcile(&mut state)).await;
     drop(apply(&mut state, message));
     let keys = scoped_indices::keys(&state, id).unwrap();
@@ -1003,6 +1020,74 @@ async fn cold_individual_wide_uses_scoped_order_and_accepted_save_query_without_
                 == serde_json::to_value(id).unwrap())
     );
 }
+#[tokio::test]
+async fn poster_window_fills_past_first_batch_and_menu_checks_current_owner() {
+    use crate::domains::ui::{
+        menu::MenuButton,
+        views::{library_surface::SurfaceId, tenfoot::browse},
+    };
+    let (mut state, server, libraries) = fixture_with_movies(200).await;
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    let surface = library_surface::retained_mut(&mut state);
+    surface.preferences.browse = ViewMode::Posters;
+    surface.surface_mut(SurfaceId::BrowseAll).viewport_height = 18000.;
+    let index = output(reconcile(&mut state)).await;
+    drop(apply(&mut state, index));
+    for _ in 0..2 {
+        let cards = output(card_summaries::ensure_browse(&mut state)).await;
+        drop(apply(&mut state, cards));
+    }
+    let media = applied(&state).unwrap().index.movies[50];
+    let poster = browse::poster_key(media);
+    for (button, action) in [
+        (MenuButton::Details, browse_actions::Action::Details),
+        (MenuButton::Play, browse_actions::Action::Play),
+        (MenuButton::Save, browse_actions::Action::Save),
+    ] {
+        let Some(UiMessage::Library(
+            library_ui::LibraryUiMessage::BrowseAction(
+                browse_actions::Message::Start(target, kind),
+            ),
+        )) = browse_actions::poster_message(&state, &poster, button)
+        else {
+            panic!("missing typed menu action")
+        };
+        assert_eq!(target, media);
+        assert_eq!(
+            std::mem::discriminant(&kind),
+            std::mem::discriminant(&action)
+        );
+    }
+    let mut wrong = media;
+    wrong.library_id = ferrex_core::player_prelude::LibraryId(Uuid::nil());
+    assert!(
+        browse_actions::poster_message(
+            &state,
+            &browse::poster_key(wrong),
+            MenuButton::Play
+        )
+        .is_none()
+    );
+    library_surface::retained_mut(&mut state).preferences.browse =
+        ViewMode::Wide;
+    assert!(
+        browse_actions::poster_message(&state, &poster, MenuButton::Play)
+            .is_none()
+    );
+    assert_no_rich(&server.calls);
+    let sizes: Vec<_> = server
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p.ends_with("/cards:resolve"))
+        .map(|(_, body)| body["media_ids"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes.into_iter().all(|n| n <= MEDIA_CARDS_LIMIT));
+}
+
 async fn startup_outputs(task: Task<DomainMessage>) -> Vec<DomainMessage> {
     let Some(mut stream) = iced_runtime::task::into_stream(task) else {
         return vec![];
@@ -1114,7 +1199,11 @@ async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
         "the renewed grant did not replace the pending capability request"
     );
     for old in initial {
-        drop(crate::update::update(&mut state, old));
+        // Finishing an earlier callback may immediately issue the first
+        // index or summary request. Drive those follow-ups too.
+        pending.extend(
+            startup_outputs(crate::update::update(&mut state, old)).await,
+        );
     }
     assert!(library_surface::retained(&state).preferences_ready());
     assert_eq!(card_summaries::support(&state), Some(true));
@@ -1143,11 +1232,19 @@ async fn verification_between_bootstrap_callbacks_does_not_strand_posters() {
         "a verification must not lose the pending preference completion"
     );
     assert_eq!(card_summaries::support(&state), Some(true));
+    assert!(card_summaries::indexed_browse(&state));
+    let index=applied(&state).unwrap_or_else(|| panic!(
+        "missing poster index, pending={:?}, error={:?}, scope={:?}, requests={:?}",
+        pending_request(&state),retained(&state).error,state.domains.ui.state.scope,
+        server.calls.lock().unwrap().iter().map(|(path,_)|path).collect::<Vec<_>>()
+    ));
+    let key = index.index.movies[0];
     assert!(
-        catalogue_bootstrap::poster_ready(&state),
-        "{:?}",
-        catalogue_bootstrap::error(&state)
+        card_summaries::lookup(&state, key.media_id, Some(key.library_id))
+            .is_some_and(|card| card.summary.is_some()),
+        "the first poster is still waiting"
     );
+    assert_no_rich(&server.calls);
     assert!(catalogue_bootstrap::error(&state).is_none());
     let calls = server.calls.lock().unwrap();
     assert_eq!(
@@ -1402,9 +1499,10 @@ async fn startup_capability_completion_rejects_native_session_replacement_and_re
 }
 
 #[tokio::test]
-async fn explicit_poster_mode_starts_rich_preparation_and_failed_payloads_do_not_claim_readiness()
+async fn unsupported_poster_mode_starts_rich_preparation_and_failed_payloads_do_not_claim_readiness()
  {
     let (mut state, server, libraries) = fixture().await;
+    server.supported.store(false, Ordering::SeqCst);
     metadata(&mut state, libraries).await;
     capabilities(&mut state).await;
     assert_no_rich(&server.calls);
@@ -1646,7 +1744,7 @@ async fn canonical_consumers_and_explicit_unsupported_compatibility_prepare_comp
     ] {
         let (mut state, server, libraries) = fixture().await;
         let id = libraries[0].id;
-        if consumer == "unsupported-wide" {
+        if consumer != "channels" {
             server.supported.store(false, Ordering::SeqCst);
         }
         metadata(&mut state, libraries).await;
@@ -2092,5 +2190,115 @@ async fn first_display_profile_browse() {
                 server.body_bytes.load(Ordering::Relaxed) - bytes
             );
         }
+    }
+}
+
+/// Count actionable titles in the native poster tree. Both the passive grid
+/// and the first Details operation use real server-index and summary receipts.
+#[tokio::test]
+#[ignore = "explicit desktop Browse layout profile, requires a headless renderer"]
+async fn first_display_profile_indexed_controls() {
+    use crate::domains::ui::{
+        home_rows::runtime::layout::tests::headless_renderer,
+        views::{library::view_library, library_surface::SurfaceId},
+        widgets::keyboard_action::NativeAction,
+    };
+    use iced::advanced::widget::Operation;
+    struct Details(Vec<MediaKey>);
+    impl Operation for Details {
+        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+            f(self);
+        }
+        fn custom(
+            &mut self,
+            _: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            control: &mut dyn std::any::Any,
+        ) {
+            if let Some(NativeAction {
+                message:
+                    UiMessage::Library(LibraryUiMessage::BrowseAction(
+                        browse_actions::Message::Start(
+                            key,
+                            browse_actions::Action::Details,
+                        ),
+                    )),
+                ..
+            }) = control.downcast_ref::<NativeAction<UiMessage>>()
+            {
+                assert!(bounds.width > 0. && bounds.height > 0.);
+                self.0.push(*key);
+            }
+        }
+    }
+    let mut renderer = headless_renderer();
+    for scoped in [false, true] {
+        let (mut state, server, libraries) = Box::pin(fixture()).await;
+        let library = libraries[0].id;
+        metadata(&mut state, libraries).await;
+        capabilities(&mut state).await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        crate::infra::service_registry::init_registry(
+            state.image_service.clone(),
+        );
+        let surface = if scoped {
+            state.domains.ui.state.scope = Scope::Library(library);
+            state.tab_manager.set_active_tab(TabId::Library(library));
+            SurfaceId::Library(library)
+        } else {
+            SurfaceId::BrowseAll
+        };
+        let retained = library_surface::retained_mut(&mut state);
+        retained.preferences.set(surface, ViewMode::Posters);
+        retained.surface_mut(surface).viewport_height = 900.;
+        let start = std::time::Instant::now();
+        let task = if scoped {
+            scoped_indices::reconcile(&mut state)
+        } else {
+            reconcile(&mut state)
+        };
+        let index = output(task).await;
+        drop(apply(&mut state, index));
+        let first = if scoped {
+            scoped_indices::keys(&state, library).unwrap()[0]
+        } else {
+            applied(&state).unwrap().index.movies[0]
+        };
+        let summary = output(card_summaries::ensure_browse(&mut state)).await;
+        drop(apply(&mut state, summary));
+        let mut ui = iced_runtime::UserInterface::build(
+            view_library(&state),
+            state.window_size,
+            iced_runtime::user_interface::Cache::default(),
+            &mut renderer,
+        );
+        let mut controls = Details(Vec::new());
+        ui.operate(&mut renderer, &mut controls);
+        drop(ui);
+        assert!(
+            controls.0.contains(&first),
+            "first authorized poster has an actionable caption"
+        );
+        assert_no_rich(&server.calls);
+        println!(
+            "FIRST_DISPLAY browse_tree scoped={} controls={} elapsed_us={}",
+            u8::from(scoped),
+            controls.0.len(),
+            start.elapsed().as_micros()
+        );
+        let open = browse_actions::update(
+            &mut state,
+            browse_actions::Message::Start(
+                first,
+                browse_actions::Action::Details,
+            ),
+        )
+        .task;
+        let result = output(open).await;
+        drop(apply(&mut state, result));
+        assert!(
+            matches!(state.domains.ui.state.view,ViewState::MovieDetail{movie_id,..} if MediaID::Movie(movie_id)==first.media_id)
+        );
+        assert!(!catalogue_bootstrap::rich_ready(&state));
     }
 }

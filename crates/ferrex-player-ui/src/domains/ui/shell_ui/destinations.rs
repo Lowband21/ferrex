@@ -252,7 +252,7 @@ fn select_destination(
 
     match scope {
         Scope::BrowseAll => {
-            crate::domains::ui::library_ui::all_libraries::invalidate(state);
+            crate::domains::ui::library_ui::all_libraries::refresh_all(state);
             use crate::domains::ui::views::library_surface::{
                 SurfaceId, retained_mut,
             };
@@ -396,21 +396,35 @@ fn select_destination(
                 handle.send(snapshot);
             }
 
-            // Restore tab scroll position
-            let scroll_task = restore_library_tab_scroll(state, lib_id);
-            tasks.push(scroll_task);
+            // Retained server grids and the legacy local grid have different
+            // scrollable IDs. Restore the one the selected layout draws.
+            use crate::domains::ui::views::library_surface::{self, SurfaceId};
+            let id = SurfaceId::Library(lib_id);
+            let surface = library_surface::retained_mut(state).surface_mut(id);
+            let y = surface.scroll_y;
+            let indexed =
+                library_surface::card_summaries::indexed_browse(state)
+                    || library_surface::retained(state).preferences.mode(id)
+                        == library_surface::ViewMode::Wide;
+            tasks.push(if indexed {
+                library_surface::restore_scroll(state)
+            } else {
+                restore_library_tab_scroll(state, lib_id)
+            });
 
             // Sync background offsets immediately, since programmatic `scroll_to` restores
             // do not necessarily emit `on_scroll` viewport callbacks.
-            let tab_id = TabId::Library(lib_id);
-            let restored_y = state
-                .domains
-                .ui
-                .state
-                .scroll_manager
-                .get_tab_scroll(&tab_id)
-                .map(|s| s.position)
-                .unwrap_or(0.0);
+            let restored_y = if indexed {
+                y
+            } else {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .scroll_manager
+                    .get_tab_scroll(&TabId::Library(lib_id))
+                    .map_or(0.0, |s| s.position)
+            };
             state
                 .domains
                 .ui

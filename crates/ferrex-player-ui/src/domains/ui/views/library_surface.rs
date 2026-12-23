@@ -80,6 +80,7 @@ pub fn restore_scroll(
     };
     if !state.interface_mode.is_tenfoot()
         && matches!(id, SurfaceId::Library(_))
+        && !card_summaries::indexed_browse(state)
         && retained(state).preferences.mode(id) == ViewMode::Posters
     {
         return iced::Task::none();
@@ -145,7 +146,10 @@ pub(crate) fn change_browse_mode(
         .surfaces
         .get(&id)
         .map_or(0.0, |surface| surface.scroll_y);
-    let first = if !tenfoot && old_mode == ViewMode::Posters {
+    // Indexed poster and Wide layouts now share the same surface. The
+    // local grid remains the scroll owner only on the legacy poster path.
+    let legacy_grid = !tenfoot && !card_summaries::indexed_browse(state);
+    let first = if legacy_grid && old_mode == ViewMode::Posters {
         (tab.grid_state.scroll_position / tab.grid_state.row_height).floor()
             as usize
             * tab.grid_state.columns
@@ -173,7 +177,7 @@ pub(crate) fn change_browse_mode(
     });
     let offset = if anchor.is_none() {
         0.0
-    } else if !tenfoot && mode == ViewMode::Posters {
+    } else if legacy_grid && mode == ViewMode::Posters {
         (first / tab.grid_state.columns.max(1)) as f32
             * tab.grid_state.row_height
     } else {
@@ -185,7 +189,7 @@ pub(crate) fn change_browse_mode(
     surface.anchor = anchor;
     surface.scroll_y = offset;
     let mut scroll_id = surface.scroll_id.clone();
-    if !tenfoot
+    if legacy_grid
         && mode == ViewMode::Posters
         && let Some(TabState::Library(tab)) =
             state.tab_manager.get_tab_mut(TabId::Library(library))

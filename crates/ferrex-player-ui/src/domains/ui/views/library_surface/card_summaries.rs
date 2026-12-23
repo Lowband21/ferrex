@@ -177,6 +177,15 @@ pub fn support(state: &State) -> Option<bool> {
 pub fn scoped_support(state: &State) -> Option<bool> {
     capabilities(state).map(|caps| caps.library_scoped_indices)
 }
+pub(crate) fn indexed_browse(state: &State) -> bool {
+    support(state) == Some(true)
+        && match state.domains.ui.state.scope {
+            Scope::BrowseAll => true,
+            Scope::Library(_) => scoped_support(state) == Some(true),
+            _ => false,
+        }
+}
+
 pub(crate) fn session_fence(state: &State) -> Option<CardSessionFence> {
     capabilities(state).and_then(|caps| caps.session_fence.clone())
 }
@@ -349,30 +358,40 @@ fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
         _ => None,
     }
 }
-/// Protect only the current Home visit's active typed identities. Identical
-/// demand does not allocate or shrink containers again on each frame.
+impl Cache {
+    fn current(state: &State) -> Option<&Self> {
+        let c = cache(state);
+        (c.authority.as_ref().is_some_and(|a| a.is_current(state))
+            && c.receipt_fence
+                .as_ref()
+                .is_none_or(CardSessionFence::is_current)
+            && active_stamp(state)
+                .is_none_or(|stamp| c.stamp.as_ref() == Some(stamp)))
+        .then_some(c)
+    }
+
+    fn touch(&self, id: MediaID) -> Option<&ResolvedMediaCard> {
+        let entry = self.entries.get(&id)?;
+        if self.stamp.as_ref() != Some(&entry.stamp) {
+            return None;
+        }
+        self.tick.set(self.tick.get().wrapping_add(1));
+        entry.touched.set(self.tick.get());
+        Some(&entry.card)
+    }
+}
+
 /// Pure point lookup apart from bounded LRU touch. Never performs network I/O.
 pub fn lookup(
     state: &State,
     id: MediaID,
     expected: Option<LibraryId>,
 ) -> Option<ResolvedMediaCard> {
-    let c = cache(state);
-    let active_stamp = active_stamp(state);
-    if c.authority.as_ref().is_some_and(|a| a.is_current(state))
-        && c.receipt_fence
-            .as_ref()
-            .is_none_or(CardSessionFence::is_current)
-        && let Some(entry) = c.entries.get(&id)
-        && c.stamp.as_ref() == Some(&entry.stamp)
-        && active_stamp.is_none_or(|stamp| stamp == &entry.stamp)
-    {
-        c.tick.set(c.tick.get().wrapping_add(1));
-        entry.touched.set(c.tick.get());
+    if let Some(card) = Cache::current(state).and_then(|c| c.touch(id)) {
         return Some(
             if expected.is_some()
-                && entry.card.library_id.is_some()
-                && expected != entry.card.library_id
+                && card.library_id.is_some()
+                && expected != card.library_id
             {
                 ResolvedMediaCard {
                     media_id: id,
@@ -380,7 +399,7 @@ pub fn lookup(
                     summary: None,
                 }
             } else {
-                entry.card.clone()
+                card.clone()
             },
         );
     }
@@ -421,15 +440,16 @@ fn owner(
                 } else {
                     super::super::library::geometry(
                         state,
-                        super::ViewMode::Wide,
+                        super::retained(state)
+                            .preferences
+                            .mode(SurfaceId::BrowseAll),
                         state.window_size.width,
                     )
                 };
                 // First visible occurrence wins, exactly like a linear
                 // `find`: the same media id may appear in two libraries.
                 let mut visible = HashMap::new();
-                for m in a.index.visible(geometry, &surface, MEDIA_CARDS_LIMIT)
-                {
+                for m in a.index.visible(geometry, &surface, MAX_ENTRIES) {
                     visible.entry(m.media_id).or_insert(m.library_id);
                 }
                 let expected = ids
@@ -564,7 +584,9 @@ fn owner_current(state: &State, captured: &Owner, ids: &[MediaID]) -> bool {
         _ => false,
     }
 }
-/// At most50 unique passive card IDs. No rich or unsupported-server fallback.
+/// Send at most 50 missing identities at a time. A large poster window may
+/// span several batches. Count misses after checking the resident cache so
+/// the first batch cannot starve the remaining rows.
 pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
     if support(state) != Some(true)
         || cache(state).flight.is_some()
@@ -581,23 +603,60 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
         return Task::none();
     };
     let mut seen = HashSet::new();
+    let window = if matches!(state.domains.ui.state.view, ViewState::Library) {
+        MAX_ENTRIES
+    } else {
+        MEDIA_CARDS_LIMIT
+    };
     let ids = ids
         .into_iter()
         .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
         .filter(|id| seen.insert(*id))
-        .take(MEDIA_CARDS_LIMIT)
+        .take(window)
         .collect::<Vec<_>>();
     let Some((_, expected, _)) = owner(state, &ids) else {
         return Task::none();
     };
-    let ids = ids
+    // This path also runs on pointer motion. Check the receipt once per
+    // window without cloning titles or descriptions, and check the remaining
+    // identities under one qualified repository read.
+    let current = Cache::current(state);
+    let missing = expected
         .into_iter()
-        .zip(expected)
-        .filter_map(|(id, (_, library))| {
-            (!cache(state).failed.contains(&id)
-                && lookup(state, id, library).is_none())
-            .then_some(id)
+        .filter(|(id, _)| {
+            !cache(state).failed.contains(id)
+                && current.and_then(|c| c.touch(*id)).is_none()
         })
+        .map(|(media_id, expected_library)| QualifiedMediaQuery {
+            media_id,
+            expected_library,
+        })
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Task::none();
+    }
+    let records = if card_scope(state) == Scope::Home {
+        None
+    } else {
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .qualified_media(&grant, None, &missing)
+            .ok()
+    };
+    let ids = missing
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            records
+                .as_ref()
+                .and_then(|r| r.records.get(*i))
+                .is_none_or(Option::is_none)
+        })
+        .map(|(_, query)| query.media_id)
+        .take(MEDIA_CARDS_LIMIT)
         .collect::<Vec<_>>();
     if ids.is_empty() {
         return Task::none();
@@ -646,7 +705,11 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let mode = super::retained(state).preferences.mode(id);
-    if !state.interface_mode.is_tenfoot() && mode != super::ViewMode::Wide {
+    if support(state) != Some(true)
+        || (!state.interface_mode.is_tenfoot()
+            && mode == super::ViewMode::Posters
+            && !indexed_browse(state))
+    {
         return Task::none();
     }
     let mut surface = super::retained(state)
@@ -671,7 +734,7 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         Scope::BrowseAll => all_libraries::applied(state)
             .map(|a| {
                 a.index
-                    .visible(geometry, &surface, MEDIA_CARDS_LIMIT)
+                    .visible(geometry, &surface, MAX_ENTRIES)
                     .into_iter()
                     .map(|m| m.media_id)
                     .collect()
@@ -681,9 +744,11 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
             if let Some(keys) = scoped_indices::keys(state, library) {
                 geometry
                     .visible(keys.len(), &surface)
-                    .take(MEDIA_CARDS_LIMIT)
+                    .take(MAX_ENTRIES)
                     .map(|i| keys[i].media_id)
                     .collect()
+            } else if indexed_browse(state) {
+                vec![]
             } else if let Some(TabState::Library(tab)) =
                 state.tab_manager.get_tab(TabId::Library(library))
             {

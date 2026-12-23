@@ -119,6 +119,12 @@ pub fn draft_spec(state: &State) -> FilterIndicesRequest {
 pub(crate) fn invalidate(state: &mut State) {
     crate::domains::ui::home_rows::runtime::invalidate(state);
     super::scoped_indices::invalidate(state);
+    refresh_all(state);
+}
+
+/// A visit to All may revalidate its own ordering without evicting other
+/// library indices or invalidating the accepted Home visit.
+pub(crate) fn refresh_all(state: &mut State) {
     let all = retained_mut(state);
     all.dirty = true;
     all.generation = all.generation.wrapping_add(1);

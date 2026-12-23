@@ -152,6 +152,22 @@ fn handle_button_click(
             );
         }
     }
+    if !state.interface_mode.is_tenfoot()
+        && instance_key
+            .item_identity
+            .as_deref()
+            .is_some_and(|id| id.starts_with("browse:"))
+    {
+        return super::super::library_ui::browse_actions::poster_message(
+            state,
+            &instance_key,
+            button,
+        )
+        .map_or_else(
+            || DomainUpdateResult::task(Task::none()),
+            |message| crate::domains::ui::update::update_ui(state, message),
+        );
+    }
     let media = resolve_poster_target(instance_key.media_id, |probe| {
         state
             .domains

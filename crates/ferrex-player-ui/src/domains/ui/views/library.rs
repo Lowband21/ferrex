@@ -463,6 +463,27 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
         state,
         tab.library_id,
     );
+    let indexed = library_surface::card_summaries::indexed_browse(state);
+    if indexed && scoped.is_none() {
+        // A previous query's cached UUIDs have no current server stamp.
+        return if let Some(error) = &tab.query.error {
+            container(
+                column![
+                    text(error.as_str()),
+                    button("Retry").on_press(
+                        LibraryUiMessage::RequestFilteredPositions.into()
+                    )
+                ]
+                .spacing(8),
+            )
+            .center(Length::Fill)
+            .into()
+        } else {
+            container(text("Loading library…"))
+                .center(Length::Fill)
+                .into()
+        };
+    }
     let count = scoped.map_or(tab.cached_index_ids.len(), <[_]>::len);
     if !state.interface_mode.is_tenfoot() && count == 0 {
         if let Some(applied) =
@@ -475,10 +496,11 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
         }
     }
     let content = if mode == ViewMode::Posters
+        && !indexed
         && !library_surface::catalogue_bootstrap::poster_ready(state)
     {
         library_surface::catalogue_bootstrap::loading(state)
-    } else if mode == ViewMode::Posters {
+    } else if mode == ViewMode::Posters && !indexed {
         match tab.library_type {
             ferrex_model::LibraryType::Movies => virtual_movie_references_grid(
                 &tab.cached_index_ids,
@@ -642,6 +664,7 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
     let id = SurfaceId::BrowseAll;
     let mode = library_surface::retained(state).preferences.mode(id);
     if mode == ViewMode::Posters
+        && !library_surface::card_summaries::indexed_browse(state)
         && !library_surface::catalogue_bootstrap::poster_ready(state)
     {
         return library_surface::catalogue_bootstrap::loading(state);

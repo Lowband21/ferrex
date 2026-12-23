@@ -6,9 +6,7 @@ use crate::{
         ui::{
             shell_ui::Scope,
             types::ViewState,
-            views::library_surface::{
-                self, SurfaceId, ViewMode, card_summaries,
-            },
+            views::library_surface::{self, card_summaries},
         },
     },
     state::State,
@@ -183,21 +181,12 @@ fn needs_rich(state: &State) -> bool {
             state.interface_mode.is_tenfoot()
                 || state.domains.ui.state.channels.personal_finite
         }
-        ViewState::Library => match state.domains.ui.state.scope {
-            Scope::Home => true,
-            Scope::BrowseAll => {
-                library_surface::retained(state).preferences.browse
-                    == ViewMode::Posters
-            }
-            Scope::Library(id) => {
-                library_surface::retained(state)
-                    .preferences
-                    .mode(SurfaceId::Library(id))
-                    == ViewMode::Posters
-                    || card_summaries::scoped_support(state) == Some(false)
-            }
-            Scope::Collections => false,
-        },
+        // An individual library on an older server still needs the local
+        // query path. Both display modes can use summaries on indexed views.
+        ViewState::Library => {
+            matches!(state.domains.ui.state.scope, Scope::Library(_))
+                && card_summaries::scoped_support(state) == Some(false)
+        }
         // Details/Play prepare their clicked identity; an open search uses existing
         // server search and targeted identity loading rather than a full bootstrap.
         _ => false,

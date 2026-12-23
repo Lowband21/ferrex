@@ -31,23 +31,12 @@ pub(crate) fn retry(state: &mut State, media: MediaKey) -> Task<DomainMessage> {
     ensure(state)
 }
 pub(crate) fn ensure(state: &mut State) -> Task<DomainMessage> {
-    if library_surface::card_summaries::support(state).is_none()
+    // The summary cache owns both indexed display modes. Only the legacy
+    // full-catalogue fallback may need to repair a missing local reference.
+    if library_surface::card_summaries::support(state) != Some(false)
         || !library_surface::catalogue_bootstrap::poster_ready(state)
     {
         return Task::none();
-    }
-    if library_surface::retained(state).preferences.browse
-        == library_surface::ViewMode::Wide
-    {
-        match library_surface::card_summaries::support(state) {
-            Some(false) => {}
-            // Supported Wide demand is owned by the reducer tail
-            // (`update.rs` calls `card_summaries::ensure_browse` right before
-            // `all_libraries::reconcile`, after every reducer, including
-            // `retry`/`loaded` here). Re-issuing it from this owner only
-            // repeated the same visible-window scan in the same tail pass.
-            _ => return Task::none(),
-        }
     }
     if state.domains.ui.state.scope != Scope::BrowseAll
         || !matches!(

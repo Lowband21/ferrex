@@ -10,7 +10,7 @@ use crate::{
         shell_ui::Scope,
         tabs::{TabId, TabState},
         types::ViewState,
-        views::library_surface::{self, ViewMode},
+        views::library_surface,
     },
     state::State,
 };
@@ -71,15 +71,6 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     let Scope::Library(id) = state.domains.ui.state.scope else {
         return Task::none();
     };
-    if library_surface::retained(state)
-        .preferences
-        .mode(library_surface::SurfaceId::Library(id))
-        == ViewMode::Posters
-        && !state.interface_mode.is_tenfoot()
-        && !library_surface::catalogue_bootstrap::poster_ready(state)
-    {
-        return Task::none();
-    }
     let stale = matches!(state.tab_manager.get_tab(TabId::Library(id)), Some(TabState::Library(tab)) if tab.query.authority.as_ref().is_some_and(|a| !a.is_current(state)));
     if stale {
         library_surface::retained_mut(state)
