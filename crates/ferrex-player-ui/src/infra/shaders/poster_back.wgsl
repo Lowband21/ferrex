@@ -220,12 +220,12 @@ fn vs_main_back(input: VertexInput) -> VertexOutput {
     let clip_y = 1.0 - (physical_pos.y / viewport_height) * 2.0;
     output.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
 
-    let widget_u = mix(vertex_pos.x, 1.0 - vertex_pos.x, 1.0); // backface flip
-    let widget_v = vertex_pos.y;
-    output.tex_coord = vec2<f32>(
-        mix(atlas_uv_min.x, atlas_uv_max.x, widget_u),
-        mix(atlas_uv_min.y, atlas_uv_max.y, widget_v)
-    );
+    // Keep the desktop menu's backdrop upright. A centered crop keeps
+    // most title and credit lettering out from under the action labels.
+    let mirrored = vec2<f32>(1.0 - vertex_pos.x, vertex_pos.y);
+    let crop = vertex_pos * 0.58 + vec2<f32>(0.21);
+    let uv = select(mirrored, crop, input.mouse_pos_and_padding.w > 0.5);
+    output.tex_coord = mix(atlas_uv_min, atlas_uv_max, uv);
 
     let min_dimension = min(size.x, size.y);
     output.corner_radius_normalized = radius / min_dimension;
@@ -452,7 +452,7 @@ fn desktop_menu(input: VertexOutput, art: vec3<f32>) -> vec3<f32> {
     let local = vec2<f32>((pos.x - 0.5) * aspect, pos.y - (f32(row) + 0.5) * BUTTON_HEIGHT);
     let edge = icon_box_sdf(local, vec2<f32>(0.465 * aspect, 0.085), 0.023);
     let fill = 1.0 - smoothstep(-px * 0.5, px * 0.5, edge);
-    var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.035);
+    var color = mix(vec3<f32>(0.005, 0.012, 0.016), art, 0.024);
     if selected || hovered {
         let lift = select(0.065, 0.028, pressed);
         color = mix(color, color + vec3<f32>(lift), fill);
