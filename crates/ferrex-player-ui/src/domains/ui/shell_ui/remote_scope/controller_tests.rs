@@ -4068,8 +4068,15 @@ async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identi
                 .find(|(text, _)| text == &name)
                 .expect("actual long device-name paragraph")
                 .1;
+            // Desktop follows the user’s UI scale. The couch keeps its
+            // existing fixed height. Verify that the long name uses both lines.
+            let line = if mode.is_tenfoot() {
+                22.
+            } else {
+                frame.state.domains.ui.state.size_provider.font.body_lg * 1.2
+            };
             assert!(
-                bounds.height <= 44.1,
+                bounds.height > line && bounds.height <= 2. * line + 0.1,
                 "two-line native name bound: {bounds:?}"
             );
             let measured = frame.measurement();
