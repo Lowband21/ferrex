@@ -51,6 +51,13 @@ pub(crate) fn acceptance_fixture(
     // presets and explicit studies still require their real poster files.
     let cached_posters = !cfg!(test)
         || std::env::var_os("FERREX_CHANNEL_TEST_COLD_POSTERS").is_none();
+    acceptance_fixture_with_posters(config, cached_posters)
+}
+
+pub(crate) fn acceptance_fixture_with_posters(
+    config: &AppConfig,
+    cached_posters: bool,
+) -> (State, Arc<TestApiService>) {
     let (mut state, api) =
         collection_continuation::fixture_with_posters(config, cached_posters);
     // The TestApiService user is the authority for this isolated API. Use that

@@ -4,6 +4,12 @@
 //! natively; these helpers bind the lifecycle to it, and answer its requests
 //! as a server would, so every reader takes the lifecycle's authority.
 
+/// Complete a signed-in preview's startup with its populated local catalogue.
+/// Requires the same current, verified grant as a live catalogue completion.
+pub fn preloaded_catalogue(state: &mut crate::state::State) {
+    crate::domains::library::startup::fixture_rich_ready(state);
+}
+
 /// Connection lifecycle fixtures.
 pub mod connection {
     use crate::connection::*;

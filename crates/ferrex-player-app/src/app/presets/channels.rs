@@ -10,7 +10,9 @@ use super::*;
 use crate::domains::ui::channels::ChannelDraft;
 pub(crate) use acceptance::acceptance_fixture;
 #[cfg(test)]
-pub(crate) use acceptance::acceptance_media_id;
+pub(crate) use acceptance::{
+    acceptance_fixture_with_posters, acceptance_media_id,
+};
 use ferrex_core::api::types::channels::{
     CHANNEL_SCHEMA_VERSION, ChannelDefinition, ChannelEntry, ChannelLineup,
     ChannelPolicy, ChannelPreview, ChannelPreviewRequest, ChannelSession,

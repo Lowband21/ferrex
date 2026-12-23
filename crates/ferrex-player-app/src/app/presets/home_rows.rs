@@ -9,6 +9,18 @@ use ferrex_core::api::types::{
 };
 
 pub(super) fn install(state: &mut State, seed: &SeededLibraryState) {
+    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
+        "http://127.0.0.1:9",
+    ));
+    install_with_api(state, seed, api)
+}
+
+/// Keep Home, Browse and Save on the same isolated service and media IDs.
+pub(super) fn install_with_api(
+    state: &mut State,
+    seed: &SeededLibraryState,
+    api: Arc<crate::infra::preset_stubs::TestApiService>,
+) {
     let grant = state.content_access.clone().expect("isolated preset grant");
     let movies = seed
         .movies
@@ -140,10 +152,7 @@ pub(super) fn install(state: &mut State, seed: &SeededLibraryState) {
         source: None,
     })
     .collect();
-    let indices = catalog_indices::response(&grant);
-    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
-        "http://127.0.0.1:9",
-    ));
+    let indices = catalog_indices::for_seed(&grant, seed);
     api.set_content_access_snapshot(Some(grant.snapshot().clone()));
     api.push_library(seed.movies_library.clone());
     api.push_library(seed.series_library.clone());

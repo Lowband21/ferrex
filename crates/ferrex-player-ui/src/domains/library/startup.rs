@@ -135,7 +135,6 @@ pub fn poster_ready(state: &State) -> bool {
 }
 /// Preloaded canonical cache for native-tree fixtures that exercise a loaded
 /// page rather than the independent catalogue bootstrap transport.
-#[cfg(test)]
 pub(crate) fn fixture_rich_ready(state: &mut State) {
     let authority =
         verified(state).expect("current verified fixture authority");

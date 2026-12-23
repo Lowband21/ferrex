@@ -6,10 +6,16 @@ use ferrex_core::api::types::{catalog_indices::*, collection_authoring::*};
 pub(super) fn response(
     grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
 ) -> AllLibraryIndicesResponse {
-    let seed = seeded_media();
+    for_seed(grant, &seeded_media())
+}
+
+pub(super) fn for_seed(
+    grant: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    seed: &SeededLibraryState,
+) -> AllLibraryIndicesResponse {
     let mut entries = seed
         .movies
-        .into_iter()
+        .iter()
         .map(|m| {
             (
                 m.title.to_string().to_lowercase(),
@@ -19,7 +25,7 @@ pub(super) fn response(
                 },
             )
         })
-        .chain(seed.series.into_iter().map(|m| {
+        .chain(seed.series.iter().map(|m| {
             (
                 m.title.to_string().to_lowercase(),
                 CatalogIndexEntry {

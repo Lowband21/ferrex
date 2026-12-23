@@ -1178,7 +1178,15 @@ fn ensure_detail_relationship_carousels(state: &mut State) {
 fn detail_relationship_carousel_keys(state: &State) -> Vec<CarouselKey> {
     match &state.domains.ui.state.view {
         ViewState::SeriesDetail { series_id, .. } => {
-            vec![CarouselKey::ShowSeasons(series_id.to_uuid())]
+            let mut keys = vec![CarouselKey::ShowSeasons(series_id.to_uuid())];
+            if let Some(season) =
+                crate::domains::ui::shell_ui::navigation::selected_season(
+                    state, *series_id,
+                )
+            {
+                keys.push(CarouselKey::SeasonEpisodes(season.to_uuid()));
+            }
+            keys
         }
         ViewState::SeasonDetail { season_id, .. } => {
             vec![CarouselKey::SeasonEpisodes(season_id.to_uuid())]
@@ -2084,13 +2092,52 @@ fn scenario_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
 }
 
 fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
+    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
+        "http://127.0.0.1:9",
+    ));
+    authenticated_fixture(config, tenfoot_mode, api, sample_user("demo_admin"))
+}
+
+/// Bind a single account, grant and service before loading the catalogue and
+/// opening the detail route. Changing accounts later invalidates that route.
+#[cfg(test)]
+pub(crate) fn save_detail_fixture(
+    config: &AppConfig,
+    api: Arc<crate::infra::preset_stubs::TestApiService>,
+    scenario: PlayerScenario,
+) -> State {
+    use crate::infra::services::api::ApiService;
+    use iced_test::futures::futures::executor;
+    let current = executor::block_on(api.fetch_current_user()).unwrap();
+    let mut state = authenticated_fixture(config, false, api, current);
+    seed_library_state(&mut state);
+    match scenario {
+        PlayerScenario::DesktopMovieDetail => {
+            drop(handle_view_movie_details(&mut state, seed_movie_id(0)))
+        }
+        PlayerScenario::DesktopSeriesDetail => {
+            drop(handle_view_series(&mut state, seed_series_id(0)))
+        }
+        _ => panic!("expected a movie or series detail"),
+    }
+    state.loading = false;
+    state
+}
+
+fn authenticated_fixture(
+    config: &AppConfig,
+    tenfoot_mode: bool,
+    api: Arc<crate::infra::preset_stubs::TestApiService>,
+    user: ferrex_core::player_prelude::User,
+) -> State {
     let mut state = scenario_base_state(config, tenfoot_mode);
 
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
-    state.domains.auth.state.user_permissions =
-        Some(sample_admin_permissions());
-    let user = sample_user("demo_admin");
+    state.domains.auth.state.user_permissions = Some(UserPermissions {
+        user_id: user.id,
+        ..sample_admin_permissions()
+    });
     // This base always uses isolated test stubs. Give authored native previews
     // an explicit bounded fixture grant so production access checks stay intact.
     let verified_at = chrono::Utc::now();
@@ -2117,9 +2164,6 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
     };
     // The connection lifecycle re-verifies through this API. Seed the same
     // bounded grant, rather than only passing the initial render gate.
-    let api = Arc::new(crate::infra::preset_stubs::TestApiService::new(
-        "http://127.0.0.1:9",
-    ));
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_all_library_indices_fixture(catalog_indices::response(
         state.content_access.as_ref().unwrap(),
@@ -2218,6 +2262,9 @@ fn seed_library_state_from(
     state.tab_manager.set_active_tab(TabId::Home);
     invalidate_home_rows(state);
     seed_artwork(state, &seed);
+    // Do not replace the populated repository with a second, empty response
+    // from the stub service on the next animation frame.
+    ferrex_player_ui::testing::preloaded_catalogue(state);
 
     seed
 }
@@ -2972,7 +3019,24 @@ mod tests {
             PlayerScenario::DesktopCollectionContinuation,
             PlayerScenario::DesktopChannelAcceptance,
         ] {
-            let state = scenario.build(&test_config());
+            // Identity is independent of the optional local artwork cache.
+            let state = match scenario {
+                PlayerScenario::DesktopCollectionContinuation => {
+                    collection_continuation::fixture_with_posters(
+                        &test_config(),
+                        false,
+                    )
+                    .0
+                }
+                PlayerScenario::DesktopChannelAcceptance => {
+                    channels::acceptance_fixture_with_posters(
+                        &test_config(),
+                        false,
+                    )
+                    .0
+                }
+                _ => scenario.build(&test_config()),
+            };
             let AuthenticationFlow::Authenticated { user, .. } =
                 &state.domains.auth.state.auth_flow
             else {
@@ -3010,6 +3074,7 @@ mod tests {
                 state.domains.ui.state.view,
                 ViewState::MovieDetail { .. }
             ));
+            assert!(crate::domains::library::startup::rich_ready(&state));
             let view = format!("{:?}", state.domains.ui.state.view);
             let authority = state.connection.authority().cloned();
             assert!(authority.is_some());
@@ -3223,9 +3288,16 @@ mod tests {
 
         assert!(matches!(
             state.domains.ui.state.view,
-            ViewState::SeasonDetail { series_id, season_id, .. }
-                if series_id == seed_series_id(0) && season_id == seed_season_id(0)
+            ViewState::SeriesDetail { series_id }
+                if series_id == seed_series_id(0)
         ));
+        assert_eq!(
+            crate::domains::ui::shell_ui::navigation::selected_season(
+                &state,
+                seed_series_id(0)
+            ),
+            Some(seed_season_id(0))
+        );
         assert!(carousel.scroll_x > 0.0);
         assert!(carousel.index_position > 0.0);
         assert!(carousel.visible_range.start > 0);
@@ -3331,12 +3403,23 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn tenfoot_home_scenario_selects_tenfoot_library_home() {
-        let state = PlayerScenario::TenFootHome.build(&test_config());
+        let mut state = PlayerScenario::TenFootHome.build(&test_config());
 
         assert!(state.is_authenticated);
         assert_eq!(state.interface_mode, InterfaceMode::TenFoot);
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
+        // Home resolves the initial target from the actual layout. A real
+        // directional command must commit a focus on this fixture's rows.
+        use crate::domains::ui::views::tenfoot::home::{
+            TenFootHomeMessage, update_tenfoot_home,
+        };
+        drop(update_tenfoot_home(
+            &mut state,
+            TenFootHomeMessage::Move(
+                crate::common::focus::SpatialDirection::Right,
+            ),
+        ));
         assert!(state.domains.ui.state.tenfoot_home.focus_id.is_some());
     }
 
@@ -3541,9 +3624,16 @@ mod tests {
 
         assert!(matches!(
             season_state.domains.ui.state.view,
-            ViewState::SeasonDetail { series_id, season_id, .. }
-                if series_id == seed_series_id(0) && season_id == seed_season_id(0)
+            ViewState::SeriesDetail { series_id }
+                if series_id == seed_series_id(0)
         ));
+        assert_eq!(
+            crate::domains::ui::shell_ui::navigation::selected_season(
+                &season_state,
+                seed_series_id(0)
+            ),
+            Some(seed_season_id(0))
+        );
         assert_eq!(
             season_state
                 .domains

@@ -73,7 +73,7 @@ fn native_atmosphere_curated_art_flip_detail_save_return() {
     // Click the real source poster menu Details action after its user-triggered flip.
     s = stage(
         s,
-        &[I("click (112,194)")],
+        &[I("click (112,230)")],
         &evidence.join("04-production-detail.png"),
         size,
     );

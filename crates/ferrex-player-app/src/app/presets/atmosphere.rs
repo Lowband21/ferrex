@@ -182,7 +182,7 @@ pub(crate) fn state(config: &AppConfig) -> State {
             _ => unreachable!(),
         }
     }
-    seed_library_state_from(
+    let seed = seed_library_state_from(
         &mut state,
         SeededLibraryState {
             movies_library,
@@ -292,7 +292,6 @@ pub(crate) fn state(config: &AppConfig) -> State {
         },
         members,
     );
-    state.api_service = api.clone();
-    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    home_rows::install_with_api(&mut state, &seed, api);
     state
 }

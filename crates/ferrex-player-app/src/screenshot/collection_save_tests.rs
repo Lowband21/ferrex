@@ -1,5 +1,6 @@
 //! Native gate for the production collection-save path, with an isolated API.
 use super::*;
+use crate::app::presets::save_detail_fixture;
 use crate::{
     domains::ui::{
         collection_save::{
@@ -10,8 +11,8 @@ use crate::{
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
 use ferrex_core::api::types::collections::{
-    GetCollectionDetailRequest, ListCollectionItemsRequest,
-    ListCollectionsRequest,
+    CollectionId, CollectionIdentity, GetCollectionDetailRequest,
+    ListCollectionItemsRequest, ListCollectionsRequest,
 };
 use std::sync::Arc;
 
@@ -266,8 +267,11 @@ fn native_collection_save_journey_and_uncertain_readback() {
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
-    state.api_service = api.clone();
+    let mut state = save_detail_fixture(
+        &config,
+        api.clone(),
+        PlayerScenario::DesktopMovieDetail,
+    );
     let origin = state.domains.ui.state.view.clone();
     let origin_history =
         (state.domains.ui.state.navigation.depth() as usize - 1);
@@ -409,7 +413,12 @@ fn native_collection_save_journey_and_uncertain_readback() {
     // Production effects must read back membership, never resubmit or claim Undo.
     let uncertain_api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     uncertain_api.lose_next_collection_add_response();
-    state.api_service = uncertain_api.clone();
+    // Keep an earlier service's Added receipt out of this new session.
+    let mut state = save_detail_fixture(
+        &config,
+        uncertain_api.clone(),
+        PlayerScenario::DesktopMovieDetail,
+    );
     state = stage(
         state,
         &[
@@ -478,13 +487,15 @@ fn native_collection_save_journey_and_uncertain_readback() {
     // unrelated detail page's small-window entry layout.
     state = stage(
         state,
-        &[
-            I("click \"Save to collection\""),
-            I("click \"Choose another collection\""),
-        ],
+        &[I("click \"Save to collection\"")],
         &evidence.join("09-many-destinations.png"),
         size,
     );
+    // A settled readback has no attributable Undo. Open refreshes the
+    // destinations directly, including the six long names added above.
+    let save = &state.domains.ui.state.collection_save;
+    assert_eq!(save.state(), Some(LayerState::Choosing));
+    assert_eq!(save.layer().unwrap().page.as_ref().unwrap().total, 7);
     state = stage(
         state,
         &[
@@ -512,21 +523,35 @@ fn native_collection_save_journey_and_uncertain_readback() {
     assert!(!state.domains.ui.state.collection_save.visible);
 
     let series_api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    // Retain the movie-only destination alongside the mixed one.
     let mut mixed = original.collection;
+    let mixed_id = CollectionId::new();
+    mixed.summary.identity = CollectionIdentity::for_id(mixed_id);
     mixed.summary.title = "Mixed collection".into();
     mixed.summary.media_scope =
         ferrex_core::api::types::collections::CollectionMediaScope::All;
     series_api.upsert_collection(mixed, vec![]);
-    let mut series_state = PlayerScenario::DesktopSeriesDetail.build(&config);
-    series_state.api_service = series_api.clone();
+    let mut series_state = save_detail_fixture(
+        &config,
+        series_api.clone(),
+        PlayerScenario::DesktopSeriesDetail,
+    );
     series_state = stage(
         series_state,
-        &[
-            I("click \"Save to collection\""),
-            I("type enter"),
-            I("type tab"),
-            I("type enter"),
-        ],
+        &[I("click \"Save to collection\"")],
+        &evidence.join("12-series-chooser.png"),
+        size,
+    );
+    // Only the chooser lists destinations. A settled receipt describes
+    // the one collection that was actually changed.
+    let save = &series_state.domains.ui.state.collection_save;
+    let chooser = save.layer().unwrap();
+    assert_eq!(chooser.state, LayerState::Choosing);
+    assert_eq!(chooser.page.as_ref().unwrap().total, 1);
+    assert_eq!(chooser.destinations[0].key.0, mixed_id.0);
+    series_state = stage(
+        series_state,
+        &[I("type enter"), I("type tab"), I("type enter")],
         &evidence.join("12-series-added.png"),
         size,
     );
@@ -538,17 +563,9 @@ fn native_collection_save_journey_and_uncertain_readback() {
         series_state.domains.ui.state.collection_save.outcome(),
         Some(SavePhase::Done)
     );
-    assert_eq!(
-        series_state
-            .domains
-            .ui
-            .state
-            .collection_save
-            .layer()
-            .map_or(0, |layer| layer.destinations.len()),
-        1,
-        "movie-only destination must be excluded for a series"
-    );
+    let save = &series_state.domains.ui.state.collection_save;
+    let receipt = save.layer().unwrap();
+    assert_eq!(receipt.destination_key.unwrap().0, mixed_id.0);
     assert_eq!(series_api.collection_add_attempts(), 1);
 
     fs::write(evidence.join("native-journey-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
@@ -558,7 +575,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
         "back": "production NavigateBack message; global keyboard subscription not exercised by iced_test",
         "assertions": ["Added receipt permits Undo", "Undo removes only saved title", "re-save and revisit contains one saved title", "Back restores source view and history depth", "lost response triggers readback without resubmission or Undo", "larger text and short modal expose keyboard Submit and clickable Close", "Escape preserves underlying detail", "series save excludes movie-only destination"],
         "renderer_recreated_between_captures": true,
-        "same_application_and_api_state_retained": true,
+        "same_application_and_api_state_retained_within_each_journey": true,
         "full_restart_persistence": false
     })).unwrap()).unwrap();
 }

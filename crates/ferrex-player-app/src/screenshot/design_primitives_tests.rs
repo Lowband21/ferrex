@@ -483,7 +483,9 @@ fn pump<P: Program + 'static>(
 ) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut ready = !ready_required;
-    let mut quiet_until = Instant::now() + Duration::from_millis(150);
+    // A live player has periodic subscriptions. Bound the settling window
+    // from Ready, otherwise a regular clock tick can defer it forever.
+    let mut settle_until = Instant::now() + Duration::from_millis(150);
     loop {
         assert!(
             Instant::now() < deadline,
@@ -492,13 +494,16 @@ fn pump<P: Program + 'static>(
         match receiver.try_recv() {
             Ok(Event::Action(action)) => {
                 emulator.perform(program, action);
-                quiet_until = Instant::now() + Duration::from_millis(150);
             }
             Ok(Event::Failed(instruction)) => {
                 panic!("native input failed: {instruction}")
             }
-            Ok(Event::Ready) => ready = true,
-            Err(_) if ready && Instant::now() >= quiet_until => break,
+            Ok(Event::Ready) if !ready => {
+                ready = true;
+                settle_until = Instant::now() + Duration::from_millis(150);
+            }
+            Ok(Event::Ready) => {}
+            Err(_) if ready && Instant::now() >= settle_until => break,
             Err(_) => thread::sleep(Duration::from_millis(2)),
         }
     }
@@ -705,8 +710,13 @@ fn save_journey(
         shot!("04-production-close.png");
         api.lose_next_collection_add_response();
         input!("click \"Save to collection\"");
-        // Reopening retains the Removed receipt and its destination; choose
-        // the visible Save action rather than assuming a fresh chooser.
+        // After a definitive removal the controller opens a new chooser.
+        // Select the destination again before exercising a lost response.
+        assert_eq!(
+            program.observed.borrow().state(),
+            Some(LayerState::Choosing)
+        );
+        input!("type enter");
         let submit = {
             let save = program.observed.borrow();
             format!(
@@ -756,31 +766,12 @@ fn production_save_fixture(short: bool) {
         PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
-    let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
     let api = std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    // Align the final isolated service actor and grant, never bypass authority.
-    let current = executor::block_on(api.fetch_current_user()).unwrap();
-    if let crate::domains::auth::types::AuthenticationFlow::Authenticated {
-        user,
-        ..
-    } = &mut state.domains.auth.state.auth_flow
-    {
-        *user = current.clone();
-    }
-    state
-        .domains
-        .auth
-        .state
-        .user_permissions
-        .as_mut()
-        .unwrap()
-        .user_id = current.id;
-    crate::infra::preset_stubs::api::edit_receipt(
-        state.content_access.as_mut().unwrap(),
-        |a| a.account_id = current.id,
+    let mut state = crate::app::presets::save_detail_fixture(
+        &config,
+        api.clone(),
+        PlayerScenario::DesktopMovieDetail,
     );
-    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
-    state.api_service = api.clone();
     let origin = format!("{:?}", state.domains.ui.state.view);
     let history = (state.domains.ui.state.navigation.depth() as usize - 1);
     if short {

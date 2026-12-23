@@ -346,7 +346,9 @@ fn native_library_surface_curated_art_reference() {
     state = stage(
         state,
         &[
-            shell(UiShellMessage::SelectDestination(Destination::BrowseAll)),
+            // Exercise the combined catalogue explicitly. The primary Browse
+            // destination resolves to one concrete library.
+            shell(UiShellMessage::SelectScope(Scope::BrowseAll)),
             Step::Message(DomainMessage::Ui(
                 LibraryUiMessage::SetViewMode(
                     SurfaceId::BrowseAll,

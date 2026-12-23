@@ -72,7 +72,33 @@ pub(super) fn setup(titles: usize, scope: &str) -> (State, SurfaceId, usize) {
         .library_surfaces
         .surface_mut(id)
         .viewport_height = 786.;
+    ferrex_player_ui::testing::preloaded_catalogue(&mut state);
     (state, id, movies + series)
+}
+
+struct ResultsViewport {
+    target: iced::advanced::widget::Id,
+    found: bool,
+}
+impl Operation for ResultsViewport {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        visit(self)
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        bounds: iced::Rectangle,
+        content: iced::Rectangle,
+        _: iced::Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&self.target)
+            && bounds.height > 0.
+            && content.height > bounds.height
+        {
+            self.found = true;
+        }
+    }
 }
 
 fn ordered_ids(state: &State, id: SurfaceId) -> Vec<uuid::Uuid> {
@@ -171,8 +197,22 @@ fn sample(
             }
         }
     }
-    let cache = ui.into_cache();
     let elapsed = start.elapsed().as_secs_f64() * 1000.;
+    // Verify the actual result list outside the timing interval, including
+    // after the navigation reducer changes the active scope or preferences.
+    let id = crate::domains::ui::views::library_surface::current_surface(state)
+        .expect("Browse surface");
+    let mode = state.domains.ui.state.library_surfaces.preferences.mode(id);
+    let mut results = ResultsViewport {
+        target: scroll_id(state, id, mode),
+        found: false,
+    };
+    ui.operate(renderer, &mut results);
+    assert!(
+        results.found,
+        "expected a populated {id:?} {mode:?} viewport"
+    );
+    let cache = ui.into_cache();
     let after =
         crate::domains::ui::views::library_surface::wide_text_profile(state);
     (
@@ -207,8 +247,13 @@ fn browse_modes_and_scopes_scale_profile() {
             let accepted = ordered_ids(&state, id);
             assert_eq!(accepted.len(), titles);
             for mode in [ViewMode::Posters, ViewMode::Wide] {
-                state.domains.ui.state.library_surfaces.preferences.browse =
-                    mode;
+                state
+                    .domains
+                    .ui
+                    .state
+                    .library_surfaces
+                    .preferences
+                    .set(id, mode);
                 set_viewport(&mut state, id, Size::new(1440., 900.), 0.);
                 let (mut cache, cold_ms, cold_text) = sample(
                     &state,
@@ -233,6 +278,16 @@ fn browse_modes_and_scopes_scale_profile() {
                             ),
                         ),
                     ));
+                    assert_eq!(
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .library_surfaces
+                            .preferences
+                            .mode(id),
+                        mode
+                    );
                     let (next, ms, text) =
                         sample(&state, size, cache, &mut renderer, None);
                     cache = next;
