@@ -11,6 +11,7 @@ mod grid;
 mod pieces;
 mod playlist;
 mod session;
+mod silence;
 mod text;
 mod track;
 

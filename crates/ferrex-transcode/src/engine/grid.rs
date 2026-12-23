@@ -22,9 +22,9 @@ const SHORTEST_MS: u64 = 1_000;
 
 impl Grid {
     /// Pieces for a film of `duration_ms`. A copied picture can only be cut at
-    /// its keyframes. Cutting a converted one there too lets a conversion
-    /// start without decoding anything before the cut, but there, long
-    /// stretches between keyframes are divided.
+    /// its keyframes, and anywhere once it is over. Cutting a converted one at
+    /// keyframes too lets a conversion start without decoding anything before
+    /// the cut, but there, long stretches between them are divided.
     pub fn new(
         duration_ms: u64,
         keyframes: Option<&KeyframeIndex>,
@@ -37,21 +37,27 @@ impl Grid {
             last = time;
         };
         let points = keyframes.map(KeyframeIndex::points).unwrap_or_default();
+        let over = keyframes
+            .filter(|_| copied)
+            .map(|index| index.picture_end_ms(duration_ms))
+            .filter(|over| over + SHORTEST_MS <= duration_ms);
         let stops = points
             .iter()
             .map(|point| point.time_ms)
             .filter(|time| time + SHORTEST_MS <= duration_ms)
+            .chain(over)
             .chain([duration_ms]);
         let mut from = 0;
         for stop in stops {
-            if !copied {
+            if !copied || over.is_some_and(|over| from >= over) {
                 // Twice the usual length still counts as one piece.
                 while stop.saturating_sub(from) >= 2 * PIECE_MS {
                     from += PIECE_MS;
                     cut(from, &mut edges);
                 }
             }
-            if stop - from >= PIECE_MS || stop == duration_ms && stop > from {
+            let last = stop == duration_ms || Some(stop) == over;
+            if stop - from >= PIECE_MS || last && stop > from {
                 from = stop;
                 cut(from, &mut edges);
             }
@@ -117,6 +123,22 @@ mod tests {
         let grid = Grid::new(20_000, Some(&keyframes), true);
         assert_eq!(grid.edges(), [0, 4100, 14_500, 20_000]);
         assert_eq!(grid.longest_ms(), 10_400);
+    }
+
+    #[test]
+    fn a_copy_is_cut_anywhere_once_its_picture_is_over() {
+        let keyframes = index(&[0, 4100, 9000, 13_500]);
+        let grid = Grid::new(40_000, Some(&keyframes), true);
+        let over = [19_400, 23_400, 27_400, 31_400, 35_400, 40_000];
+        assert_eq!(grid.edges()[..4], [0, 4100, 9000, 13_500]);
+        assert_eq!(grid.edges()[4..], over);
+        assert_eq!(keyframes.longest_gap_ms(40_000), 5900);
+        // A long last scene, or nothing to compare it with.
+        let grid = Grid::new(25_000, Some(&keyframes), true);
+        assert_eq!(grid.edges(), [0, 4100, 9000, 13_500, 25_000]);
+        let one = index(&[0]);
+        assert_eq!(Grid::new(40_000, Some(&one), true).edges(), [0, 40_000]);
+        assert_eq!(one.longest_gap_ms(40_000), 40_000);
     }
 
     #[test]

@@ -193,7 +193,8 @@ fn decoded(file: &Path, filter: &[&str]) -> Vec<String> {
         .args(["-f", "framemd5", "-"])
         .output()
         .unwrap();
-    assert!(output.stderr.is_empty(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.is_empty(), "{}: {said}", file.display());
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
@@ -561,39 +562,75 @@ async fn a_change_of_scene_does_not_hide_the_start_of_a_piece() {
     assert!(pictures.len() > 5 && pictures.iter().all(|one| !one.is_empty()));
 }
 
+/// Players of streams stop at a piece with nothing in it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_track_that_ends_early_is_empty_from_there() {
+async fn a_film_goes_on_without_its_sound_or_its_picture() {
     let directory = tempfile::tempdir().unwrap();
-    let ac3 = [H264, AC3].concat();
-    for (name, seconds, short) in [
-        ("sound.mkv", [30, 14], "a0"),
-        ("picture.mkv", [14, 30], "v0"),
+    let now = now().await;
+    let eac3 = ["-c:a", "eac3", "-ac", "2", "-b:a", "192k"];
+    for (name, seconds, short, options) in [
+        ("sound.mkv", [30, 14], "a0", [H264, AC3]),
+        ("eac3.mkv", [30, 14], "a0", [H264, &eac3]),
+        ("late.mp4", [30, 14], "a0", [H264, AAC]),
+        ("picture.mkv", [14, 30], "v0", [H264, AC3]),
+        ("open.mkv", [14, 30], "v0", [OPEN_H264, AC3]),
+        ("hevc.mkv", [14, 30], "v0", [HEVC, AC3]),
     ] {
-        let path = directory.path().join(name);
+        let mut path = directory.path().join(name);
         let film = Film {
             seconds,
             ..Film::default()
         };
-        film.make(&path, &ac3);
-        let now = now().await;
+        film.make(&path, &options.concat());
+        if name == "late.mp4" {
+            // Heard from the 9th to the 23rd second.
+            let late = directory.path().join("later.mp4");
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-itsoffset", "9", "-i"])
+                .arg(&path)
+                .args(["-map", "0:v", "-map", "1:a", "-c", "copy"])
+                .arg(&late)
+                .status();
+            assert!(made.unwrap().success());
+            path = late;
+        }
         let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
         for (video, audio) in [
             (VideoForm::Copy, None),
             (small(VideoCodec::H264), Some(STEREO)),
         ] {
-            if short == "v0" && video == VideoForm::Copy {
-                // Cut at its keyframes only, so the last piece begins early.
-                continue;
-            }
+            let name = format!("{name}, {:?}", audio.map(|_| "converted"));
             let session = open(&path, &found, &now, video, audio);
             let last = session.grid().len() - 1;
+            assert!(last > 4, "{name}: {last}");
             // A player that opens the film near its end asks for this first.
             session.prepare(29_000);
-            let late = piece(&session, short, last).await;
-            assert_eq!(samples(&late).await, [], "{name}");
-            assert!(!head(&session, short).await.is_empty(), "{name}");
-            let begins = samples(&piece(&session, short, 0).await).await;
-            assert!(!begins.is_empty(), "{name}");
+            let late = samples(&piece(&session, short, last).await).await;
+            assert!(late[0].key, "{name}");
+            let mut whole = all(&session, short).await;
+            let mut end = None;
+            for part in &whole[1..] {
+                let samples = samples(part).await;
+                assert!(samples[0].key, "{name}");
+                for one in samples {
+                    let gap = one.decode.abs_diff(end.unwrap_or(one.decode));
+                    // Less than a block of sound.
+                    assert!(gap < 1536, "{name}: {gap} at {}", one.decode);
+                    end = Some(one.decode + u64::from(one.duration));
+                }
+            }
+            let scale = if short == "v0" { 90_000.0 } else { 48_000.0 };
+            let end = end.unwrap() as f64 / scale - 10.0;
+            assert!((29.95..30.1).contains(&end), "{name}: {end}");
+            if audio.is_none() && short == "v0" {
+                // FFmpeg leaves out the repetition of a keyframe that is no
+                // start of its own, which looks the same. It shows the first.
+                whole.drain(1..whole.len() - 1);
+            }
+            let whole = write(directory.path(), &format!("{name}.mp4"), &whole);
+            assert!(!decoded(&whole, &[]).is_empty(), "{name}");
         }
     }
 }
@@ -1003,7 +1040,8 @@ async fn picture_subtitles_are_drawn_where_and_when_they_belong() {
         let first = session().await;
         let whole = write(directory.path(), "a.mp4", &all(&first, "v0").await);
         let bars = levels(&whole, "200:24:220:8", false);
-        assert_eq!(bars.len().abs_diff(480), 0, "{film}");
+        // The last picture stays until the sound is over as well.
+        assert!((480..=481).contains(&bars.len()), "{film}");
         assert!(bars.iter().all(|one| one.abs() < 0.02), "{film}");
         let picture = levels(&whole, "200:200:220:80", false);
         assert!(picture.iter().all(|one| *one > 0.2), "{film}");

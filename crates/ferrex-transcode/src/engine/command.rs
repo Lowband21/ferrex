@@ -78,7 +78,7 @@ pub(crate) struct Job<'a> {
 }
 
 const PICTURE_SCALE: u32 = 90_000;
-const SOUND_RATE: u32 = 48_000;
+pub(super) const SOUND_RATE: u32 = 48_000;
 
 /// A picture this much before the start of a piece belongs to it: the times a
 /// file gives were rounded. One value for where a run starts and for where an

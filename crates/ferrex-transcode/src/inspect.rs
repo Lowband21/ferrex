@@ -217,10 +217,22 @@ fn read_matroska(
     for track in &mut facts.subtitles {
         track.indexed = is_indexed(track);
     }
-    Ok(facts
+    let keyframes = facts
         .main_video()
         .and_then(|track| structure.stream(track.index))
-        .and_then(|entry| matroska::keyframes(&index, entry.number)))
+        .and_then(|entry| matroska::keyframes(&index, entry.number));
+    // FFmpeg writes when the film ends on the file's own clock, others write
+    // how long it is. Theirs can be over before the last keyframe. A moment
+    // more or less does not matter.
+    if let Some(length) = &mut facts.duration
+        && facts.start >= 1.0
+        && keyframes
+            .as_ref()
+            .is_none_or(|index| index.last_ms() as f64 <= *length * 1000.0)
+    {
+        *length -= facts.start;
+    }
+    Ok(keyframes)
 }
 
 fn read_mp4(
@@ -413,6 +425,7 @@ mod tests {
         let expected = [0, 2000, 4000, 6000, 8000, 10_000];
         for (name, extra, container) in [
             ("film.mkv", &["-map", "2:s", "-c:s", "srt"][..], "matroska"),
+            ("late.mkv", &["-output_ts_offset", "5"][..], "matroska"),
             ("film.mp4", &["-map", "2:s", "-c:s", "mov_text"][..], "mp4"),
             ("fast.mp4", &["-movflags", "faststart"][..], "mp4"),
         ] {
@@ -420,7 +433,9 @@ mod tests {
                 film(directory.path(), name, &[VIDEO, extra].concat()).await;
             let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
             assert_eq!(found.facts.container, container, "{name}");
-            assert_eq!(times(&found), expected, "{name}");
+            let start = (found.facts.start * 1000.0) as u64;
+            assert_eq!(start, if name == "late.mkv" { 5000 } else { 0 });
+            assert_eq!(times(&found), expected.map(|time| start + time));
             let video = found.facts.main_video().unwrap();
             assert_eq!((video.width, video.height), (320, 180));
             assert_eq!((video.bit_depth, video.chroma), (8, Chroma::C420));

@@ -6,9 +6,10 @@
 
 use super::{
     command::{DECODE_LEAD_MS, HEAD_START_MS, Job, Work},
-    fragments::{FragmentError, Head, Part, Reader},
+    fragments::{FragmentError, Head, Part, Reader, Sample},
     grid::Grid,
     pieces::{Cut, Cutter, Kind},
+    silence::silence,
 };
 use crate::{
     hardware::{Busy, Routes},
@@ -97,6 +98,8 @@ pub(crate) struct Track {
     given: Option<u64>,
     /// Subtitles to draw into this picture, once a run needed them.
     words: OnceCell<Option<Arc<Pictures>>>,
+    /// A block of silence, once this soundtrack needed one.
+    silence: OnceCell<Option<Sample>>,
     head: watch::Sender<Option<Head>>,
     state: Mutex<State>,
 }
@@ -157,6 +160,8 @@ enum End {
     Span(usize),
     /// The picture it was to start with was missing.
     Missed,
+    /// The picture of the film was over before it could start.
+    Over,
 }
 
 impl Track {
@@ -170,6 +175,7 @@ impl Track {
             work,
             given,
             words: OnceCell::new(),
+            silence: OnceCell::new(),
             head: watch::Sender::new(None),
             state: Mutex::new(State {
                 pieces: BTreeMap::new(),
@@ -385,6 +391,9 @@ impl Track {
             words: words.as_deref(),
         };
         let mut tried = 0;
+        // Where the picture is over, how much further back to look for the
+        // last of it, in milliseconds.
+        let mut back = 0;
         loop {
             let since = match words {
                 Some(words) => since(words, setup.grid.start_ms(first)).await,
@@ -402,6 +411,14 @@ impl Track {
                 End::Film => return Ok(()),
                 End::Span(next) => (first, tried) = (next, 0),
                 End::Missed => tried += 1,
+                End::Over => {
+                    let from = setup.grid.start_ms(first).saturating_sub(back);
+                    let index = setup.keyframes.as_ref();
+                    let key = index.and_then(|index| index.last_before(from));
+                    let piece = setup.grid.piece_at(key.unwrap_or(from));
+                    (first, tried) = (piece.min(first - 1), 0);
+                    back = back * 5 + 10_000;
+                }
             }
         }
     }
@@ -458,21 +475,27 @@ impl Track {
                 .map_err(|_| TrackError::Stalled)?;
             match part {
                 Ok(Some(Part::Head(head))) => {
-                    cutter = Some(self.cutter(&head, first));
+                    cutter = Some(self.cutter(Some(&head), first));
                     self.set_head(head)?;
                 }
                 Ok(Some(Part::Samples(samples))) => {
                     let Some(cutter) = &mut cutter else { continue };
                     for sample in samples {
+                        let Some(sample) = cutter.place(sample) else {
+                            continue;
+                        };
+                        let late = cutter.late_ms().unwrap_or(0);
+                        if slack.is_some_and(|slack| late > slack) {
+                            return Ok(End::Missed);
+                        }
+                        let next = Some(&sample);
+                        self.fill(number, cutter, next, &mut cuts, asked)
+                            .await?;
                         cutter.push(sample, &mut cuts);
                         if cutter.piece() >= end {
                             self.deliver(number, &mut cuts)?;
                             return Ok(End::Span(cutter.piece()));
                         }
-                    }
-                    let late = cutter.late_ms().unwrap_or(0);
-                    if slack.is_some_and(|slack| late > slack) {
-                        return Ok(End::Missed);
                     }
                     if cutter.is_past_end() {
                         cutter.finish(&mut cuts);
@@ -507,19 +530,47 @@ impl Track {
         if slack.is_some() && !begun {
             return Ok(End::Missed);
         }
-        match &mut cutter {
-            Some(cutter) => cutter.finish(&mut cuts),
+        let mut cutter = match cutter {
+            Some(cutter) => cutter,
             None if first == 0 => {
                 return Err(TrackError::Stopped(NOTHING.into()));
             }
-            // This track ends before the film does.
-            None => cuts.extend((first..job.grid.len()).map(Cut::End)),
-        }
+            None if self.work.is_picture() => return Ok(End::Over),
+            None => self.cutter(None, first),
+        };
+        // This track may end before the film does.
+        self.fill(number, &mut cutter, None, &mut cuts, asked)
+            .await?;
+        cutter.finish(&mut cuts);
         self.deliver(number, &mut cuts)?;
         Ok(End::Film)
     }
 
-    fn cutter(&self, head: &Head, first: usize) -> Cutter {
+    /// Goes on up to `next`, or to the end of the film, where this track has
+    /// nothing. Players of streams stop at a piece with nothing in it.
+    async fn fill(
+        &self,
+        number: u64,
+        cutter: &mut Cutter,
+        next: Option<&Sample>,
+        cuts: &mut Vec<Cut>,
+        asked: &mut watch::Receiver<usize>,
+    ) -> Result<(), TrackError> {
+        if !cutter.misses(next) {
+            return Ok(());
+        }
+        let tools = self.setup.routes.tools();
+        let silence = self.silence.get_or_init(|| silence(tools, &self.work));
+        let silence = silence.await.as_ref();
+        while cutter.fill(next, silence, cuts) {
+            self.deliver(number, cuts)?;
+            self.wait_for_player(asked).await;
+        }
+        Ok(())
+    }
+
+    /// `head` is `None` for a run that found nothing.
+    fn cutter(&self, head: Option<&Head>, first: usize) -> Cutter {
         let edges = self.setup.grid.edges().iter();
         let lead = match self.work {
             Work::CopyPicture { .. } => DECODE_LEAD_MS,
@@ -527,8 +578,8 @@ impl Track {
         };
         Cutter::new(
             self.kind(),
-            head.entry.0,
-            head.time_scale,
+            head.map_or([0; 4], |head| head.entry.0),
+            head.map_or_else(|| self.time_scale(), |head| head.time_scale),
             edges.map(|edge| edge + HEAD_START_MS),
             first,
         )
@@ -593,7 +644,8 @@ impl Track {
                         piece.push(self.empty(n));
                     }
                     piece.finish(Ok(()));
-                    run.next = n + 1;
+                    // A run may have had to go back.
+                    run.next = run.next.max(n + 1);
                     state.failure = None;
                 }
             }
@@ -605,13 +657,15 @@ impl Track {
         Ok(())
     }
 
-    fn empty(&self, n: usize) -> Bytes {
+    fn time_scale(&self) -> u32 {
         let head = self.head.borrow();
-        let scale = head
-            .as_ref()
-            .map_or(self.work.time_scale(), |head| head.time_scale);
+        head.as_ref()
+            .map_or(self.work.time_scale(), |head| head.time_scale)
+    }
+
+    fn empty(&self, n: usize) -> Bytes {
         let start = self.setup.grid.start_ms(n) + HEAD_START_MS;
-        Cutter::empty(scale, start, n, self.kind())
+        Cutter::empty(self.time_scale(), start, n, self.kind())
     }
 
     /// Returns once the player is close enough for more to be useful.

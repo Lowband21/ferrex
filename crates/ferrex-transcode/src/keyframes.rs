@@ -52,15 +52,34 @@ impl KeyframeIndex {
         Some(self.points[..after].last()?.time_ms)
     }
 
-    /// The longest stretch that cannot be entered, up to `end_ms`.
+    /// The longest stretch that cannot be entered, in a film of `end_ms`.
     pub fn longest_gap_ms(&self, end_ms: u64) -> u64 {
-        let last = self.points.last().map_or(0, |point| point.time_ms);
-        self.points
-            .windows(2)
-            .map(|pair| pair[1].time_ms - pair[0].time_ms)
-            .chain([end_ms.saturating_sub(last)])
-            .max()
-            .unwrap_or(0)
+        let rest = self.picture_end_ms(end_ms).saturating_sub(self.last_ms());
+        self.longest_stretch_ms().unwrap_or(0).max(rest)
+    }
+
+    /// When the picture is over at the latest, in a film of `end_ms`. Where
+    /// far more follows the last keyframe than lies between any two, only the
+    /// sound goes on.
+    pub fn picture_end_ms(&self, end_ms: u64) -> u64 {
+        let last = self.last_ms();
+        match self.longest_stretch_ms() {
+            // Keyframes less than a second after this one are not listed.
+            Some(longest) if end_ms > last + 2 * (longest + SPACING_MS) => {
+                last + longest + SPACING_MS
+            }
+            _ => end_ms,
+        }
+    }
+
+    pub fn last_ms(&self) -> u64 {
+        self.points.last().map_or(0, |point| point.time_ms)
+    }
+
+    /// Between two keyframes.
+    fn longest_stretch_ms(&self) -> Option<u64> {
+        let pairs = self.points.windows(2);
+        pairs.map(|pair| pair[1].time_ms - pair[0].time_ms).max()
     }
 
     /// The same places counted from `start_ms` on the file's own clock.
@@ -214,6 +233,8 @@ mod tests {
     fn longest_gap_includes_the_end_of_the_film() {
         let points = index(&[(0, 0), (4000, 1), (9000, 2)]);
         assert_eq!(points.longest_gap_ms(12_000), 5000);
-        assert_eq!(points.longest_gap_ms(30_000), 21_000);
+        assert_eq!(points.longest_gap_ms(16_000), 7000);
+        // The picture is over long before that.
+        assert_eq!(points.longest_gap_ms(30_000), 6000);
     }
 }
