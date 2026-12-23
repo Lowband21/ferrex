@@ -625,7 +625,10 @@ fn reset_content(state: &mut State, keep_frame: bool) {
     state.domains.search.state.clear();
     state.domains.search.state.cache.clear();
     let ui = &mut state.domains.ui.state;
+    ui.home_rows = Default::default();
     ui.library_surfaces.browse_all = Default::default();
+    ui.library_surfaces.scoped_indices.clear();
+    ui.library_surfaces.browse_actions = Default::default();
     ui.library_surfaces.browse_library = None;
     ui.collection_save = Default::default();
     ui.bulk_watch = Default::default();

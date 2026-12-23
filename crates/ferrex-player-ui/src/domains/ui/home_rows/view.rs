@@ -59,6 +59,8 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     let specs = runtime::specs(state);
     let sections = geometry::sections(state, &specs);
     let viewport = runtime::vertical(state);
+    let measurement = runtime::layout::desktop_measurement(state);
+    let preview = runtime::layout::is_preview(state);
     let mut content = column![]
         .spacing(sizes.scale(16.0))
         .padding([sizes.scale(20.0), 0.0])
@@ -100,6 +102,11 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                 media.extend(occurrences.iter().map(|(key, _)| {
                     (key.clone(), runtime::layout::desktop_slot_id(key))
                 }));
+                // Keep the overscan slots measurable. Until the first receipt
+                // (also on return from playback), only mount controls in the
+                // estimated viewport. This never initiates an artwork read.
+                let on_screen = measured.top < viewport.end
+                    && measured.top + measured.height > viewport.start;
                 let mut carousel_layout = *layout;
                 carousel_layout.row_height = geometry.card_height;
                 let (info, see_all, disclosure) = row_header(state, section);
@@ -131,11 +138,31 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                             }
                         };
                         let (occurrence, item) = occurrences.get(ordinal)?;
+                        let display = if preview
+                            || measurement.is_some_and(|visible| {
+                                visible.contains(occurrence)
+                            }) {
+                            CardDisplay::Visible
+                        } else if measurement.is_none() && on_screen {
+                            let x = index as f32
+                                * (carousel.item_width + carousel.item_spacing)
+                                - carousel.scroll_x;
+                            if x < state.window_size.width
+                                && x + carousel.item_width > 0.0
+                            {
+                                CardDisplay::Initial
+                            } else {
+                                CardDisplay::Slot
+                            }
+                        } else {
+                            CardDisplay::Slot
+                        };
                         Some(
                             container(source_media_card(
                                 state,
                                 occurrence,
                                 item,
+                                display,
                                 section.kind == HomeRowKind::ContinueWatching,
                                 geometry,
                             ))
@@ -382,17 +409,23 @@ pub(super) fn layout_card_geometry(
         }
     }
 }
+enum CardDisplay {
+    Slot,
+    Initial,
+    Visible,
+}
+
 fn source_media_card<'a>(
     state: &'a State,
     occurrence: &runtime::layout::OccurrenceKey,
     item: &DiscoveryItem,
+    display: CardDisplay,
     wide: bool,
     geometry: SurfaceGeometry,
 ) -> Element<'a, UiMessage> {
     let visit = runtime::layout::visit(state);
     let poster = runtime::layout::poster_key(visit, occurrence);
-    if !runtime::layout::is_preview(state)
-        && !runtime::layout::desktop_visible(state).contains(occurrence)
+    if matches!(display, CardDisplay::Slot)
         && state.domains.ui.state.poster_menu_open.as_ref() != Some(&poster)
     {
         return Space::new()
@@ -514,8 +547,6 @@ fn source_media_card<'a>(
         .height(geometry.card_height)
         .into();
     }
-    // The native shell is always measurable; the wide helper's eager artwork
-    // lookup is constructed only after a real intersecting viewport receipt.
     let mut controls = row![].spacing(8.0 * layout.scale);
     for (label, action, message) in [
         ("Play", Action::Play, play.clone()),
@@ -561,7 +592,7 @@ fn source_media_card<'a>(
             .expect("layout occurrence identity"),
         item,
         geometry,
-        Priority::Visible,
+        matches!(display, CardDisplay::Visible).then_some(Priority::Visible),
         reading.into(),
     );
     if matches!(face, PosterFace::Back) {

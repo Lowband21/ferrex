@@ -216,9 +216,14 @@ async fn fixture_before_home_read(
         channel_slots: vec![],
     };
     configure(&mut wire);
+    let v2 = wire.schema_version == 2;
     let capability =
         serde_json::to_vec(&serde_json::json!({"status":"success","data":{
-            "schema_version":1,"server_id":grant.server_id,"home":{"version":1}
+            "schema_version":1,"server_id":grant.server_id,"home":{
+                "version":1,
+                "row_sources":v2.then(||ferrex_core::domain::home::source_support(true)),
+                "channel_resume_version":v2.then_some(1)
+            }
         }}))
         .unwrap();
     let body = serde_json::to_vec(&ApiResponse::success(wire)).unwrap();
@@ -234,9 +239,12 @@ async fn fixture_before_home_read(
         respond(&mut cap_stream, &capability);
         drop(cap_stream);
         let (mut stream, request) = bounded_request(&listener);
-        assert!(request.starts_with(
+        let target: &[u8] = if v2 {
+            b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"
+        } else {
             b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"
-        ));
+        };
+        assert!(request.starts_with(target));
         respond(&mut stream, &body);
         drop(stream);
         for route in routes {
@@ -1068,6 +1076,131 @@ async fn desktop_home_cards_stay_measurable_while_home_revalidates() {
 }
 
 #[tokio::test]
+async fn retained_home_requires_current_permitted_libraries_and_drops_on_reset()
+{
+    use ferrex_player_api::testing::stubs::api::access_receipt;
+    let mut state = fixture().await;
+    let old = state.content_access.as_deref().cloned().unwrap();
+    let mut fresh = old.clone();
+    fresh.expires_at += chrono::Duration::minutes(1);
+    state.content_access = Some(access_receipt(fresh.clone()));
+    assert!(snapshot(&state).is_some());
+    assert!(begin(&mut state).is_none());
+    let response = snapshot(&state).unwrap().response.clone().unwrap();
+    invalidate(&mut state);
+    let read = begin(&mut state).unwrap().0;
+    fresh.permitted_library_ids.clear();
+    state.content_access = Some(access_receipt(fresh));
+    assert!(snapshot(&state).is_none());
+    install(&mut state, read, Ok(response));
+    assert!(snapshot(&state).is_none());
+    crate::common::messages::cross_domain::clear_cached_content(&mut state);
+    state.content_access = Some(access_receipt(old));
+    assert!(state.domains.ui.state.home_rows.layout.snapshot.is_none());
+    assert!(snapshot(&state).is_none());
+}
+
+#[tokio::test]
+async fn missing_and_empty_desktop_receipts_are_distinct_across_visits() {
+    let mut state = fixture().await;
+    state.windows.set(
+        crate::domains::ui::windows::WindowKind::Main,
+        iced::window::Id::unique(),
+    );
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    assert!(begin(&mut state).is_none());
+    assert!(desktop_measurement(&state).is_none());
+    let empty = DesktopVisibility {
+        context: desktop_visibility_context(&state).unwrap(),
+        visible: vec![],
+    };
+    install_desktop_visibility(&mut state, empty.clone());
+    assert!(desktop_measurement(&state).is_some_and(|items| items.is_empty()));
+    state.domains.ui.state.view = ViewState::Player;
+    assert!(begin(&mut state).is_none());
+    state.domains.ui.state.view = ViewState::Library;
+    assert!(begin(&mut state).is_none());
+    install_desktop_visibility(&mut state, empty);
+    assert!(desktop_measurement(&state).is_none());
+    assert!(image_demands(&state).is_empty());
+    assert!(snapshot(&state).is_some());
+}
+
+#[tokio::test]
+async fn home_refresh_reuses_v2_then_explicit_retry_negotiates_after_downgrade()
+{
+    let original = Arc::new(std::sync::OnceLock::<HomeResponse>::new());
+    let caps = original.clone();
+    let legacy = original.clone();
+    let (mut state,server)=fixture_transport(|wire|{
+        original.set(wire.clone()).unwrap();
+        wire.schema_version=2;
+        wire.row_sources=Some(ferrex_core::domain::home::source_support(true));
+    },vec![
+        Box::new(|request| {
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"));
+            b"{}".to_vec()
+        }),
+        Box::new(move |request| {
+            assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
+            serde_json::to_vec(&serde_json::json!({"status":"success","data":{
+                "schema_version":1,"server_id":caps.get().unwrap().server_id,"home":{"version":1}
+            }})).unwrap()
+        }),
+        Box::new(move |request| {
+            assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"));
+            serde_json::to_vec(&ApiResponse::success(legacy.get().unwrap().clone())).unwrap()
+        }),
+    ]).await;
+    assert_eq!(snapshot(&state).unwrap().wire().schema_version, 2);
+    invalidate(&mut state);
+    let (read, request) = begin(&mut state).unwrap();
+    assert!(state.api_service.read_home_layout(request).await.is_err());
+    install(
+        &mut state,
+        read,
+        Err("server no longer supports this version".into()),
+    );
+    assert_eq!(snapshot(&state).unwrap().wire().schema_version, 2);
+    assert!(begin(&mut state).is_none(), "no automatic retry loop");
+    invalidate(&mut state);
+    let (read, request) = begin(&mut state).unwrap();
+    let response = state.api_service.read_home_layout(request).await.unwrap();
+    install(&mut state, read, Ok(response));
+    assert_eq!(snapshot(&state).unwrap().wire().schema_version, 1);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn nearly_expired_home_is_replaced_only_under_a_newer_valid_grant() {
+    use ferrex_player_api::testing::stubs::api::access_receipt;
+    let (mut state, server) = fixture_before_home_read(
+        |_| {},
+        vec![],
+        |state| {
+            let mut short = state.content_access.as_deref().cloned().unwrap();
+            short.expires_at =
+                chrono::Utc::now() + chrono::Duration::seconds(45);
+            state.content_access = Some(access_receipt(short));
+        },
+    )
+    .await;
+    server.join().unwrap();
+    assert!(snapshot(&state).is_some());
+    assert!(begin(&mut state).is_none(), "no new grant yet");
+    let mut extended = state.content_access.as_deref().cloned().unwrap();
+    extended.expires_at += chrono::Duration::minutes(30);
+    state.content_access = Some(access_receipt(extended));
+    let (read, _) =
+        begin(&mut state).expect("obtain a replacement before expiry");
+    assert!(snapshot(&state).is_some());
+    assert!(begin(&mut state).is_none());
+    install(&mut state, read, Err("offline".into()));
+    assert!(snapshot(&state).is_some());
+    assert!(begin(&mut state).is_none(), "no retry loop");
+}
+
+#[tokio::test]
 async fn home_refresh_left_mid_read_is_read_again_on_return() {
     let mut state = fixture().await;
     invalidate(&mut state);
@@ -1214,6 +1347,21 @@ fn timing_summary(name: &str, mut samples: Vec<Duration>) {
 /// Count real Details controls in the native tree, independently of the
 /// retained layout and the last viewport report. A slot alone is not a card.
 fn home_controls(state: &State, renderer: &mut iced::Renderer) -> usize {
+    build_home(state, renderer).0
+}
+
+fn build_home<'a>(
+    state: &'a State,
+    renderer: &mut iced::Renderer,
+) -> (
+    usize,
+    iced_runtime::UserInterface<
+        'a,
+        crate::domains::ui::messages::UiMessage,
+        iced::Theme,
+        iced::Renderer,
+    >,
+) {
     use iced::advanced::widget::Operation;
     struct Cards {
         expected: std::collections::HashSet<iced::widget::Id>,
@@ -1252,7 +1400,7 @@ fn home_controls(state: &State, renderer: &mut iced::Renderer) -> usize {
         .collect();
     let mut cards = Cards { expected, count: 0 };
     ui.operate(renderer, &mut cards);
-    cards.count
+    (cards.count, ui)
 }
 
 /// Cold, authorized desktop host through HTTP, admission, first layout,
@@ -1293,17 +1441,30 @@ async fn home_rows_view_build_timing_cold() {
         let ms = || start.elapsed().as_secs_f64() * 1000.;
         let data = ms();
         assert_eq!(snapshot(&state).unwrap().wire().rows.len(), 6);
-        let first = home_controls(&state, &mut renderer);
+        let (first, mut ui) = build_home(&state, &mut renderer);
         let first_layout = ms();
-        for message in build_and_deliver(
-            crate::domains::ui::home_rows::view::content(&state),
-            &mut renderer,
-            size,
-            iced::mouse::Cursor::Unavailable,
+        assert!(
+            first > 0,
+            "the first admitted layout must include the cards"
+        );
+        assert!(
+            state.image_service.get_next_request().is_none(),
+            "first layout cannot fetch unmeasured artwork"
+        );
+        // Deliver the receipt on the tree we just measured. Rebuilding
+        // before RedrawRequested charges a second layout to image demand.
+        let mut messages = Vec::new();
+        let _ = ui.update(
             &[iced::Event::Window(iced::window::Event::RedrawRequested(
                 Instant::now(),
             ))],
-        ) {
+            iced::mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        drop(ui);
+        for message in messages {
             if let UiMessage::Library(LibraryUiMessage::HomeRows(message)) =
                 message
             {
@@ -1525,10 +1686,19 @@ async fn home_rows_view_build_timing() {
     assert!(begin(&mut desktop).is_some());
     runtime::initialize(&mut desktop);
     let returning = home_controls(&desktop, &mut renderer);
+    assert!(
+        refresh >= settled && returning >= settled,
+        "refresh and return must keep the visible controls mounted"
+    );
+    assert!(
+        image_demands(&desktop).is_empty(),
+        "the old visibility report must stay retired"
+    );
     let retained = images
         .iter()
         .filter(|r| desktop.image_service.is_loaded(r))
         .count();
+    assert_eq!(retained, images.len());
     println!(
         "FIRST_DISPLAY home_controls settled={settled} refresh={refresh} returning={returning} resident={retained}/{}",
         images.len()

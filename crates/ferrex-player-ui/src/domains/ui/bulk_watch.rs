@@ -774,7 +774,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     let mut refreshed = super::update::update_ui(
                         state,
                         super::playback_ui::PlaybackMessage::Ordinary(
-                            super::playback_ui::ordinary::Message::RefreshWatch,
+                            super::playback_ui::ordinary::Message::ReadAfterInvalidation,
                         )
                         .into(),
                     );

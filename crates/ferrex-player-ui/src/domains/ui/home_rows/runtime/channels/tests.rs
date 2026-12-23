@@ -142,7 +142,7 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
         };
         let wire = Arc::new(Mutex::new(None::<HomeResponse>));
         let captured = wire.clone();
-        let routes = (0..2).flat_map(|_| {
+        let routes = (0..2).flat_map(|visit| {
         let wire = wire.clone();
         let capability = Box::new(move |request: Vec<u8>| {
             assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
@@ -156,7 +156,7 @@ async fn continue_channel_slots_keep_row_identity_and_survive_removing_the_optio
             assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2&channel_resume_version=1 HTTP/1.1\r\n"));
             serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
         }) as super::super::layout::tests::ResponseRoute;
-        [capability, home]
+        (visit == 0).then_some(capability).into_iter().chain(std::iter::once(home))
     }).collect();
         let configured = wire.clone();
         let (mut state, server) =
@@ -527,7 +527,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         let configured = wire.clone();
         let selected_ids =
             keys.iter().map(|k| k.channel_id).collect::<Vec<_>>();
-        let routes = (0..5).flat_map(|_| {
+        let routes = (0..5).flat_map(|visit| {
             let caps = wire.clone();
             let capability = Box::new(move |request: Vec<u8>| {
                 assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
@@ -542,7 +542,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
                 serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
             }) as super::super::layout::tests::ResponseRoute;
-            [capability, home]
+            (visit == 0).then_some(capability).into_iter().chain(std::iter::once(home))
         }).collect();
         let (mut state, server) =
             super::super::layout::tests::fixture_transport(

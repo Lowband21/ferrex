@@ -897,7 +897,9 @@ fn restored(state: &mut State, authority: Authority) -> DomainUpdateResult {
     DomainUpdateResult::task(Task::batch([
         resumed(),
         bind,
-        crate::domains::ui::playback_ui::ordinary::refresh_projection(state),
+        crate::domains::ui::playback_ui::ordinary::read_after_invalidation(
+            state,
+        ),
         crate::domains::ui::channels::personal_root::invalidate(state),
     ]))
 }

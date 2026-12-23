@@ -506,7 +506,7 @@ fn apply(
                     .tab_manager
                     .mark_tab_needs_refresh(state.tab_manager.active_tab_id());
                 tasks.push(
-                    super::super::playback_ui::ordinary::refresh_projection(
+                    super::super::playback_ui::ordinary::read_after_invalidation(
                         state,
                     ),
                 );

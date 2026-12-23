@@ -67,11 +67,13 @@ impl Snapshot {
             .expect("Home projection")
     }
     fn current(&self, state: &State) -> bool {
-        self.authority.is_current(state)
-            && self.authority.snapshot.as_ref().is_some_and(|grant| {
-                self.response
-                    .as_ref()
-                    .is_none_or(|response| response.is_current(grant))
+        self.authority.server_url == state.server_url
+            && self.authority.is_current(state)
+            && state.content_access.as_ref().is_some_and(|grant| {
+                self.response.as_ref().map_or_else(
+                    || grant.is_current(crate::host_now()),
+                    |response| response.is_current(grant),
+                )
             })
     }
     pub fn occurrences<'a>(
@@ -99,6 +101,7 @@ pub struct StateData {
     visit: Uuid,
     generation: u64,
     refresh_required: bool,
+    renegotiate: bool,
     scene: Option<(Option<iced::window::Id>, crate::state::InterfaceMode)>,
     desktop_visibility: Option<DesktopVisibility>,
 }
@@ -175,7 +178,10 @@ pub(crate) fn install_desktop_visibility(
         state.domains.ui.state.home_rows.image_at = None;
     }
 }
-pub(crate) fn desktop_visible(state: &State) -> &[OccurrenceKey] {
+/// A missing measurement and an observed empty viewport differ. The first
+/// frame may draw the bounded carousel window from resident data. Only a
+/// current measurement may generate network demand.
+pub(crate) fn desktop_measurement(state: &State) -> Option<&[OccurrenceKey]> {
     state
         .domains
         .ui
@@ -185,7 +191,10 @@ pub(crate) fn desktop_visible(state: &State) -> &[OccurrenceKey] {
         .desktop_visibility
         .as_ref()
         .filter(|v| v.context.current(state))
-        .map_or(&[], |v| v.visible.as_slice())
+        .map(|v| v.visible.as_slice())
+}
+pub(crate) fn desktop_visible(state: &State) -> &[OccurrenceKey] {
+    desktop_measurement(state).unwrap_or_default()
 }
 pub(crate) fn desktop_slot_id(key: &OccurrenceKey) -> iced::widget::Id {
     iced::widget::Id::from(format!(
@@ -471,7 +480,10 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
             .layout
             .pending
             .as_ref()
-            .is_some_and(|read| !read.authority.is_current(state));
+            .is_some_and(|read| {
+                read.authority.server_url != state.server_url
+                    || !read.authority.is_current(state)
+            });
     if stale {
         revoke(state);
     }
@@ -485,14 +497,51 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         layout.error = None;
         layout.scene = Some(scene);
     }
-    let request = HomeLayoutReadRequest::new(grant).negotiate_sources();
     let layout = &mut state.domains.ui.state.home_rows.layout;
-    if layout.pending.is_some()
-        || layout.error.is_some()
-        || (layout.snapshot.is_some() && !layout.refresh_required)
-    {
+    if layout.pending.is_some() || layout.error.is_some() {
         return None;
     }
+    // A verification may extend the session, but never the lifetime of an
+    // already-admitted response. Obtain a replacement in the background
+    // while both grants are valid, only when the new one outlives this window.
+    let renew = layout
+        .snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.response.is_some())
+        .and_then(|snapshot| snapshot.authority.snapshot.as_ref())
+        .is_some_and(|old| {
+            if old.grant() == grant.grant() {
+                return false;
+            }
+            let mut soon = crate::host_now();
+            let window =
+                ferrex_presentation::connection_lifecycle::REVERIFY_INTERVAL_US
+                    * 2;
+            soon.mono_us = soon.mono_us.saturating_add(window);
+            soon.unix_ms = soon.unix_ms.saturating_add((window / 1_000) as i64);
+            !old.is_current(soon) && grant.is_current(soon)
+        });
+    if layout.snapshot.is_some() && !layout.refresh_required && !renew {
+        return None;
+    }
+    // A successful v2 response already proves the negotiated features for
+    // this login and scope. Negotiate afresh on first entry, legacy servers
+    // and after a failure (including a server downgrade).
+    let request = layout
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.response.as_ref())
+        .filter(|response| {
+            response.wire.schema_version == 2 && !layout.renegotiate && !renew
+        })
+        .and_then(|response| {
+            HomeLayoutReadRequest::new(grant.clone())
+                .with_sources_v2(response)
+                .ok()
+        })
+        .unwrap_or_else(|| {
+            HomeLayoutReadRequest::new(grant).negotiate_sources()
+        });
     if layout.visit.is_nil() {
         layout.visit = Uuid::new_v4();
     }
@@ -527,7 +576,8 @@ pub fn install(
     result: Result<HomeLayoutReadResponse, String>,
 ) {
     let layout = &state.domains.ui.state.home_rows.layout;
-    if !read.authority.is_current(state)
+    if read.authority.server_url != state.server_url
+        || !read.authority.is_current(state)
         || home_scene(state) != Some(read.scene)
         || layout.scene != Some(read.scene)
         || read.visit != layout.visit
@@ -538,9 +588,8 @@ pub fn install(
         return;
     }
     let result = result.and_then(|response| {
-        let grant = read
-            .authority
-            .snapshot
+        let grant = state
+            .content_access
             .as_ref()
             .ok_or("Home access is unavailable")?;
         if !response.is_current(grant) {
@@ -566,6 +615,7 @@ pub fn install(
     });
     let layout = &mut state.domains.ui.state.home_rows.layout;
     layout.pending = None;
+    layout.renegotiate = result.is_err();
     match result {
         Ok(snapshot) => {
             layout.snapshot = Some(snapshot);

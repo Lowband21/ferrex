@@ -52,6 +52,8 @@ pub enum Message {
     Retry,
     /// Read the watch cache again after its read failed (D12).
     RefreshWatch,
+    /// Reload local progress after a write that already refreshed the lists.
+    ReadAfterInvalidation,
     /// Clear the item's saved progress, then read the watch cache again (D11).
     ClearProgress(ferrex_model::MediaID),
     /// Mark every episode of the series watched or unwatched (D11), then read
@@ -148,6 +150,19 @@ enum Deferred {
         Option<Uuid>,
     ),
 }
+#[derive(Debug, Clone, Copy)]
+struct WatchRead {
+    id: Uuid,
+    revision: u64,
+    projections: Projections,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Projections {
+    AlreadyInvalidated,
+    RefreshOnSuccess,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Controller {
     scope: Option<Scope>,
@@ -155,7 +170,7 @@ pub(crate) struct Controller {
     begin: Option<Begin>,
     writes: HashMap<Uuid, Write>,
     deferred: Option<(Fence, Deferred)>,
-    watch_read: Option<(Uuid, u64)>,
+    watch_read: Option<WatchRead>,
     watch_revision: u64,
     /// The series watch write, while in flight or after it failed (D11).
     pub(crate) series_write: Option<SeriesWrite>,
@@ -776,7 +791,8 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     state,
                 );
                 let refresh = channels::personal_root::invalidate(state);
-                let watch = refresh_watch(state);
+                let watch =
+                    refresh_watch(state, Projections::AlreadyInvalidated);
                 Task::batch([task, refresh, watch, drain(state)])
             } else {
                 let error = value
@@ -801,6 +817,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             Task::batch(tasks)
         }
         Message::RefreshWatch => refresh_projection(state),
+        Message::ReadAfterInvalidation => read_after_invalidation(state),
         Message::ClearProgress(media) => clear_progress(state, media),
         Message::MarkSeries(series, watched) => {
             mark_series(state, series, watched)
@@ -824,11 +841,10 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             refresh_projection(state)
         }
         Message::Watch(id, value) => {
-            let Some((expected, revision)) = state.ordinary_playback.watch_read
-            else {
+            let Some(read) = state.ordinary_playback.watch_read else {
                 return result(housekeeping);
             };
-            if expected != id {
+            if read.id != id {
                 return result(housekeeping);
             }
             state.ordinary_playback.watch_read = None;
@@ -836,12 +852,17 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                 && state.domains.media.state.user_watch_state.is_none();
             if let Ok(watch) = value {
                 state.domains.media.state.user_watch_state = Some(watch);
-                crate::domains::ui::library_ui::all_libraries::invalidate(
-                    state,
-                );
+                // The acknowledged server write already dirtied Home and the
+                // indices. Installing its local progress copy is not a second
+                // change. A standalone refresh can still reveal other writes.
+                if read.projections == Projections::RefreshOnSuccess {
+                    crate::domains::ui::library_ui::all_libraries::invalidate(
+                        state,
+                    );
+                }
             }
-            if revision < state.ordinary_playback.watch_revision {
-                refresh_watch(state)
+            if read.revision < state.ordinary_playback.watch_revision {
+                refresh_watch(state, Projections::AlreadyInvalidated)
             } else {
                 Task::none()
             }
@@ -849,7 +870,10 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
     };
     result(Task::batch([housekeeping, task]))
 }
-fn refresh_watch(state: &mut State) -> Task<DomainMessage> {
+fn refresh_watch(
+    state: &mut State,
+    projections: Projections,
+) -> Task<DomainMessage> {
     if state.ordinary_playback.watch_read.is_some() {
         return Task::none();
     }
@@ -858,8 +882,11 @@ fn refresh_watch(state: &mut State) -> Task<DomainMessage> {
     };
     let api = state.api_service.clone();
     let id = Uuid::new_v4();
-    state.ordinary_playback.watch_read =
-        Some((id, state.ordinary_playback.watch_revision));
+    state.ordinary_playback.watch_read = Some(WatchRead {
+        id,
+        revision: state.ordinary_playback.watch_revision,
+        projections,
+    });
     Task::perform(
         async move {
             lineage.check_current().map_err(|_| ())?;
@@ -939,13 +966,28 @@ fn mark_series(
     )
 }
 
-pub(crate) fn refresh_projection(state: &mut State) -> Task<DomainMessage> {
+fn refresh_projection(state: &mut State) -> Task<DomainMessage> {
+    restart_watch(state, Projections::RefreshOnSuccess)
+}
+
+/// A manual write or a reconnect refreshed the server-owned projections.
+/// Bring local progress up to date without scheduling the same reads again.
+pub(crate) fn read_after_invalidation(
+    state: &mut State,
+) -> Task<DomainMessage> {
+    restart_watch(state, Projections::AlreadyInvalidated)
+}
+
+fn restart_watch(
+    state: &mut State,
+    projections: Projections,
+) -> Task<DomainMessage> {
     if capture_api(state).is_err() {
         return Task::none();
     }
     // A later manual receipt invalidates any older ordinary readback.
     state.ordinary_playback.watch_read = None;
-    refresh_watch(state)
+    refresh_watch(state, projections)
 }
 fn valid_ledger_range(binding: &OrdinaryViewingBinding) -> bool {
     binding.revision > 0

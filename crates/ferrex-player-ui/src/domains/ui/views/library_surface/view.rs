@@ -288,7 +288,7 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
         },
         geometry,
         poster_iid,
-        priority,
+        Some(priority),
         actions,
     )
 }
@@ -304,7 +304,7 @@ pub(crate) fn wide_discovery_card<'a>(
     occurrence_id: &str,
     item: &DiscoveryItem,
     geometry: SurfaceGeometry,
-    priority: Priority,
+    priority: impl Into<Option<Priority>>,
     actions: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
     if authority.snapshot.is_none() || !authority.is_current(state) {
@@ -332,7 +332,7 @@ pub(crate) fn wide_discovery_card<'a>(
         },
         geometry,
         item.poster_iid,
-        priority,
+        priority.into(),
         actions,
     )
 }
@@ -389,9 +389,11 @@ fn wide_card_content<'a>(
     card: WideCardContent,
     geometry: SurfaceGeometry,
     poster_iid: Option<uuid::Uuid>,
-    priority: Priority,
+    priority: Option<Priority>,
     actions: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
+    let request_art = priority.is_some();
+    let priority = priority.unwrap_or(Priority::Visible);
     use crate::infra::shader_widgets::poster::artwork::{
         ReflectedArtwork, ReflectionAxis,
     };
@@ -449,7 +451,9 @@ fn wide_card_content<'a>(
             {
                 Some(handle)
             } else {
-                state.image_service.request_image(request);
+                if request_art {
+                    state.image_service.request_image(request);
+                }
                 None
             }
         })
@@ -544,7 +548,7 @@ fn wide_card_content<'a>(
     {
         crate::domains::ui::widgets::image_for(media_id.to_uuid())
             .iid(poster_iid)
-            .skip_request(poster_iid.is_none())
+            .skip_request(!request_art)
             .request_size(ImageSize::Poster(super::wide_images::poster_size(
                 state, poster_iid, scale,
             )))

@@ -224,6 +224,50 @@ async fn ordinary_root_observation_retry_preserves_actual_sample_and_matching_re
     );
     assert!(state.domains.player.state.current_media_id.is_none());
     assert!(state.ordinary_playback.deferred.is_none());
+    assert_eq!(
+        state.ordinary_playback.watch_read.unwrap().projections,
+        Projections::AlreadyInvalidated
+    );
+}
+
+#[tokio::test]
+async fn watch_readback_does_not_refresh_home_twice_but_explicit_retry_can() {
+    use crate::domains::ui::home_rows::runtime::layout;
+    use ferrex_core::player_prelude::UserWatchState;
+
+    let mut state = Box::pin(layout::tests::fixture()).await;
+    assert!(layout::begin(&mut state).is_none());
+    drop(read_after_invalidation(&mut state));
+    let first = state.ordinary_playback.watch_read.unwrap();
+    state.ordinary_playback.watch_revision += 1;
+    // Another acknowledgement arrives mid-read. It has already scheduled its
+    // own Home refresh, so only the progress read needs to catch up here.
+    drop(refresh_watch(&mut state, Projections::AlreadyInvalidated));
+    assert_eq!(state.ordinary_playback.watch_read.unwrap().id, first.id);
+    let _ = update(
+        &mut state,
+        Message::Watch(first.id, Ok(UserWatchState::new())),
+    );
+    let latest = state.ordinary_playback.watch_read.unwrap();
+    assert_ne!(first.id, latest.id);
+    assert_eq!(latest.revision, state.ordinary_playback.watch_revision);
+    let _ = update(&mut state, Message::Watch(first.id, Err(())));
+    assert_eq!(state.ordinary_playback.watch_read.unwrap().id, latest.id);
+    let _ = update(
+        &mut state,
+        Message::Watch(latest.id, Ok(UserWatchState::new())),
+    );
+    assert!(state.ordinary_playback.watch_read.is_none());
+    assert!(state.domains.media.state.user_watch_state.is_some());
+    assert!(layout::begin(&mut state).is_none());
+
+    let _ = update(&mut state, Message::RefreshWatch);
+    let explicit = state.ordinary_playback.watch_read.unwrap();
+    let _ = update(
+        &mut state,
+        Message::Watch(explicit.id, Ok(UserWatchState::new())),
+    );
+    assert!(layout::begin(&mut state).is_some());
 }
 
 #[tokio::test]
