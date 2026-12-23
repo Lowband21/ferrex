@@ -125,6 +125,9 @@ pub(crate) struct NativeAction<Message> {
 #[derive(Default)]
 struct ActionFocus {
     focused: bool,
+    // A desktop context click routes keys to the poster without drawing
+    // a keyboard outline around the artwork and caption.
+    pointer_menu: bool,
     identity: Option<iced::advanced::widget::Id>,
 }
 impl iced::advanced::widget::operation::Focusable for ActionFocus {
@@ -133,9 +136,11 @@ impl iced::advanced::widget::operation::Focusable for ActionFocus {
     }
     fn focus(&mut self) {
         self.focused = true;
+        self.pointer_menu = false;
     }
     fn unfocus(&mut self) {
         self.focused = false;
+        self.pointer_menu = false;
     }
 }
 impl<Message: Clone + 'static>
@@ -147,8 +152,8 @@ impl<Message: Clone + 'static>
     }
     fn state(&self) -> iced::advanced::widget::tree::State {
         iced::advanced::widget::tree::State::new(ActionFocus {
-            focused: false,
             identity: self.id.clone(),
+            ..ActionFocus::default()
         })
     }
     fn children(&self) -> Vec<iced::advanced::widget::Tree> {
@@ -159,8 +164,10 @@ impl<Message: Clone + 'static>
         if focus.identity != self.id {
             // A native Row may reuse a sibling slot for a different action.
             // Never let that action inherit focus or pointer interaction state.
-            focus.focused = false;
-            focus.identity.clone_from(&self.id);
+            *focus = ActionFocus {
+                identity: self.id.clone(),
+                ..ActionFocus::default()
+            };
             tree.children.clear();
         }
         tree.diff_children(std::slice::from_ref(&self.content));
@@ -265,8 +272,12 @@ impl<Message: Clone + 'static>
                 remember(shell);
             }
             let state = tree.state.downcast_mut::<ActionFocus>();
-            if state.focused != focused {
+            // Only posters with a desktop menu take secondary focus. Keep
+            // it quiet through the subsequent press on a menu command.
+            let pointer_menu = focused && (secondary || state.pointer_menu);
+            if state.focused != focused || state.pointer_menu != pointer_menu {
                 state.focused = focused;
+                state.pointer_menu = pointer_menu;
                 shell.request_redraw();
             }
         }
@@ -277,6 +288,11 @@ impl<Message: Clone + 'static>
             && let iced::Event::Keyboard(key) = event
             && let Some(message) = handle(key)
         {
+            let state = tree.state.downcast_mut::<ActionFocus>();
+            if state.pointer_menu {
+                state.pointer_menu = false;
+                shell.request_redraw();
+            }
             remember(shell);
             shell.publish(message);
             // Tab still belongs to window traversal after dismissing a menu.
@@ -342,7 +358,8 @@ impl<Message: Clone + 'static>
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<ActionFocus>().focused {
+        let focus = tree.state.downcast_ref::<ActionFocus>();
+        if focus.focused && !focus.pointer_menu {
             use iced::advanced::Renderer;
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
