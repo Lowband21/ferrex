@@ -332,6 +332,16 @@ impl ImageFor {
         self
     }
 
+    /// Preserve hover actions and a stable hit region. Only the visual
+    /// transition and the scale effect are suppressed.
+    pub(crate) fn reduce_motion(self, reduced: bool) -> Self {
+        if reduced {
+            self.no_animation().hover_scale_enabled(false)
+        } else {
+            self
+        }
+    }
+
     /// Set the theme color for flip animation backface
     pub fn theme_color(mut self, color: Color) -> Self {
         self.theme_color = Some(color);
@@ -770,7 +780,16 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         instance_hash,
                     });
 
+                    // Explicitly stationary artwork must not inherit the image
+                    // service's first-display flip.
                     let animation_behavior = match hint {
+                        _ if image.animation
+                            == AnimationBehavior::constant(
+                                PosterAnimationType::None,
+                            ) =>
+                        {
+                            image.animation
+                        }
                         Some(FirstDisplayHint::FlipOnce) => {
                             AnimationBehavior::flip_then_fade()
                         }

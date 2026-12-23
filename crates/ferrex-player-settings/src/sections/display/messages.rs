@@ -14,6 +14,8 @@ pub enum DisplayMessage {
     // Grid Layout subsection
     /// Set grid size preset
     SetGridSize(GridSize),
+    /// Toggle reduced motion for desktop poster transitions.
+    SetReducePosterMotion(bool),
     /// Toggle poster titles on hover
     SetPosterTitlesOnHover(bool),
     /// Toggle show recently watched
@@ -71,6 +73,7 @@ impl DisplayMessage {
         match self {
             Self::SetTheme(_) => "Display::SetTheme",
             Self::SetGridSize(_) => "Display::SetGridSize",
+            Self::SetReducePosterMotion(_) => "Display::SetReducePosterMotion",
             Self::SetPosterTitlesOnHover(_) => {
                 "Display::SetPosterTitlesOnHover"
             }

@@ -102,14 +102,20 @@ fn handle_button_click(
         ui_state.poster_menu_open = None;
     }
     ui_state.tenfoot_home.clear_poster_menu_state();
-    let entry = ui_state
-        .poster_menu_states
-        .entry(instance_key.clone())
-        .or_insert_with(|| PosterMenuState::new(now));
-    entry.force_to(now, PosterFace::Front);
-
-    ui_state.poster_anim_active_until =
-        Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
+    // A route change can suspend this grid before it receives another
+    // frame. Its first frame on Back must already show the front.
+    if !state.interface_mode.is_tenfoot()
+        && matches!(button, MenuButton::Details | MenuButton::Play)
+    {
+        ui_state.poster_menu_states.remove(&instance_key);
+    } else {
+        let entry = ui_state
+            .poster_menu_states
+            .entry(instance_key.clone())
+            .or_insert_with(|| PosterMenuState::new(now));
+        entry.force_to(now, PosterFace::Front);
+        finish_transition(state, now);
+    }
 
     if layout_home {
         return layout_command.map_or_else(
@@ -170,6 +176,28 @@ fn handle_button_click(
             .into()
         });
     crate::domains::ui::update::update_ui(state, message)
+}
+
+/// The logical target still comes from the existing click/hold state machine.
+/// With reduced motion only the open face must survive this update. A closed
+/// poster defaults to the front and should not keep requesting redraws.
+fn finish_transition(state: &mut State, now: Instant) {
+    let ui = &mut state.domains.ui.state;
+    if !state.interface_mode.is_tenfoot()
+        && state.domains.settings.display.reduce_poster_motion
+    {
+        ui.poster_menu_states.retain(|key, menu| {
+            if Some(key) != ui.poster_menu_open.as_ref() {
+                return false;
+            }
+            menu.force_to(now, PosterFace::Back);
+            menu.angle = std::f32::consts::PI;
+            true
+        });
+    } else {
+        ui.poster_anim_active_until =
+            Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
+    }
 }
 
 pub fn poster_menu_update(
@@ -257,8 +285,7 @@ pub fn poster_menu_update(
         }
     }
 
-    ui_state.poster_anim_active_until =
-        Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
+    finish_transition(state, now);
     DomainUpdateResult::task(Task::none())
 }
 
@@ -337,6 +364,41 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn reduced_motion_opens_switches_and_closes_without_a_frame_tick() {
+        let mut state = State::default();
+        state.domains.settings.display.reduce_poster_motion = true;
+        let first = PosterInstanceKey::standalone(Uuid::from_u128(1));
+        let second = PosterInstanceKey::standalone(Uuid::from_u128(2));
+        for key in [&first, &second] {
+            drop(poster_menu_update(
+                &mut state,
+                PosterMenuMessage::Start(key.clone()),
+            ));
+            drop(poster_menu_update(
+                &mut state,
+                PosterMenuMessage::End(key.clone()),
+            ));
+            let ui = &state.domains.ui.state;
+            assert_eq!(ui.poster_menu_states.len(), 1);
+            assert_eq!(ui.poster_menu_open.as_ref(), Some(key));
+            let menu = &ui.poster_menu_states[key];
+            assert_eq!(menu.face_from_angle(), PosterFace::Back);
+            assert!(menu.is_settled());
+            assert!(ui.poster_anim_active_until.is_none());
+        }
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::Start(second.clone()),
+        ));
+        drop(poster_menu_update(
+            &mut state,
+            PosterMenuMessage::End(second),
+        ));
+        assert!(state.domains.ui.state.poster_menu_open.is_none());
+        assert!(state.domains.ui.state.poster_menu_states.is_empty());
     }
 
     #[tokio::test]

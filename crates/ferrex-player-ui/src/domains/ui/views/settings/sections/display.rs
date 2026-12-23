@@ -118,6 +118,32 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     content = content.push(Space::new().height(24));
 
+    if !state.interface_mode.is_tenfoot() {
+        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+        let sizes = &state.domains.ui.state.size_provider;
+        let reduced = display_state.reduce_poster_motion;
+        let message: UiMessage = SettingsUiMessage::Display(
+            DisplayMessage::SetReducePosterMotion(!reduced),
+        )
+        .into();
+        let toggle = iced::widget::toggler(reduced)
+            .label("Reduce poster motion")
+            .text_size(fonts.body)
+            .size(sizes.scale(22.))
+            .spacing(sizes.spacing.md)
+            .on_toggle(move |v| {
+                SettingsUiMessage::Display(
+                    DisplayMessage::SetReducePosterMotion(v),
+                )
+                .into()
+            });
+        content=content.push(keyboard_action_with_id(toggle,message,sizes.scale,"display-reduce-poster-motion"))
+            .push(text("Show artwork and poster menus immediately, without zooming or flipping.")
+                 .size(fonts.caption)
+                 .color(MediaServerTheme::TEXT_SECONDARY))
+            .push(Space::new().height(sizes.spacing.md));
+    }
+
     // Poster Quality section
     content = content.push(setting_section(
         "Poster Quality",

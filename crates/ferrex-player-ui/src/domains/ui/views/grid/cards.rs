@@ -751,7 +751,9 @@ fn poster_card<'a>(
     }
     let grid = layout.geometry;
     let art = keyboard_action_with_id(
-        image_with_hover(image.tight_bounds()),
+        image_with_hover(image.tight_bounds().reduce_motion(
+            state.domains.settings.display.reduce_poster_motion,
+        )),
         open,
         grid.scale,
         format!(

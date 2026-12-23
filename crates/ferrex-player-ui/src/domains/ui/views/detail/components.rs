@@ -534,21 +534,43 @@ pub fn view_stage_hero(
         hero
     };
 
+    let tokens = detail_foreground_surface_tokens(
+        plan,
+        DetailForegroundSurface::ProjectionShelf,
+        DetailTone::Neutral,
+    );
+    let padding =
+        stage_surface_padding(hero_surface_padding(plan, sizes), tokens);
+    // Preserve the full contrast surface through the last possible line of
+    // copy. Only expose the backdrop where there is no text or action.
+    let end = (padding * 2.
+        + plan.hero_art.width
+        + plan.hero_gap
+        + stage_summary_width(plan, sizes))
+        / plan.content_width.max(1.);
+    let fade = matches!(
+        plan.composition,
+        DetailComposition::BalancedDesktop | DetailComposition::CinematicWide
+    ) && !actions_below
+        && end < 0.93;
     container(hero)
-        .padding(stage_surface_padding(
-            hero_surface_padding(plan, sizes),
-            detail_foreground_surface_tokens(
-                plan,
-                DetailForegroundSurface::ProjectionShelf,
-                DetailTone::Neutral,
-            ),
-        ))
+        .padding(padding)
         .width(Length::Fill)
-        .style(foreground_surface_style(detail_foreground_surface_tokens(
-            plan,
-            DetailForegroundSurface::ProjectionShelf,
-            DetailTone::Neutral,
-        )))
+        .style(move |theme| {
+            let mut style = foreground_surface_style(tokens)(theme);
+            if fade {
+                let color = tokens.background;
+                let reveal = Color { a: 0., ..color };
+                let gradient =
+                    iced::gradient::Linear::new(iced::Radians::PI / 2.)
+                        .add_stop(0., color)
+                        .add_stop(end, color)
+                        .add_stop(end + (1. - end) * 0.65, reveal)
+                        .add_stop(1., reveal);
+                style.background = Some(Background::Gradient(gradient.into()));
+            }
+            style
+        })
         .into()
 }
 
@@ -2284,14 +2306,41 @@ pub fn view_backdrop_controls(
         .spacing(sizes.spacing.xs)
         .align_y(Alignment::Center);
 
-    for control in controls {
-        row = row.push(
-            button(text(control.label.clone()).size(sizes.font.small))
-                .on_press(control.on_press.clone())
-                .padding([sizes.spacing.xs, sizes.spacing.sm])
-                .height(Length::Fixed(plan.backdrop.control_height))
-                .style(theme::Button::BackdropControl.style()),
-        );
+    for (index, control) in controls.iter().enumerate() {
+        let height = Length::Fixed(plan.backdrop.control_height);
+        if plan.composition == DetailComposition::TenFoot {
+            row = row.push(
+                button(text(control.label.clone()).size(sizes.font.small))
+                    .on_press(control.on_press.clone())
+                    .padding([sizes.spacing.xs, sizes.spacing.sm])
+                    .height(height)
+                    .style(theme::Button::BackdropControl.style()),
+            );
+            continue;
+        }
+        let mode = control
+            .label
+            .strip_prefix("Backdrop: ")
+            .unwrap_or(&control.label);
+        let label = container(
+            text(format!("Backdrop · {mode}")).size(sizes.font.small),
+        )
+        .center_y(Length::Fill);
+        let action = button(label)
+            .on_press(control.on_press.clone())
+            .padding([0., sizes.spacing.md])
+            .height(height)
+            .style(
+                ControlStyle::new(sizes)
+                    .contextual()
+                    .button(ControlRole::Quiet, ControlState::default()),
+            );
+        row = row.push(keyboard_action_with_id(
+            action,
+            control.on_press.clone(),
+            plan.scale,
+            format!("detail-backdrop-{index}"),
+        ));
     }
 
     container(row)
@@ -2535,15 +2584,27 @@ fn view_action_menu(
         action.label.clone(),
         label_style,
         None,
-        Length::Fixed(label_style.measure),
-        true,
+        Length::Shrink,
+        false,
     ));
 
-    let trigger = button(container(label_row).center_y(Length::Fill))
-        .padding([sizes.spacing.xs, sizes.spacing.md])
-        .width(Length::Fixed(plan.action_cluster.button_width))
-        .height(Length::Fixed(plan.action_cluster.button_height))
-        .style(detail_action_style(action.role, false, plan, sizes));
+    let width = plan.action_cluster.button_width;
+    let height = plan.action_cluster.button_height;
+    let paint = detail_action_style(action.role, false, plan, sizes);
+    // The menu bar clips its own text in a live, scrolled desktop window.
+    // Keep the native hit target, popup and dismissal together. Paint the
+    // inert label above that target in the same layer as Play and Save.
+    let trigger = button(Space::new())
+        .padding(0)
+        .width(width)
+        .height(height)
+        .style(paint.clone());
+    let label = container(label_row).center_x(width).center_y(height).style(
+        move |theme| iced::widget::container::Style {
+            text_color: Some(paint(theme, button::Status::Active).text_color),
+            ..Default::default()
+        },
+    );
 
     let menu_item_style = role_style_for_measure(
         plan,
@@ -2566,15 +2627,16 @@ fn view_action_menu(
     }
 
     let menu = Menu::new(items)
-        .max_width(plan.action_cluster.button_width.max(220.0))
+        .max_width(plan.action_cluster.button_width.max(220.0 * plan.scale))
         .spacing(0.0)
         .offset(0.0);
 
-    MenuBar::new(vec![Item::with_menu(trigger, menu)])
+    let bar = MenuBar::new(vec![Item::with_menu(trigger, menu)])
         .spacing(0.0)
         .height(Length::Shrink)
-        .close_on_item_click(true)
-        .into()
+        .close_on_item_click(true);
+
+    Stack::new().push(bar).push(label).into()
 }
 
 fn action_button_inner_width(

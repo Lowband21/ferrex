@@ -134,8 +134,10 @@ fn build_movie_detail_model(
         format!("{title} poster"),
     )
     .with_request_size(ImageSize::Poster(poster_quality))
-    .with_animation(AnimationBehavior::flip_then_fade())
     .with_face(face);
+    if !state.domains.settings.display.reduce_poster_motion {
+        hero_art = hero_art.with_animation(AnimationBehavior::flip_then_fade());
+    }
 
     if let Some(color) = theme_color {
         hero_art = hero_art.with_theme_color(color);

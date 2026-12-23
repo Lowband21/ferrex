@@ -241,11 +241,21 @@ impl ControlStyle {
                 }
             }
             if state.focused {
-                style.border.color = self.surfaces.focus(if self.contextual {
+                let ring = self.surfaces.focus(if self.contextual {
                     FOCUS
                 } else {
                     MediaServerTheme::TEXT_PRIMARY
                 });
+                style.border.color = match style.background {
+                    Some(Background::Color(fill))
+                        if self.contextual
+                            && (primary || state.selected)
+                            && ring.relative_contrast(fill) < 3.0 =>
+                    {
+                        action_foreground(fill)
+                    }
+                    _ => ring,
+                };
                 style.border.width = 3.0 * self.scale;
             }
             style

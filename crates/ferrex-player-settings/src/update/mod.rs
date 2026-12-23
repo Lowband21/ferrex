@@ -305,6 +305,9 @@ fn reduce_display(
     match message {
         DisplayMessage::SetTheme(theme) => display.theme = theme,
         DisplayMessage::SetGridSize(size) => display.grid_size = size,
+        DisplayMessage::SetReducePosterMotion(enabled) => {
+            display.reduce_poster_motion = enabled
+        }
         DisplayMessage::SetPosterTitlesOnHover(enabled) => {
             display.poster_titles_on_hover = enabled;
         }

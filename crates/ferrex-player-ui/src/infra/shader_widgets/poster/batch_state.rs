@@ -712,8 +712,17 @@ impl PosterBatchState {
                     start_time: Instant::now(),
                     start_progress: current_progress,
                     end_progress,
-                    transition_ms: hover_transition_ms,
-                    scale_down_delay_ms: hover_scale_down_delay_ms,
+                    // Reverse from the current visual size. A transient pass
+                    // across the corner should not hold a half-grown poster
+                    // for the full exit delay, then replay the full duration.
+                    transition_ms: (hover_transition_ms as f32
+                        * (end_progress - current_progress).abs())
+                    .round() as u64,
+                    scale_down_delay_ms: if current_progress >= 1.0 {
+                        hover_scale_down_delay_ms
+                    } else {
+                        0
+                    },
                 };
                 self.hover_transitions.insert(id, transition);
             }

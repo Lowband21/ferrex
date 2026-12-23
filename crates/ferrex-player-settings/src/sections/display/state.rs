@@ -26,6 +26,9 @@ pub struct DisplayState {
     // Grid Layout subsection
     /// Grid size preset
     pub grid_size: GridSize,
+    /// Keep desktop posters stationary, including during loading and menus.
+    #[serde(default)]
+    pub reduce_poster_motion: bool,
     /// Show poster titles on hover
     pub poster_titles_on_hover: bool,
     /// Show recently watched section on home
@@ -97,6 +100,7 @@ impl Default for DisplayState {
 
             // Grid Layout
             grid_size: GridSize::default(),
+            reduce_poster_motion: false,
             poster_titles_on_hover: true,
             show_recently_watched: true,
             show_continue_watching: true,

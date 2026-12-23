@@ -747,6 +747,7 @@ fn collection_member_poster<'a>(
         .tight_bounds()
         .priority(priority)
         .hover_scale_enabled(false)
+        .reduce_motion(state.domains.settings.display.reduce_poster_motion)
         .is_hovered(hovered);
     let mut front = true;
     if let Some(menu) = state.domains.ui.state.poster_menu_states.get(&instance)

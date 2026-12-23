@@ -1024,11 +1024,9 @@ fn series_follow_action(
         .map(|context| context.series_id)
         != Some(series)
     {
-        return DetailAction::disabled(
-            "series-follow",
-            "Checking follow status…",
-        )
-        .with_icon(Icon::Plus);
+        return DetailAction::disabled("series-follow", "Follow")
+            .with_icon(Icon::Plus)
+            .with_subtitle("Checking status…");
     }
     if let Some(attempt) = state.pending_follow(series) {
         return if attempt.phase == WritePhase::Pending {
@@ -1048,11 +1046,9 @@ fn series_follow_action(
     if !state.capability_checked
         || (!state.following.loaded && state.following.get(series).is_none())
     {
-        return DetailAction::disabled(
-            "series-follow",
-            "Checking follow status…",
-        )
-        .with_icon(Icon::Plus);
+        return DetailAction::disabled("series-follow", "Follow")
+            .with_icon(Icon::Plus)
+            .with_subtitle("Checking status…");
     }
     if !state.limits.as_ref().is_some_and(|limits| limits.follow) {
         return DetailAction::disabled("series-follow", "Follow unavailable")

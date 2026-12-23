@@ -50,13 +50,20 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     let pad = sizes.scale(10.0);
     let secondary = surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY);
     let primary = surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY);
-    let header = column![
-        text("Save to collection").size(fonts.title).color(primary),
-        text(layer.title.as_str())
-            .size(fonts.body_lg)
-            .color(primary),
-    ]
-    .spacing(gap);
+    let desktop = !state.interface_mode.is_tenfoot();
+    let mut heading =
+        text("Save to collection").size(fonts.title).color(primary);
+    let mut title = text(layer.title.as_str())
+        .size(fonts.body_lg)
+        .color(primary);
+    if desktop {
+        heading = heading.font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::with_name("Inter")
+        });
+        title = title.shaping(text::Shaping::Advanced).color(secondary);
+    }
+    let header = column![heading, title].spacing(gap);
     let mut body = column![].spacing(gap);
     // One status line (D24); an operation's names its collection.
     let choosing = layer.state == LayerState::Choosing;
@@ -175,8 +182,14 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             kind => CollectionSaveMessage::Activate(kind),
         };
         let enabled = action.availability == Availability::Enabled;
+        // A selected destination remains a choice. Only the leading
+        // command uses the same filled treatment as the movie's Play.
         let button = control(
-            controls,
+            if desktop && action.primary {
+                controls.contextual()
+            } else {
+                controls
+            },
             action.label.en.clone(),
             enabled.then_some(message),
             target,
@@ -262,7 +275,7 @@ fn control<'a>(
         selected,
     };
     container(
-        button(text(label).size(font_size))
+        button(text(label).size(font_size).shaping(text::Shaping::Advanced))
             .on_press_maybe(message.map(Into::into))
             .width(Length::Fill)
             .padding(padding)

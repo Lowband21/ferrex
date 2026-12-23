@@ -88,6 +88,16 @@ fn native_atmosphere_curated_art_flip_detail_save_return() {
         size,
     );
     assert!(matches!(s.domains.ui.state.view, ViewState::Library));
+    assert!(s.domains.ui.state.poster_menu_open.is_none());
+    assert!(
+        s.domains
+            .ui
+            .state
+            .poster_menu_states
+            .get(&key)
+            .is_none_or(|menu| menu.angle.cos() > 0.95),
+        "Back must reveal the poster immediately, even without intervening animation frames"
+    );
     assert_eq!(
         s.design_preview
             .as_ref()
