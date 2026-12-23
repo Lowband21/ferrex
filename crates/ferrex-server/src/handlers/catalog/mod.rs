@@ -29,10 +29,12 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod delivery;
+mod management;
 
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route(route::LIBRARIES, get(directory).post(register))
+        .route(route::MANAGE, post(management::manage))
         .route(route::MEMBERSHIP, put(membership))
         .route(route::SCAN, post(scan))
         .route(route::PAGE, post(page))
@@ -127,6 +129,10 @@ fn success<T: Serialize>(
 async fn directory(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<UserPermissions>,
+    Extension(session): Extension<
+        ferrex_core::domain::users::auth::domain::value_objects::SessionScope,
+    >,
 ) -> Result<Response, StatusCode> {
     let libraries = state
         .unit_of_work()
@@ -134,7 +140,10 @@ async fn directory(
         .catalog_directory(&corpus)
         .await
         .map_err(status)?;
+    let controls =
+        management::controls(&state, &corpus, &permissions, session).await?;
     let value = Directory {
+        controls: Some(controls),
         access: corpus.verification_snapshot(chrono::Utc::now()),
         libraries,
     };
@@ -158,9 +167,20 @@ async fn register(
     Extension(permissions): Extension<UserPermissions>,
     Json(request): Json<RegisterLibrary>,
 ) -> Result<Response, StatusCode> {
-    require(&permissions, permissions::LIBRARIES_CREATE)?;
+    let (current, library) =
+        create_library(&state, &corpus, &permissions, &request).await?;
+    success(&current, library, MAX_PAGE_BYTES)
+}
+
+async fn create_library(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    permissions: &UserPermissions,
+    request: &RegisterLibrary,
+) -> Result<(AuthorizedCorpus, CatalogLibrary), StatusCode> {
+    require(permissions, permissions::LIBRARIES_CREATE)?;
     if request.watch_for_changes {
-        require(&permissions, permissions::LIBRARIES_SCAN)?;
+        require(permissions, permissions::LIBRARIES_SCAN)?;
     }
     let base = state
         .config()
@@ -168,11 +188,8 @@ async fn register(
         .root
         .as_deref()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let repo = repository(&state);
-    let library = repo
-        .register(&corpus, base, &request)
-        .await
-        .map_err(status)?;
+    let repo = repository(state);
+    let library = repo.register(corpus, base, request).await.map_err(status)?;
     // Creating a library advances the corpus generation even for an account
     // with access to all ordinary libraries.
     let current = state
@@ -189,14 +206,14 @@ async fn register(
         if state
             .scan_control()
             .orchestrator()
-            .watch_catalog(source, tools(&state))
+            .watch_catalog(source, tools(state))
             .await
             .is_err()
         {
             tracing::warn!(library_id=%library.id,"catalog watch pending restart");
         }
     }
-    success(&current, library, MAX_PAGE_BYTES)
+    Ok((current, library))
 }
 
 async fn membership(

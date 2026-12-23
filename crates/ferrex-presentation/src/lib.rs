@@ -6,6 +6,7 @@
 //! `ferrex-presentation-ffi` with the `uniffi` feature enabled.
 
 pub mod access_lease;
+pub mod catalog;
 pub mod collection_save;
 pub mod connection_lifecycle;
 pub mod core;

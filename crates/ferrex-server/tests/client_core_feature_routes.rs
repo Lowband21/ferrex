@@ -1211,3 +1211,6 @@ async fn resolve_programme(
     let a = send(server, auth, request.request()?).await;
     Ok(request.decode(a.status, a.retry.as_deref(), &a.body)?)
 }
+
+#[path = "fixtures/catalog_projection.rs"]
+mod catalog_projection;

@@ -287,3 +287,235 @@ fn invalidations_cannot_skip_a_removal_or_cross_an_audience() {
             .is_err()
     );
 }
+
+#[test]
+fn generic_playback_cannot_reinterpret_a_film_or_cross_the_end_of_a_part() {
+    let film = review("movies", "film.movie", Presentation::Video);
+    let mut value = manifest("film.movie", "audio_video", "video");
+    assert!(
+        film.decode(&grant(), 1, 200, None, &answer(value.clone()))
+            .is_err()
+    );
+    value["delivery"] = json!("film_ticket");
+    value["lease"] = Value::Null;
+    let plan = opened(&film, value);
+    assert!(plan.summary(&grant()).unwrap().film_ticket);
+    assert_eq!(plan.playback(&grant()).unwrap_err(), Refusal::Unsupported);
+    let audio = review("music", "music.recording", Presentation::Audio);
+    let mut value = manifest("music.recording", "audio", "audio");
+    value["manifest"]["parts"][0]["duration_ms"] = json!(25000);
+    let plan = opened(&audio, value.clone());
+    let playback = plan.playback(&grant()).unwrap();
+    assert!(!playback.video);
+    assert_eq!(playback.duration_ms, Some(25_000));
+    assert!(plan.save_time(&grant(), &uid(30), 0, 25_000).is_err());
+    let call = plan.save_time(&grant(), &uid(30), 0, 15_000).unwrap();
+    let body: Value =
+        serde_json::from_slice(&call.request(&grant()).unwrap().body.unwrap())
+            .unwrap();
+    value["position"] =
+        json!({"revision":1,"bookmark":body["command"]["bookmark"]});
+    assert_eq!(
+        opened(&audio, value.clone())
+            .playback(&grant())
+            .unwrap()
+            .resume_ms,
+        Some(15_000)
+    );
+    value["manifest"]["parts"][0]["extent"] =
+        json!({"kind":"segment","start_ms":340,"end_ms":1150});
+    assert!(opened(&audio, value).playback(&grant()).is_err());
+}
+
+#[test]
+fn only_a_complete_bounded_range_can_be_passed_to_a_decoder() {
+    assert_eq!(
+        catalog_range(0, 0, 206, VERSION, "bytes 0-0/500", "video/mp4", 1),
+        Ok(500)
+    );
+    for (status, range, bytes) in [
+        (200, "bytes 0-0/500", 1),
+        (206, "bytes 0-0/0", 1),
+        (206, "bytes 1-1/500", 1),
+        (206, "bytes 0-0/500", 2),
+    ] {
+        assert!(
+            catalog_range(0, 0, status, VERSION, range, "video/mp4", bytes)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn management_is_optional_scoped_and_only_reads_may_be_replayed() {
+    let grant = grant();
+    let old = session("music");
+    assert_eq!(old.controls(&grant).unwrap_err(), Refusal::Unsupported);
+    assert!(old.folders("").is_err());
+    let call = CatalogCall::directory(&grant).unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&directory("personal_videos")).unwrap();
+    let v = &mut body["data"]["value"];
+    v["libraries"][0]["private"] = json!(true);
+    v["controls"] = json!({"create":true,"scan":true,"owned":[uid(3)]});
+    let decode = |body: &Value| {
+        call.decode(&grant, 1, 200, None, &serde_json::to_vec(body).unwrap())
+    };
+    let CatalogData::Directory(owner) = decode(&body).unwrap().data else {
+        panic!()
+    };
+    body["data"]["value"]["controls"]["owned"] = json!([uid(4)]);
+    assert!(decode(&body).is_err());
+    for bad in ["/home", "..", "a/../b", "a//b", "a/", "./a", "c:\\x"] {
+        assert!(owner.folders(bad).is_err());
+    }
+    let folders = owner.folders("Trips").unwrap();
+    assert!(folders.request(&grant).unwrap().read_only);
+    let mut page = json!({"result":"folders","parent":"Trips","entries":[{"name":"Spring","selectable":true}],"more":true});
+    let next = folders
+        .decode(&grant, 1, 200, None, &answer(page.clone()))
+        .unwrap()
+        .next
+        .unwrap();
+    assert!(
+        next.decode(&grant, 1, 200, None, &answer(page.clone()))
+            .is_err()
+    );
+    page["entries"][0]["name"] = json!("../outside");
+    assert!(folders.decode(&grant, 1, 200, None, &answer(page)).is_err());
+    assert!(
+        owner
+            .create("Family", vec!["Trips".into(), "Trips/Year".into()])
+            .is_err()
+    );
+    let create = owner.create("Family", vec!["Trips".into()]).unwrap();
+    let request = create.request(&grant).unwrap();
+    assert!(!request.read_only);
+    assert_eq!(request.path, route::MANAGE);
+    let reply = answer(
+        json!({"result":"created","library":{"id":uid(15),"name":"Family","family":"personal_videos","enabled":true,"private":true}}),
+    );
+    assert!(
+        matches!(create.decode(&grant,1,200,None,&reply).unwrap().data,
+        CatalogData::Managed(CatalogManaged::Created{library}) if library==uid(15))
+    );
+    assert!(owner.page(&uid(15), 1).is_err());
+    assert!(
+        !owner
+            .scan(&uid(3))
+            .unwrap()
+            .request(&grant)
+            .unwrap()
+            .read_only
+    );
+    let people = owner.people(&uid(3), "Guest").unwrap();
+    assert!(people.request(&grant).unwrap().read_only);
+    let rows = answer(
+        json!({"result":"people","library":uid(3),"more":false,"entries":[{"account_id":uid(30),"revision":5,"username":"guest","shared":false,"eligible":true}]}),
+    );
+    let CatalogData::Managed(CatalogManaged::People { entries, .. }) =
+        people.decode(&grant, 1, 200, None, &rows).unwrap().data
+    else {
+        panic!()
+    };
+    let share = owner.share(&uid(3), &entries[0], true).unwrap();
+    assert!(!share.request(&grant).unwrap().read_only);
+    let mut changed = grant.clone();
+    changed.policy_revision += 1;
+    assert!(share.request(&changed).is_err());
+    for (id, shared) in [(30, false), (31, true)] {
+        let bad = answer(
+            json!({"result":"shared","library":uid(3),"account_id":uid(id),"shared":shared}),
+        );
+        assert!(share.decode(&grant, 1, 200, None, &bad).is_err());
+    }
+}
+
+#[test]
+fn cover_paths_cannot_select_an_origin_or_a_second_title() {
+    let session = session("music");
+    let grant = grant();
+    let mut source = title("music.recording");
+    source["cover_revision"] = json!(5);
+    let mut recording =
+        CatalogTitle::from(serde_json::from_value::<Summary>(source).unwrap());
+    let valid = session.cover(&recording, &grant).unwrap();
+    assert!(valid.ends_with("/artwork/cover/5"));
+    for other in [
+        format!("//example.org{valid}"),
+        valid.replace(&uid(4), &uid(7)),
+        format!("{valid}?redirect=1"),
+    ] {
+        recording.cover_path = Some(other);
+        assert!(session.cover(&recording, &grant).is_err());
+    }
+}
+
+#[test]
+fn a_changed_default_cannot_substitute_an_unreviewed_edition() {
+    let session = session("movies");
+    let current = grant();
+    let detail = session
+        .detail(&CatalogTarget {
+            library: uid(3),
+            item: uid(4),
+        })
+        .unwrap();
+    let choices = answer(json!({
+        "summary": title("film.movie"), "orderings":[], "credits":[], "more_credits":false,
+        "artwork":[], "renditions":[
+            {"edition":uid(12),"rendition":uid(13),"content":"video","available":false},
+            {"edition":uid(5),"rendition":uid(6),"content":"video","available":true},
+            {"edition":uid(7),"rendition":uid(8),"content":"video","available":true}
+        ]
+    }));
+    let CatalogData::Detail(mut detail) = detail
+        .decode(&current, 1, 200, None, &choices)
+        .unwrap()
+        .data
+    else {
+        panic!()
+    };
+    for (requested, edition, rendition) in [(None, 5, 6), (Some(uid(8)), 7, 8)]
+    {
+        let play = session.play(&detail, requested.as_deref()).unwrap();
+        let bytes = play.request(&current).unwrap().body.unwrap();
+        let command: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(command["edition"], uid(edition));
+        assert_eq!(command["rendition"], uid(rendition));
+    }
+    assert!(session.play(&detail, Some(&uid(13))).is_err());
+    detail.choices.clear();
+    assert!(session.play(&detail, None).is_err());
+}
+
+#[test]
+fn ordered_rows_are_bound_to_the_placement_and_the_library() {
+    let selected = CatalogTarget {
+        library: uid(3),
+        item: uid(5),
+    };
+    let children = session("tvshows")
+        .children(&selected, "episode".into())
+        .unwrap();
+    let parent = json!({"library":uid(3),"item":uid(5)});
+    let placement = json!({"id":uid(6),"parent":parent,"child":target(),"scheme":"episode","position":1});
+    let mut batch = json!({"parent":parent,"revision":101,"entries":[placement],"titles":[title("tv.episode")]});
+    let decode = |batch: &Value| {
+        children.decode(&grant(), 0, 200, None, &answer(batch.clone()))
+    };
+    let CatalogData::Children(window) = decode(&batch).unwrap().data else {
+        panic!()
+    };
+    assert_eq!(
+        window.page.unwrap().titles[0].target,
+        window.entries[0].child
+    );
+    batch["titles"][0]["kind"] = json!("tv.season");
+    assert!(decode(&batch).is_err());
+    batch["titles"][0] = title("tv.episode");
+    batch["titles"][0]["target"]["item"] = json!(uid(7));
+    assert!(decode(&batch).is_err());
+    batch["titles"][0]["target"]["library"] = json!(uid(8));
+    assert!(decode(&batch).is_err());
+}

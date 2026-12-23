@@ -4,16 +4,101 @@ use ferrex_client_core::{
     ResponseError,
     catalog::{
         CatalogCall, CatalogChanges, CatalogChildren, CatalogChoice,
-        CatalogData, CatalogDetail, CatalogFolder, CatalogImage,
-        CatalogInvalidation, CatalogLocation, CatalogOptions, CatalogPage,
-        CatalogPart, CatalogPlacement, CatalogPlan, CatalogReceipt,
-        CatalogResource, CatalogSession, CatalogTarget, CatalogTimeline,
-        CatalogTitle, Credit, OpenedCatalogItem, Outputs, Presentation,
-        UploadInfo, catalog_version,
+        CatalogControls, CatalogData, CatalogDetail, CatalogFolder,
+        CatalogImage, CatalogInvalidation, CatalogLocation, CatalogManaged,
+        CatalogOptions, CatalogPage, CatalogPart, CatalogPlacement,
+        CatalogPlan, CatalogPlayback, CatalogReceipt, CatalogRecipient,
+        CatalogResource, CatalogSession, CatalogSource, CatalogTarget,
+        CatalogTimeline, CatalogTitle, Credit, OpenedCatalogItem, Outputs,
+        Presentation, ScanReport, UploadInfo, catalog_version,
     },
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
+    references::ContentId,
 };
 use std::sync::Arc;
+
+#[uniffi::remote(Record)]
+pub struct CatalogPlayback {
+    pub part: String,
+    pub video: bool,
+    pub duration_ms: Option<u64>,
+    pub resume_ms: Option<u64>,
+    pub revision: i64,
+}
+
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn catalog_range(
+    first: u64,
+    last: u64,
+    status: u16,
+    version: String,
+    content_range: String,
+    media_type: String,
+    count: u64,
+) -> Result<u64, FeatureRequestError> {
+    ferrex_client_core::catalog::catalog_range(
+        first,
+        last,
+        status,
+        &version,
+        &content_range,
+        &media_type,
+        count,
+    )
+}
+
+#[uniffi::remote(Record)]
+pub struct CatalogControls {
+    pub create: bool,
+    pub scan: bool,
+    pub owned: Vec<String>,
+}
+#[uniffi::remote(Record)]
+pub struct CatalogSource {
+    pub name: String,
+    pub selectable: bool,
+}
+#[uniffi::remote(Record)]
+pub struct CatalogRecipient {
+    pub account_id: String,
+    pub username: String,
+    pub revision: i64,
+    pub shared: bool,
+    pub eligible: bool,
+}
+#[uniffi::remote(Record)]
+pub struct ScanReport {
+    pub inspected: u64,
+    pub published: u64,
+    pub unchanged: u64,
+    pub unavailable: u64,
+    pub quarantined: u64,
+    pub warnings: u64,
+}
+#[uniffi::remote(Enum)]
+pub enum CatalogManaged {
+    Folders {
+        parent: String,
+        entries: Vec<CatalogSource>,
+    },
+    Created {
+        library: String,
+    },
+    Scanned {
+        library: String,
+        report: ScanReport,
+    },
+    People {
+        library: String,
+        entries: Vec<CatalogRecipient>,
+    },
+    Shared {
+        library: String,
+        account_id: String,
+        shared: bool,
+    },
+}
 
 #[uniffi::remote(Record)]
 pub struct Credit {
@@ -112,6 +197,7 @@ pub struct CatalogChildren {
     pub scheme: String,
     pub revision: i64,
     pub entries: Vec<CatalogPlacement>,
+    pub page: Option<CatalogPage>,
 }
 
 #[uniffi::remote(Record)]
@@ -236,6 +322,7 @@ pub struct CatalogDispatch {
 #[derive(Debug, uniffi::Enum)]
 pub enum CatalogValue {
     Directory { session: Arc<CatalogSessionHandle> },
+    Managed { result: CatalogManaged },
     Page { page: CatalogPage },
     Changes { changes: CatalogChanges },
     Children { children: CatalogChildren },
@@ -290,6 +377,7 @@ impl CatalogRequestHandle {
             CatalogData::Directory(session) => CatalogValue::Directory {
                 session: Arc::new(CatalogSessionHandle(session)),
             },
+            CatalogData::Managed(result) => CatalogValue::Managed { result },
             CatalogData::Page(page) => CatalogValue::Page { page },
             CatalogData::Changes(changes) => CatalogValue::Changes { changes },
             CatalogData::Children(children) => {
@@ -310,6 +398,67 @@ impl CatalogRequestHandle {
 
 #[uniffi::export]
 impl CatalogSessionHandle {
+    pub fn reference(
+        &self,
+        current: FeatureGrant,
+        title: CatalogTitle,
+    ) -> Result<ContentId, FeatureRequestError> {
+        self.0.reference(&current, &title)
+    }
+    pub fn play(
+        &self,
+        detail: CatalogDetail,
+        rendition: Option<String>,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.play(&detail, rendition.as_deref()).map(handle)
+    }
+    pub fn cover(
+        &self,
+        title: CatalogTitle,
+        current: FeatureGrant,
+    ) -> Result<String, FeatureRequestError> {
+        self.0.cover(&title, &current)
+    }
+    pub fn controls(
+        &self,
+        current: FeatureGrant,
+    ) -> Result<CatalogControls, FeatureRequestError> {
+        self.0.controls(&current)
+    }
+    pub fn folders(
+        &self,
+        parent: String,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.folders(&parent).map(handle)
+    }
+    pub fn create(
+        &self,
+        name: String,
+        roots: Vec<String>,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.create(&name, roots).map(handle)
+    }
+    pub fn scan(
+        &self,
+        library: String,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.scan(&library).map(handle)
+    }
+    pub fn people(
+        &self,
+        library: String,
+        username: String,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.people(&library, &username).map(handle)
+    }
+    pub fn share(
+        &self,
+        library: String,
+        recipient: CatalogRecipient,
+        shared: bool,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0.share(&library, &recipient, shared).map(handle)
+    }
     pub fn libraries(
         &self,
         current: FeatureGrant,
@@ -354,6 +503,23 @@ impl CatalogSessionHandle {
 
 #[uniffi::export]
 impl CatalogPlanHandle {
+    pub fn playback(
+        &self,
+        current: FeatureGrant,
+    ) -> Result<CatalogPlayback, FeatureRequestError> {
+        self.0.playback(&current)
+    }
+    pub fn save_time(
+        &self,
+        current: FeatureGrant,
+        operation_id: String,
+        expected_revision: i64,
+        source_ms: u64,
+    ) -> Result<Arc<CatalogRequestHandle>, FeatureRequestError> {
+        self.0
+            .save_time(&current, &operation_id, expected_revision, source_ms)
+            .map(handle)
+    }
     pub fn summary(
         &self,
         current: FeatureGrant,

@@ -56,6 +56,25 @@ async fn registration_paths(
 }
 
 impl PostgresCatalogRepository {
+    async fn reserved_roots(&self) -> Result<Vec<PathBuf>> {
+        let mut roots = Vec::new();
+        let old = sqlx::query_scalar!(
+            r#"SELECT DISTINCT unnest(paths) AS "path!" FROM ferrex.libraries"#
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for path in old {
+            let existing =
+                crate::infra::media::catalog_file::resolve_configured_root(
+                    Path::new(&path),
+                )
+                .await
+                .map_err(|_| conflict())?;
+            roots.push(existing);
+        }
+        Ok(roots)
+    }
+
     /// The HTTP boundary checks library creation permission. Bind the owner
     /// to the authenticated principal, never to a field from the request.
     pub async fn register(
@@ -76,18 +95,7 @@ impl PostgresCatalogRepository {
         let roots = registration_paths(media_root, &request.roots).await?;
         // Old roots may have been configured using a symlink. Also check
         // their resolved location before inserting canonical paths.
-        let old = sqlx::query_scalar!(
-            r#"SELECT DISTINCT unnest(paths) AS "path!" FROM ferrex.libraries"#
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for path in old {
-            let existing =
-                crate::infra::media::catalog_file::resolve_configured_root(
-                    Path::new(&path),
-                )
-                .await
-                .map_err(|_| conflict())?;
+        for existing in self.reserved_roots().await? {
             if roots.iter().any(|r| {
                 existing.starts_with(r) || Path::new(r).starts_with(&existing)
             }) {
@@ -135,11 +143,36 @@ impl PostgresCatalogRepository {
         corpus: &AuthorizedCorpus,
         request: &SetMembership,
     ) -> Result<()> {
+        self.set_reviewed_membership(corpus, request, None).await
+    }
+
+    /// The policy revision also advances on every actual membership change.
+    /// Lock the recipient before the library, in the same order as policy edits.
+    pub async fn set_reviewed_membership(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &SetMembership,
+        reviewed_revision: Option<i64>,
+    ) -> Result<()> {
         let owner = corpus.account_id();
         if owner == request.account_id || request.account_id.is_nil() {
             return Err(invalid());
         }
         let mut tx = self.authorized(corpus, request.library).await?;
+        if let Some(expected) = reviewed_revision {
+            self.require_owner(&mut tx, corpus, request.library).await?;
+            let row = sqlx::query!(
+                r#"SELECT p.revision, (u.is_active AND (p.all_libraries OR EXISTS (
+                       SELECT FROM ferrex.account_library_grants g WHERE g.account_id=p.account_id AND g.library_id=$2
+                   ))) AS "eligible!"
+                   FROM ferrex.account_content_policies p JOIN ferrex.users u ON u.id=p.account_id
+                   WHERE p.account_id=$1 FOR UPDATE OF p"#,
+                request.account_id,request.library.0
+            ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+            if expected != row.revision || (request.shared && !row.eligible) {
+                return Err(conflict());
+            }
+        }
         sqlx::query!(
             "SELECT id FROM ferrex.libraries WHERE id=$1 AND private_owner_id=$2 FOR UPDATE",
             request.library.0,owner
@@ -204,6 +237,158 @@ impl PostgresCatalogRepository {
             family,
             roots: row.paths.into_iter().map(PathBuf::from).collect(),
             watch: row.watch_for_changes,
+        })
+    }
+}
+
+impl PostgresCatalogRepository {
+    pub async fn owned_libraries(
+        &self,
+        corpus: &AuthorizedCorpus,
+    ) -> Result<Vec<LibraryId>> {
+        let rows = sqlx::query_scalar!(
+            "SELECT id FROM ferrex.libraries WHERE private_owner_id=$1 AND enabled ORDER BY id",
+            corpus.account_id()
+        ).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(LibraryId)
+            .filter(|id| corpus.permits_library(*id))
+            .collect())
+    }
+
+    async fn require_owner(
+        &self,
+        tx: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        library: LibraryId,
+    ) -> Result<()> {
+        sqlx::query!(
+            "SELECT id FROM ferrex.libraries WHERE id=$1 AND private_owner_id=$2 AND enabled",
+            library.0, corpus.account_id()
+        ).fetch_optional(tx).await?.ok_or_else(missing)?;
+        Ok(())
+    }
+
+    /// Without user directory permission, an owner can review and revoke
+    /// existing shares and look up one exact username. Never expose other
+    /// library assignments, account settings or authentication data.
+    pub async fn recipients(
+        &self,
+        corpus: &AuthorizedCorpus,
+        library: LibraryId,
+        username: &str,
+        after: Option<&str>,
+        directory: bool,
+    ) -> Result<LibraryResult> {
+        if username.len() > 128 || after.is_some_and(|s| s.len() > 128) {
+            return Err(invalid());
+        }
+        let mut tx = self.authorized(corpus, library).await?;
+        self.require_owner(&mut tx, corpus, library).await?;
+        let rows = sqlx::query!(
+            r#"SELECT p.account_id, u.username::text AS "username!", p.revision,
+                      (m.account_id IS NOT NULL) AS "shared!",
+                      (u.is_active AND (p.all_libraries OR EXISTS (
+                           SELECT FROM ferrex.account_library_grants g
+                           WHERE g.account_id=p.account_id AND g.library_id=$1
+                       ))) AS "eligible!"
+               FROM ferrex.account_content_policies p JOIN ferrex.users u ON u.id=p.account_id
+               LEFT JOIN ferrex.private_library_members m ON m.library_id=$1 AND m.account_id=u.id
+               WHERE u.id<>$2 AND (m.account_id IS NOT NULL OR u.is_active)
+                 AND (($3='' AND ($4 OR m.account_id IS NOT NULL)) OR lower(u.username::text)=lower($3))
+                 AND ($5::text IS NULL OR u.username::text COLLATE "C">$5)
+               ORDER BY u.username::text COLLATE "C" LIMIT $6"#,
+               library.0,corpus.account_id(),username,directory,after,i64::from(PAGE_LIMIT)+1
+        ).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        let more = rows.len() > usize::from(PAGE_LIMIT);
+        let entries = rows
+            .into_iter()
+            .take(usize::from(PAGE_LIMIT))
+            .map(|r| Recipient {
+                account_id: r.account_id,
+                username: r.username,
+                revision: r.revision,
+                eligible: r.eligible,
+                shared: r.shared,
+            })
+            .collect();
+        Ok(LibraryResult::People {
+            library,
+            entries,
+            more,
+        })
+    }
+
+    /// List directory names only. An existing root and its entire subtree
+    /// are hidden regardless of the requester's access to that library.
+    pub async fn source_folders(
+        &self,
+        base: &Path,
+        parent: &str,
+        after: Option<&str>,
+    ) -> Result<LibraryResult> {
+        use std::collections::BTreeMap;
+        use tokio::fs;
+        if parent.len() > 4096
+            || (!parent.is_empty() && !safe_relative(Path::new(parent)))
+            || after.is_some_and(|s| {
+                s.is_empty() || s.len() > 255 || s.contains('/')
+            })
+        {
+            return Err(invalid());
+        }
+        let root = fs::canonicalize(base).await.map_err(|_| missing())?;
+        let current = if parent.is_empty() {
+            root
+        } else {
+            root.join(parent)
+        };
+        let reserved = self.reserved_roots().await?;
+        if reserved.iter().any(|r| current.starts_with(r))
+            || fs::canonicalize(&current).await.map_err(|_| missing())?
+                != current
+        {
+            return Err(missing());
+        }
+        let mut dir = fs::read_dir(&current).await.map_err(|_| missing())?;
+        let mut page = BTreeMap::new();
+        let limit = usize::from(PAGE_LIMIT);
+        while let Some(entry) = dir.next_entry().await.map_err(|_| missing())? {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if after.is_some_and(|a| name.as_str() <= a)
+                || name.len() > 255
+                || name.chars().any(char::is_control)
+                || !safe_relative(Path::new(&name))
+                || !entry.file_type().await.is_ok_and(|t| t.is_dir())
+            {
+                continue;
+            }
+            let path = current.join(&name);
+            if reserved.iter().any(|r| path.starts_with(r)) {
+                continue;
+            }
+            page.insert(name, !reserved.iter().any(|r| r.starts_with(&path)));
+            if page.len() > limit + 1 {
+                page.pop_last();
+            }
+        }
+        if fs::canonicalize(&current).await.map_err(|_| missing())? != current {
+            return Err(missing());
+        }
+        let more = page.len() > limit;
+        let entries = page
+            .into_iter()
+            .take(limit)
+            .map(|(name, selectable)| SourceFolder { name, selectable })
+            .collect();
+        Ok(LibraryResult::Folders {
+            parent: parent.into(),
+            entries,
+            more,
         })
     }
 }

@@ -209,6 +209,10 @@ pub struct Children {
     pub parent: ItemRef,
     pub revision: i64,
     pub entries: Vec<Placement>,
+    /// One title per occurrence, in the same authorized snapshot. Earlier
+    /// rehearsals returned placements alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<Summary>,
     pub next: Option<OrderCursor>,
 }
 
@@ -297,6 +301,10 @@ pub struct CatalogReply<T> {
 pub struct Directory {
     pub access: super::content_access::ContentAccessSnapshot,
     pub libraries: Vec<CatalogLibrary>,
+    /// Present when the server supports the scoped owner protocol. A viewing
+    /// login has no management capabilities, including on libraries it owns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<LibraryControls>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,3 +385,104 @@ pub struct ScopedPosition {
     pub expected: Scope,
     pub command: SavePosition,
 }
+
+/// Rights offered by the current login. Recheck at execution time.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryControls {
+    pub create: bool,
+    pub scan: bool,
+    pub owned: Vec<LibraryId>,
+}
+
+/// Bind administrative actions to the reviewed account and server. These
+/// requests are never implicitly replayed after a failed network exchange.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageRequest {
+    pub expected: Scope,
+    pub action: LibraryAction,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LibraryAction {
+    Folders {
+        parent: String,
+        after: Option<String>,
+    },
+    Create {
+        name: String,
+        roots: Vec<String>,
+    },
+    Scan {
+        library: LibraryId,
+    },
+    People {
+        library: LibraryId,
+        username: String,
+        after: Option<String>,
+    },
+    Share {
+        library: LibraryId,
+        account_id: Uuid,
+        revision: i64,
+        shared: bool,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum LibraryResult {
+    Folders {
+        parent: String,
+        entries: Vec<SourceFolder>,
+        more: bool,
+    },
+    Created {
+        library: CatalogLibrary,
+    },
+    Scanned {
+        library: LibraryId,
+        report: ScanReport,
+    },
+    People {
+        library: LibraryId,
+        entries: Vec<Recipient>,
+        more: bool,
+    },
+    Shared(SetMembership),
+}
+
+/// A single component below a relative parent. The parent of another
+/// library may be navigable without itself being selectable.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SourceFolder {
+    pub name: String,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Recipient {
+    pub account_id: Uuid,
+    pub username: String,
+    pub revision: i64,
+    pub shared: bool,
+    /// Private membership cannot bypass the administrator's content policy.
+    pub eligible: bool,
+}
+
+// Directory names and user handles should never appear in diagnostic logs.
+macro_rules! private_fields {
+    ($($ty:ty),+) => { $(impl std::fmt::Debug for $ty {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct(stringify!($ty)).finish_non_exhaustive()
+        }
+    })+ };
+}
+private_fields!(
+    ManageRequest,
+    LibraryAction,
+    LibraryResult,
+    SourceFolder,
+    Recipient
+);

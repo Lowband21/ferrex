@@ -160,9 +160,12 @@ impl PostgresCatalogRepository {
         let parent_kind = ItemKind::from_code(&kind).ok_or_else(invalid)?;
         let rows=sqlx::query!(
             r#"SELECT o.id AS "id!",o.child_id AS "child!",e.kind AS "kind!",
-                      o.edition_id AS "edition?",o.position AS "position!"
+                      o.edition_id AS "edition?",o.position AS "position!",
+                      e.title AS "title!",e.revision AS "revision!",e.available AS "available!",
+                      a.revision AS "cover_revision?"
                  FROM ferrex.catalog_orderings o JOIN ferrex.catalog_entries e
                    ON o.library_id=e.library_id AND o.child_id=e.id
+                 LEFT JOIN ferrex.catalog_artwork a ON a.library_id=e.library_id AND a.item_id=e.id AND a.slot='cover'
                 WHERE o.library_id=$1 AND o.parent_id=$2 AND o.scheme=$3 AND o.position>$4
                 ORDER BY o.position LIMIT $5"#,
             library.0,parent.item.0,request.scheme,
@@ -170,6 +173,7 @@ impl PostgresCatalogRepository {
         ).fetch_all(&mut *tx).await?;
         let more = rows.len() > usize::from(request.limit);
         let mut entries = Vec::with_capacity(rows.len());
+        let mut titles = Vec::with_capacity(rows.len());
         for r in rows.into_iter().take(usize::from(request.limit)) {
             let entry = Placement {
                 id: PlacementId(r.id),
@@ -188,6 +192,14 @@ impl PostgresCatalogRepository {
             ) {
                 return Err(invalid());
             }
+            titles.push(Summary {
+                target: entry.child,
+                kind: r.kind,
+                title: r.title,
+                revision: r.revision,
+                available: r.available,
+                cover_revision: r.cover_revision,
+            });
             entries.push(entry);
         }
         let next = entries.last().filter(|_| more).map(|p| OrderCursor {
@@ -197,11 +209,24 @@ impl PostgresCatalogRepository {
             after: p.position,
         });
         tx.commit().await?;
-        Ok(Children {
+        let mut children = Children {
             parent,
             revision,
             entries,
+            titles,
             next,
-        })
+        };
+        while serde_json::to_vec(&children)?.len() > MAX_PAGE_BYTES - 1024 {
+            children.entries.pop();
+            children.titles.pop();
+            let last = children.entries.last().ok_or_else(invalid)?;
+            children.next = Some(OrderCursor {
+                parent,
+                scheme: request.scheme.clone(),
+                revision,
+                after: last.position,
+            });
+        }
+        Ok(children)
     }
 }

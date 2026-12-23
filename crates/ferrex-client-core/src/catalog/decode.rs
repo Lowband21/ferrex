@@ -72,7 +72,11 @@ impl CatalogCall {
         let mut next = None;
         let data = match &self.subject {
             Subject::Directory => {
-                let Directory { access, libraries } = reply.read()?;
+                let Directory {
+                    access,
+                    libraries,
+                    controls,
+                } = reply.read()?;
                 let s = &self.authority.scope;
                 let expected = &self.authority.libraries;
                 ensure(
@@ -98,10 +102,33 @@ impl CatalogCall {
                                 && (!l.family.private_by_default() || l.private)
                         }),
                 )?;
+                if let Some(controls) = &controls {
+                    let mut seen = HashSet::new();
+                    ensure(
+                        (!controls.create || controls.scan)
+                            && controls.owned.iter().all(|id| {
+                                seen.insert(id)
+                                    && libraries.iter().any(|l| {
+                                        l.id == *id
+                                            && l.enabled
+                                            && l.private
+                                            && l.family
+                                                == LibraryFamily::PersonalVideos
+                                    })
+                            }),
+                    )?;
+                }
                 CatalogData::Directory(CatalogSession {
+                    controls,
                     authority: self.authority.clone(),
                     libraries,
                 })
+            }
+            Subject::Manage(action) => {
+                let (result, following) =
+                    management::decode(&self.authority, action, reply.read()?)?;
+                next = following;
+                CatalogData::Managed(result)
             }
             Subject::Page(p) => {
                 let page: Page = reply.read()?;
@@ -201,6 +228,61 @@ impl CatalogCall {
                                 && !children.entries.is_empty()
                         }),
                 )?;
+                let mut tv_children = HashSet::new();
+                let page = if children.titles.is_empty()
+                    && !children.entries.is_empty()
+                {
+                    None
+                } else {
+                    ensure(
+                        children.titles.len() == children.entries.len()
+                            && children
+                                .titles
+                                .iter()
+                                .zip(&children.entries)
+                                .all(|(title, placement)| {
+                                    title.target == placement.child
+                                        && title_ok(
+                                            title,
+                                            p.parent.library,
+                                            self.family,
+                                        )
+                                        && match (
+                                            self.family,
+                                            p.scheme.as_str(),
+                                        ) {
+                                            (
+                                                Some(LibraryFamily::Series),
+                                                "season",
+                                            ) => {
+                                                title.kind == "tv.season"
+                                                    && tv_children.insert(
+                                                        title.target.item,
+                                                    )
+                                            }
+                                            (
+                                                Some(LibraryFamily::Series),
+                                                "episode",
+                                            ) => {
+                                                title.kind == "tv.episode"
+                                                    && tv_children.insert(
+                                                        title.target.item,
+                                                    )
+                                            }
+                                            _ => true,
+                                        }
+                                }),
+                    )?;
+                    Some(CatalogPage {
+                        library: p.parent.library.0.to_string(),
+                        revision: children.revision,
+                        titles: children
+                            .titles
+                            .into_iter()
+                            .map(Into::into)
+                            .collect(),
+                    })
+                };
                 let mut previous = p.cursor.as_ref().map(|c| c.after);
                 let mut ids = HashSet::new();
                 let mut entries = Vec::new();
@@ -242,6 +324,7 @@ impl CatalogCall {
                     parent: p.parent.into(),
                     scheme: p.scheme.clone(),
                     revision: children.revision,
+                    page,
                     entries,
                 })
             }
@@ -318,6 +401,7 @@ impl CatalogCall {
                             && plan.position.is_none(),
                     )?,
                     Delivery::CatalogResource => {
+                        ensure(kind.family().video_library().is_none())?;
                         ensure(plan.lease.as_ref().is_some_and(|l| {
                             !l.id.is_nil()
                                 && l.expires_at.timestamp_millis() > now_ms

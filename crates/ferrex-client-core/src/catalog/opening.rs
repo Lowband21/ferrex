@@ -403,3 +403,178 @@ impl OpenedCatalogItem {
         })
     }
 }
+
+/// Checked parameters for the simple players. These hosts can play exactly
+/// one whole resource per session. They have no segment scheduler.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogPlayback {
+    /// The selected part, required for both lease and progress.
+    pub part: String,
+    /// True for a video presentation, independent of any cover attachment.
+    pub video: bool,
+    /// Duration from inventory when known, never inferred from file size.
+    pub duration_ms: Option<u64>,
+    /// Source seek point resolved by the manifest.
+    pub resume_ms: Option<u64>,
+    /// Even a stale, unresolvable bookmark participates in write ordering.
+    pub revision: i64,
+}
+
+impl CatalogSession {
+    /// Bridge the four existing library kinds into the normal typed resolver.
+    /// A personal clip can never become a movie by reusing its UUID.
+    pub fn reference(
+        &self,
+        current: &FeatureGrant,
+        title: &CatalogTitle,
+    ) -> Result<crate::references::ContentId, Refusal> {
+        use crate::references::{ContentId, ContentKind};
+        self.authority.check(current)?;
+        let target = title.target.reference()?;
+        let kind =
+            ItemKind::from_code(&title.kind).ok_or(Refusal::Unsupported)?;
+        if self.call(target.library, Subject::Detail(target))?.family
+            != Some(kind.family())
+        {
+            return Err(Refusal::Invalid);
+        }
+        let kind = match kind {
+            ItemKind::Movie => ContentKind::Movie,
+            ItemKind::Series => ContentKind::Series,
+            ItemKind::Season => ContentKind::Season,
+            ItemKind::Episode => ContentKind::Episode,
+            _ => return Err(Refusal::Unsupported),
+        };
+        Ok(ContentId {
+            kind,
+            media_id: title.target.item.clone(),
+        })
+    }
+
+    /// Open from a checked detail. Audio requests explicitly suppress video.
+    /// An explicit rendition must belong to this detail and be available.
+    pub fn play(
+        &self,
+        detail: &CatalogDetail,
+        rendition: Option<&str>,
+    ) -> Result<CatalogCall, Refusal> {
+        let kind = ItemKind::from_code(&detail.summary.kind)
+            .ok_or(Refusal::Unsupported)?;
+        let presentation = match kind {
+            ItemKind::Movie
+            | ItemKind::Episode
+            | ItemKind::PersonalVideo
+            | ItemKind::Upload => Presentation::Video,
+            ItemKind::Recording
+            | ItemKind::PodcastEpisode
+            | ItemKind::Audiobook => Presentation::Audio,
+            _ => return Err(Refusal::Unsupported),
+        };
+        let outputs = Outputs {
+            audio: true,
+            video: presentation == Presentation::Video,
+            ..Default::default()
+        };
+        // Detail returns server preference order. Pin even the default choice
+        // so a stale Play cannot silently select a different edition or file.
+        let selected = detail
+            .choices
+            .iter()
+            .find(|candidate| {
+                rendition.is_none_or(|id| candidate.rendition == id)
+                    && candidate.available
+                    && Content::from_code(&candidate.content).is_some_and(|c| {
+                        outputs.select(kind, c, presentation).is_some()
+                    })
+            })
+            .ok_or(Refusal::Unsupported)?;
+        self.open(
+            &detail.summary,
+            CatalogOptions {
+                presentation,
+                outputs,
+                edition: Some(selected.edition.clone()),
+                rendition: Some(selected.rendition.clone()),
+            },
+        )
+    }
+}
+
+impl OpenedCatalogItem {
+    /// Reject a reader, a film ticket, a shared file without cues or a
+    /// multipart plan instead of silently playing the wrong part.
+    pub fn playback(
+        &self,
+        current: &FeatureGrant,
+    ) -> Result<CatalogPlayback, Refusal> {
+        self.authority.check(current)?;
+        let m = &self.plan.manifest;
+        let [part] = m.parts.as_slice() else {
+            return Err(Refusal::Unsupported);
+        };
+        if self.plan.delivery != Delivery::CatalogResource
+            || part.extent != Extent::Whole
+            || !matches!(
+                self.plan.presentation,
+                Presentation::Video | Presentation::Audio
+            )
+            || (self.plan.presentation == Presentation::Audio
+                && m.content.video())
+        {
+            return Err(Refusal::Unsupported);
+        }
+        let id = part.id.0.to_string();
+        let timeline = self.timeline(current, &id)?;
+        Ok(CatalogPlayback {
+            part: id,
+            video: timeline.video_surface,
+            duration_ms: timeline.source_end_ms,
+            resume_ms: timeline.resume_source_ms,
+            revision: self.plan.position.as_ref().map_or(0, |p| p.revision),
+        })
+    }
+
+    /// Bind a sample to the very same resource used to load the decoder.
+    pub fn save_time(
+        &self,
+        current: &FeatureGrant,
+        operation_id: &str,
+        expected_revision: i64,
+        source_ms: u64,
+    ) -> Result<CatalogCall, Refusal> {
+        let playback = self.playback(current)?;
+        let location =
+            self.time_location(current, &playback.part, source_ms)?;
+        self.position(operation_id, expected_revision, location)
+    }
+}
+
+/// Validate an inclusive bounded range and return the complete size.
+/// A redirect, truncated response, or full body is never a partial read.
+pub fn catalog_range(
+    first: u64,
+    last: u64,
+    status: u16,
+    version: &str,
+    content_range: &str,
+    media_type: &str,
+    count: u64,
+) -> Result<u64, Refusal> {
+    let total = content_range
+        .strip_prefix(&format!("bytes {first}-{last}/"))
+        .and_then(|n| n.parse::<u64>().ok())
+        .filter(|n| *n > last && *n <= i64::MAX as u64)
+        .ok_or(Refusal::Invalid)?;
+    if status != 206
+        || version != VERSION
+        || first > last
+        || last - first >= 1024 * 1024
+        || count != last - first + 1
+        || !(media_type.starts_with("video/")
+            || media_type.starts_with("audio/"))
+        || media_type.chars().any(char::is_control)
+    {
+        return Err(Refusal::Invalid);
+    }
+    Ok(total)
+}

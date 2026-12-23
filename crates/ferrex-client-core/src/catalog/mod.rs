@@ -4,11 +4,12 @@
 
 mod decode;
 mod opening;
+pub use management::*;
 #[cfg(test)]
 mod tests;
 mod view;
 pub use ferrex_api_types::api::types::catalog::{
-    Credit, Outputs, Presentation, UploadInfo,
+    Credit, Outputs, Presentation, ScanReport, UploadInfo,
 };
 pub use opening::*;
 pub use view::*;
@@ -68,11 +69,13 @@ impl Authority {
 pub struct CatalogSession {
     authority: Arc<Authority>,
     libraries: Vec<CatalogLibrary>,
+    controls: Option<LibraryControls>,
 }
 
 #[derive(Clone)]
 enum Subject {
     Directory,
+    Manage(LibraryAction),
     Page(PageRequest),
     Changes(ChangesRequest),
     Children(ChildrenRequest),
@@ -106,6 +109,8 @@ private_debug!(
     CatalogData
 );
 
+mod management;
+
 impl CatalogCall {
     /// Start negotiation with the currently verified grant.
     pub fn directory(grant: &FeatureGrant) -> Result<Self, Refusal> {
@@ -135,6 +140,18 @@ impl CatalogCall {
                 route::LIBRARIES,
                 self.limit(),
             )),
+            Subject::Manage(action) => {
+                let mut request = read(route::MANAGE);
+                request.read_only = matches!(
+                    action,
+                    LibraryAction::Folders { .. }
+                        | LibraryAction::People { .. }
+                );
+                request.with_body(&ManageRequest {
+                    expected: self.authority.scope.clone(),
+                    action: action.clone(),
+                })
+            }
             Subject::Page(p) => read(route::PAGE).with_body(p),
             Subject::Changes(p) => read(route::CHANGES).with_body(p),
             Subject::Children(p) => read(route::CHILDREN).with_body(p),
@@ -230,9 +247,14 @@ impl CatalogSession {
         let parent = parent.reference()?;
         let p = ChildrenRequest {
             parent,
+            // Keep the hydrated title and artwork window bounded on phones.
+            limit: if matches!(scheme.as_str(), "season" | "episode") {
+                12
+            } else {
+                PAGE_LIMIT
+            },
             scheme,
             cursor: None,
-            limit: PAGE_LIMIT,
         };
         if !p.valid() {
             return Err(Refusal::Invalid);
@@ -312,6 +334,8 @@ pub struct CatalogAnswer {
 pub enum CatalogData {
     /// A verified directory.
     Directory(CatalogSession),
+    /// A scoped management response.
+    Managed(CatalogManaged),
     /// A title window.
     Page(CatalogPage),
     /// An invalidation window.

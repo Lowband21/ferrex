@@ -151,6 +151,8 @@ pub struct CatalogChildren {
     pub revision: i64,
     /// Ordered entries in this window.
     pub entries: Vec<CatalogPlacement>,
+    /// Titles for the same occurrences, if the server included them.
+    pub page: Option<CatalogPage>,
 }
 
 /// An edition and one of its representations.
@@ -255,4 +257,35 @@ pub struct CatalogReceipt {
     pub operation_id: String,
     /// Revision of the returned subject or snapshot.
     pub revision: i64,
+}
+
+impl CatalogSession {
+    /// Reconstruct the exact authorized cover path, including its revision,
+    /// before any host attaches an account credential.
+    pub fn cover(
+        &self,
+        title: &CatalogTitle,
+        current: &FeatureGrant,
+    ) -> Result<String, Refusal> {
+        self.authority.check(current)?;
+        let target = title.target.reference()?;
+        self.call(target.library, Subject::Detail(target))?;
+        let path = title.cover_path.as_deref().ok_or(Refusal::Invalid)?;
+        let revision = path
+            .rsplit('/')
+            .next()
+            .and_then(|part| part.parse::<i64>().ok())
+            .filter(|r| *r > 0)
+            .ok_or(Refusal::Invalid)?;
+        let expected = ArtworkRequest {
+            target,
+            slot: ArtSlot::Cover,
+            revision,
+        }
+        .path();
+        if expected != path {
+            return Err(Refusal::Invalid);
+        }
+        Ok(expected)
+    }
 }

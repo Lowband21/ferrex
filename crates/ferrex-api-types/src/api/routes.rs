@@ -9,6 +9,7 @@ pub mod v1 {
     /// One coordinated catalog schema shared by every host.
     pub mod catalog {
         pub const LIBRARIES: &str = v1_path!("/catalog/libraries");
+        pub const MANAGE: &str = v1_path!("/catalog/manage");
         pub const MEMBERSHIP: &str = v1_path!("/catalog/membership");
         pub const SCAN: &str = v1_path!("/catalog/libraries/{library}/scan");
         pub const PAGE: &str = v1_path!("/catalog/page");

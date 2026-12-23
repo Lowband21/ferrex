@@ -102,6 +102,33 @@ mod scan_recovery_tests {
     use super::*;
 
     #[test]
+    fn pin_viewing_may_open_and_save_but_cannot_change_a_library() {
+        for path in [
+            v1::catalog::LIBRARIES,
+            v1::catalog::ARTWORK,
+            v1::catalog::RESOURCE,
+        ] {
+            assert!(permits(&Method::GET, path));
+        }
+        for path in [
+            v1::catalog::PAGE,
+            v1::catalog::DETAIL,
+            v1::catalog::OPEN,
+            v1::catalog::POSITION,
+        ] {
+            assert!(permits(&Method::POST, path));
+        }
+        for path in [
+            v1::catalog::LIBRARIES,
+            v1::catalog::MANAGE,
+            v1::catalog::SCAN,
+        ] {
+            assert!(!permits(&Method::POST, path));
+        }
+        assert!(!permits(&Method::PUT, v1::catalog::MEMBERSHIP));
+    }
+
+    #[test]
     fn recovery_and_replay_remain_password_only_administration() {
         for path in [
             v1::libraries::scans::RECOVERY_CAPABILITIES,

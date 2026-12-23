@@ -27,6 +27,7 @@ fn reply<T>(value: T) -> CatalogReply<T> {
 }
 fn directory() -> Directory {
     Directory {
+        controls: None,
         access: ContentAccessSnapshot {
             server_id: id(0x5e),
             account_id: id(0xacc),

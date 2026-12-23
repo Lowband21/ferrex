@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.revision, (u.is_active AND (p.all_libraries OR EXISTS (\n                       SELECT FROM ferrex.account_library_grants g WHERE g.account_id=p.account_id AND g.library_id=$2\n                   ))) AS \"eligible!\"\n                   FROM ferrex.account_content_policies p JOIN ferrex.users u ON u.id=p.account_id\n                   WHERE p.account_id=$1 FOR UPDATE OF p",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "eligible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "8ab881794cee31fd23414823fce3e21542dfa12274a5570e55ec93b0f0c97745"
+}
