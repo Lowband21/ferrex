@@ -354,6 +354,17 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
             1
         );
     }
+    // Membership never shares a viewing history. Check the actual open path,
+    // including a repeat of the same operation by the guest above.
+    for (login, expected) in [(&viewer, Some(1)), (&bearer, None)] {
+        let response = auth(server.post(routes::OPEN), login).json(&open).await;
+        response.assert_status_ok();
+        let result = response
+            .json::<ApiResponse<CatalogReply<OpenPlan>>>()
+            .data
+            .unwrap();
+        assert_eq!(result.value.position.map(|p| p.revision), expected);
+    }
     // Hold the actual HTTP body across a policy change. Read-ahead can
     // already have a second chunk ready. It must not outrun reauthorization.
     let response = router
@@ -387,6 +398,47 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
         .json(&save)
         .await
         .assert_status(StatusCode::CONFLICT);
+
+    let directory = auth(server.get(routes::LIBRARIES), &viewer)
+        .await
+        .json::<ApiResponse<CatalogReply<Directory>>>()
+        .data
+        .unwrap();
+    assert!(
+        directory
+            .value
+            .libraries
+            .iter()
+            .all(|entry| entry.id != library)
+    );
+    // Re-authenticating with a fresh policy stamp must not recover an old
+    // receipt or bookmark, even when the full request and IDs are known.
+    let replay = ScopedPosition {
+        expected: directory.scope,
+        ..save
+    };
+    for request in [
+        server.post(routes::POSITION).json(&replay),
+        server.post(routes::DETAIL).json(&target),
+        server.post(routes::OPEN).json(&open),
+        server.post(routes::PAGE).json(&input),
+        server.post(routes::CHANGES).json(&ChangesRequest {
+            library,
+            after: 0,
+            limit: 1,
+        }),
+        server.post(routes::CHILDREN).json(&ChildrenRequest {
+            parent: target,
+            scheme: "default".into(),
+            cursor: None,
+            limit: 1,
+        }),
+    ] {
+        let denied = auth(request, &viewer).await;
+        denied.assert_status(StatusCode::NOT_FOUND);
+        assert!(denied.as_bytes().is_empty());
+    }
+    assert_eq!(fs::read(&path)?, file);
 
     // A recording uses the same route and supports audio without a video output.
     let record = RegisterLibrary {

@@ -146,6 +146,11 @@ struct ServeArgs {
     #[arg(long, env = "TLS_CIPHER_SUITES")]
     tls_cipher_suites: Option<String>,
 
+    /// Enable the versioned catalog on an isolated database with matching clients.
+    /// Requires MEDIA_ROOT. Leave off for existing installations.
+    #[arg(long)]
+    catalog_rehearsal: bool,
+
     /// Reset any pending setup claim codes and exit
     #[arg(long, env = "FERREX_RESET_CLAIMS", default_value_t = false)]
     claim_reset: bool,
@@ -271,6 +276,22 @@ async fn load_runtime_config(
         .load()
         .context("failed to load configuration")?;
     let config_warnings = warnings;
+    if args.catalog_rehearsal {
+        #[cfg(feature = "demo")]
+        anyhow::ensure!(
+            !args.demo,
+            "Catalog rehearsal is unavailable in demo mode"
+        );
+        anyhow::ensure!(
+            config
+                .media
+                .root
+                .as_deref()
+                .is_some_and(|root| root.is_absolute() && root.is_dir()),
+            "Catalog rehearsal needs an existing absolute MEDIA_ROOT directory",
+        );
+        config.media.catalog_rehearsal = true;
+    }
 
     if let Some(port) = args.port {
         config.server.port = port;
@@ -338,6 +359,9 @@ async fn load_runtime_config(
         scanner.quiescence_ms = config.scanner.quiescence_window_ms,
         "scanner configuration in effect"
     );
+    if config.media.catalog_rehearsal {
+        warn!("Catalog rehearsal enabled for isolated clients");
+    }
     if let Some(media_root) = &config.media.root {
         info!("Media root: {}", media_root.display());
     } else {
@@ -1555,6 +1579,7 @@ mod tests {
             port: None,
             host: None,
             claim_reset: false,
+            catalog_rehearsal: false,
             #[cfg(feature = "demo")]
             demo: false,
             tls_min_version: Some("1.3".to_string()),
@@ -1597,6 +1622,7 @@ mod tests {
                 tls_min_version: Some("1.3".to_string()),
                 tls_cipher_suites: None,
                 claim_reset: false,
+                catalog_rehearsal: false,
                 #[cfg(feature = "demo")]
                 demo: false,
             },
@@ -1631,6 +1657,7 @@ mod tests {
                 tls_min_version: Some("1.3".to_string()),
                 tls_cipher_suites: None,
                 claim_reset: false,
+                catalog_rehearsal: false,
                 #[cfg(feature = "demo")]
                 demo: false,
             },

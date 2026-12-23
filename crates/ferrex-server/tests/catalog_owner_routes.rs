@@ -242,3 +242,35 @@ async fn only_an_owner_can_manage_private_sources_and_reviewed_accounts(
         .await;
     Ok(())
 }
+
+#[path = "fixtures/isolated_server.rs"]
+mod isolated_server;
+
+/// Start the shipped executable twice. The same login over a disposable
+/// database can only use these routes on the explicitly opted-in process.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "starts two isolated server processes"]
+async fn isolated_catalog_startup(pool: PgPool) -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, config) = app.into_parts();
+    let server = TestServer::new(router.with_state(state.clone()))
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (_, token) =
+        common::create_test_account(&server, &state, "isolated_viewer").await?;
+    let env = config.path().join("test.env");
+    for enabled in [false, true] {
+        let child = isolated_server::Running::start(
+            &pool,
+            root.path(),
+            &env,
+            &token,
+            enabled,
+        )
+        .await?;
+        drop(child);
+    }
+    Ok(())
+}
