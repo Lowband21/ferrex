@@ -434,7 +434,6 @@ fn source_media_card<'a>(
             })
             .priority(Priority::Visible)
             .is_hovered(hovered)
-            .hover_scale_enabled(true)
             .reduce_motion(state.domains.settings.display.reduce_poster_motion)
             .carousel_key(runtime::row_key(&occurrence.row_key))
             .item_identity(

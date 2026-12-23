@@ -172,7 +172,8 @@ impl ImageFor {
             animation: AnimationBehavior::fade_slow_then_quick(),
             theme_color: Some(fallback_theme_color_for(media_id)),
             is_hovered: false,
-            hover_scale_enabled: true,
+            hover_scale_enabled:
+                crate::infra::constants::layout::animation::POSTER_HOVER_ZOOM,
             context_menu: true,
             on_play: None,
             on_click: None,
@@ -500,13 +501,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hover_scale_policy_defaults_enabled_and_can_be_disabled() {
-        let image = ImageFor::new(Uuid::nil());
-        assert!(image.hover_scale_enabled);
-
-        let image = image.is_hovered(true).hover_scale_enabled(false);
+    fn hover_keeps_the_overlay_and_only_scales_by_opt_in() {
+        let image = ImageFor::new(Uuid::nil()).is_hovered(true);
         assert!(image.is_hovered);
         assert!(!image.hover_scale_enabled);
+
+        let opted_in = image.hover_scale_enabled(true);
+        assert!(opted_in.hover_scale_enabled);
+        let reduced = opted_in.reduce_motion(true);
+        assert!(reduced.is_hovered);
+        assert!(!reduced.hover_scale_enabled);
     }
 
     #[test]

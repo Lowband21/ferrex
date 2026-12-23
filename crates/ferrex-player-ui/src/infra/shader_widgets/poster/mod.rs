@@ -133,7 +133,8 @@ impl Poster {
             theme_color: Color::from_rgb(0.1, 0.1, 0.1), // Default dark gray
             bounds: None,
             is_hovered: false,
-            hover_scale_enabled: true,
+            hover_scale_enabled:
+                crate::infra::constants::layout::animation::POSTER_HOVER_ZOOM,
             on_play: None,
             on_edit: None,
             on_options: None,

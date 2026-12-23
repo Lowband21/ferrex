@@ -34,6 +34,10 @@ pub mod poster {
 
 /// Animation-related constants
 pub mod animation {
+    /// Keep artwork stationary as the pointer crosses a row. The scale
+    /// itself still sizes effect margins and first-display animations.
+    pub const POSTER_HOVER_ZOOM: bool = false;
+
     /// Scale factor for poster hover/animation effects
     pub const HOVER_SCALE: f32 = 1.05;
 

@@ -138,7 +138,7 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into()
             });
         content=content.push(keyboard_action_with_id(toggle,message,sizes.scale,"display-reduce-poster-motion"))
-            .push(text("Show artwork and poster menus immediately, without zooming or flipping.")
+            .push(text("Show artwork and poster menus immediately, without fades or flips.")
                  .size(fonts.caption)
                  .color(MediaServerTheme::TEXT_SECONDARY))
             .push(Space::new().height(sizes.spacing.md));

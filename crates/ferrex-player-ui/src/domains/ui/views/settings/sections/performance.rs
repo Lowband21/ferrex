@@ -216,33 +216,38 @@ fn performance_controls(state: &State, width: f32) -> Element<'_, UiMessage> {
         fonts,
     ));
 
-    content = content.push(setting_row(vec![
-        setting_slider(
-            "Hover Scale",
-            config.animation_hover_scale(),
-            1.0..=1.2,
-            "x",
-            2,
-            |v| RuntimeConfigMessage::HoverScale(v).into(),
-            fonts,
-        ),
-        setting_slider_u64(
-            "Hover Transition",
-            config.animation_hover_transition_ms(),
-            50..=500,
-            "ms",
-            |v| RuntimeConfigMessage::HoverTransition(v).into(),
-            fonts,
-        ),
-        setting_slider_u64(
-            "Scale Down Delay",
-            config.animation_hover_scale_down_delay_ms(),
-            0..=500,
-            "ms",
-            |v| RuntimeConfigMessage::HoverScaleDownDelay(v).into(),
-            fonts,
-        ),
-    ]));
+    // Preserve stored hover tuning while enlargement is disabled.
+    if crate::infra::constants::layout::animation::POSTER_HOVER_ZOOM
+        || state.interface_mode.is_tenfoot()
+    {
+        content = content.push(setting_row(vec![
+            setting_slider(
+                "Hover Scale",
+                config.animation_hover_scale(),
+                1.0..=1.2,
+                "x",
+                2,
+                |v| RuntimeConfigMessage::HoverScale(v).into(),
+                fonts,
+            ),
+            setting_slider_u64(
+                "Hover Transition",
+                config.animation_hover_transition_ms(),
+                50..=500,
+                "ms",
+                |v| RuntimeConfigMessage::HoverTransition(v).into(),
+                fonts,
+            ),
+            setting_slider_u64(
+                "Scale Down Delay",
+                config.animation_hover_scale_down_delay_ms(),
+                0..=500,
+                "ms",
+                |v| RuntimeConfigMessage::HoverScaleDownDelay(v).into(),
+                fonts,
+            ),
+        ]));
+    }
 
     content = content.push(setting_row(vec![
         setting_slider_u64(
