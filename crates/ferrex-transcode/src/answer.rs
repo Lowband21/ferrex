@@ -202,10 +202,15 @@ fn sound_label(sound: &AudioOutput) -> String {
 /// Why nothing plays this file here, in words for the viewer.
 pub fn refusal(reasons: &[Reason]) -> String {
     let mut text = String::from("This device cannot play this video");
-    let why = reasons.iter().filter_map(because).collect::<Vec<_>>();
+    let slow = |one: &&Reason| one.kind == ReasonKind::ServerSpeed;
+    let why = reasons.iter().filter(|one| !slow(one));
+    let why = why.filter_map(because).collect::<Vec<_>>();
     if !why.is_empty() {
         text += ": ";
         text += &why.join(", ");
+    }
+    if reasons.iter().any(|one| slow(&one)) {
+        text += ", and the server cannot convert it in time";
     }
     text
 }
@@ -441,9 +446,13 @@ mod tests {
             tell(&plan).note.unwrap(),
             "Converted to 1080p HDR · AV1 cannot be played here"
         );
+        let said =
+            "This device cannot play this video: AV1 cannot be played here";
+        assert_eq!(refusal(&plan.reasons[1..]), said);
+        plan.reasons.push(reason(ReasonKind::ServerSpeed, ""));
         assert_eq!(
             refusal(&plan.reasons[1..]),
-            "This device cannot play this video: AV1 cannot be played here"
+            format!("{said}, and the server cannot convert it in time")
         );
     }
 }

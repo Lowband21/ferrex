@@ -362,27 +362,36 @@ pub fn plan(
     let device = &situation.request.device;
     let mut candidates = Vec::new();
     let mut refused: Vec<(usize, Vec<Reason>)> = Vec::new();
-    for (order, player) in device.players.iter().enumerate() {
-        let context = Context {
+    let players = || {
+        let players = device.players.iter().enumerate();
+        players.map(|(order, player)| Context {
             situation,
             selection,
             limits,
             player,
             device,
             order,
-        };
+        })
+    };
+    for context in players() {
         match context.original() {
             Ok(candidate) => candidates.push(candidate),
-            Err(reasons) => refused.push((order, reasons)),
+            Err(reasons) => refused.push((context.order, reasons)),
         }
         candidates.extend(context.streams(server));
     }
     let Some(best) = candidates.iter().min_by_key(|one| one.loss) else {
-        let reasons = refused
+        let mut reasons = refused
             .into_iter()
             .min_by_key(|(_, reasons)| reasons.len())
             .map(|(_, reasons)| reasons)
             .unwrap_or_default();
+        if players().any(|one| one.needs_a_faster(server)) {
+            reasons.push(Reason {
+                kind: ReasonKind::ServerSpeed,
+                detail: None,
+            });
+        }
         return Err(Unplayable { reasons });
     };
     Ok(best.clone().into_plan(

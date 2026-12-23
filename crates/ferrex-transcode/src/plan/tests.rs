@@ -933,6 +933,21 @@ fn a_film_without_an_end_is_only_played_as_it_is() {
 }
 
 #[test]
+fn a_refusal_says_whether_a_faster_server_would_help() {
+    let av1 = film(|facts| facts.video[0].codec = "av1".into());
+    let why = |device| {
+        let refused = answer_from(&Server::Idle, &av1, &asks(device));
+        let reasons = refused.unwrap_err().reasons.into_iter();
+        reasons.map(|one| one.kind).collect::<Vec<_>>()
+    };
+    let mut device = basic();
+    let codec = ReasonKind::VideoCodec;
+    assert_eq!(why(device.clone()), [codec, ReasonKind::ServerSpeed]);
+    device.players[0].stream = None;
+    assert_eq!(why(device), [codec]);
+}
+
+#[test]
 fn a_slow_server_prefers_more_lines_to_a_newer_codec() {
     struct Slow;
     impl Converter for Slow {

@@ -166,6 +166,18 @@ impl Context<'_> {
         found
     }
 
+    /// Whether the player takes what could be made of the film, if only this
+    /// server made it in time.
+    pub(super) fn needs_a_faster(&self, server: &dyn Converter) -> bool {
+        let Some(support) = self.player.stream.as_ref() else {
+            return false;
+        };
+        let targets = self.targets(support, &None);
+        let video = self.selection.video;
+        let mut made = targets.iter().map(|one| server.convert(video, one));
+        server.works() && !targets.is_empty() && made.all(|one| one.is_none())
+    }
+
     fn stream(
         &self,
         support: &StreamSupport,
