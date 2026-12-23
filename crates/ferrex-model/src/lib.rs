@@ -60,6 +60,9 @@ pub mod media_id;
 pub mod media_type;
 /// Bounded season and episode number value objects.
 pub mod numbers;
+/// What a video file holds and how it can reach a device.
+#[cfg(feature = "serde")]
+pub mod playback;
 /// Opt-in playback planning contracts.
 pub mod playback_plan;
 /// Player/UI focused re-export surface.

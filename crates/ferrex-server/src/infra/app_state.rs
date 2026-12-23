@@ -10,6 +10,7 @@ use crate::application::auth::AuthApplicationFacade;
 use crate::infra::app_context::AppContext;
 use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
 use crate::infra::config::Config;
+use crate::infra::playback::inspector::Inspector;
 use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
@@ -31,6 +32,7 @@ use ferrex_core::domain::users::auth::{
 use ferrex_core::infra::media::{
     image_service::ImageService, providers::TmdbApiProvider,
 };
+use ferrex_transcode::tools::Tools;
 
 #[cfg(feature = "demo")]
 use crate::demo::DemoCoordinator;
@@ -39,6 +41,7 @@ use crate::demo::DemoCoordinator;
 pub struct AppState {
     pub(crate) transcoding_sessions: Arc<super::transcoding::session::Sessions>,
     pub(crate) transcoding_config: Option<super::transcoding::WorkerConfig>,
+    inspector: Arc<Inspector>,
     context: Arc<AppContext>,
     pub(crate) discovery_model_settings_lock: Arc<Mutex<()>>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
@@ -89,7 +92,13 @@ impl AppState {
         series_bundles_cache: Arc<SeriesBundlesCache>,
         movie_batches_cache: Arc<MovieBatchesCache>,
     ) -> Self {
+        let ffmpeg = &context.config().ffmpeg;
+        let inspector = Arc::new(Inspector::new(
+            Tools::new(&ffmpeg.ffmpeg_path, &ffmpeg.ffprobe_path),
+            context.postgres().pool().clone(),
+        ));
         Self {
+            inspector,
             transcoding_sessions: Arc::new(
                 super::transcoding::session::Sessions::default(),
             ),
@@ -106,6 +115,10 @@ impl AppState {
             series_bundles_cache,
             movie_batches_cache,
         }
+    }
+
+    pub fn inspector(&self) -> &Arc<Inspector> {
+        &self.inspector
     }
 
     /// Explicit opt-in for isolated test/development servers.

@@ -35,6 +35,7 @@ pub mod lifecycle;
 pub mod middleware;
 /// Durable scan-orchestrator server wiring.
 pub mod orchestration;
+pub mod playback;
 /// PostgreSQL connection/session tuning helpers.
 pub mod postgres_tuning;
 pub(crate) mod request_log;

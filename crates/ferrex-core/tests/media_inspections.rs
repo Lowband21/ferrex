@@ -1,0 +1,196 @@
+//! The background inspection must look at every file once, again when
+//! something changed, and never in a loop.
+
+use anyhow::Result;
+use chrono::{Duration, Utc};
+use ferrex_core::database::repositories::media_inspections::{
+    Failure, MediaInspections,
+};
+use ferrex_model::playback::facts::MediaFacts;
+use ferrex_transcode::{
+    inspect::{Inspection, Stamp},
+    keyframes::{KeyPoint, KeyframeIndex},
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+async fn add_file(pool: &PgPool, library: Uuid, name: &str) -> Result<Uuid> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO media_files (id, library_id, media_id, media_type, file_path, filename, file_size, fingerprint_mtime_ms)
+         VALUES ($1, $2, $3, 'movie', $4, $4, 1000, 5000)",
+    )
+    .bind(id)
+    .bind(library)
+    .bind(Uuid::now_v7())
+    .bind(format!("/films/{name}"))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+fn inspection(size: u64, modified_ms: i64) -> Inspection {
+    let facts: MediaFacts = serde_json::from_str(
+        r#"{"container":"matroska","duration":5400.5,"video":[{"index":0,"codec":"hevc","width":3840,
+            "height":2160,"bit_depth":10,"chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"}]}"#,
+    )
+    .unwrap();
+    Inspection {
+        stamp: Stamp { size, modified_ms },
+        facts,
+        keyframes: KeyframeIndex::new(
+            [(0, 0), (4000, 900), (9000, 2100)]
+                .map(|(time_ms, offset_kib)| KeyPoint {
+                    time_ms,
+                    offset_kib,
+                })
+                .to_vec(),
+        ),
+    }
+}
+
+async fn waiting(inspections: &MediaInspections) -> Result<Vec<String>> {
+    Ok(inspections
+        .waiting(10)
+        .await?
+        .into_iter()
+        .map(|file| {
+            file.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn files_wait_until_inspected_and_again_when_they_change(
+    pool: PgPool,
+) -> Result<()> {
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries (id, name, library_type, paths) VALUES ($1, 'Films', 'movies', ARRAY['/films'])")
+        .bind(library)
+        .execute(&pool)
+        .await?;
+    let first = add_file(&pool, library, "first.mkv").await?;
+    let second = add_file(&pool, library, "second.mkv").await?;
+    let inspections = MediaInspections::new(pool.clone());
+    assert_eq!(waiting(&inspections).await?.len(), 2);
+
+    // The scanner's record is out of date: inspected once, not for ever.
+    let found = inspection(1200, 6000);
+    inspections.store(first, &found, true).await?;
+    assert_eq!(waiting(&inspections).await?, ["second.mkv"]);
+    let stored = inspections.get(first).await?.unwrap();
+    assert_eq!(stored.stamp, found.stamp);
+    let facts = stored.outcome.unwrap();
+    assert_eq!(
+        (facts.facts, facts.keyframes),
+        (found.facts, found.keyframes)
+    );
+
+    // Once the scanner notices a change, the file is looked at again.
+    let touch = "UPDATE media_files SET file_size = $2, updated_at = now() + interval '1 second' WHERE id = $1";
+    sqlx::query(touch)
+        .bind(first)
+        .bind(1200i64)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE media_files SET fingerprint_mtime_ms = 6000 WHERE id = $1",
+    )
+    .bind(first)
+    .execute(&pool)
+    .await?;
+    assert_eq!(waiting(&inspections).await?, ["second.mkv"]);
+    sqlx::query(touch)
+        .bind(first)
+        .bind(1300i64)
+        .execute(&pool)
+        .await?;
+    assert_eq!(waiting(&inspections).await?, ["second.mkv", "first.mkv"]);
+    inspections
+        .store(first, &inspection(1300, 6000), true)
+        .await?;
+
+    // Facts found while someone waited are completed later.
+    inspections
+        .store(second, &inspection(1000, 5000), false)
+        .await?;
+    assert_eq!(waiting(&inspections).await?, ["second.mkv"]);
+    inspections
+        .store(second, &inspection(1000, 5000), true)
+        .await?;
+    assert!(waiting(&inspections).await?.is_empty());
+
+    // An older inspector's rows are not used, and are written again.
+    sqlx::query("UPDATE media_inspections SET facts_version = 0 WHERE media_file_id = $1")
+        .bind(second)
+        .execute(&pool)
+        .await?;
+    assert_eq!(inspections.get(second).await?, None);
+    assert_eq!(waiting(&inspections).await?, ["second.mkv"]);
+    assert_eq!(inspections.progress().await?.inspected, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn failures_are_kept_and_retried_only_when_due(
+    pool: PgPool,
+) -> Result<()> {
+    let library = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries (id, name, library_type, paths) VALUES ($1, 'Films', 'movies', ARRAY['/films'])")
+        .bind(library)
+        .execute(&pool)
+        .await?;
+    let file = add_file(&pool, library, "broken.mkv").await?;
+    let inspections = MediaInspections::new(pool.clone());
+    let stamp = Stamp {
+        size: 1000,
+        modified_ms: 5000,
+    };
+    inspections
+        .store_failure(file, stamp, "not video", None)
+        .await?;
+    assert!(waiting(&inspections).await?.is_empty());
+    let stored = inspections.get(file).await?.unwrap();
+    let failure = |reason: &str, temporary| {
+        Err(Failure {
+            reason: reason.into(),
+            temporary,
+        })
+    };
+    assert_eq!(stored.outcome, failure("not video", false));
+    let progress = inspections.progress().await?;
+    assert_eq!(
+        (progress.files, progress.inspected, progress.failed),
+        (1, 0, 1)
+    );
+
+    let later = Utc::now() + Duration::hours(1);
+    inspections
+        .store_failure(file, stamp, "slow", Some(later))
+        .await?;
+    assert!(waiting(&inspections).await?.is_empty());
+    let stored = inspections.get(file).await?.unwrap();
+    assert_eq!(stored.outcome, failure("slow", true));
+    let earlier = Utc::now() - Duration::hours(1);
+    inspections
+        .store_failure(file, stamp, "slow", Some(earlier))
+        .await?;
+    assert_eq!(waiting(&inspections).await?, ["broken.mkv"]);
+
+    // Files that are gone are left alone.
+    sqlx::query("UPDATE media_files SET missing_since = now() WHERE id = $1")
+        .bind(file)
+        .execute(&pool)
+        .await?;
+    assert!(waiting(&inspections).await?.is_empty());
+    sqlx::query("DELETE FROM media_files WHERE id = $1")
+        .bind(file)
+        .execute(&pool)
+        .await?;
+    assert_eq!(inspections.get(file).await?, None);
+    Ok(())
+}

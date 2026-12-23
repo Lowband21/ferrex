@@ -1,0 +1,493 @@
+//! Establishing everything playback planning needs to know about a file.
+
+use crate::{
+    codec_string,
+    keyframes::{KeyPoint, KeyframeIndex},
+    matroska::{self, Matroska, TrackKind},
+    mp4,
+    probe::{Probe, add_hdr_metadata},
+    read_at::up_to,
+    tools::{ToolError, Tools, local_file},
+};
+use ferrex_model::playback::facts::{
+    MediaFacts, SubtitleTrack, Transfer, VideoTrack,
+};
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+/// Raised when inspection records something new. Files inspected by an older
+/// version are inspected again in the background.
+pub const FACTS_VERSION: i32 = 1;
+
+/// How long to look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effort {
+    /// Someone is waiting to watch: headers and the file's own index only.
+    Quick,
+    /// Nobody is waiting. Formats without an index are read to the end.
+    Thorough,
+}
+
+/// Identifies the version of a file that was inspected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+impl Stamp {
+    pub async fn of(path: &Path) -> Result<Self, InspectError> {
+        let metadata = tokio::fs::metadata(path).await?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(InspectError::NotVideo);
+        }
+        let modified = metadata.modified()?;
+        let modified_ms = match modified.duration_since(UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_millis()),
+            Err(before) => i64::try_from(before.duration().as_millis())
+                .map(std::ops::Neg::neg),
+        };
+        Ok(Self {
+            size: metadata.len(),
+            modified_ms: modified_ms.unwrap_or(0),
+        })
+    }
+
+    pub fn modified(self) -> SystemTime {
+        let distance = Duration::from_millis(self.modified_ms.unsigned_abs());
+        if self.modified_ms < 0 {
+            UNIX_EPOCH - distance
+        } else {
+            UNIX_EPOCH + distance
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspection {
+    pub stamp: Stamp,
+    pub facts: MediaFacts,
+    /// Of the main picture. `None` when the file has no index and nobody has
+    /// read it to the end yet.
+    pub keyframes: Option<KeyframeIndex>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InspectError {
+    /// The file or the disk it is on is not there.
+    #[error("the file is not available: {0}")]
+    Unavailable(#[from] io::Error),
+    #[error("the file has no moving picture")]
+    NotVideo,
+    #[error("the file changed while it was being read")]
+    Changed,
+    #[error(transparent)]
+    Tool(#[from] ToolError),
+}
+
+const QUICK: Duration = Duration::from_secs(20);
+const PATIENT: Duration = Duration::from_secs(120);
+/// Long enough for 100 GB from a slow network disk.
+const WHOLE_FILE: Duration = Duration::from_secs(90 * 60);
+
+/// Inspects one file. Only this crate's own readers and FFprobe open it.
+pub async fn inspect(
+    tools: &Tools,
+    path: &Path,
+    effort: Effort,
+) -> Result<Inspection, InspectError> {
+    let probe = Probe {
+        tools,
+        path,
+        timeout: match effort {
+            Effort::Quick => QUICK,
+            Effort::Thorough => PATIENT,
+        },
+        background: effort == Effort::Thorough,
+    };
+    let stamp = Stamp::of(path).await?;
+    let mut facts = probe
+        .streams()
+        .await?
+        .facts()
+        .ok_or(InspectError::NotVideo)?;
+    let mut keyframes;
+    (facts, keyframes) = structure(path.to_owned(), facts).await?;
+
+    let main = facts.main_video().map(|track| track.index);
+    for track in &mut facts.video {
+        if Some(track.index) == main && has_hdr_metadata(track) {
+            // An unreadable first picture costs details, not playback.
+            match probe.first_picture(track.index).await {
+                Ok(data) => add_hdr_metadata(track, &data),
+                Err(error) => tracing::debug!(%error, "no HDR side data"),
+            }
+        }
+    }
+    if let (None, Effort::Thorough, Some(track)) =
+        (&keyframes, effort, facts.main_video())
+        && matches!(track.codec.as_str(), "h264" | "hevc" | "av1" | "vp9")
+    {
+        match read_to_the_end(&probe, track.index).await {
+            Ok(found) => keyframes = found,
+            Err(error) => tracing::info!(%error, "no keyframes found"),
+        }
+    }
+    if Stamp::of(path).await? != stamp {
+        return Err(InspectError::Changed);
+    }
+    Ok(Inspection {
+        stamp,
+        facts,
+        keyframes,
+    })
+}
+
+fn has_hdr_metadata(track: &VideoTrack) -> bool {
+    track.transfer == Transfer::Pq || track.dolby_vision.is_some()
+}
+
+/// What the container itself says beyond FFprobe's report.
+async fn structure(
+    path: PathBuf,
+    mut facts: MediaFacts,
+) -> Result<(MediaFacts, Option<KeyframeIndex>), InspectError> {
+    let read = move || {
+        let file = File::open(path)?;
+        let mut keyframes = None;
+        match facts.container.as_str() {
+            "matroska" => match read_matroska(&file, &mut facts) {
+                Ok(index) => keyframes = index,
+                Err(error) => tracing::debug!(%error, "no Matroska index"),
+            },
+            "mp4" => match mp4::tracks(&file) {
+                Ok(tracks) => keyframes = read_mp4(tracks, &mut facts),
+                Err(error) => tracing::debug!(%error, "no MP4 index"),
+            },
+            "mpegts" if has_timestamped_packets(&file)? => {
+                facts.container = "m2ts".into();
+            }
+            _ => {}
+        }
+        Ok((facts, keyframes))
+    };
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(io::Error::other)?
+}
+
+fn read_matroska(
+    file: &File,
+    facts: &mut MediaFacts,
+) -> Result<Option<KeyframeIndex>, matroska::MatroskaError> {
+    let structure = Matroska::open(file)?;
+    for track in &mut facts.video {
+        if let Some(entry) = structure.stream(track.index)
+            && entry.kind == TrackKind::Video
+        {
+            use_config(track, &entry.private);
+        }
+    }
+    let index = structure.index(file)?;
+    let is_indexed = |track: &SubtitleTrack| {
+        structure.stream(track.index).is_some_and(|entry| {
+            entry.kind == TrackKind::Subtitle
+                && entry.compression != matroska::Compression::Unsupported
+                && index.iter().any(|line| line.track == entry.number)
+                && index
+                    .iter()
+                    .filter(|line| line.track == entry.number)
+                    .all(|line| line.relative.is_some())
+        })
+    };
+    for track in &mut facts.subtitles {
+        track.indexed = is_indexed(track);
+    }
+    Ok(facts
+        .main_video()
+        .and_then(|track| structure.stream(track.index))
+        .and_then(|entry| matroska::keyframes(&index, entry.number)))
+}
+
+fn read_mp4(
+    mut tracks: Vec<mp4::Mp4Track>,
+    facts: &mut MediaFacts,
+) -> Option<KeyframeIndex> {
+    for track in &mut facts.video {
+        if let Some(entry) = tracks.get(track.index as usize)
+            && &entry.handler == b"vide"
+        {
+            use_config(track, &entry.config);
+        }
+    }
+    // Every sample's position is in the header, whatever it holds.
+    for track in &mut facts.subtitles {
+        track.indexed = tracks
+            .get(track.index as usize)
+            .is_some_and(|entry| &entry.sample_entry == b"tx3g");
+    }
+    let main = facts.main_video()?.index as usize;
+    tracks.get_mut(main)?.keyframes.take()
+}
+
+fn use_config(track: &mut VideoTrack, config: &[u8]) {
+    if let Some(name) = codec_string::from_config(&track.codec, config) {
+        track.codec_string = Some(name);
+    }
+}
+
+/// Blu-ray streams put four bytes in front of every packet, which most
+/// players of ordinary transport streams cannot skip.
+fn has_timestamped_packets(file: &File) -> io::Result<bool> {
+    let start = up_to(file, 0, 192 * 4)?;
+    Ok(start.len() >= 192 * 3
+        && start.iter().skip(4).step_by(192).all(|byte| *byte == 0x47)
+        && !start.iter().step_by(188).all(|byte| *byte == 0x47))
+}
+
+/// Lists keyframes by reading every packet.
+async fn read_to_the_end(
+    probe: &Probe<'_>,
+    stream: u32,
+) -> Result<Option<KeyframeIndex>, ToolError> {
+    let mut child = probe
+        .command()
+        .args(["-select_streams", &stream.to_string()])
+        .args(["-show_entries", "packet=pts_time,pos,flags"])
+        .args(["-of", "compact=p=0"])
+        .arg(local_file(probe.path))
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(ToolError::Start)?;
+    let mut lines =
+        BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+    let read = async {
+        let mut points: Vec<KeyPoint> = Vec::new();
+        while let Some(line) = lines.next_line().await? {
+            if let Some(point) = packet(&line)
+                // The index keeps no more than this either.
+                && points
+                    .last()
+                    .is_none_or(|last| point.time_ms.abs_diff(last.time_ms) >= 1000)
+            {
+                points.push(point);
+            }
+        }
+        Ok::<_, io::Error>((points, child.wait().await?))
+    };
+    let (points, status) = tokio::time::timeout(WHOLE_FILE, read)
+        .await
+        .map_err(|_| ToolError::TimedOut)?
+        .map_err(ToolError::Start)?;
+    if !status.success() {
+        return Ok(None);
+    }
+    Ok(KeyframeIndex::new(points))
+}
+
+/// A keyframe from `pts_time=1.500000|pos=564|flags=K__`.
+fn packet(line: &str) -> Option<KeyPoint> {
+    let field = |name: &str| {
+        line.trim()
+            .split('|')
+            .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+    };
+    if !field("flags")?.contains('K') {
+        return None;
+    }
+    let time: f64 = field("pts_time")?.parse().ok()?;
+    (time.is_finite() && time >= 0.0).then(|| KeyPoint {
+        time_ms: (time * 1000.0) as u64,
+        offset_kib: field("pos")
+            .and_then(|position| position.parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1024,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_model::playback::facts::Chroma;
+
+    fn tools() -> Tools {
+        Tools::new("ffmpeg", "ffprobe")
+    }
+
+    /// Twelve seconds of moving picture with a tone and one subtitle track.
+    async fn film(directory: &Path, name: &str, options: &[&str]) -> PathBuf {
+        let subtitles = directory.join("lines.srt");
+        std::fs::write(
+            &subtitles,
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst\n\n2\n00:00:07,500 --> 00:00:09,000\nSecond\n",
+        )
+        .unwrap();
+        let path = directory.join(name);
+        let mut arguments: Vec<std::ffi::OsString> = [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=25:duration=12",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=12",
+            "-i",
+        ]
+        .map(Into::into)
+        .to_vec();
+        arguments.push(subtitles.into());
+        arguments.extend(options.iter().map(Into::into));
+        arguments.push(path.clone().into());
+        let mut command = Tools::command(&tools().ffmpeg);
+        command.args(arguments);
+        Tools::output(command, 1 << 20, Duration::from_secs(60))
+            .await
+            .unwrap();
+        path
+    }
+
+    const VIDEO: &[&str] = &[
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        "high",
+        "-bf",
+        "2",
+        "-g",
+        "50",
+        "-sc_threshold",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+    ];
+
+    fn times(inspection: &Inspection) -> Vec<u64> {
+        inspection
+            .keyframes
+            .as_ref()
+            .expect("an index")
+            .points()
+            .iter()
+            .map(|point| point.time_ms)
+            .collect()
+    }
+
+    /// The containers disagree about edit lists, reordering and time scales.
+    /// Whatever they do, the index must match what FFmpeg will deliver.
+    #[tokio::test]
+    async fn every_container_gives_the_same_entry_points() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = [0, 2000, 4000, 6000, 8000, 10_000];
+        for (name, extra, container) in [
+            ("film.mkv", &["-map", "2:s", "-c:s", "srt"][..], "matroska"),
+            ("film.mp4", &["-map", "2:s", "-c:s", "mov_text"][..], "mp4"),
+            ("fast.mp4", &["-movflags", "faststart"][..], "mp4"),
+        ] {
+            let path =
+                film(directory.path(), name, &[VIDEO, extra].concat()).await;
+            let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+            assert_eq!(found.facts.container, container, "{name}");
+            assert_eq!(times(&found), expected, "{name}");
+            let video = found.facts.main_video().unwrap();
+            assert_eq!((video.width, video.height), (320, 180));
+            assert_eq!((video.bit_depth, video.chroma), (8, Chroma::C420));
+            assert!(
+                video
+                    .codec_string
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("avc1.64"),
+                "{name}: {:?}",
+                video.codec_string
+            );
+            assert!((found.facts.duration.unwrap() - 12.0).abs() < 0.2);
+            assert_eq!(found.facts.main_audio().unwrap().codec, "aac");
+            assert!(found.facts.subtitles.iter().all(|track| track.indexed));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_without_an_index_is_read_only_when_nobody_waits() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, format, container) in [
+            ("film.ts", &["-f", "mpegts"][..], "mpegts"),
+            (
+                "film.m2ts",
+                &["-f", "mpegts", "-mpegts_m2ts_mode", "1"][..],
+                "m2ts",
+            ),
+        ] {
+            let path =
+                film(directory.path(), name, &[VIDEO, format].concat()).await;
+            let quick = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+            assert_eq!(quick.facts.container, container);
+            assert_eq!(quick.keyframes, None);
+            let found =
+                inspect(&tools(), &path, Effort::Thorough).await.unwrap();
+            let start = (found.facts.start * 1000.0) as u64;
+            let relative: Vec<_> = times(&found)
+                .iter()
+                .map(|time| (time - start) / 1000)
+                .collect();
+            assert_eq!(relative, [0, 2, 4, 6, 8, 10], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unusable_files_are_told_apart_from_missing_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.mkv");
+        assert!(matches!(
+            inspect(&tools(), &missing, Effort::Quick).await,
+            Err(InspectError::Unavailable(_))
+        ));
+        let empty = directory.path().join("empty.mkv");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(matches!(
+            inspect(&tools(), &empty, Effort::Quick).await,
+            Err(InspectError::NotVideo)
+        ));
+        let text = directory.path().join("text.mkv");
+        std::fs::write(&text, b"this is not a film").unwrap();
+        assert!(matches!(
+            inspect(&tools(), &text, Effort::Quick).await,
+            Err(InspectError::Tool(ToolError::Failed(_)))
+        ));
+        let sound = film(
+            directory.path(),
+            "sound.mka",
+            &["-map", "1:a", "-c:a", "aac"],
+        )
+        .await;
+        assert!(matches!(
+            inspect(&tools(), &sound, Effort::Quick).await,
+            Err(InspectError::NotVideo)
+        ));
+    }
+
+    #[test]
+    fn stamps_survive_dates_before_1970() {
+        let stamp = Stamp {
+            size: 1,
+            modified_ms: -1500,
+        };
+        assert_eq!(stamp.modified(), UNIX_EPOCH - Duration::from_millis(1500));
+    }
+}

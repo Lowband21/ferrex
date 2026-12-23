@@ -138,6 +138,7 @@ ferrex-core = { path = "../ferrex-core" }
 ferrex-flatbuffers = { path = "../ferrex-flatbuffers" }
 ferrexctl = { path = "../ferrexctl" }
 ferrex-model = { path = "../ferrex-model", features = ["serde"] }
+ferrex-transcode = { path = "../ferrex-transcode" }
 
 [dev-dependencies]
 # Classifies the server's own refusals with the clients' decoder.

@@ -31,6 +31,7 @@ members = [
   "crates/ferrex-uniffi-bindgen",
   "crates/ferrex-contracts",
   "crates/ferrex-flatbuffers",
+  "crates/ferrex-transcode",
   "crates/ferrexctl",
 ]
 exclude = ["vendor/iroh"]

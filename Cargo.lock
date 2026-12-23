@@ -2705,6 +2705,7 @@ dependencies = [
  "ferrex-api-types",
  "ferrex-contracts",
  "ferrex-model",
+ "ferrex-transcode",
  "ffmpeg-next",
  "futures",
  "fuzzy-matcher",
@@ -3218,6 +3219,7 @@ dependencies = [
  "ferrex-flatbuffers",
  "ferrex-model",
  "ferrex-remote-core",
+ "ferrex-transcode",
  "ferrexctl",
  "ffmpeg-next",
  "flatbuffers",
@@ -3261,6 +3263,20 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ferrex-transcode"
+version = "0.1.2-alpha"
+dependencies = [
+ "ferrex-model",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

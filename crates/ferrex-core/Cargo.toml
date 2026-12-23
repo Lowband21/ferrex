@@ -23,6 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 ferrex-model = { workspace = true, features = ["serde", "chrono", "sqlx"] }
 ferrex-contracts = { workspace = true, features = ["serde", "chrono"] }
 ferrex-api-types.workspace = true
+ferrex-transcode = { path = "../ferrex-transcode" }
 # Serialization
 serde.workspace = true
 serde_json.workspace = true

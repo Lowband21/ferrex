@@ -101,7 +101,7 @@ pub mod scanner {
         /// Default file extensions treated as video assets by the scanner.
         pub const DEFAULT_VIDEO_FILE_EXTENSIONS: &[&str] = &[
             "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "mpg",
-            "mpeg", "3gp", "ts",
+            "mpeg", "3gp", "ts", "m2ts", "mts", "ogv",
         ];
 
         /// Convenience helper for consumers that work with owned strings.

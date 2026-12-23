@@ -1,0 +1,217 @@
+//! Knows what is in every video file, from the stored inspection when the
+//! file has not changed since, otherwise by looking.
+
+use chrono::{Duration as Interval, Utc};
+use ferrex_core::{
+    database::repositories::media_inspections::{
+        Facts, InspectionProgress, MediaInspections, Waiting,
+    },
+    error::MediaError,
+};
+use ferrex_transcode::{
+    inspect::{Effort, InspectError, Inspection, Stamp, inspect},
+    tools::{ToolError, Tools},
+};
+use sqlx::PgPool;
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+#[derive(Debug)]
+pub struct Inspector {
+    tools: Tools,
+    store: MediaInspections,
+    /// A burst of requests must not start dozens of programs at once.
+    slots: Semaphore,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InspectorError {
+    #[error(transparent)]
+    Inspect(#[from] InspectError),
+    /// Looked at before, and nothing changed since.
+    #[error("the file could not be understood: {0}")]
+    KnownFailure(String),
+    #[error("too many files are being inspected")]
+    Busy,
+    #[error(transparent)]
+    Store(#[from] MediaError),
+}
+
+/// How many files to look up at a time.
+const BATCH: i64 = 32;
+/// Longest a viewer waits behind other inspections.
+const QUEUE_TIME: Duration = Duration::from_secs(10);
+
+impl Inspector {
+    pub fn new(tools: Tools, pool: PgPool) -> Self {
+        Self {
+            tools,
+            store: MediaInspections::new(pool),
+            slots: Semaphore::new(4),
+        }
+    }
+
+    pub fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    pub async fn progress(&self) -> Result<InspectionProgress, MediaError> {
+        self.store.progress().await
+    }
+
+    /// What is in a file someone wants to watch now.
+    pub async fn facts(
+        &self,
+        media_file_id: Uuid,
+        path: &Path,
+    ) -> Result<Facts, InspectorError> {
+        let stamp = Stamp::of(path).await?;
+        if let Some(stored) = self.store.get(media_file_id).await?
+            && stored.stamp == stamp
+        {
+            match stored.outcome {
+                Ok(facts) => return Ok(facts),
+                Err(failure) if !failure.temporary => {
+                    return Err(InspectorError::KnownFailure(failure.reason));
+                }
+                Err(_) => {}
+            }
+        }
+        let _slot = tokio::time::timeout(QUEUE_TIME, self.slots.acquire())
+            .await
+            .map_err(|_| InspectorError::Busy)?
+            .map_err(|_| InspectorError::Busy)?;
+        let inspection = inspect(&self.tools, path, Effort::Quick).await?;
+        // Reading the file to the end may still find what this could not.
+        let complete = inspection.keyframes.is_some();
+        if let Err(error) =
+            self.store.store(media_file_id, &inspection, complete).await
+        {
+            tracing::warn!(%media_file_id, %error, "inspection was not stored");
+        }
+        let Inspection {
+            facts, keyframes, ..
+        } = inspection;
+        Ok(Facts { facts, keyframes })
+    }
+
+    /// Inspects a waiting file and stores what came of it. False when the file
+    /// could not be reached.
+    async fn refresh(&self, file: &Waiting) -> Result<bool, MediaError> {
+        let id = file.media_file_id;
+        // Taken first: a file still being written then counts as changed.
+        let stamp = Stamp::of(&file.path).await.unwrap_or_default();
+        let error =
+            match inspect(&self.tools, &file.path, Effort::Thorough).await {
+                Ok(inspection) => {
+                    self.store.store(id, &inspection, true).await?;
+                    return Ok(true);
+                }
+                Err(error) => error,
+            };
+        tracing::debug!(%id, %error, "video file could not be inspected");
+        let retry = match &error {
+            InspectError::NotVideo
+            | InspectError::Tool(ToolError::Failed(_)) => None,
+            InspectError::Changed => Some(Interval::minutes(10)),
+            InspectError::Unavailable(_) => Some(Interval::hours(1)),
+            InspectError::Tool(_) => Some(Interval::days(1)),
+        };
+        self.store
+            .store_failure(
+                id,
+                stamp,
+                reason(&error),
+                retry.map(|after| Utc::now() + after),
+            )
+            .await?;
+        Ok(!matches!(error, InspectError::Unavailable(_)))
+    }
+}
+
+/// Kept in the database and shown to administrators, so without file names.
+fn reason(error: &InspectError) -> &'static str {
+    match error {
+        InspectError::Unavailable(_) => "The file could not be opened",
+        InspectError::NotVideo => "The file has no moving picture",
+        InspectError::Changed => "The file was being written",
+        InspectError::Tool(ToolError::Start(_)) => "FFprobe could not run",
+        InspectError::Tool(ToolError::TimedOut) => {
+            "Reading the file took too long"
+        }
+        InspectError::Tool(_) => "The file is damaged or not a video",
+    }
+}
+
+/// Works through every file nobody has looked at, one at a time and at the
+/// lowest priority, and then keeps up with the scanner.
+pub fn spawn(
+    inspector: Arc<Inspector>,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            () = run(&inspector) => {}
+        }
+    })
+}
+
+async fn run(inspector: &Inspector) {
+    /// The disk is probably gone; asking about every file will not help.
+    const UNREACHABLE: u32 = 8;
+    let mut working = false;
+    let mut unreachable = 0;
+    loop {
+        let files = match inspector.store.waiting(BATCH).await {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::warn!(%error, "could not look for new video files");
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                continue;
+            }
+        };
+        if working == files.is_empty() {
+            working = !working;
+            let progress = inspector.progress().await.unwrap_or_default();
+            tracing::info!(
+                files = progress.files,
+                inspected = progress.inspected,
+                failed = progress.failed,
+                working,
+                "video file inspection"
+            );
+        }
+        if files.is_empty() {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        }
+        for file in &files {
+            let started = Instant::now();
+            match inspector.refresh(file).await {
+                Ok(true) => unreachable = 0,
+                Ok(false) => unreachable += 1,
+                Err(error) => {
+                    tracing::warn!(%error, "inspection was not stored");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    break;
+                }
+            }
+            if unreachable >= UNREACHABLE {
+                unreachable = 0;
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                break;
+            }
+            // Leaves the disk idle for a third of the time.
+            let pause = (started.elapsed() / 2)
+                .clamp(Duration::from_millis(20), Duration::from_secs(2));
+            tokio::time::sleep(pause).await;
+        }
+    }
+}

@@ -264,17 +264,4 @@ impl MediaFile {
             library_id,
         })
     }
-
-    pub fn is_video_file(&self) -> bool {
-        let video_extensions =
-            ["mp4", "mkv", "avi", "mov", "webm", "flv", "wmv"];
-
-        if let Some(extension) = self.path.extension()
-            && let Some(ext_str) = extension.to_str()
-        {
-            return video_extensions.contains(&ext_str.to_lowercase().as_str());
-        }
-
-        false
-    }
 }

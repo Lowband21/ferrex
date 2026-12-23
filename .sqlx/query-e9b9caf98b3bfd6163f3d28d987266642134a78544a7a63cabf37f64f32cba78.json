@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO media_inspections (\n                media_file_id, source_size, source_modified_ms, facts_version,\n                complete, failure, retry_at\n            )\n            VALUES ($1, $2, $3, $4, true, $5, $6)\n            ON CONFLICT (media_file_id) DO UPDATE SET\n                source_size = EXCLUDED.source_size,\n                source_modified_ms = EXCLUDED.source_modified_ms,\n                facts_version = EXCLUDED.facts_version,\n                complete = true,\n                facts = NULL,\n                keyframes = NULL,\n                failure = EXCLUDED.failure,\n                retry_at = EXCLUDED.retry_at,\n                inspected_at = now()\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e9b9caf98b3bfd6163f3d28d987266642134a78544a7a63cabf37f64f32cba78"
+}

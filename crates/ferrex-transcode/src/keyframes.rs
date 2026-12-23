@@ -1,0 +1,185 @@
+//! Where a video can be entered.
+//!
+//! A copied stream can only be cut at keyframes, so the whole playlist is
+//! known as soon as these are. Matroska and MP4 files list them; reading that
+//! list takes a few hundred kilobytes even for a 70 GB film.
+
+/// One place where decoding can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPoint {
+    /// Presentation time in milliseconds.
+    pub time_ms: u64,
+    /// Position in the file in KiB: enough to tell how many bytes lie between
+    /// two points, not to find one.
+    pub offset_kib: u64,
+}
+
+/// Keyframes in presentation order, at most one a second. Files made of
+/// nothing but keyframes would otherwise take megabytes to describe.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyframeIndex {
+    points: Vec<KeyPoint>,
+}
+
+const SPACING_MS: u64 = 1000;
+const ENCODING: u8 = 1;
+/// A day of video with a keyframe every second.
+const MAX_POINTS: usize = 86_400;
+
+impl KeyframeIndex {
+    /// `None` when there is nothing to seek to.
+    pub fn new(mut points: Vec<KeyPoint>) -> Option<Self> {
+        points.sort_by_key(|point| point.time_ms);
+        let mut next = 0;
+        points.retain(|point| {
+            let keep = point.time_ms >= next;
+            if keep {
+                next = point.time_ms + SPACING_MS;
+            }
+            keep
+        });
+        (!points.is_empty() && points.len() <= MAX_POINTS)
+            .then_some(Self { points })
+    }
+
+    pub fn points(&self) -> &[KeyPoint] {
+        &self.points
+    }
+
+    /// The longest stretch that cannot be entered, up to `end_ms`.
+    pub fn longest_gap_ms(&self, end_ms: u64) -> u64 {
+        let last = self.points.last().map_or(0, |point| point.time_ms);
+        self.points
+            .windows(2)
+            .map(|pair| pair[1].time_ms - pair[0].time_ms)
+            .chain([end_ms.saturating_sub(last)])
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Differences between neighbours, seven bits to a byte: about four bytes
+    /// for each keyframe.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(8 + self.points.len() * 5);
+        bytes.push(ENCODING);
+        write_number(&mut bytes, self.points.len() as u64);
+        let (mut time, mut offset) = (0, 0);
+        for point in &self.points {
+            write_number(&mut bytes, point.time_ms - time);
+            // Positions go backwards in files that were not written in order.
+            let step = point.offset_kib.wrapping_sub(offset) as i64;
+            write_number(&mut bytes, ((step << 1) ^ (step >> 63)) as u64);
+            (time, offset) = (point.time_ms, point.offset_kib);
+        }
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (&version, mut rest) = bytes.split_first()?;
+        if version != ENCODING {
+            return None;
+        }
+        let count = usize::try_from(read_number(&mut rest)?).ok()?;
+        if count == 0 || count > MAX_POINTS {
+            return None;
+        }
+        let mut points = Vec::with_capacity(count);
+        let (mut time, mut offset) = (0u64, 0u64);
+        for _ in 0..count {
+            time = time.checked_add(read_number(&mut rest)?)?;
+            let step = read_number(&mut rest)?;
+            let step = (step >> 1) as i64 ^ -((step & 1) as i64);
+            offset = offset.checked_add_signed(step)?;
+            points.push(KeyPoint {
+                time_ms: time,
+                offset_kib: offset,
+            });
+        }
+        rest.is_empty().then_some(Self { points })
+    }
+}
+
+fn write_number(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        bytes.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+}
+
+fn read_number(bytes: &mut &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let (&byte, rest) = bytes.split_first()?;
+        *bytes = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(points: &[(u64, u64)]) -> KeyframeIndex {
+        KeyframeIndex::new(
+            points
+                .iter()
+                .map(|&(time_ms, offset_kib)| KeyPoint {
+                    time_ms,
+                    offset_kib,
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn stored_form_is_small_and_exact() {
+        let film: Vec<_> = (0..1800)
+            .map(|n| (n * 4004 + n % 3, 40 + n * 38_000))
+            .collect();
+        let film = index(&film);
+        let bytes = film.encode();
+        assert!(bytes.len() < 1800 * 6, "{} bytes", bytes.len());
+        assert_eq!(KeyframeIndex::decode(&bytes), Some(film));
+    }
+
+    #[test]
+    fn unordered_files_and_damaged_rows_are_handled() {
+        let mixed = index(&[(5000, 90), (0, 700), (12_000, 10)]);
+        assert_eq!(
+            mixed.points().iter().map(|p| p.time_ms).collect::<Vec<_>>(),
+            [0, 5000, 12_000]
+        );
+        let bytes = mixed.encode();
+        assert_eq!(KeyframeIndex::decode(&bytes), Some(mixed));
+        assert_eq!(KeyframeIndex::decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(KeyframeIndex::decode(&[]), None);
+        assert_eq!(KeyframeIndex::decode(&[9, 1, 0, 0]), None);
+        assert_eq!(KeyframeIndex::decode(&[1, 0xff, 0xff, 0xff, 0x7f]), None);
+    }
+
+    #[test]
+    fn all_keyframe_files_are_thinned() {
+        let frames: Vec<_> = (0..240).map(|n| (n * 42, n)).collect();
+        let thinned = index(&frames);
+        assert_eq!(thinned.points().len(), 10);
+        assert!(
+            thinned
+                .points()
+                .windows(2)
+                .all(|pair| pair[1].time_ms - pair[0].time_ms >= 1000)
+        );
+    }
+
+    #[test]
+    fn longest_gap_includes_the_end_of_the_film() {
+        let points = index(&[(0, 0), (4000, 1), (9000, 2)]);
+        assert_eq!(points.longest_gap_ms(12_000), 5000);
+        assert_eq!(points.longest_gap_ms(30_000), 21_000);
+    }
+}

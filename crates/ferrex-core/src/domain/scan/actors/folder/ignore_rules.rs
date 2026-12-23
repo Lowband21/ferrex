@@ -138,6 +138,15 @@ impl IgnoreRules {
                 break;
             };
             let directory = is_dir || candidate != path;
+            // A Blu-ray's folder holds its film in pieces, among trailers and
+            // menus. None of the pieces is something to list.
+            if directory
+                && candidate
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("BDMV"))
+            {
+                return true;
+            }
             if let Some(ancestor_rules) = self.jellyfin.iter().find(|matcher| {
                 candidate != matcher.path()
                     && candidate.starts_with(matcher.path())
@@ -245,6 +254,12 @@ mod tests {
         assert!(rules.excludes(
             root,
             &season.join("skip-this/episode.mkv"),
+            false
+        ));
+
+        assert!(rules.excludes(
+            root,
+            &show.join("BDMV/STREAM/00001.m2ts"),
             false
         ));
 

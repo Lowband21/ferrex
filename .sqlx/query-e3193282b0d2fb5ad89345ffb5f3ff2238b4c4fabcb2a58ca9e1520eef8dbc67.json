@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT source_size, source_modified_ms, facts_version, complete,\n                   facts, keyframes, failure,\n                   retry_at IS NOT NULL AS \"temporary!\"\n            FROM media_inspections\n            WHERE media_file_id = $1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_size",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_modified_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "facts_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "complete",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "facts",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "keyframes",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 6,
+        "name": "failure",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "temporary!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "e3193282b0d2fb5ad89345ffb5f3ff2238b4c4fabcb2a58ca9e1520eef8dbc67"
+}

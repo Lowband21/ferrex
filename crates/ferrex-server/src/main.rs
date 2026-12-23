@@ -1257,6 +1257,10 @@ where
     let shutdown = context.shutdown_token();
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
+    let inspection = ferrex_server::infra::playback::inspector::spawn(
+        Arc::clone(state.inspector()),
+        shutdown.child_token(),
+    );
     let remote = context.remote();
     let remote_shutdown = shutdown.clone();
     tokio::spawn(async move {
@@ -1321,7 +1325,8 @@ where
     let orchestrator = context.scan_control().orchestrator();
     tokio::join!(
         orchestrator.shutdown_filesystem_watchers(),
-        catalog_worker.shutdown()
+        catalog_worker.shutdown(),
+        async { drop(inspection.await) }
     );
     info!(
         phase = "watchers_and_catalog",
