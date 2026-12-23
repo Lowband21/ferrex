@@ -30,6 +30,8 @@ pub enum InteractionMessage {
     MouseMoved,
     /// Stable native ID of a desktop command on the current frame.
     MediaFocus(iced::widget::Id),
+    DetailMenu(bool),
+    DetailMenuSelected(Box<UiMessage>),
     MediaHovered(PosterInstanceKey),
     MediaUnhovered(PosterInstanceKey),
 }
@@ -54,6 +56,8 @@ impl InteractionMessage {
             Self::KineticScroll(_) => "UI::KineticScroll",
 
             Self::MouseMoved => "UI::MouseMoved",
+            Self::DetailMenu(_) => "UI::DetailMenu",
+            Self::DetailMenuSelected(_) => "UI::DetailMenuSelected",
             Self::MediaFocus(_) => "UI::MediaFocus",
             Self::MediaHovered(_) => "UI::MediaHovered",
             Self::MediaUnhovered(_) => "UI::MediaUnhovered",
@@ -78,6 +82,10 @@ impl std::fmt::Debug for InteractionMessage {
             Self::HomeFocusTick(_) => write!(f, "UI::AllFocusTick"),
             Self::KineticScroll(_) => write!(f, "UI::KineticScroll"),
             Self::MouseMoved => write!(f, "UI::MouseMoved"),
+            Self::DetailMenu(_) => f.write_str("UI::DetailMenu"),
+            Self::DetailMenuSelected(_) => {
+                f.write_str("UI::DetailMenuSelected")
+            }
             Self::MediaFocus(_) => f.write_str("UI::MediaFocus"),
             Self::MediaHovered(key) => {
                 write!(f, "UI::MediaHovered({:?})", key.media_id)

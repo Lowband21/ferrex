@@ -656,6 +656,29 @@ fn native_media_keyboard_return_and_save_focus() {
     let state = stage_live(
         state,
         &[
+            focus("detail-action-save-to-collection".into()),
+            tab(),
+            Step::Input("type enter"),
+            Step::Input("type escape"),
+            Step::Input("type enter"),
+        ],
+        &output.join("keyboard-reopened-more.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.navigation.watch_menu_visible());
+    let state = stage_live(
+        state,
+        &[Step::Input("click (84,648)")],
+        &output.join("closed-more.png"),
+        size,
+    );
+    assert!(!state.domains.ui.state.navigation.watch_menu_visible());
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail{movie_id} if movie_id.to_uuid()==first)
+    );
+    let state = stage_live(
+        state,
+        &[
             focus("detail-action-play".into()),
             tab(),
             Step::Input("type enter"),

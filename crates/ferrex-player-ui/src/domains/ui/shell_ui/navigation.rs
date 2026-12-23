@@ -103,6 +103,8 @@ pub struct NavigationHost {
     bound: Option<Authority>,
     /// The action on the current frame. Captured with its scroll anchor.
     media_focus: Option<Id>,
+    /// The watch menu belongs only to this frame and never enters history.
+    pub(crate) detail_menu: bool,
     permitted: Option<Vec<LibraryKey>>,
 }
 
@@ -134,6 +136,7 @@ impl Default for NavigationHost {
             backing: false,
             bound: None,
             media_focus: None,
+            detail_menu: false,
             permitted: None,
         }
     }
@@ -158,6 +161,10 @@ impl NavigationHost {
     /// A playback layer is open.
     pub fn playing(&self) -> bool {
         self.view.playback.is_some()
+    }
+
+    pub fn watch_menu_visible(&self) -> bool {
+        self.detail_menu
     }
 
     pub(crate) fn remember_media_focus(&mut self, id: Id) {
@@ -449,6 +456,7 @@ fn step(state: &mut State, event: NavEvent) -> Task<DomainMessage> {
     if let Some(view) = step.view {
         if view.top.id != previous.top.id {
             host.media_focus = None;
+            host.detail_menu = false;
         }
         host.view = view;
     }

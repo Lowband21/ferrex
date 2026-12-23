@@ -64,6 +64,14 @@ impl DetailPageModel {
         }
     }
 
+    pub(crate) fn show_watch_menu(&mut self, open: bool) {
+        if let Some(more) =
+            self.actions.iter_mut().find(|a| !a.menu_items.is_empty())
+        {
+            more.menu_open = open;
+        }
+    }
+
     pub fn with_eyebrow(mut self, eyebrow: impl Into<String>) -> Self {
         self.eyebrow = Some(eyebrow.into());
         self
@@ -394,6 +402,7 @@ pub struct DetailAction {
     pub role: DetailActionRole,
     pub on_press: Option<UiMessage>,
     pub menu_items: Vec<DetailActionMenuItem>,
+    pub(crate) menu_open: bool,
 }
 
 impl DetailAction {
@@ -410,6 +419,7 @@ impl DetailAction {
             role: DetailActionRole::Primary,
             on_press: Some(on_press),
             menu_items: Vec::new(),
+            menu_open: false,
         }
     }
 
@@ -426,6 +436,7 @@ impl DetailAction {
             role: DetailActionRole::Secondary,
             on_press: Some(on_press),
             menu_items: Vec::new(),
+            menu_open: false,
         }
     }
 
@@ -438,6 +449,7 @@ impl DetailAction {
             role: DetailActionRole::Secondary,
             on_press: None,
             menu_items: Vec::new(),
+            menu_open: false,
         }
     }
 
@@ -454,6 +466,7 @@ impl DetailAction {
             role: DetailActionRole::Secondary,
             on_press: None,
             menu_items,
+            menu_open: false,
         }
     }
 

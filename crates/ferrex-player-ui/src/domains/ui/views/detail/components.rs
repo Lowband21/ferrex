@@ -2590,6 +2590,86 @@ fn view_action_menu(
     let width = plan.action_cluster.button_width;
     let height = plan.action_cluster.button_height;
     let paint = detail_action_style(action.role, false, plan, sizes);
+    if plan.composition != DetailComposition::TenFoot {
+        use crate::domains::ui::{
+            interaction_ui::InteractionMessage,
+            views::browse_controls::native::popup_host, widgets::dropdown_menu,
+        };
+        const MORE: &str = "detail-watch-menu";
+        let open: UiMessage = InteractionMessage::DetailMenu(true).into();
+        use crate::{
+            domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
+            infra::theme::accent,
+        };
+        // Retain the trigger as the focus target for Escape. Only the
+        // active menu item should carry a ring while the popup is open.
+        let focus = accent::focus_on_slate(accent::accent());
+        let trigger = keyboard_action_with_id_and_focus_ring(
+            button(container(label_row).center_x(width).center_y(height))
+                .padding(0)
+                .style(paint)
+                .on_press(open.clone()),
+            open,
+            plan.scale,
+            MORE,
+            if action.menu_open {
+                iced::Color::TRANSPARENT
+            } else {
+                focus
+            },
+        );
+        let popup = action.menu_open.then(|| {
+            let mut list = Column::new();
+            for (index, item) in action.menu_items.iter().enumerate() {
+                let command = item.on_press.clone().map(|command| {
+                    UiMessage::from(InteractionMessage::DetailMenuSelected(
+                        Box::new(command),
+                    ))
+                });
+                let row = button(
+                    text(menu_item_label(item))
+                        .size(sizes.font.caption)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .width(Length::Fill)
+                .padding([sizes.scale(10.), sizes.spacing.md])
+                .on_press_maybe(command.clone())
+                .style(
+                    ControlStyle::desktop(sizes)
+                        .button(ControlRole::Quiet, ControlState::default()),
+                );
+                let entry: Element<'static, UiMessage> =
+                    if let Some(command) = command {
+                        keyboard_action_with_id_and_focus_ring(
+                            row,
+                            command,
+                            plan.scale,
+                            format!("{MORE}-{index}"),
+                            focus,
+                        )
+                    } else {
+                        row.into()
+                    };
+                list = list.push(entry);
+            }
+            let surface = dropdown_menu::panel(
+                scrollable(list).id("detail-menu-scroll"),
+                224. * plan.scale,
+                plan.scale,
+            );
+            container(surface)
+                .padding(iced::Padding::ZERO.top(sizes.spacing.xs))
+                .into()
+        });
+        return popup_host(
+            trigger,
+            popup,
+            action.menu_open.then_some(MORE),
+            InteractionMessage::DetailMenu(false).into(),
+        );
+    }
+
+    // Keep the established controller popup and inert label for TV.
     // The menu bar clips its own text in a live, scrolled desktop window.
     // Keep the native hit target, popup and dismissal together. Paint the
     // inert label above that target in the same layer as Play and Save.

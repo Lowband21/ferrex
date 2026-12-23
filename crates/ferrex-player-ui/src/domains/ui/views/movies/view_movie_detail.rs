@@ -176,6 +176,9 @@ fn build_movie_detail_model(
     model.metadata =
         movie_metadata_pills(state, media_id, movie, movie_details);
     model.actions = movie_actions(state, media_id);
+    model.show_watch_menu(
+        state.domains.ui.state.navigation.watch_menu_visible(),
+    );
     if let Some(item) =
         crate::domains::ui::views::detail::page::verified_watch_item(
             state, media_id,

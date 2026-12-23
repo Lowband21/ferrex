@@ -65,12 +65,12 @@ pub fn panel<'a>(
         .padding(4.0 * scale)
         .width(width)
         .max_height(520.0 * scale)
-        .style(|_| container::Style {
+        .style(move |_| container::Style {
             background: Some(iced::Color::from_rgba8(17, 29, 37, 0.92).into()),
             border: iced::Border {
                 color: iced::Color::from_rgba8(85, 112, 123, 0.65),
                 width: 1.0,
-                ..Default::default()
+                radius: (8.0 * scale).into(),
             },
             ..Default::default()
         })

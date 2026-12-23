@@ -55,6 +55,22 @@ pub fn update_interaction_ui(
             state.domains.ui.state.carousel_focus.record_mouse_move(now);
             DomainUpdateResult::task(Task::none())
         }
+        InteractionMessage::DetailMenu(open) => {
+            state.domains.ui.state.navigation.detail_menu =
+                open && !state.interface_mode.is_tenfoot();
+            DomainUpdateResult::task(Task::none())
+        }
+        InteractionMessage::DetailMenuSelected(command) => {
+            let open = std::mem::take(
+                &mut state.domains.ui.state.navigation.detail_menu,
+            );
+            if open && !state.interface_mode.is_tenfoot() {
+                return DomainUpdateResult::task(Task::done(
+                    DomainMessage::Ui(*command),
+                ));
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         InteractionMessage::MediaFocus(id) => {
             if !state.interface_mode.is_tenfoot() {
                 state.domains.ui.state.navigation.remember_media_focus(id);
