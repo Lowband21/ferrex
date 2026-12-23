@@ -265,10 +265,6 @@ pub fn handle_home_focus_tick(
         return Task::none();
     };
 
-    if !home_state.focus.vertical_animator.is_active_at(now) {
-        return Task::none();
-    }
-
     // Use frame-synchronized timestamp for smooth animation
     if let Some(next_y) = home_state.focus.vertical_animator.tick_at(now) {
         home_state.focus.scroll_y = next_y;
@@ -310,6 +306,22 @@ mod tests {
                 .keyboard_active_key
                 .clone(),
         )
+    }
+
+    #[tokio::test]
+    async fn late_frame_reaches_the_next_home_row_and_stops() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        drop(start_vertical_snap_to_y(&mut state, 315.));
+        drop(handle_home_focus_tick(
+            &mut state,
+            Instant::now() + std::time::Duration::from_secs(5),
+        ));
+        let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
+        else {
+            unreachable!()
+        };
+        assert_eq!(home.focus.scroll_y, 315.);
+        assert!(!home.focus.vertical_animator.needs_frame());
     }
 
     #[tokio::test]

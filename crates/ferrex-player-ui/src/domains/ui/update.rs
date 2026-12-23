@@ -237,7 +237,8 @@ fn update_frame_tick(state: &mut State, now: Instant) -> DomainUpdateResult {
         && let Some(crate::domains::ui::tabs::TabState::Home(all_state)) = state
             .tab_manager
             .get_tab(crate::domains::ui::tabs::TabId::Home)
-        && all_state.focus.vertical_animator.is_active()
+        && super::home_rows::runtime::active(state)
+        && all_state.focus.vertical_animator.needs_frame()
     {
         tasks.push(
             home_focus::handle_home_focus_tick(state, now)
@@ -246,60 +247,14 @@ fn update_frame_tick(state: &mut State, now: Instant) -> DomainUpdateResult {
     }
 
     // ========== CAROUSEL MOTION (HORIZONTAL + SNAPPING) ==========
-    // Only tick carousels that may be active in the current context.
+    if super::update_handlers::moving_carousels(state)
+        .next()
+        .is_some()
     {
-        use crate::domains::ui::tabs::TabState;
-        use crate::domains::ui::types::ViewState;
-        use crate::domains::ui::views::virtual_carousel::types::CarouselKey;
-        let mut keys: Vec<CarouselKey> =
-            match state.domains.ui.state.view.clone() {
-                ViewState::SeriesDetail { series_id, .. } => {
-                    vec![CarouselKey::ShowSeasons(series_id.to_uuid())]
-                }
-                ViewState::SeasonDetail { season_id, .. } => {
-                    vec![CarouselKey::SeasonEpisodes(season_id.to_uuid())]
-                }
-                _ => Vec::new(),
-            };
-
-        // If in All view (curated), include its active carousel key
-        if in_all_curated
-            && let Some(TabState::Home(all_state)) = state
-                .tab_manager
-                .get_tab(crate::domains::ui::tabs::TabId::Home)
-            && let Some(k) = all_state.focus.active_carousel.clone()
-        {
-            keys.push(k);
-        }
-
-        if !keys.is_empty() {
-            let reg = &state.domains.ui.state.carousel_registry;
-            let mut any_active = false;
-            for key in keys {
-                let scroller_active = reg
-                    .get_scroller(&key)
-                    .map(|s| s.is_active())
-                    .unwrap_or(false);
-                let animator_active = reg
-                    .get_animator(&key)
-                    .map(|a| a.is_active())
-                    .unwrap_or(false);
-                if scroller_active || animator_active {
-                    any_active = true;
-                    break;
-                }
-            }
-
-            if any_active {
-                tasks.push(
-                    handle_virtual_carousel_message(
-                        state,
-                        VCM::MotionTick(now),
-                    )
-                    .map(DomainMessage::Ui),
-                );
-            }
-        }
+        tasks.push(
+            handle_virtual_carousel_message(state, VCM::MotionTick(now))
+                .map(DomainMessage::Ui),
+        );
     }
 
     // ========== BACKGROUND + POSTER MENU TRANSITIONS ==========

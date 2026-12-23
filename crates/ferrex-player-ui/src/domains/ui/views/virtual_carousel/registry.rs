@@ -82,6 +82,8 @@ impl CarouselRegistry {
         &mut self,
         key: &CarouselKey,
     ) -> Option<VirtualCarouselState> {
+        self.animators.remove(key);
+        self.motion_states.remove(key);
         self.scrollers.remove(key);
         self.states.remove(key)
     }
@@ -145,6 +147,26 @@ impl CarouselRegistry {
         key: &CarouselKey,
     ) -> Option<&mut MotionController> {
         self.scrollers.get_mut(key)
+    }
+
+    pub(crate) fn moving_keys(&self) -> impl Iterator<Item = &CarouselKey> {
+        let snaps = self
+            .animators
+            .iter()
+            .filter(|(_, a)| a.needs_frame())
+            .map(|(k, _)| k);
+        let kinetic = self
+            .scrollers
+            .iter()
+            .filter(|(k, s)| {
+                s.is_active()
+                    && !self
+                        .animators
+                        .get(*k)
+                        .is_some_and(SnapAnimator::needs_frame)
+            })
+            .map(|(k, _)| k);
+        snaps.chain(kinetic)
     }
 
     pub fn ensure_animator(&mut self, key: &CarouselKey) -> &mut SnapAnimator {

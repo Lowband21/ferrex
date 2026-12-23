@@ -961,6 +961,70 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
 }
 
 #[tokio::test]
+async fn continue_watching_reaches_its_final_card_when_the_window_fits_both_but_the_rail_does_not()
+ {
+    use crate::domains::ui::{
+        tabs::TabId,
+        update_handlers,
+        views::virtual_carousel::{
+            messages::VirtualCarouselMessage, registry::MotionState,
+        },
+    };
+    let (mut state, server) = fixture_transport(|_| {}, vec![]).await;
+    server.join().unwrap();
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state.tab_manager.set_active_tab(TabId::Home);
+    state.tab_manager.get_or_create_tab(TabId::Home);
+    mutate_projection(&mut state, |wire| {
+        six_by_forty(wire);
+        wire.rows.truncate(1);
+        wire.rows[0].items.truncate(2);
+    });
+    runtime::initialize(&mut state);
+    let key = runtime::row_key("measured_row_0");
+    let resize = |state: &mut State, w| {
+        drop(update_handlers::handle_window_resized(
+            state,
+            iced::Size::new(w, 560.),
+        ))
+    };
+    resize(&mut state, 1080.);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&key)
+            .unwrap()
+            .max_scroll,
+        0.
+    );
+    // Subtracting both insets at this width leaves 840 pixels for 864
+    // pixels of content. The first arrow press must cover the entire gap.
+    resize(&mut state, 900.);
+    for refresh_scale in [false, true] {
+        if refresh_scale {
+            crate::domains::settings::update::refresh_scaled_runtime(
+                &mut state,
+            );
+        }
+        let rail = state.domains.ui.state.carousel_registry.get(&key).unwrap();
+        assert!((rail.max_scroll - 24.).abs() < 0.6);
+    }
+    drop(update_handlers::handle_virtual_carousel_message(
+        &mut state,
+        VirtualCarouselMessage::NextItem(key.clone()),
+    ));
+    let MotionState::Snap { target_x, .. } =
+        state.domains.ui.state.carousel_registry.motion_state(&key)
+    else {
+        panic!("the last card is still clipped");
+    };
+    assert!((target_x - 24.).abs() < 0.6);
+}
+
+#[tokio::test]
 async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_back()
  {
     use crate::domains::ui::tabs::{TabId, TabState};

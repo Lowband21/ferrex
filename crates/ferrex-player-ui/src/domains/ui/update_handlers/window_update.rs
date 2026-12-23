@@ -174,11 +174,15 @@ pub fn handle_window_resized(state: &mut State, size: Size) -> Task<UiMessage> {
     // foreground-stage width until Iced reports the exact scroll viewport.
     let carousel_keys = state.domains.ui.state.carousel_registry.keys();
     let detail_width = detail_rail_viewport_width(state, size.width.max(1.0));
+    let home_widths =
+        crate::domains::ui::home_rows::runtime::resized_viewports(state);
     {
         let reg = &mut state.domains.ui.state.carousel_registry;
         for key in &carousel_keys {
             let viewport_width = if key.is_detail_rail() {
                 detail_width
+            } else if let Some(width) = home_widths.get(key) {
+                *width
             } else {
                 size.width.max(1.0)
             };

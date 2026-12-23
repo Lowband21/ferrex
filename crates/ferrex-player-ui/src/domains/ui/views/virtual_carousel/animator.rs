@@ -101,21 +101,23 @@ impl SnapAnimator {
         self.animation.interpolate(self.start, self.target, now)
     }
 
-    /// Tick the animation at a specific time and return the current position.
-    ///
-    /// Returns `Some(position)` if animating or just finished, `None` if inactive.
-    /// Use with timestamps from `window::frames()` for frame-synchronized updates.
-    pub fn tick_at(&self, now: Instant) -> Option<f32> {
-        if self.animation.is_animating(now) {
-            Some(self.animation.interpolate(self.start, self.target, now))
-        } else {
-            // Return final target when animation completes
-            if self.animation.value() {
-                Some(self.target)
-            } else {
-                None
-            }
+    /// Keep requesting frames until the exact destination has been delivered.
+    /// The animation can expire between two display refreshes.
+    pub(crate) fn needs_frame(&self) -> bool {
+        self.animation.value()
+    }
+
+    /// Consume the final frame once, even if the display missed the deadline.
+    pub fn tick_at(&mut self, now: Instant) -> Option<f32> {
+        if !self.needs_frame() {
+            return None;
         }
+        if self.is_active_at(now) {
+            return Some(self.value_at(now));
+        }
+        let destination = self.target;
+        self.cancel();
+        Some(destination)
     }
 
     /// Cancel the current animation immediately.

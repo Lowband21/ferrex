@@ -563,135 +563,151 @@ pub fn handle_virtual_carousel_message(
             Task::none()
         }
         VCM::MotionTick(now) => {
-            let Some(key) = active_carousel_key(state) else {
-                return Task::none();
-            };
+            let keys: Vec<_> = moving_carousels(state).cloned().collect();
+            Task::batch(
+                keys.into_iter().map(|key| tick_carousel(state, key, now)),
+            )
+        }
+    }
+}
 
-            // Gather immutable data first to avoid multiple mutable borrows
-            let (stride, current_x, max_scroll, scroll_id);
+// Focus decides where a new command goes. Moving the pointer to a different
+// row must not redirect a frame or strand a previous row between stops.
+pub(crate) fn moving_carousels(
+    state: &State,
+) -> impl Iterator<Item = &CarouselKey> {
+    let visible = !state.interface_mode.is_tenfoot()
+        && !state.domains.search.state.presentation.is_open()
+        && (!matches!(
+            state.domains.ui.state.view,
+            crate::domains::ui::types::ViewState::Library
+        ) || (matches!(state.domains.ui.state.scope, Scope::Home)
+            && matches!(state.tab_manager.active_tab_id(), TabId::Home)));
+    state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .moving_keys()
+        .filter(move |key| {
+            visible && carousel_key_is_registered_and_relevant(state, key)
+        })
+}
+
+fn tick_carousel(
+    state: &mut State,
+    key: CarouselKey,
+    now: Instant,
+) -> Task<ui::UiMessage> {
+    // Gather immutable data first to avoid multiple mutable borrows
+    let (stride, current_x, max_scroll, scroll_id);
+    {
+        let Some(vc) = state.domains.ui.state.carousel_registry.get(&key)
+        else {
+            return Task::none();
+        };
+        stride = (vc.item_width + vc.item_spacing).max(1.0);
+        current_x = vc.scroll_x;
+        max_scroll = vc.max_scroll;
+        scroll_id = vc.scrollable_id.clone();
+    }
+
+    // Prefer active snap animator, else kinetic scroller
+    let mut used_next_scroll: Option<f32> = None;
+    let mut finished_snap = false;
+
+    if let Some(anim) = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get_animator_mut(&key)
+    {
+        // Use frame-synchronized timestamp for smooth animation
+        used_next_scroll = anim.tick_at(now);
+        finished_snap = used_next_scroll.is_some() && !anim.needs_frame();
+    }
+
+    if used_next_scroll.is_none()
+        && let Some(scroller) = state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get_scroller_mut(&key)
+    {
+        // Integrate in pixel space (units = item stride in px)
+        if let Some(next_x) = scroller.tick(current_x, stride, max_scroll) {
+            if let Some(vc) =
+                state.domains.ui.state.carousel_registry.get_mut(&key)
             {
-                let Some(vc) =
-                    state.domains.ui.state.carousel_registry.get(&key)
-                else {
-                    return Task::none();
-                };
-                stride = (vc.item_width + vc.item_spacing).max(1.0);
-                current_x = vc.scroll_x;
-                max_scroll = vc.max_scroll;
-                scroll_id = vc.scrollable_id.clone();
+                vc.set_scroll_x(next_x);
             }
+            state
+                .domains
+                .ui
+                .state
+                .background_shader_state
+                .set_horizontal_scroll_px(next_x);
+            return scroll_to::<ui::UiMessage>(
+                scroll_id,
+                AbsoluteOffset { x: next_x, y: 0.0 },
+            );
+        }
 
-            // Prefer active snap animator, else kinetic scroller
-            let mut used_next_scroll: Option<f32> = None;
-            let mut finished_snap = false;
+        // Kinetic inactive
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .clear_motion_state(&key);
+    }
 
-            if let Some(anim) = state
+    if let Some(next_scroll) = used_next_scroll {
+        // Capture the target index before clearing the motion state
+        let finished_target_index = if finished_snap {
+            match state.domains.ui.state.carousel_registry.motion_state(&key) {
+                MotionState::Snap { target_index, .. } => Some(target_index),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some(vc) = state.domains.ui.state.carousel_registry.get_mut(&key)
+        {
+            vc.set_scroll_x(next_scroll);
+            if let Some(ref_i) = finished_target_index {
+                vc.set_reference_index(ref_i);
+            }
+        }
+        state
+            .domains
+            .ui
+            .state
+            .background_shader_state
+            .set_horizontal_scroll_px(next_scroll);
+
+        if finished_snap {
+            state
                 .domains
                 .ui
                 .state
                 .carousel_registry
-                .get_animator_mut(&key)
-                && anim.is_active_at(now)
-            {
-                // Use frame-synchronized timestamp for smooth animation
-                let n = anim.tick_at(now);
-                finished_snap = n.is_some() && !anim.is_active_at(now);
-                used_next_scroll = n;
-            }
-
-            if used_next_scroll.is_none()
-                && let Some(scroller) = state
-                    .domains
-                    .ui
-                    .state
-                    .carousel_registry
-                    .get_scroller_mut(&key)
-            {
-                // Integrate in pixel space (units = item stride in px)
-                if let Some(next_x) =
-                    scroller.tick(current_x, stride, max_scroll)
-                {
-                    if let Some(vc) =
-                        state.domains.ui.state.carousel_registry.get_mut(&key)
-                    {
-                        vc.set_scroll_x(next_x);
-                    }
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .background_shader_state
-                        .set_horizontal_scroll_px(next_x);
-                    return scroll_to::<ui::UiMessage>(
-                        scroll_id,
-                        AbsoluteOffset { x: next_x, y: 0.0 },
-                    );
-                }
-
-                // Kinetic inactive
-                state
-                    .domains
-                    .ui
-                    .state
-                    .carousel_registry
-                    .clear_motion_state(&key);
-            }
-
-            if let Some(next_scroll) = used_next_scroll {
-                // Capture the target index before clearing the motion state
-                let finished_target_index = if finished_snap {
-                    match state
-                        .domains
-                        .ui
-                        .state
-                        .carousel_registry
-                        .motion_state(&key)
-                    {
-                        MotionState::Snap { target_index, .. } => {
-                            Some(target_index)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some(vc) =
-                    state.domains.ui.state.carousel_registry.get_mut(&key)
-                {
-                    vc.set_scroll_x(next_scroll);
-                    if let Some(ref_i) = finished_target_index {
-                        vc.set_reference_index(ref_i);
-                    }
-                }
-                state
-                    .domains
-                    .ui
-                    .state
-                    .background_shader_state
-                    .set_horizontal_scroll_px(next_scroll);
-
-                if finished_snap {
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .carousel_registry
-                        .clear_motion_state(&key);
-                }
-
-                maybe_send_snapshot_for_key(state, &key, finished_snap);
-                return scroll_to::<ui::UiMessage>(
-                    scroll_id,
-                    AbsoluteOffset {
-                        x: next_scroll,
-                        y: 0.0,
-                    },
-                );
-            }
-            Task::none()
+                .clear_motion_state(&key);
         }
+
+        maybe_send_snapshot_for_key(state, &key, finished_snap);
+        return scroll_to::<ui::UiMessage>(
+            scroll_id,
+            AbsoluteOffset {
+                x: next_scroll,
+                y: 0.0,
+            },
+        );
     }
+    Task::none()
 }
 
 fn ensure_scroller_for_key<'a>(
@@ -1466,6 +1482,57 @@ pub(crate) fn maybe_send_snapshot_for_key(
 mod tests {
     use super::*;
     use crate::domains::ui::views::virtual_carousel::types::CarouselConfig;
+
+    #[tokio::test]
+    async fn one_late_frame_finishes_both_rows_even_after_focus_moves() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        state.domains.ui.state.view =
+            crate::domains::ui::types::ViewState::Library;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.set_active_tab(TabId::Home);
+        let rows =
+            ["first", "second"].map(|id| CarouselKey::HomeRow(id.into()));
+        for key in &rows {
+            state.domains.ui.state.carousel_registry.ensure_default(
+                key.clone(),
+                2,
+                206.,
+                CarouselConfig::detail_rail(100., 10.),
+                1.,
+            );
+            drop(handle_virtual_carousel_message(
+                &mut state,
+                VCM::NextItem(key.clone()),
+            ));
+        }
+        assert_eq!(moving_carousels(&state).count(), 2);
+        let late = Instant::now() + Duration::from_secs(5);
+        drop(handle_virtual_carousel_message(
+            &mut state,
+            VCM::MotionTick(late),
+        ));
+        assert_eq!(moving_carousels(&state).count(), 0);
+        let registry = &state.domains.ui.state.carousel_registry;
+        for key in &rows {
+            let rail = registry.get(key).unwrap();
+            assert_eq!(rail.scroll_x, 4.);
+            assert_eq!(rail.reference_index, 1.);
+            assert!(matches!(registry.motion_state(key), MotionState::Idle));
+        }
+        drop(handle_virtual_carousel_message(
+            &mut state,
+            VCM::PrevItem(rows[0].clone()),
+        ));
+        drop(handle_virtual_carousel_message(
+            &mut state,
+            VCM::MotionTick(late),
+        ));
+        let registry = &state.domains.ui.state.carousel_registry;
+        assert_eq!(registry.get(&rows[0]).unwrap().scroll_x, 0.);
+        assert_eq!(registry.get(&rows[1]).unwrap().scroll_x, 4.);
+        assert_eq!(moving_carousels(&state).count(), 0);
+    }
 
     #[tokio::test]
     async fn short_home_rail_accepts_next_and_immediate_reverse() {

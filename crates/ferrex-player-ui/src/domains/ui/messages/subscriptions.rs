@@ -26,9 +26,7 @@ use crate::{
             types::ViewState,
             views::{
                 tenfoot::detail::is_tenfoot_detail_route,
-                virtual_carousel::{
-                    messages::VirtualCarouselMessage as VCM, types::CarouselKey,
-                },
+                virtual_carousel::messages::VirtualCarouselMessage as VCM,
             },
         },
     },
@@ -236,55 +234,10 @@ pub fn subscription_with_keyboard(
         needs_frame_tick = true;
     }
 
-    // Motion ticking for virtual carousels (All view active carousel, seasons/episodes)
-    let mut carousel_motion_active = false;
+    if crate::domains::ui::update_handlers::moving_carousels(state)
+        .next()
+        .is_some()
     {
-        use ViewState::*;
-        let mut keys: Vec<CarouselKey> =
-            match state.domains.ui.state.view.clone() {
-                SeriesDetail { series_id, .. } => {
-                    vec![CarouselKey::ShowSeasons(series_id.to_uuid())]
-                }
-                SeasonDetail { season_id, .. } => {
-                    vec![CarouselKey::SeasonEpisodes(season_id.to_uuid())]
-                }
-                _ => Vec::new(),
-            };
-        // If in All view (curated), include its active carousel key
-        if !tenfoot_home_active
-            && !tenfoot_detail_active
-            && matches!(state.domains.ui.state.scope, Scope::Home)
-            && matches!(state.tab_manager.active_tab_id(), TabId::Home)
-            && let Some(TabState::Home(all_state)) =
-                state.tab_manager.get_tab(TabId::Home)
-            && let Some(k) = all_state.focus.active_carousel.clone()
-        {
-            keys.push(k);
-        }
-        if !keys.is_empty() {
-            let reg = &state.domains.ui.state.carousel_registry;
-            let mut any_active = false;
-            for key in keys {
-                let scroller_active = reg
-                    .get_scroller(&key)
-                    .map(|s| s.is_active())
-                    .unwrap_or(false);
-                let animator_active = reg
-                    .get_animator(&key)
-                    .map(|a| a.is_active())
-                    .unwrap_or(false);
-
-                if scroller_active || animator_active {
-                    any_active = true;
-                    break;
-                }
-            }
-            if any_active {
-                carousel_motion_active = true;
-            }
-        }
-    }
-    if carousel_motion_active {
         needs_frame_tick = true;
     }
 
@@ -293,7 +246,8 @@ pub fn subscription_with_keyboard(
     if in_all_curated
         && let Some(TabState::Home(all_state)) =
             state.tab_manager.get_tab(TabId::Home)
-        && all_state.focus.vertical_animator.is_active()
+        && crate::domains::ui::home_rows::runtime::active(state)
+        && all_state.focus.vertical_animator.needs_frame()
     {
         home_focus_anim_active = true;
     }

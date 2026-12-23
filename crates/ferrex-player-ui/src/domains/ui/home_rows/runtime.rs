@@ -160,13 +160,36 @@ pub fn vertical(state: &State) -> Range<f32> {
     };
     top..top + height
 }
+fn rail_viewport(state: &State, kind: HomeRowKind) -> f32 {
+    let inset = super::view::rail_inset(state, kind);
+    let reserved =
+        crate::infra::constants::grid::VERTICAL_SCROLLBAR_RESERVED_WIDTH;
+    (state.window_size.width - inset - inset.max(reserved)).max(1.)
+}
+
+/// During resize and scale changes Iced may send no scroll event at all,
+/// especially when a row was previously a perfect fit. Use the same insets
+/// as the individual row until its next measured viewport arrives.
+pub(crate) fn resized_viewports(
+    state: &State,
+) -> std::collections::HashMap<CarouselKey, f32> {
+    if state.interface_mode.is_tenfoot() {
+        return Default::default();
+    }
+    layout::snapshot(state)
+        .into_iter()
+        .flat_map(|snapshot| snapshot.wire().rows.iter())
+        .filter(|row| !row.hidden)
+        .map(|row| (row_key(&row.row_key), rail_viewport(state, row.kind)))
+        .collect()
+}
+
 pub fn initialize(state: &mut State) {
     if state.interface_mode.is_tenfoot() {
         // The leaf owns its logical row windows and viewport. Do not project
         // ordinary desktop carousel geometry into the ten-foot service visit.
         return;
     }
-    let width = state.window_size.width.max(1.0);
     let scale = state.domains.ui.state.scaled_layout.scale;
     let specs = specs(state);
     let ordered = specs
@@ -263,11 +286,10 @@ pub fn initialize(state: &mut State) {
             .state
             .carousel_registry
             .get(&spec.key.carousel)
-            .map_or_else(||{
-                let inset=super::view::rail_inset(state,spec.kind);
-                let reserved=crate::infra::constants::grid::VERTICAL_SCROLLBAR_RESERVED_WIDTH;
-                (width-inset-inset.max(reserved)).max(1.)
-            }, |vc| vc.viewport_width);
+            .map_or_else(
+                || rail_viewport(state, spec.kind),
+                |vc| vc.viewport_width,
+            );
         let total = spec.total;
         let metrics = super::view::row_geometry(state, spec.kind);
         let channel_scrollable = (channels::slot_count(state, &spec.key.query)
