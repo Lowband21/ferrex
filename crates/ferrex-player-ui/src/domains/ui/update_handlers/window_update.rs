@@ -2,7 +2,7 @@ use iced::{Size, Task, window};
 
 use crate::domains::metadata::demand_planner::DemandSnapshot;
 use crate::domains::ui::shell_ui::Scope;
-use crate::domains::ui::views::detail::solve_detail_layout_from_runtime;
+use crate::domains::ui::views::detail::{DetailArtAspect, layout_for_state};
 use crate::{domains::ui::messages::UiMessage, state::State};
 
 fn record_main_window_size(state: &mut State, size: Size) {
@@ -45,14 +45,7 @@ pub fn handle_main_window_mode_observed(
 }
 
 fn detail_rail_viewport_width(state: &State, fallback: f32) -> f32 {
-    let plan = solve_detail_layout_from_runtime(
-        state.window_size.width,
-        state.window_size.height,
-        state.domains.ui.state.view.header_height().unwrap_or(0.0),
-        state.interface_mode,
-        &state.domains.ui.state.size_provider,
-        &state.domains.ui.state.scaled_layout,
-    );
+    let plan = layout_for_state(state, DetailArtAspect::Poster);
     let stage_width = plan
         .foreground_stage(0.0)
         .stage

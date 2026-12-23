@@ -5,25 +5,22 @@ use crate::{
         theme,
         views::{
             detail::{
-                DetailAction, DetailArtwork, DetailBackdropControl,
-                DetailCastMember, DetailCastSection, DetailContentKind,
-                DetailFact, DetailFactPanel, DetailLayoutPlan,
-                DetailMetadataImportance, DetailMetadataPill,
+                DetailAction, DetailArtAspect, DetailArtwork,
+                DetailBackdropControl, DetailCastMember, DetailCastSection,
+                DetailContentKind, DetailFact, DetailFactPanel,
+                DetailLayoutPlan, DetailMetadataImportance, DetailMetadataPill,
                 DetailOverviewSection, DetailPageModel, DetailSection,
                 DetailTechnicalItem, DetailTechnicalSection, DetailTone,
-                prioritize_metadata_items, registered_detail_rail_adapters,
-                solve_detail_layout_from_runtime,
+                layout_for_state, prioritize_metadata_items,
+                registered_detail_rail_adapters,
                 view_detail_stage_with_registered_rails,
             },
             grid::macros::parse_hex_color,
             virtual_carousel::{CarouselKey, DetailCarouselOwnerKind},
         },
     },
-    infra::{
-        constants::layout::header,
-        shader_widgets::poster::{
-            PosterFace, PosterInstanceKey, animation::AnimationBehavior,
-        },
+    infra::shader_widgets::poster::{
+        PosterFace, PosterInstanceKey, animation::AnimationBehavior,
     },
     state::State,
 };
@@ -120,20 +117,7 @@ fn view_movie_detail_model(
 }
 
 fn movie_detail_layout_plan(state: &State) -> DetailLayoutPlan {
-    solve_detail_layout_from_runtime(
-        state.window_size.width,
-        state.window_size.height,
-        state
-            .domains
-            .ui
-            .state
-            .view
-            .header_height()
-            .unwrap_or(header::HEIGHT),
-        state.interface_mode,
-        &state.domains.ui.state.size_provider,
-        &state.domains.ui.state.scaled_layout,
-    )
+    layout_for_state(state, DetailArtAspect::Poster)
 }
 
 fn build_movie_detail_model(

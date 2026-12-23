@@ -238,7 +238,7 @@ fn refresh_grid_instances(state: &mut State) {
 
 fn refresh_carousel_instances(state: &mut State) {
     use crate::domains::ui::views::{
-        detail::{DetailRailCardVariant, solve_detail_layout_from_runtime},
+        detail::{DetailArtAspect, DetailRailCardVariant, layout_for_state},
         virtual_carousel::types::CarouselKey,
     };
     let layout = state.domains.ui.state.scaled_layout;
@@ -246,14 +246,7 @@ fn refresh_carousel_instances(state: &mut State) {
         .design_preview
         .as_ref()
         .is_some_and(|p| p.bundle.is_some());
-    let detail = solve_detail_layout_from_runtime(
-        state.window_size.width,
-        state.window_size.height,
-        state.domains.ui.state.view.header_height().unwrap_or(0.0),
-        state.interface_mode,
-        &state.domains.ui.state.size_provider,
-        &layout,
-    );
+    let detail = layout_for_state(state, DetailArtAspect::Poster);
     for key in state.domains.ui.state.carousel_registry.keys() {
         if let Some(carousel) =
             state.domains.ui.state.carousel_registry.get_mut(&key)

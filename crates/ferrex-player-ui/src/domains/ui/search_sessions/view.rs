@@ -159,7 +159,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let s = &state.domains.ui.state.search_sessions;
     let scene = Rectangle {
         x: 0.0,
-        y: state.domains.ui.state.view.header_height().unwrap_or(0.0) * scale,
+        y: crate::domains::ui::views::header::actual_height(state),
         width: bounds.width,
         height: bounds.height,
     };

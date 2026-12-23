@@ -14,8 +14,7 @@ use crate::domains::ui::views::collections::view_collection_detail;
 #[cfg(test)]
 use crate::domains::ui::views::detail::DetailTheaterPlateRect;
 use crate::domains::ui::views::detail::{
-    DetailArtAspect, DetailLayoutInput, DetailTheaterPlateLayout,
-    solve_detail_layout,
+    DetailArtAspect, DetailTheaterPlateLayout, layout_for_state,
 };
 use crate::domains::ui::views::header::{view_header, view_tenfoot_sidebar};
 use crate::domains::ui::views::library::view_library;
@@ -714,35 +713,17 @@ fn detail_theater_plate_context(
         width,
         state.window_size.height,
     );
-    let layout_plan = solve_detail_layout(
-        DetailLayoutInput::from_runtime(
-            width,
-            state.window_size.height,
-            detail_theater_plate_header_height(state, view),
-            state.interface_mode,
-            &state.domains.ui.state.size_provider,
-            &state.domains.ui.state.scaled_layout,
-        )
-        .with_hero_art_aspect(aspect),
-    );
+    let layout_plan = layout_for_state(state, aspect);
     let layout = layout_plan.theater_plate_layout(
         state.domains.ui.state.background_shader_state.scroll_offset,
     );
 
     Some(DetailTheaterPlateContext {
         layout,
-        header_height: detail_theater_plate_header_height(state, view),
+        header_height: crate::domains::ui::views::header::detail_height(state),
         viewport,
         source: theater_plate_source_for_view(state, view, viewport),
     })
-}
-
-fn detail_theater_plate_header_height(state: &State, view: &ViewState) -> f32 {
-    if state.interface_mode.is_tenfoot() && view.has_header() {
-        0.0
-    } else {
-        view.header_height().unwrap_or(0.0)
-    }
 }
 
 fn theater_plate_source_for_view(
@@ -1004,10 +985,7 @@ fn theater_plate_cache_key(request: &ImageRequest) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        infra::constants::layout::header::HEIGHT as HEADER_HEIGHT,
-        state::InterfaceMode,
-    };
+    use crate::state::InterfaceMode;
     use ferrex_core::player_prelude::MovieID;
     use uuid::Uuid;
 
@@ -1079,16 +1057,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn tenfoot_theater_plate_uses_visible_header_geometry() {
-        let state = detail_state(InterfaceMode::TenFoot);
-        let context = detail_theater_plate_context(&state)
-            .expect("theater plate context");
-        let expected_header_y = HEADER_HEIGHT / state.window_size.height;
+    async fn detail_body_and_backdrop_use_the_same_scaled_header() {
+        use crate::domains::ui::views::detail::DetailComposition;
+        use crate::infra::design_tokens::{ScalingContext, SizeProvider};
+        for scale in [1.0, 1.25, 1.5] {
+            let mut state = detail_state(InterfaceMode::Desktop);
+            state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            state.window_size = iced::Size::new(1280. * scale, 620. * scale);
+            let plan = layout_for_state(&state, DetailArtAspect::Poster);
+            let context = detail_theater_plate_context(&state).unwrap();
+            assert_eq!(context.header_height, 64. * scale);
+            assert_eq!(plan.available_height, 556. * scale);
+            assert_eq!(plan.composition, DetailComposition::CompactLandscape);
+            assert_eq!(context.layout, plan.theater_plate_layout(0.));
+            state.window_size.height = 625. * scale;
+            assert_eq!(
+                layout_for_state(&state, DetailArtAspect::Poster).composition,
+                DetailComposition::BalancedDesktop
+            );
+        }
+    }
 
-        assert_eq!(context.header_height, HEADER_HEIGHT);
-        assert!(
-            (context.layout.scrim_rect.y - expected_header_y).abs() < 0.001
-        );
+    #[tokio::test(flavor = "current_thread")]
+    async fn tenfoot_theater_plate_leaves_space_for_sidebar_only() {
+        let state = detail_state(InterfaceMode::TenFoot);
+        let context = detail_theater_plate_context(&state).unwrap();
+        assert_eq!(context.header_height, 0.);
+        assert!(context.layout.scrim_rect.y.abs() < 0.001);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1109,10 +1105,7 @@ mod tests {
             scrolled.layout.content_rect.y < base.layout.content_rect.y,
             "scrolled Theater Plate content rect should follow 10-foot detail content"
         );
-        let expected_header_y = HEADER_HEIGHT / state.window_size.height;
-        assert!(
-            (scrolled.layout.scrim_rect.y - expected_header_y).abs() < 0.001
-        );
+        assert_eq!(scrolled.layout.scrim_rect.y, base.layout.scrim_rect.y);
     }
 }
 

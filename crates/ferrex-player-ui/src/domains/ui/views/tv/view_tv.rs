@@ -11,13 +11,12 @@ use crate::{
                 detail::{
                     DetailAction, DetailArtAspect, DetailArtwork,
                     DetailBackdropControl, DetailContentKind, DetailEmptyState,
-                    DetailLayoutInput, DetailMetadataImportance,
-                    DetailMetadataPill, DetailNotice, DetailOverviewSection,
-                    DetailPageModel, DetailRailCardVariant, DetailRailItem,
-                    DetailRailKind, DetailRelationshipRail, DetailSection,
-                    DetailTone, model::DetailActionContext,
+                    DetailMetadataImportance, DetailMetadataPill, DetailNotice,
+                    DetailOverviewSection, DetailPageModel,
+                    DetailRailCardVariant, DetailRailItem, DetailRailKind,
+                    DetailRelationshipRail, DetailSection, DetailTone,
+                    layout_for_state, model::DetailActionContext,
                     prioritize_metadata_items, registered_detail_rail_adapters,
-                    solve_detail_layout_with_sizes,
                     view_detail_stage_with_registered_rails,
                 },
                 virtual_carousel::types::CarouselKey,
@@ -757,18 +756,7 @@ fn detail_layout_for_model(
         | DetailArtwork::None { .. } => DetailArtAspect::Poster,
     };
 
-    solve_detail_layout_with_sizes(
-        DetailLayoutInput::from_runtime(
-            state.window_size.width,
-            state.window_size.height,
-            state.domains.ui.state.view.header_height().unwrap_or(0.0),
-            state.interface_mode,
-            &state.domains.ui.state.size_provider,
-            &state.domains.ui.state.scaled_layout,
-        )
-        .with_hero_art_aspect(aspect),
-        &state.domains.ui.state.size_provider,
-    )
+    layout_for_state(state, aspect)
 }
 
 fn view_repository_unavailable(

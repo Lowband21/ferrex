@@ -15,10 +15,10 @@ use crate::domains::search::{
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::shell_ui::UiShellMessage;
 use crate::domains::ui::theme::{Button as ButtonStyle, MediaServerTheme};
+use crate::domains::ui::views::header;
 use crate::domains::ui::widgets::image_for;
 use crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID;
 use crate::infra::api_types::{ImageSize, Media, Priority};
-use crate::infra::constants::layout;
 use crate::infra::theme::{accent, accent_glow};
 use crate::state::State;
 use ferrex_core::query::types::SearchField;
@@ -43,7 +43,7 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
     Some(desktop_scope(
         state,
         column![
-            Space::new().height(layout::header::HEIGHT),
+            Space::new().height(header::actual_height(state)),
             super::search_workspace::view(state, false),
         ]
         .height(Length::Fill)

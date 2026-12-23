@@ -22,6 +22,8 @@ use iced::{
 
 use lucide_icons::Icon;
 
+pub(crate) const ROW_HEIGHT: f32 = 64.0;
+
 #[cfg_attr(
     any(
         feature = "profile-with-puffin",
@@ -38,612 +40,274 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         view_header_content(state)
     };
     let sizes = &state.domains.ui.state.size_provider;
-    let inset = sizes
-        .design
-        .as_ref()
-        .filter(|d| {
-            d.platform == ferrex_design::Platform::Desktop
-                && !state.interface_mode.is_tenfoot()
-        })
-        .and_then(|d| d.dimension("preview.header.contentInset"))
-        .or_else(|| {
-            (!state.interface_mode.is_tenfoot()).then_some(
-                (super::library_surface::view::content_inset(
-                    state.window_size.width,
-                    sizes.scale,
-                ) / sizes.scale
-                    - 16.0)
-                    .max(0.0),
-            )
-        });
-    if let Some(inset) = inset {
-        let height =
-            if matches!(state.domains.ui.state.view, ViewState::UserSettings)
-                && super::settings::compact_height(state)
-            {
-                HEIGHT
-            } else {
-                64.0 * sizes.scale
-            };
-        container(content)
-            .style(|_| container::Style {
-                background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
-                ..Default::default()
-            })
-            .padding([
-                0.0,
-                if browse
-                    || matches!(
-                        state.domains.ui.state.view,
-                        ViewState::Library
-                            | ViewState::Channels
-                            | ViewState::Search(_)
-                            | ViewState::CollectionDetail { .. }
-                    )
-                {
-                    0.0
-                } else {
-                    inset * sizes.scale
-                },
-            ])
-            .height(if browse {
-                Length::Shrink
-            } else {
-                Length::Fixed(height)
-            })
-            .align_y(iced::alignment::Vertical::Center)
-            .width(Length::Fill)
-            .into()
-    } else {
-        content
-    }
-}
-
-fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let height =
-        if matches!(state.domains.ui.state.view, ViewState::UserSettings)
-            && super::settings::compact_height(state)
-        {
-            HEIGHT
-        } else if sizes.design.as_ref().is_some_and(|d| {
-            d.platform == ferrex_design::Platform::Desktop
-                && d.number("preview.controls.quietMarkers") == Some(1.0)
-        }) {
-            64.0 * sizes.scale
-        } else {
-            HEIGHT
-        };
-    let fonts = &state.domains.ui.state.size_provider.font;
-
-    match &state.domains.ui.state.view {
+    // The desktop navigation track runs to each window edge. Honor the
+    // optional study-only inset on contextual headers without shifting the
+    // Home/Back targets every time the window is resized.
+    let inset = match state.domains.ui.state.view {
         ViewState::Library
         | ViewState::Channels
         | ViewState::Search(_)
-        | ViewState::CollectionDetail { .. } => {
-            desktop_primary_header(state, height)
-        }
-        ViewState::MovieDetail { .. }
-        | ViewState::SeriesDetail { .. }
-        | ViewState::SeasonDetail { .. }
-        | ViewState::EpisodeDetail { .. } => {
-            // Detail views header with global search in the center
-            let left_section_items = vec![
-                // Home button
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-                // Back button (always shown in detail views since we came from somewhere)
-                button(
-                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateBack.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Shrink)
-                .height(HEIGHT)
-                .into(),
-            ];
-
-            let left_section =
-                row(left_section_items).align_y(iced::Alignment::Center);
-
-            let center_section =
-                container(Space::new().width(Length::Shrink).height(height))
-                    .width(Length::Shrink)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center);
-
-            // Right section - same controls as library view
-            let search_button = search_shortcut_button(
-                state.domains.ui.state.size_provider.scale,
-            );
-
-            let right_section = row![
-                play_on_button(state),
-                search_button,
-                // Fullscreen toggle
-                button(
-                    container(icon_text_with_size(
-                        if fullscreen_active(state) {
-                            Icon::Minimize
-                        } else {
-                            Icon::Maximize
-                        },
-                        16.0,
-                    ))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                )
-                .on_press(UiShellMessage::ToggleFullscreen.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-                // Admin settings (show only if user has permissions)
-                {
-                    let admin_element: Element<'_, UiMessage> = if state
-                        .permission_checker()
-                        .can_view_admin_dashboard()
-                    {
-                        button(
-                            container(icon_text_with_size(
-                                Icon::Settings,
-                                16.0,
-                            ))
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                        )
-                        .on_press(
-                            SettingsUiMessage::ShowLibraryManagement.into(),
-                        )
-                        .style(theme::Button::HeaderIcon.style())
-                        .width(Length::Fixed(HEIGHT))
-                        .height(HEIGHT)
-                        .into()
-                    } else {
-                        Space::new().width(height).into()
-                    };
-                    admin_element
-                },
-                interface_mode_toggle_button(state),
-                activity_button(sizes.scale),
-                button(
-                    container(icon_text_with_size(Icon::UserPen, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill)
-                )
-                .on_press(SettingsUiMessage::ShowSettings.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            ]
-            .align_y(iced::Alignment::Center);
-
-            Stack::new()
-                .push(
-                    // Base layer: centered search
-                    container(center_section)
-                        .width(Length::Fill)
-                        .height(height)
-                        .align_x(iced::alignment::Horizontal::Center)
-                        .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    // Top layer: left and right sections
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
-        }
-        ViewState::AdminDashboard => {
-            // Generic header for admin dashboard with back/home and controls
-            let left_section_items = vec![
-                // Home button
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-                // Back button
-                button(
-                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
-                        .center_y(Length::Fill),
-                )
-                .on_press(SettingsUiMessage::HideAdminDashboard.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-            ];
-
-            let left_section =
-                row(left_section_items).align_y(iced::Alignment::Center);
-
-            // Right section - Controls
-            let mut right_section = row![
-                // Fullscreen toggle
-                button(
-                    container(icon_text_with_size(
-                        if fullscreen_active(state) {
-                            Icon::Minimize
-                        } else {
-                            Icon::Maximize
-                        },
-                        16.0,
-                    ))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                )
-                .on_press(UiShellMessage::ToggleFullscreen.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            ]
-            .align_y(iced::Alignment::Center);
-
-            // Library management (admin) button
-            right_section = right_section.push({
-                let element: Element<UiMessage> = if state
-                    .permission_checker()
-                    .can_view_admin_dashboard()
-                {
-                    button(
-                        container(icon_text_with_size(Icon::Settings, 16.0))
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                    )
-                    .on_press(SettingsUiMessage::ShowLibraryManagement.into())
-                    .style(theme::Button::HeaderIcon.style())
-                    .width(Length::Fixed(HEIGHT))
-                    .height(HEIGHT)
-                    .into()
-                } else {
-                    Space::new().width(height).into()
-                };
-                element
-            });
-
-            // Users management button
-            right_section = right_section.push({
-                let element: Element<UiMessage> =
-                    if state.permission_checker().can_view_users() {
-                        button(
-                            container(icon_text_with_size(Icon::Users, 16.0))
-                                .center_x(Length::Fill)
-                                .center_y(Length::Fill),
-                        )
-                        .on_press(SettingsUiMessage::ShowUserManagement.into())
-                        .style(theme::Button::HeaderIcon.style())
-                        .width(Length::Fixed(HEIGHT))
-                        .height(HEIGHT)
-                        .into()
-                    } else {
-                        Space::new().width(height).into()
-                    };
-                element
-            });
-
-            right_section = right_section
-                .push(interface_mode_toggle_button(state))
-                .push(activity_button(sizes.scale));
-            // Profile button remains anchored at the right edge.
-            right_section = right_section.push(
-                button(
-                    container(icon_text_with_size(Icon::UserPen, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(SettingsUiMessage::ShowSettings.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            );
-
-            Stack::new()
-                .push(
-                    // Base layer: centered title
-                    container(
-                        text("Admin Dashboard")
-                            .size(fonts.subtitle)
-                            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                    )
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    // Top layer: left and right sections
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
-        }
-        ViewState::UserSettings => {
-            let title: Element<'a, UiMessage> =
-                if super::settings::compact_height(state) {
-                    Space::new().into()
-                } else {
-                    text("User Settings")
-                        .size(fonts.subtitle)
-                        .color(theme::MediaServerTheme::TEXT_PRIMARY)
-                        .into()
-                };
-            // Simple header for user settings view
-            let left_section = row![
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-                button(
-                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateBack.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Shrink)
-                .height(HEIGHT),
-            ]
-            .align_y(iced::Alignment::Center);
-
-            let mut right_section = row![
-                button(
-                    container(icon_text_with_size(
-                        if fullscreen_active(state) {
-                            Icon::Minimize
-                        } else {
-                            Icon::Maximize
-                        },
-                        16.0,
-                    ))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                )
-                .on_press(UiShellMessage::ToggleFullscreen.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            ]
-            .align_y(iced::Alignment::Center);
-
-            right_section = right_section
-                .push(interface_mode_toggle_button(state))
-                .push(activity_button(sizes.scale));
-            right_section = right_section.push(
-                button(
-                    container(icon_text_with_size(Icon::UserPen, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(SettingsUiMessage::ShowSettings.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            );
-
-            Stack::new()
-                .push(
-                    container(title)
-                        .width(Length::Fill)
-                        .height(height)
-                        .align_x(iced::alignment::Horizontal::Center)
-                        .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
-        }
-        ViewState::LibraryManagement => {
-            let left_section_items = vec![
-                // Home button
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-                // Back button (always shown since we came from library)
-                button(
-                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateBack.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Shrink)
-                .height(HEIGHT)
-                .into(),
-            ];
-
-            let left_section =
-                row(left_section_items).align_y(iced::Alignment::Center);
-            let right_section = row![
-                interface_mode_toggle_button(state),
-                activity_button(sizes.scale)
-            ]
-            .align_y(iced::Alignment::Center);
-
-            Stack::new()
-                .push(
-                    // Base layer: centered title
-                    container(
-                        text("Library Management")
-                            .size(fonts.subtitle)
-                            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                    )
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    // Top layer: left and right sections
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
-        }
-        // Note: Duplicate AdminDashboard branch removed (handled above)
-        ViewState::AdminUsers => {
-            // Header for User Management view
-            let left_section_items = vec![
-                // Home button
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-                // Back button
-                button(
-                    container(text(crate::domains::ui::shell_ui::navigation::back_label(state)).size(fonts.body))
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateBack.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Shrink)
-                .height(HEIGHT)
-                .into(),
-            ];
-
-            let left_section =
-                row(left_section_items).align_y(iced::Alignment::Center);
-            let right_section = row![
-                interface_mode_toggle_button(state),
-                activity_button(sizes.scale)
-            ]
-            .align_y(iced::Alignment::Center);
-
-            Stack::new()
-                .push(
-                    container(
-                        text("User Management")
-                            .size(fonts.subtitle)
-                            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                    )
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
-        }
+        | ViewState::CollectionDetail { .. } => 0.,
         _ => {
-            // No header for other views
-            Space::new().height(0).into()
+            sizes
+                .design
+                .as_ref()
+                .filter(|d| d.platform == ferrex_design::Platform::Desktop)
+                .and_then(|d| d.dimension("preview.header.contentInset"))
+                .unwrap_or_default()
+                * sizes.scale
         }
+    };
+    container(content)
+        .style(|_| container::Style {
+            background: Some(iced::Color::from_rgb8(13, 23, 30).into()),
+            ..Default::default()
+        })
+        .padding([0., inset])
+        .height(if browse {
+            Length::Shrink
+        } else {
+            Length::Fixed(actual_height(state))
+        })
+        .align_y(iced::alignment::Vertical::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+fn view_header_content(state: &State) -> Element<'_, UiMessage> {
+    use ViewState::*;
+    match &state.domains.ui.state.view {
+        Library | Channels | Search(_) | CollectionDetail { .. } => {
+            desktop_primary_header(state)
+        }
+        MovieDetail { .. }
+        | SeriesDetail { .. }
+        | SeasonDetail { .. }
+        | EpisodeDetail { .. }
+        | AdminDashboard
+        | AdminUsers
+        | LibraryManagement
+        | UserSettings => {
+            let height = actual_height(state);
+            row_baseline(
+                iced::widget::responsive(move |bounds| {
+                    context_header(state, bounds.width, height)
+                })
+                .height(height),
+            )
+        }
+        _ => Space::new().height(0).into(),
     }
+}
+
+/// Keep the same tools and keyboard identities as the library. The origin
+/// label yields space to the tools when the source title is unusually long.
+fn context_header(
+    state: &State,
+    available: f32,
+    height: f32,
+) -> Element<'_, UiMessage> {
+    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+    use ferrex_core::player_prelude::MediaID;
+
+    let view = &state.domains.ui.state.view;
+    let sizes = &state.domains.ui.state.size_provider;
+    let heading = match view {
+        ViewState::AdminDashboard => Some("Admin Dashboard"),
+        ViewState::AdminUsers => Some("User Management"),
+        ViewState::UserSettings => Some("User Settings"),
+        ViewState::LibraryManagement => Some("Library Management"),
+        _ => None,
+    };
+    let detail = heading.is_none();
+    let admin = matches!(view, ViewState::AdminDashboard);
+    let management =
+        matches!(view, ViewState::LibraryManagement | ViewState::AdminUsers);
+    let play_on = match *view {
+        ViewState::MovieDetail { movie_id } => Some(MediaID::Movie(movie_id)),
+        ViewState::EpisodeDetail { episode_id } => {
+            Some(MediaID::Episode(episode_id))
+        }
+        _ => None,
+    };
+    let mut tools: Vec<(Icon, &'static str, UiMessage)> = Vec::new();
+    if detail {
+        tools.push((
+            Icon::Search,
+            "Search",
+            UiShellMessage::OpenSearchOverlay.into(),
+        ));
+    }
+    if !management {
+        tools.push((
+            fullscreen_icon(state),
+            "Fullscreen",
+            UiShellMessage::ToggleFullscreen.into(),
+        ));
+    }
+    if (detail || admin)
+        && state.permission_checker().can_view_admin_dashboard()
+    {
+        tools.push((
+            Icon::Settings,
+            "Library management",
+            SettingsUiMessage::ShowLibraryManagement.into(),
+        ));
+    }
+    if admin
+        && state.permission_checker().can_view_admin_dashboard()
+        && state.permission_checker().can_view_users()
+    {
+        tools.push((
+            Icon::Users,
+            "User management",
+            SettingsUiMessage::ShowUserManagement.into(),
+        ));
+    }
+    tools.push((
+        Icon::Sofa,
+        "TV mode",
+        UiShellMessage::ToggleInterfaceMode.into(),
+    ));
+    tools.push((
+        Icon::Cast,
+        "Now playing on your devices",
+        UiShellMessage::OpenRemoteController.into(),
+    ));
+    if !management {
+        tools.push((
+            Icon::User,
+            "Account",
+            SettingsUiMessage::ShowSettings.into(),
+        ));
+    }
+
+    let cells = (tools.len() + 2 + usize::from(play_on.is_some())) as f32;
+    let scale = sizes
+        .scale
+        .min(height / ROW_HEIGHT)
+        .min(available / (32. * cells))
+        .max(0.1);
+    let cell = (if available < 820. * scale { 40. } else { 64. } * scale)
+        .min(available / cells);
+    let extra = (available - cells * cell).max(0.);
+    let play_label = play_on.is_some() && extra >= 220. * scale;
+    let play_width = if play_label { 100. * scale } else { cell };
+    let back_width = (cell + extra - (play_width - cell)).min(320. * scale);
+    let back: UiMessage = if admin {
+        SettingsUiMessage::HideAdminDashboard.into()
+    } else {
+        UiShellMessage::NavigateBack.into()
+    };
+    let mut content = row![header_icon(
+        Icon::House,
+        "Home",
+        Some(UiShellMessage::NavigateHome.into()),
+        false,
+        scale,
+        cell
+    )]
+    .align_y(iced::Alignment::Center);
+    let remaining = if back_width >= 140. * scale {
+        let label = crate::domains::ui::shell_ui::navigation::back_label(state);
+        let font = sizes.font.body.min(16. * scale);
+        let label = picker_elide(&label, back_width - 48. * scale, font);
+        let used =
+            (picker_text_width(&label, font) + 48. * scale).min(back_width);
+        let back_button = button(
+            container(
+                row![
+                    icon_text_with_size(Icon::ArrowLeft, 18. * scale),
+                    text(label)
+                        .size(font)
+                        .shaping(text::Shaping::Advanced)
+                        .wrapping(text::Wrapping::None)
+                ]
+                .spacing(8. * scale)
+                .align_y(iced::Alignment::Center),
+            )
+            .center_y(Length::Fill),
+        )
+        .on_press(back.clone())
+        .padding([0., 10. * scale])
+        .height(height)
+        .style(cell_style(false, false));
+        content = content.push(keyboard_action_with_id(
+            back_button,
+            back,
+            scale,
+            "global-Back",
+        ));
+        extra - (play_width - cell) - (used - cell)
+    } else {
+        content = content.push(header_icon(
+            Icon::ArrowLeft,
+            "Back",
+            Some(back),
+            false,
+            scale,
+            cell,
+        ));
+        extra - (play_width - cell)
+    };
+    if let Some(label) = heading
+        .filter(|_| remaining > 260. * scale && height >= 60. * sizes.scale)
+    {
+        content = content.push(
+            container(
+                text(label)
+                    .size(sizes.font.subtitle)
+                    .color(theme::MediaServerTheme::TEXT_PRIMARY),
+            )
+            .center_x(Length::Fill),
+        );
+    } else {
+        content = content.push(Space::new().width(Length::Fill));
+    }
+    if let Some(item) = play_on {
+        let message: UiMessage = UiShellMessage::PlayOn(item).into();
+        let label: Element<'_, UiMessage> = if play_label {
+            text("Play on…").size(14. * scale).into()
+        } else {
+            icon_text_with_size(Icon::MonitorPlay, 22. * scale).into()
+        };
+        let control = button(
+            container(label)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .on_press(message.clone())
+        .style(cell_style(false, false))
+        .width(play_width)
+        .height(height)
+        .padding(0);
+        content = content.push(hint_tooltip(
+            cell_frame(
+                keyboard_action_with_id(
+                    control,
+                    message,
+                    scale,
+                    "remote-play-on",
+                ),
+                false,
+                false,
+            ),
+            "Play on another device",
+            tooltip::Position::Bottom,
+            scale,
+        ));
+    }
+    for (icon, label, message) in tools {
+        content = content.push(header_icon(
+            icon,
+            label,
+            Some(message),
+            false,
+            scale,
+            cell,
+        ));
+    }
+    content.width(Length::Fill).height(height).into()
 }
 
 pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
@@ -793,13 +457,17 @@ pub(super) fn cell_style(
     focused: bool,
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
-        background: Some(iced::Background::Color(if selected || focused {
-            iced::Color::from_rgb8(32, 53, 61)
-        } else if status == button::Status::Hovered {
-            iced::Color::from_rgb8(33, 52, 62)
-        } else {
-            iced::Color::from_rgb8(13, 23, 30)
-        })),
+        background: Some(iced::Background::Color(
+            if status == button::Status::Pressed {
+                iced::Color::from_rgb8(43, 72, 82)
+            } else if selected || focused {
+                iced::Color::from_rgb8(32, 53, 61)
+            } else if status == button::Status::Hovered {
+                iced::Color::from_rgb8(33, 52, 62)
+            } else {
+                iced::Color::from_rgb8(13, 23, 30)
+            },
+        )),
         text_color: if status == button::Status::Disabled {
             theme::MediaServerTheme::TEXT_SECONDARY
         } else {
@@ -814,7 +482,9 @@ pub(super) fn layout_style(
 ) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
         background: Some(
-            if selected {
+            if status == button::Status::Pressed {
+                iced::Color::from_rgb8(51, 84, 92)
+            } else if selected {
                 iced::Color::from_rgb8(43, 72, 82)
             } else if status == button::Status::Hovered {
                 iced::Color::from_rgb8(27, 45, 54)
@@ -914,7 +584,7 @@ pub(super) fn header_icon<'a>(
     .style(cell_style(selected, false))
     .padding(0)
     .width(width)
-    .height(64.0 * scale);
+    .height(ROW_HEIGHT * scale);
     let control: Element<'a, UiMessage> = if let Some(message) = message {
         let id = match &message {
             UiMessage::Shell(UiShellMessage::OpenRemoteController) => {
@@ -933,17 +603,14 @@ pub(super) fn header_icon<'a>(
         control.into()
     };
     hint_tooltip(
-        cell_frame(control, false, false),
+        cell_frame(control, selected, false),
         label,
         tooltip::Position::Bottom,
         scale,
     )
     .into()
 }
-fn desktop_primary_header<'a>(
-    state: &'a State,
-    _height: f32,
-) -> Element<'a, UiMessage> {
+fn desktop_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let content = iced::widget::responsive(move |bounds| {
         let (navigation, tools) = desktop_primary_parts(
             state,
@@ -953,7 +620,7 @@ fn desktop_primary_header<'a>(
             .width(Length::Fill)
             .into()
     })
-    .height(64.0 * state.domains.ui.state.size_provider.scale);
+    .height(actual_height(state));
     row_baseline(content)
 }
 
@@ -1019,11 +686,7 @@ pub(super) fn desktop_primary_parts<'a>(
             width
         ),
         header_icon(
-            if fullscreen_active(state) {
-                Icon::Minimize
-            } else {
-                Icon::Maximize
-            },
+            fullscreen_icon(state),
             "Fullscreen",
             Some(UiShellMessage::ToggleFullscreen.into()),
             false,
@@ -1060,97 +723,46 @@ pub(super) fn desktop_primary_parts<'a>(
     ));
     (navigation.into(), tools.into())
 }
-pub(super) fn activity_button<'a>(scale: f32) -> Element<'a, UiMessage> {
-    header_icon(
-        Icon::Cast,
-        "Now playing on your devices",
-        Some(UiShellMessage::OpenRemoteController.into()),
-        false,
-        scale,
-        64.0 * scale,
-    )
-}
-
-fn play_on_button<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    use ferrex_core::player_prelude::MediaID;
-    let item = match state.domains.ui.state.view {
-        ViewState::MovieDetail { movie_id } => MediaID::Movie(movie_id),
-        ViewState::EpisodeDetail { episode_id } => MediaID::Episode(episode_id),
-        _ => return Space::new().width(0).into(),
-    };
-    let message: UiMessage = UiShellMessage::PlayOn(item).into();
-    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-        button(
-            text("Play on…")
-                .size(state.domains.ui.state.size_provider.font.caption),
-        )
-        .padding([0, 12])
-        .height(HEIGHT)
-        .style(theme::Button::HeaderIcon.style())
-        .on_press(message.clone()),
-        message,
-        state.domains.ui.state.size_provider.scale,
-        "remote-play-on",
-    )
-}
-
-fn search_shortcut_button<'a>(scale: f32) -> Element<'a, UiMessage> {
-    hint_tooltip(
-        shell_icon_button(Icon::Search, UiShellMessage::OpenSearchOverlay),
-        "Search · Ctrl+F",
-        tooltip::Position::Bottom,
-        scale,
-    )
-    .into()
-}
-
-fn shell_icon_button<'a>(
-    icon: Icon,
-    message: UiShellMessage,
-) -> Element<'a, UiMessage> {
-    button(
-        container(icon_text_with_size(icon, 16.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .on_press(message.into())
-    .style(theme::Button::HeaderIcon.style())
-    .width(Length::Fixed(HEIGHT))
-    .height(HEIGHT)
-    .into()
-}
-
-fn fullscreen_active(state: &State) -> bool {
-    state.is_fullscreen
+fn fullscreen_icon(state: &State) -> Icon {
+    if state.is_fullscreen
         || state.domains.ui.state.is_fullscreen
         || state.domains.player.state.is_fullscreen
-}
-
-fn interface_mode_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
-    shell_icon_button(
-        if state.interface_mode.is_tenfoot() {
-            Icon::Monitor
-        } else {
-            Icon::Sofa
-        },
-        UiShellMessage::ToggleInterfaceMode,
-    )
-}
-
-/// Height of the existing native primary header wrapper.
-pub fn actual_height(state: &State) -> f32 {
-    if state.interface_mode.is_tenfoot() {
-        0.0
+    {
+        Icon::Minimize
     } else {
-        let minimum = 64.0 * state.domains.ui.state.size_provider.scale;
-        if super::browse_controls::active(state) {
-            super::library_surface::retained(state)
-                .browse_controls
-                .height
-                .max(minimum)
-        } else {
-            minimum
-        }
+        Icon::Maximize
+    }
+}
+
+/// Single-row shell. Ten-foot navigation occupies a sidebar instead.
+pub(crate) fn detail_height(state: &State) -> f32 {
+    if state.interface_mode.is_tenfoot() {
+        0.
+    } else {
+        ROW_HEIGHT * state.domains.ui.state.size_provider.scale
+    }
+}
+
+/// Match the header wrapper, including compact Settings and the measured
+/// one- or two-row Browse controls.
+pub fn actual_height(state: &State) -> f32 {
+    let view = &state.domains.ui.state.view;
+    if !view.has_header() || state.interface_mode.is_tenfoot() {
+        return 0.;
+    }
+    if matches!(view, ViewState::UserSettings)
+        && super::settings::compact_height(state)
+    {
+        return HEIGHT;
+    }
+    let height = detail_height(state);
+    if super::browse_controls::active(state) {
+        super::library_surface::retained(state)
+            .browse_controls
+            .height
+            .max(height)
+    } else {
+        height
     }
 }
 

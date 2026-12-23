@@ -74,33 +74,11 @@ impl ViewState {
         !matches!(self, ViewState::Player | ViewState::LoadingVideo { .. })
     }
 
-    /// Returns header height in pixels if this view has a header
+    /// Unscaled estimate for legacy shader descriptors. Views and hit
+    /// regions use the measured header from `views::header::actual_height`.
     pub fn header_height(&self) -> Option<f32> {
-        if self.has_header() {
-            match self {
-                ViewState::Library
-                | ViewState::Channels
-                | ViewState::Search(_) => {
-                    Some(crate::infra::constants::layout::header::HEIGHT)
-                } // Main library header
-                ViewState::MovieDetail { .. }
-                | ViewState::SeriesDetail { .. }
-                | ViewState::SeasonDetail { .. }
-                | ViewState::EpisodeDetail { .. }
-                | ViewState::CollectionDetail { .. } => {
-                    Some(crate::infra::constants::layout::header::HEIGHT)
-                } // Same header height
-                ViewState::LibraryManagement
-                | ViewState::AdminDashboard
-                | ViewState::AdminUsers
-                | ViewState::UserSettings => {
-                    Some(crate::infra::constants::layout::header::HEIGHT)
-                } // Same header height
-                _ => None,
-            }
-        } else {
-            None
-        }
+        self.has_header()
+            .then_some(super::views::header::ROW_HEIGHT)
     }
 
     /// Returns layout regions for background shader effects

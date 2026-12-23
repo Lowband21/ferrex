@@ -9,8 +9,8 @@ use super::super::views::carousel::CarouselState;
 use crate::domains::ui::shell_ui::Scope;
 use crate::domains::ui::views::{
     detail::{
-        DetailRailCardVariant, DetailRailImageRequestKind, DetailRailMetrics,
-        solve_detail_layout_from_runtime,
+        DetailArtAspect, DetailRailCardVariant, DetailRailImageRequestKind,
+        DetailRailMetrics, layout_for_state,
     },
     virtual_carousel::{
         CarouselConfig, CarouselKey, DetailCarouselOwnerKind, planner,
@@ -55,14 +55,7 @@ fn detail_rail_metrics_for_state(
     state: &State,
     variant: DetailRailCardVariant,
 ) -> (DetailRailMetrics, f32) {
-    let plan = solve_detail_layout_from_runtime(
-        state.window_size.width,
-        state.window_size.height,
-        state.domains.ui.state.view.header_height().unwrap_or(0.0),
-        state.interface_mode,
-        &state.domains.ui.state.size_provider,
-        &state.domains.ui.state.scaled_layout,
-    );
+    let plan = layout_for_state(state, DetailArtAspect::Poster);
     let metrics = plan.rail.metrics_for(variant);
     let stage_width = plan.foreground_stage(0.0).stage.stage_width;
     let viewport_width = stage_width

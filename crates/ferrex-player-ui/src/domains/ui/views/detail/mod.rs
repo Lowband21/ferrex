@@ -27,6 +27,33 @@ pub fn desktop_detail_scrollable_id() -> iced::widget::Id {
     iced::widget::Id::new(DESKTOP_DETAIL_SCROLLABLE_ID)
 }
 
+/// The foreground, virtual rails and theater backdrop all share this
+/// geometry. Rail preparation can run *before* navigation, while Browse
+/// still owns a two-row toolbar, so measure the destination header here.
+pub(crate) fn layout_for_state(
+    state: &crate::state::State,
+    aspect: DetailArtAspect,
+) -> DetailLayoutPlan {
+    let ui = &state.domains.ui.state;
+    let width = if state.interface_mode.is_tenfoot() {
+        super::tenfoot::content_width(state)
+    } else {
+        state.window_size.width
+    };
+    solve_detail_layout_with_sizes(
+        DetailLayoutInput::from_runtime(
+            width,
+            state.window_size.height,
+            super::header::detail_height(state),
+            state.interface_mode,
+            &ui.size_provider,
+            &ui.scaled_layout,
+        )
+        .with_hero_art_aspect(aspect),
+        &ui.size_provider,
+    )
+}
+
 pub use components::{
     DetailActionSurfaceMode, DetailForegroundSurface,
     DetailForegroundSurfaceTokens, DetailRegisteredRailAdapter,
