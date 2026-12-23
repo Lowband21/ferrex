@@ -25,13 +25,8 @@ impl Probe {
                 ..Default::default()
             })
             .await
-            .expect("hardware Vulkan adapter");
+            .expect("Vulkan adapter with timestamp queries");
         let info = adapter.get_info();
-        assert_ne!(
-            info.device_type,
-            wgpu::DeviceType::Cpu,
-            "GPU cost must not be reported from software rasterization"
-        );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Artwork material validation"),
@@ -135,7 +130,11 @@ impl Probe {
     }
 
     fn write_art(&self, white: bool) {
-        let mut pixels = [0, 255, 0, 255].repeat(2048 * 2048);
+        self.write_atlas(white, [0, 255, 0, 255]);
+    }
+
+    fn write_atlas(&self, white: bool, surround: [u8; 4]) {
+        let mut pixels = surround.repeat(2048 * 2048);
         for y in 512..1024 {
             for x in 512..1536 {
                 let p = &mut pixels[(y * 2048 + x) * 4..][..4];
@@ -368,44 +367,119 @@ fn luminance(p: &[u8]) -> f64 {
     linear(p[0]) * 0.2126 + linear(p[1]) * 0.7152 + linear(p[2]) * 0.0722
 }
 
+fn check_pixels(gpu: &Probe) -> (Vec<serde_json::Value>, f64, f64) {
+    let mut checks = vec![];
+    for axis in [1., 2.] {
+        let (sharp, _) =
+            gpu.draw(512, 512, &[card(0., 0., 512., 512., axis, 0.)], 1, true);
+        let (blurred, _) = gpu.draw(
+            512,
+            512,
+            &[card(0., 0., 512., 512., axis, 24. / 256.)],
+            1,
+            true,
+        );
+        // An intentional one-pixel glint also contains green. Vary
+        // only the neighbouring atlas allocations, then compare every
+        // output pixel to detect leakage even along that edge.
+        gpu.write_atlas(false, [255, 0, 255, 255]);
+        let (changed_neighbours, _) = gpu.draw(
+            512,
+            512,
+            &[card(0., 0., 512., 512., axis, 24. / 256.)],
+            1,
+            true,
+        );
+        gpu.write_art(false);
+        assert!(
+            blurred == changed_neighbours,
+            "sampling crossed a crop boundary on axis {axis}"
+        );
+        for y in 5..507 {
+            for x in 5..507 {
+                let n = (y * 512 + x) * 4;
+                if (axis == 1. && y < 256) || (axis == 2. && x < 256) {
+                    assert_eq!(
+                        &sharp[n..n + 4],
+                        &blurred[n..n + 4],
+                        "blur must leave sharp art byte-identical"
+                    );
+                }
+            }
+        }
+        // Asymmetric red/blue gradients must reverse on the selected axis.
+        // The vertical reading surface stretches image depth. Both
+        // axes mix the sampled *display* colour into the slate surface.
+        for (x, y) in [(320usize, 320usize), (440, 440)] {
+            let depth = (x as f64 + 0.5 - 256.) / 256.;
+            let mirrored =
+                (256.0 * (1.0 - depth * (324.57 / 313.76))).floor() as usize;
+            let (sx, sy) = if axis == 1. {
+                (x, mirrored)
+            } else {
+                (511 - x, y)
+            };
+            let veil = if depth <= 0.52 {
+                0.64 + 0.06 * depth / 0.52
+            } else {
+                0.70 + 0.18 * (depth - 0.52) / 0.48
+            };
+            let src = (sy * 512 + sx) * 4;
+            let dst = (y * 512 + x) * 4;
+            for (c, ink) in [(0, 10.), (2, 23.)] {
+                let expected = ink
+                    + (f64::from(sharp[src + c]) - ink) * 0.86 * (1. - veil);
+                assert!(
+                    (expected - f64::from(sharp[dst + c])).abs() <= 1.0,
+                    "reflection must mirror the displayed crop on axis {axis} at ({x},{y}), expected {expected}, got {}",
+                    sharp[dst + c]
+                );
+            }
+        }
+        checks.push(json!({"axis":axis,"sharp_pixels_unchanged":true,"crop_and_atlas_isolation":true,"mirror_verified":true}));
+    }
+    gpu.write_art(true);
+    let (white, _) = gpu.draw(
+        512,
+        512,
+        &[card(0., 0., 512., 512., 1., 24. / 256.)],
+        1,
+        true,
+    );
+    let max_luma = (258..507)
+        .flat_map(|y| (5..507).map(move |x| (y * 512 + x) * 4))
+        .map(|n| luminance(&white[n..n + 3]))
+        .fold(0.0_f64, f64::max);
+    let contrast = (luminance(&[179, 192, 194]) + 0.05) / (max_luma + 0.05);
+    assert!(
+        contrast >= 4.5,
+        "bright artwork must preserve metadata contrast: {contrast}"
+    );
+    gpu.write_art(false);
+    (checks, max_luma, contrast)
+}
+
+#[test]
+#[ignore = "requires Vulkan with timestamp queries, software adapters allowed for pixels only"]
+fn artwork_crop_and_contrast() {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (gpu, adapter) = Probe::new().await;
+        let (checks,max_luma,contrast) = check_pixels(&gpu);
+        println!("Adapter {adapter:?}, {checks:?}, brightest reading surface {max_luma}, metadata contrast {contrast}");
+    });
+}
+
 #[test]
 #[ignore = "requires a physical Vulkan GPU with timestamp queries"]
 fn gpu_artwork_crop_contrast_and_cost() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let (gpu, adapter) = Probe::new().await;
-        let mut checks = vec![];
-        for axis in [1., 2.] {
-            let (sharp, _) = gpu.draw(512, 512, &[card(0., 0., 512., 512., axis, 0.)], 1, true);
-            let (blurred, _) = gpu.draw(512, 512, &[card(0., 0., 512., 512., axis, 24. / 256.)], 1, true);
-            for y in 5..507 {
-                for x in 5..507 {
-                    let n = (y * 512 + x) * 4;
-                    if (axis == 1. && y < 256) || (axis == 2. && x < 256) {
-                        assert_eq!(&sharp[n..n + 4], &blurred[n..n + 4], "blur must leave sharp art byte-identical");
-                    }
-                    assert!(blurred[n + 1] < 30, "sampling crossed the crop into a green atlas neighbour");
-                }
-            }
-            // Asymmetric red/blue gradients must reverse on the selected axis.
-            // Compare linear source colors after removing the known dark veil.
-            for (x, y) in [(320usize, 320usize), (440, 440)] {
-                let (sx, sy, depth) = if axis == 1. { (x, 511 - y, (y as f64 + 0.5 - 256.) / 256.) } else { (511 - x, y, (x as f64 + 0.5 - 256.) / 256.) };
-                let strength = 0.16 + (0.045 - 0.16) * depth;
-                let src = (sy * 512 + sx) * 4;
-                let dst = (y * 512 + x) * 4;
-                for (c, veil) in [(0, 0.003), (2, 0.009)] {
-                    let expected = veil * (1. - strength) + linear(sharp[src + c]) * strength;
-                    assert!((expected - linear(sharp[dst + c])).abs() < 0.002, "reflection must mirror the same displayed cover crop");
-                }
-            }
-            checks.push(json!({"axis":axis,"sharp_pixels_unchanged":true,"crop_and_atlas_isolation":true,"mirror_verified":true}));
-        }
-        gpu.write_art(true);
-        let (white, _) = gpu.draw(512, 512, &[card(0., 0., 512., 512., 1., 24. / 256.)], 1, true);
-        let max_luma = (258..507).flat_map(|y| (5..507).map(move |x| (y * 512 + x) * 4)).map(|n| luminance(&white[n..n+3])).fold(0.0_f64, f64::max);
-        let contrast = (luminance(&[179, 192, 194]) + 0.05) / (max_luma + 0.05);
-        assert!(contrast >= 4.5, "bright artwork must preserve metadata contrast: {contrast}");
-        gpu.write_art(false);
+        assert_ne!(
+            adapter.device_type,
+            wgpu::DeviceType::Cpu,
+            "GPU cost must not be reported from software rasterization"
+        );
+        let (checks,max_luma,contrast) = check_pixels(&gpu);
         let mut costs = vec![];
         for (width, height, rows) in [(2560u32, 1440u32, 2u32), (3840, 2160, 3)] {
             for blur in [0., 24. / 360.] {
