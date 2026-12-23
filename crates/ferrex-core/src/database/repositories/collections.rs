@@ -5,6 +5,7 @@ mod authoring_resolution;
 mod browse_query;
 pub(crate) mod channel_source;
 mod current_rules;
+mod directory;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -252,105 +253,6 @@ impl PostgresCollectionRepository {
         self.corpus
             .as_ref()
             .map(|corpus| corpus.library_ids().iter().map(|id| id.0).collect())
-    }
-
-    async fn protect_summary(
-        &self,
-        summary: &mut CollectionSummary,
-        projection: Option<ListCollectionItemsResponse>,
-    ) -> Result<()> {
-        let Some(corpus) = &self.corpus else {
-            return Ok(());
-        };
-        use crate::database::repository_ports::content_access::ContentAccessRepository;
-        let access =
-            super::content_access::PostgresContentAccessRepository::new(
-                self.pool.clone(),
-            );
-        let projection = match projection {
-            Some(projection) => projection,
-            None => self.list_collection_items(
-                summary.identity.id,
-                ListCollectionItemsRequest {
-                    page:
-                        crate::api::types::collections::CollectionPagination {
-                            cursor: None,
-                            limit: super::artwork::AUTOMATIC_CANDIDATES,
-                        },
-                    availability: None,
-                },
-                CollectionReadMode::Normal,
-            )
-            .await?,
-        };
-        let stored =
-            super::artwork::PostgresArtworkRepository::collection_presentation(
-                &summary.artwork,
-            );
-        let presentation =
-            super::artwork::PostgresArtworkRepository::new(self.pool.clone())
-                .project_from_media(
-                    corpus,
-                    stored,
-                    projection
-                        .items
-                        .iter()
-                        .take(usize::from(super::artwork::AUTOMATIC_CANDIDATES))
-                        .map(|item| *item.media_id.as_uuid())
-                        .collect(),
-                )
-                .await?;
-        summary.artwork.poster_iid =
-            presentation.poster.as_ref().map(|v| v.iid);
-        summary.artwork.backdrop_iid =
-            presentation.backdrop.as_ref().map(|v| v.iid);
-        summary.artwork.thumbnail_iid =
-            presentation.thumbnail.as_ref().map(|v| v.iid);
-        summary.artwork.presentation = Some(presentation);
-        summary.item_count = projection.page.total as u32;
-        summary.materialization = projection.materialization;
-        summary.materialization.item_count = summary.item_count;
-        summary.materialization.total_count = summary.item_count;
-        summary.materialization.visible_count = summary.item_count;
-        // Legacy provider paths have no authenticated mapping to content.
-        summary.artwork.provider_image_path = None;
-        for iid in [
-            &mut summary.artwork.poster_iid,
-            &mut summary.artwork.backdrop_iid,
-            &mut summary.artwork.thumbnail_iid,
-        ] {
-            if let Some(id) = *iid {
-                if !access.ensure_image_access(corpus, id).await? {
-                    *iid = None;
-                }
-            }
-        }
-        if let CollectionMediaScope::ExplicitItems { item_keys } =
-            &mut summary.media_scope
-        {
-            let ids: Vec<Uuid> = item_keys
-                .iter()
-                .filter_map(|key| {
-                    key.as_str()
-                        .split_once(':')
-                        .and_then(|(_, id)| Uuid::parse_str(id).ok())
-                })
-                .collect();
-            let libraries = self.authorized_libraries().unwrap_or_default();
-            let rows=sqlx::query!("SELECT kind,id FROM content_media_libraries WHERE id=ANY($1) AND library_id=ANY($2)",&ids,&libraries).fetch_all(&self.pool).await?;
-            let allowed: HashSet<String> = rows
-                .into_iter()
-                .map(|row| {
-                    format!(
-                        "{}:{}",
-                        row.kind.unwrap_or_default(),
-                        row.id.unwrap_or_default()
-                    )
-                })
-                .collect();
-            item_keys.retain(|key| allowed.contains(key.as_str()));
-        }
-        Ok(())
     }
 
     pub(super) async fn insert_collection_definition(
@@ -3064,7 +2966,14 @@ impl CollectionRepository for PostgresCollectionRepository {
         } else {
             Vec::new()
         };
-        self.protect_summary(&mut summary, projection).await?;
+        self.protect_summaries(
+            std::slice::from_mut(&mut summary),
+            projection
+                .into_iter()
+                .map(|p| (p.collection_id, p.into()))
+                .collect(),
+        )
+        .await?;
         let mut rule = if request.include_rule {
             self.load_rule(id).await?
         } else {
@@ -3202,6 +3111,8 @@ impl CollectionRepository for PostgresCollectionRepository {
             LEFT JOIN (
                 SELECT collection_id, COUNT(*)::bigint AS item_count
                 FROM collection_manual_memberships
+                -- A scoped page uses the authorized count from its projection.
+                WHERE $8::uuid IS NULL
                 GROUP BY collection_id
             ) cmm ON cmm.collection_id = cd.id
             LEFT JOIN LATERAL (
@@ -3260,26 +3171,24 @@ impl CollectionRepository for PostgresCollectionRepository {
             .take(limit as usize)
             .map(|row| Self::map_list_row(&row))
             .collect::<Result<Vec<_>>>()?;
-        let mut evaluated = self.evaluate_current_rules(&collections).await?;
-        for summary in &mut collections {
-            let projection = evaluated
-                .remove(&summary.identity.id)
-                .map(|evaluation| {
-                    Self::current_rule_items(
+        if self.corpus.is_some() {
+            let mut projections = self.manual_summaries(&collections).await?;
+            let mut evaluated =
+                self.evaluate_current_rules(&collections).await?;
+            for summary in &collections {
+                let id = summary.identity.id;
+                if let Some(rule) = evaluated.remove(&id) {
+                    let items = Self::current_rule_items(
                         summary,
-                        evaluation,
-                        ListCollectionItemsRequest {
-                            page: CollectionPagination {
-                                cursor: None,
-                                limit: super::artwork::AUTOMATIC_CANDIDATES,
-                            },
-                            availability: None,
-                        },
+                        rule,
+                        directory::cover_page(),
                         CollectionReadMode::Normal,
-                    )
-                })
-                .transpose()?;
-            self.protect_summary(summary, projection).await?;
+                    )?;
+                    projections.insert(id, items.into());
+                }
+            }
+            self.protect_summaries(&mut collections, projections)
+                .await?;
         }
         let page = CollectionPageInfo {
             next_cursor: has_next

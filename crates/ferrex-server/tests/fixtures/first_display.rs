@@ -259,3 +259,95 @@ async fn first_display_profile(pool: PgPool) -> Result<()> {
     }
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn directory_matches_the_authorized_member_page_including_artwork(
+    pool: PgPool,
+) -> Result<()> {
+    use home_fixture::{episode, id, movie_file, season};
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, _) =
+        common::create_test_account(&server, &state, "directory-reader")
+            .await?;
+    let libraries = home_fixture::Libraries::new();
+    home_fixture::seed(&pool, libraries, 24, 2, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
+    for library in [libraries.movies, libraries.series] {
+        sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+            .bind(owner).bind(library).execute(&pool).await?;
+    }
+    sqlx::query("UPDATE media_files SET is_available=false WHERE id=$1")
+        .bind(movie_file(2))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt)
+        SELECT lpad(to_hex(500000+tmdb_id),32,'0')::uuid, 'poster','/'||tmdb_id||'.jpg',id,'movie',600,900,0,0
+        FROM movie_references WHERE library_id=$1"#).bind(libraries.movies).execute(&pool).await?;
+    sqlx::query(r#"INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id)
+        SELECT id,library_id,batch_id,tmdb_id,title,lpad(to_hex(500000+tmdb_id),32,'0')::uuid
+        FROM movie_references WHERE library_id=$1"#).bind(libraries.movies).execute(&pool).await?;
+
+    // The first shelf starts with one unavailable and one disallowed movie.
+    // Its smallest authorized ID comes *after* the cover window. The second
+    // includes different types sharing a UUID. The last is entirely hidden.
+    let mut long = vec![("movie", id(2)), ("movie", id(900_000))];
+    long.extend((3..=24).rev().map(|n| ("movie", id(n))));
+    let mixed = vec![
+        ("movie", id(1)),
+        ("series", id(1)),
+        ("episode", episode(1, 1)),
+        ("season", season(1)),
+    ];
+    let mut cases = Vec::new();
+    for (title, items, count, poster) in [
+        ("long", long, 22, Some(id(500_009))),
+        ("mixed", mixed, 4, Some(id(500_001))),
+        ("hidden", vec![("movie", id(900_000))], 0, None),
+    ] {
+        let shelf:Uuid=sqlx::query_scalar("INSERT INTO collection_definitions(stable_key,title,owner_type,owner_user_id) VALUES($1,$1,'user',$2) RETURNING id")
+            .bind(title).bind(owner).fetch_one(&pool).await?;
+        for (pos, (kind, media)) in items.into_iter().enumerate() {
+            sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2,$3::text::media_type,$4,$5::bigint)")
+                .bind(shelf).bind(format!("{kind}:{media}")).bind(kind).bind(media).bind(pos as i64).execute(&pool).await?;
+        }
+        cases.push((shelf, count, poster));
+    }
+    let uow = state.unit_of_work();
+    let corpus = uow.content_access.resolve_corpus(owner).await?;
+    let repo = uow.collections.authorized(&corpus)?;
+    let directory = repo
+        .list_collections(
+            ListCollectionsRequest {
+                include_item_counts: true,
+                ..Default::default()
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    for (shelf, count, poster) in cases {
+        let card = directory
+            .collections
+            .iter()
+            .find(|s| s.identity.id.0 == shelf)
+            .unwrap();
+        let detail = repo
+            .get_collection_detail(
+                card.identity.id,
+                Default::default(),
+                CollectionReadMode::Normal,
+            )
+            .await?
+            .unwrap();
+        assert_eq!(card.item_count, count);
+        assert_eq!(card.artwork.poster_iid, poster);
+        assert_eq!(card.item_count, detail.summary.item_count);
+        assert_eq!(card.materialization, detail.summary.materialization);
+        assert_eq!(card.artwork, detail.summary.artwork);
+    }
+    Ok(())
+}

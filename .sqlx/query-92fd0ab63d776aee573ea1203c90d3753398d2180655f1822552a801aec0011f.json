@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,image_variant AS \"variant!: ImageVariant\" FROM tmdb_image_variants WHERE id=ANY($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "variant!: ImageVariant",
+        "type_info": {
+          "Custom": {
+            "name": "image_variant",
+            "kind": {
+              "Enum": [
+                "poster",
+                "backdrop",
+                "thumbnail",
+                "profile"
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "92fd0ab63d776aee573ea1203c90d3753398d2180655f1822552a801aec0011f"
+}

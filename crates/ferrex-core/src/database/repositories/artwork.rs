@@ -1,7 +1,7 @@
 //! Atomic entity-artwork attachment and image delivery. No playback writes.
 use crate::database::{
-    repositories::images::PostgresImageRepository,
-    repository_ports::images::ImageRepository,
+    repositories::content_access::PostgresContentAccessRepository,
+    repository_ports::content_access::ContentAccessRepository,
 };
 use crate::{
     api::types::{artwork::*, collections::*},
@@ -16,9 +16,10 @@ use crate::{
     domain::content_access::AuthorizedCorpus,
     error::{MediaError, Result},
 };
+use ferrex_model::{ImageSize, image::ImageVariant};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 pub(super) const AUTOMATIC_CANDIDATES: u16 = 16;
@@ -165,112 +166,146 @@ impl PostgresArtworkRepository {
     pub async fn project_from_media(
         &self,
         corpus: &AuthorizedCorpus,
-        mut stored: ArtworkPresentation,
+        stored: ArtworkPresentation,
         ids: Vec<Uuid>,
     ) -> Result<ArtworkPresentation> {
-        for (variant, slot) in [
-            ("poster", &mut stored.poster),
-            ("backdrop", &mut stored.backdrop),
-            ("thumbnail", &mut stored.thumbnail),
-        ] {
-            if let Some(value) = slot.as_ref() {
-                let allowed: bool = sqlx::query_scalar!(
-                    r#"SELECT content_account_can_read_image($1,$2) AS "allowed!""#,
-                    corpus.account_id(),
-                    value.iid,
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                if !allowed {
+        let mut page = [(stored, ids)];
+        self.project_many_from_media(corpus, &mut page).await?;
+        let [(artwork, _)] = page;
+        Ok(artwork)
+    }
+
+    /// Each row supplies its own authorized member IDs. Keep the row ordinal
+    /// with each candidate, even if several shelves share the same media.
+    pub(super) async fn project_many_from_media(
+        &self,
+        corpus: &AuthorizedCorpus,
+        page: &mut [(ArtworkPresentation, Vec<Uuid>)],
+    ) -> Result<()> {
+        let custom = page
+            .iter()
+            .flat_map(|(art, _)| [&art.poster, &art.backdrop, &art.thumbnail])
+            .flatten()
+            .map(|v| v.iid)
+            .collect::<Vec<_>>();
+        let access = PostgresContentAccessRepository::new(self.pool.clone());
+        let allowed = access.ensure_images_access(corpus, &custom).await?;
+        let mut rows = Vec::new();
+        let mut media = Vec::new();
+        let mut variants = Vec::new();
+        for (index, (art, ids)) in page.iter_mut().enumerate() {
+            for (variant, slot) in [
+                ("poster", &mut art.poster),
+                ("backdrop", &mut art.backdrop),
+                ("thumbnail", &mut art.thumbnail),
+            ] {
+                if slot.as_ref().is_some_and(|v| !allowed.contains(&v.iid)) {
                     *slot = None;
                 }
+                if slot.is_none() {
+                    for &id in ids.iter() {
+                        rows.push(index as i32);
+                        media.push(id);
+                        variants.push(variant.to_owned());
+                    }
+                }
             }
-            if slot.is_none() {
-                // A shared TMDB path can be associated with another reference.
-                // Canonical metadata owns each member's primary slot IID; the
-                // image authorization predicate still decides whether to use it.
-                // Materialize these bounded candidates before authorizing images.
-                let iid: Option<Uuid> = sqlx::query_scalar!(
-                    r#"
-                    WITH candidates AS MATERIALIZED (
-                        SELECT unnest($1::uuid[]) AS id
-                        UNION SELECT series_id FROM episode_references WHERE id=ANY($1)
-                        UNION SELECT series_id FROM season_references WHERE id=ANY($1)
-                    ), candidate_images AS MATERIALIZED (
-                        SELECT m.movie_id AS media_id,
-                            CASE $2::text
-                                WHEN 'poster' THEN m.primary_poster_image_id
-                                WHEN 'backdrop' THEN m.primary_backdrop_image_id
-                            END AS iid
-                        FROM movie_metadata m JOIN candidates c ON c.id=m.movie_id
-                        UNION ALL
-                        SELECT m.series_id,
-                            CASE $2::text
-                                WHEN 'poster' THEN m.primary_poster_image_id
-                                WHEN 'backdrop' THEN m.primary_backdrop_image_id
-                            END
-                        FROM series_metadata m JOIN candidates c ON c.id=m.series_id
-                        UNION ALL
-                        SELECT m.season_id, m.primary_poster_image_id
-                        FROM season_metadata m JOIN candidates c ON c.id=m.season_id
-                        WHERE $2::text='poster'
-                        UNION ALL
-                        SELECT m.episode_id, m.primary_thumbnail_image_id
-                        FROM episode_metadata m JOIN candidates c ON c.id=m.episode_id
-                        WHERE $2::text='thumbnail'
-                    )
-                    SELECT iid AS "iid!" FROM candidate_images
-                    WHERE iid IS NOT NULL AND content_account_can_read_catalog_image($3,iid)
-                    ORDER BY (media_id=ANY($1)) DESC,media_id,iid
-                    LIMIT 1
-                    "#,
-                    &ids,
-                    variant,
-                    corpus.account_id(),
+        }
+        if !media.is_empty() {
+            // Use canonical metadata, including parent series art. A shared
+            // provider path need not name the member as its original owner.
+            // Check each distinct candidate IID once before selecting a winner.
+            let images=sqlx::query!(
+                r#"
+                WITH requested AS MATERIALIZED (
+                    SELECT * FROM unnest($1::int[], $2::uuid[], $3::text[]) AS r(shelf,id,variant)
+                ), candidates AS MATERIALIZED (
+                    SELECT shelf,id,variant,TRUE AS direct FROM requested
+                    UNION ALL
+                    SELECT r.shelf,e.series_id,r.variant,FALSE FROM requested r
+                        JOIN episode_references e ON e.id=r.id
+                    UNION ALL
+                    SELECT r.shelf,s.series_id,r.variant,FALSE FROM requested r
+                        JOIN season_references s ON s.id=r.id
+                ), images AS MATERIALIZED (
+                    SELECT c.*,CASE c.variant WHEN 'poster' THEN m.primary_poster_image_id
+                        WHEN 'backdrop' THEN m.primary_backdrop_image_id END AS iid
+                        FROM candidates c JOIN movie_metadata m ON m.movie_id=c.id
+                    UNION ALL
+                    SELECT c.*,CASE c.variant WHEN 'poster' THEN s.primary_poster_image_id
+                        WHEN 'backdrop' THEN s.primary_backdrop_image_id END
+                        FROM candidates c JOIN series_metadata s ON s.series_id=c.id
+                    UNION ALL
+                    SELECT c.*,s.primary_poster_image_id FROM candidates c
+                        JOIN season_metadata s ON s.season_id=c.id WHERE c.variant='poster'
+                    UNION ALL
+                    SELECT c.*,e.primary_thumbnail_image_id FROM candidates c
+                        JOIN episode_metadata e ON e.episode_id=c.id WHERE c.variant='thumbnail'
+                ), unique_iids AS MATERIALIZED (
+                    SELECT DISTINCT iid FROM images WHERE iid IS NOT NULL
+                ), admitted AS MATERIALIZED (
+                    SELECT iid FROM unique_iids WHERE content_account_can_read_catalog_image($4,iid)
                 )
-                .fetch_optional(&self.pool)
-                .await?;
-                *slot = iid.map(|iid| ArtworkVariant {
-                    iid,
+                SELECT DISTINCT ON (shelf,variant) shelf AS "shelf!", variant AS "variant!", iid AS "iid!"
+                    FROM images JOIN admitted USING(iid)
+                    ORDER BY shelf,variant,direct DESC,id,iid
+                "#,
+                &rows, &media, &variants, corpus.account_id(),
+            ).fetch_all(&self.pool).await?;
+            for image in images {
+                let art = &mut page[image.shelf as usize].0;
+                let slot = match image.variant.as_str() {
+                    "poster" => &mut art.poster,
+                    "backdrop" => &mut art.backdrop,
+                    "thumbnail" => &mut art.thumbnail,
+                    _ => {
+                        return Err(MediaError::Internal(
+                            "Unexpected artwork variant".into(),
+                        ));
+                    }
+                };
+                *slot = Some(ArtworkVariant {
+                    iid: image.iid,
                     origin: ArtworkOrigin::Automatic,
                     crop: ArtworkCrop::default(),
                     image_source: None,
                 });
             }
         }
-        // Source information is a response projection of already admitted IIDs.
-        // Never trust a stored hint, inspect another IID, or persist enrichment.
-        let iids: BTreeSet<_> =
-            [&stored.poster, &stored.backdrop, &stored.thumbnail]
-                .into_iter()
-                .flatten()
-                .map(|v| v.iid)
-                .collect();
-        let images = PostgresImageRepository::new(self.pool.clone());
-        let mut sources = BTreeMap::new();
-        for iid in iids {
-            let source = if self.manifest(iid).await?.is_some() {
-                Some(ArtworkImageSource::AttachedBlob)
-            } else {
-                images.lookup_variant_by_iid(iid).await?.map(|image| {
-                    ArtworkImageSource::Catalog {
-                        category: ArtworkImageCategory::from_size(image.imz),
-                    }
-                })
-            };
-            sources.insert(iid, source);
+
+        // Derive sources only for admitted IIDs, ignoring all stored hints.
+        let iids = page
+            .iter()
+            .flat_map(|(art, _)| [&art.poster, &art.backdrop, &art.thumbnail])
+            .flatten()
+            .map(|v| v.iid)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        if iids.is_empty() {
+            return Ok(());
         }
-        for value in [
-            &mut stored.poster,
-            &mut stored.backdrop,
-            &mut stored.thumbnail,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            value.image_source = sources.get(&value.iid).copied().flatten();
+        let manifests = self.manifest_many(&iids).await?;
+        let catalog=sqlx::query!(
+            r#"SELECT id,image_variant AS "variant!: ImageVariant" FROM tmdb_image_variants WHERE id=ANY($1)"#,
+            &iids
+        ).fetch_all(&self.pool).await?.into_iter().map(|r|(r.id,ArtworkImageSource::Catalog{
+            category:ArtworkImageCategory::from_size(ImageSize::original_unknown(r.variant)),
+        })).collect::<HashMap<_,_>>();
+        for (art, _) in page {
+            for value in
+                [&mut art.poster, &mut art.backdrop, &mut art.thumbnail]
+                    .into_iter()
+                    .flatten()
+            {
+                value.image_source = if manifests.contains_key(&value.iid) {
+                    Some(ArtworkImageSource::AttachedBlob)
+                } else {
+                    catalog.get(&value.iid).copied()
+                };
+            }
         }
-        Ok(stored)
+        Ok(())
     }
 
     pub async fn stage(

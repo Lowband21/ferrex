@@ -37,6 +37,15 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Browse','movies',ARRAY['/fixture'])").bind(library).execute(&pool).await?;
     sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata) VALUES($1,$2,$3,'movie','/fixture/browse.mkv','browse.mkv',100,'{\"height\":1080}')").bind(file).bind(library).bind(media).execute(&pool).await?;
     sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,765,'Moon voyage',1)").bind(media).bind(library).bind(file).execute(&pool).await?;
+    // NoopStartupHooks keeps the catalog publisher off. A Browse
+    // collection reads the published index, including in directory replies.
+    {
+        use ferrex_core::database::catalog_projection::{publish, stage_next};
+        let mut connection = pool.acquire().await?;
+        while let Some(staged) = stage_next(&mut connection).await? {
+            publish(&pool, staged).await?;
+        }
+    }
     server
         .get(v1::collections::AUTHORING_CAPABILITIES)
         .await
@@ -130,6 +139,23 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         serde_json::from_value(value["data"].clone())?;
     assert!(snapshot.complete);
     assert_eq!(snapshot.items.len(), 1);
+    // A saved Browse query has no manual membership rows. Its directory
+    // count must still agree with the complete authorized member snapshot.
+    let directory = server
+        .get(v1::collections::COLLECTION)
+        .add_query_param("include_item_counts", "true")
+        .add_header("authorization", &auth)
+        .await;
+    directory.assert_status_ok();
+    let value: Value = directory.json();
+    let page: ListCollectionsResponse =
+        serde_json::from_value(value["data"].clone())?;
+    let summary = page
+        .collections
+        .iter()
+        .find(|s| s.identity.id == ack.collection_id)
+        .expect("saved Browse collection in the directory");
+    assert_eq!(summary.item_count as usize, snapshot.items.len());
     assert_eq!(
         snapshot.observation.definition_revision,
         ack.result_revision
