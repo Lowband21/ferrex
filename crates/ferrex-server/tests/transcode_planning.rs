@@ -359,15 +359,10 @@ async fn segmented_playback_over_https_and_direct_quic(
                 .send()
                 .await?;
             assert_eq!(stop.status(), 204);
-            assert_eq!(
-                client
-                    .get(manifest_url)
-                    .bearer_auth(bearer)
-                    .send()
-                    .await?
-                    .status(),
-                404
-            );
+            let ended =
+                client.get(manifest_url).bearer_auth(bearer).send().await?;
+            assert_eq!(ended.status(), 410);
+            assert_eq!(ended.headers()["x-media-error"], "playback-ended");
         }
     }
     if native_qa {

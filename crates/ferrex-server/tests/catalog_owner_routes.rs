@@ -235,6 +235,32 @@ async fn only_an_owner_can_manage_private_sources_and_reviewed_accounts(
     manage(&server, &owner_login, scope, share(entry.revision, true))
         .await
         .assert_status(StatusCode::CONFLICT);
+    // A server administrator can normally browse the media root. Neither that
+    // route nor the source picker may reveal a revoked private directory.
+    state
+        .unit_of_work()
+        .rbac
+        .assign_user_role(other, role.id, owner)
+        .await?;
+    let admin = directory(&server, &guest_login).await;
+    assert!(admin.value.controls.unwrap().create);
+    assert!(admin.value.libraries.is_empty());
+    let LibraryResult::Folders { entries, .. } = result(
+        manage(&server, &guest_login, &admin.scope, folders("Family")).await,
+        &admin.scope,
+    ) else {
+        panic!()
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "Other");
+    manage(&server, &guest_login, &admin.scope, folders("Family/Trips"))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    server
+        .get(ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER)
+        .add_header(header::AUTHORIZATION, &guest_login)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
     state
         .scan_control()
         .orchestrator()

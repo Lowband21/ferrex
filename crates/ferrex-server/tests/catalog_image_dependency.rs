@@ -80,8 +80,41 @@ fn blocks(plan: &Value) -> u64 {
         + plan[0]["Plan"]["Shared Read Blocks"].as_u64().unwrap_or(0)
 }
 
-async fn plans(pool: &PgPool) -> Result<BTreeMap<String, Value>> {
+async fn plans(pool: &PgPool) -> Result<(BTreeMap<String, Value>, [i64; 2])> {
     let mut result = BTreeMap::new();
+    // A backend's first PL/pgSQL call can touch thousands of system catalog
+    // blocks compiling the nested queries. Record that call too and check
+    // actual table work for both executions within this one transaction.
+    let mut tx = pool.begin().await?;
+    let mut sequential = [0; 2];
+    let mut previous = 0;
+    for (key, count) in
+        ["first_archive_row_owners", "complete_archive_row_owners"]
+            .into_iter()
+            .zip(&mut sequential)
+    {
+        let plan: Value = sqlx::query_scalar(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING FALSE)
+             SELECT * FROM archive_row_owners('tmdb_image_variants',
+                 (SELECT to_jsonb(v) FROM tmdb_image_variants v WHERE id=$1))",
+        )
+        .bind(id(100))
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(plan[0]["Plan"]["Actual Rows"], 10);
+        result.insert(key.into(), plan);
+        let tuples: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(seq_tup_read), 0)::bigint
+             FROM pg_catalog.pg_stat_xact_user_tables
+             WHERE schemaname='ferrex' AND relname::text=ANY($1)",
+        )
+        .bind(LOOKUPS.map(|(name, _)| name).as_slice())
+        .fetch_one(&mut *tx)
+        .await?;
+        *count = tuples - previous;
+        previous = tuples;
+    }
+    tx.commit().await?;
     for (name, query) in LOOKUPS {
         let sql = format!(
             "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING FALSE) {query}"
@@ -92,12 +125,7 @@ async fn plans(pool: &PgPool) -> Result<BTreeMap<String, Value>> {
             .await?;
         result.insert(name.into(), plan);
     }
-    // Exercise the complete production owner function, including its concrete
-    // movie/series/season/episode joins, rather than only isolated index probes.
-    let plan: Value = sqlx::query_scalar("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON, TIMING FALSE) SELECT * FROM archive_row_owners('tmdb_image_variants',(SELECT to_jsonb(v) FROM tmdb_image_variants v WHERE id=$1))")
-        .bind(id(100)).fetch_one(pool).await?;
-    result.insert("complete_archive_row_owners".into(), plan);
-    Ok(result)
+    Ok((result, sequential))
 }
 
 async fn owners(pool: &PgPool) -> Result<Vec<Owner>> {
@@ -185,7 +213,11 @@ async fn image_archive_backlinks_bound_real_upserts_and_preserve_epoch_reads(
             .execute(&pool)
             .await?;
     }
-    let baseline_plans = plans(&pool).await?;
+    let (baseline_plans, baseline_tuples) = plans(&pool).await?;
+    assert!(
+        baseline_tuples.iter().all(|&n| n >= 400_000),
+        "both baseline executions must scan the unrelated credits: {baseline_tuples:?}"
+    );
     for (name, _) in LOOKUPS {
         assert!(
             baseline_plans[name].to_string().contains("Seq Scan"),
@@ -206,7 +238,12 @@ async fn image_archive_backlinks_bound_real_upserts_and_preserve_epoch_reads(
     assert_eq!(baseline_revisions[&control], before[&control]);
 
     sqlx::raw_sql(MIGRATION).execute(&pool).await?;
-    let indexed_plans = plans(&pool).await?;
+    let (indexed_plans, indexed_tuples) = plans(&pool).await?;
+    assert_eq!(
+        indexed_tuples,
+        [0, 0],
+        "both indexed executions must avoid sequential backlink scans"
+    );
     let indexed_text = serde_json::to_string(&indexed_plans)?;
     for name in index_names {
         assert!(
@@ -343,6 +380,11 @@ async fn image_archive_backlinks_bound_real_upserts_and_preserve_epoch_reads(
     let evidence = json!({
         "synthetic_catalog":{"metadata_rows_per_relation":10000,"cast_rows_per_relation":100000,"profile_batch_size":32,"distinct_affected_archives":10,"unaffected_archive_controls":1},
         "baseline_plans":baseline_plans,"indexed_plans":indexed_plans,
+        "first_owner_lookup_shared_blocks":{
+            "before":blocks(&baseline_plans["first_archive_row_owners"]),
+            "after":blocks(&indexed_plans["first_archive_row_owners"])
+        },
+        "owner_sequential_tuples":{"before":baseline_tuples,"after":indexed_tuples},
         "complete_owner_lookup_shared_blocks":{"before":baseline_blocks,"after":indexed_blocks},
         "actual_repository_upsert_ms":{"before":baseline_ms,"after":indexed_ms},
         "blocked_prepared_read_ms":blocked_read_ms,"blocked_read_sqlstate":"57014",

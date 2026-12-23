@@ -998,11 +998,12 @@ async fn native_cookie_is_media_login_bound_and_revocable(
             .get(&hls)
             .await
             .assert_status(StatusCode::UNAUTHORIZED);
-        server
-            .get(&hls)
-            .add_header("Cookie", &cookie)
-            .await
-            .assert_status(StatusCode::NOT_FOUND);
+        // Missing, closed and differently owned conversion sessions have
+        // the same recovery response. A missing part of a live session is 404.
+        let ended = server.get(&hls).add_header("Cookie", &cookie).await;
+        ended.assert_status(StatusCode::GONE);
+        assert_eq!(media_error(&ended)?, "playback-ended");
+        assert_response_does_not_expose_token(&ended, token);
     }
     let validated = state.auth_service().validate_session_token(token).await?;
     sqlx::query("UPDATE auth_sessions SET created_at = NOW() - interval '2 seconds', expires_at = NOW() - interval '1 second' WHERE id = $1")
@@ -1486,15 +1487,13 @@ async fn native_cookie_hls_over_tls_and_direct_quic(
                 .status(),
             204
         );
-        assert_eq!(
-            client
-                .get(master_url)
-                .header("Cookie", &cookie)
-                .send()
-                .await?
-                .status(),
-            404
-        );
+        let ended = client
+            .get(master_url)
+            .header("Cookie", &cookie)
+            .send()
+            .await?;
+        assert_eq!(ended.status(), 410);
+        assert_eq!(ended.headers()["x-media-error"], "playback-ended");
     }
     bridge.close().await;
     handle.shutdown();
