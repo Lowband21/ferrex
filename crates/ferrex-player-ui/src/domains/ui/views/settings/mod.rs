@@ -39,6 +39,13 @@ pub(super) fn compact_height(state: &State) -> bool {
             < 500.0
 }
 
+fn heading() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::with_name("Inter")
+    }
+}
+
 pub(super) fn section_title(
     state: &State,
     label: &'static str,
@@ -47,6 +54,7 @@ pub(super) fn section_title(
         iced::widget::Space::new().height(0).into()
     } else {
         iced::widget::text(label)
+            .font(heading())
             .size(state.domains.ui.state.size_provider.font.title_lg)
             .color(crate::domains::ui::theme::MediaServerTheme::TEXT_PRIMARY)
             .into()
@@ -57,7 +65,7 @@ pub(super) fn section_spacing(state: &State) -> f32 {
     if compact_height(state) {
         state.domains.ui.state.size_provider.spacing.sm
     } else {
-        24.0
+        state.domains.ui.state.size_provider.spacing.lg
     }
 }
 
@@ -65,7 +73,7 @@ pub(super) fn section_padding(state: &State) -> f32 {
     if compact_height(state) {
         state.domains.ui.state.size_provider.spacing.sm
     } else {
-        20.0
+        state.domains.ui.state.size_provider.scale(20.)
     }
 }
 

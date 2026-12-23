@@ -253,8 +253,12 @@ mod tests {
             p.display.scrollbar_scroller_min_length_px,
             DisplayState::default().scrollbar_scroller_min_length_px
         );
+        assert!(!p.display.reduce_poster_motion);
+        p.display.reduce_poster_motion = true;
         let encoded = serde_json::to_vec(&p).unwrap();
-        assert_eq!(decode(&encoded).unwrap().scale, 1.5);
+        let saved = decode(&encoded).unwrap();
+        assert_eq!(saved.scale, 1.5);
+        assert!(saved.display.reduce_poster_motion);
     }
     #[test]
     fn a_later_successful_save_clears_only_the_save_failure_banner() {

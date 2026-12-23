@@ -22,16 +22,27 @@ fn fixture(config: &AppConfig) -> State {
 }
 
 fn start_click(state: &State, id: iced::widget::Id, size: Size) -> String {
-    let window = iced::window::Id::unique();
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap_or_else(iced::window::Id::unique);
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
     let mut simulator = iced_test::Simulator::with_size(
-        iced::Settings::default(),
+        // The app adapter shows a blank placeholder until its first
+        // Main window opens. Some entry tests target a fresh fixture.
+        Program::settings(&program),
         size,
         ferrex_player_ui::view::view(state, window),
     );
     let bounds = simulator
         .find(iced_test::selector::id(id))
         .unwrap()
-        .bounds();
+        .visible_bounds()
+        .and_then(|r| r.intersection(&iced::Rectangle::with_size(size)))
+        .expect("editable field in view");
     format!("click ({},{})", bounds.x + 6.0, bounds.center_y())
 }
 
@@ -170,6 +181,14 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     state.domains.settings.security.showing_pin_change = true;
     state.domains.settings.security.has_pin = false;
     state.domains.settings.security.pin_new = "1234".into();
+    // Settings chooses a sidebar or a compact section picker from the
+    // measured window. Resolve the caret click only after that reflow.
+    let state = stage(
+        state,
+        &[],
+        &output.join("input-settings-security.png"),
+        size,
+    );
     let click = start_click(
         &state,
         iced::widget::Id::from("settings.security.pin.new"),

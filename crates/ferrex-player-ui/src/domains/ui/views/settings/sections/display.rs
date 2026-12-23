@@ -23,7 +23,10 @@ use ferrex_model::PosterSize;
 
 /// Render the display settings section
 pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let fonts = state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = sizes.font;
+    let display_state = &state.domains.settings.display;
+    let desktop = !state.interface_mode.is_tenfoot();
     let scaling_ctx = &state.domains.ui.state.scaling_context;
     let user_scale = scaling_ctx.user_scale;
     let preview_scale = state.domains.ui.state.scale_slider_preview;
@@ -32,10 +35,36 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let mut content = column![]
         .spacing(super::super::section_spacing(state))
         .padding(super::super::section_padding(state))
-        .max_width(700);
+        .max_width(if desktop { sizes.scale(700.) } else { 700. });
 
     // Header
     content = content.push(super::super::section_title(state, "Display"));
+
+    if desktop {
+        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+        let reduced = display_state.reduce_poster_motion;
+        let message: UiMessage = SettingsUiMessage::Display(
+            DisplayMessage::SetReducePosterMotion(!reduced),
+        )
+        .into();
+        let toggle = iced::widget::toggler(reduced)
+            .label("Reduce poster motion")
+            .text_size(fonts.body)
+            .size(sizes.scale(22.))
+            .spacing(sizes.spacing.md)
+            .on_toggle(move |v| {
+                SettingsUiMessage::Display(
+                    DisplayMessage::SetReducePosterMotion(v),
+                )
+                .into()
+            });
+        content=content.push(column![
+            keyboard_action_with_id(container(toggle).padding(sizes.spacing.xs),message,sizes.scale,"display-reduce-poster-motion"),
+            container(text("Show artwork and poster menus immediately, without fades or flips.")
+                 .size(fonts.caption)
+                 .color(MediaServerTheme::TEXT_SECONDARY)).padding([0.,sizes.spacing.xs])
+        ].spacing(sizes.spacing.xs));
+    }
 
     // Interface Scale section
     content = content.push(setting_section(
@@ -45,13 +74,19 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     ));
 
     // Scale preset buttons
-    content = content.push(scale_preset_buttons(
-        user_scale,
-        |preset| SettingsUiMessage::SetScalePreset(preset).into(),
-        fonts,
-    ));
+    if desktop {
+        content = content.push(desktop_presets(sizes, user_scale));
+    } else {
+        content = content.push(scale_preset_buttons(
+            user_scale,
+            |preset| SettingsUiMessage::SetScalePreset(preset).into(),
+            fonts,
+        ));
+    }
 
-    content = content.push(Space::new().height(12));
+    if !desktop {
+        content = content.push(Space::new().height(12));
+    }
 
     // Scale slider with on_release behavior (only applies when released)
     content = content.push(scale_slider(
@@ -66,9 +101,9 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         fonts,
     ));
 
-    content = content.push(Space::new().height(24));
-
-    let display_state = &state.domains.settings.display;
+    if !desktop {
+        content = content.push(Space::new().height(24));
+    }
 
     // Library Grid section
     content = content.push(setting_section(
@@ -91,7 +126,9 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         fonts,
     ));
 
-    content = content.push(Space::new().height(24));
+    if !desktop {
+        content = content.push(Space::new().height(24));
+    }
 
     // Scrollbar section
     content = content.push(setting_section(
@@ -116,32 +153,8 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         fonts,
     ));
 
-    content = content.push(Space::new().height(24));
-
-    if !state.interface_mode.is_tenfoot() {
-        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
-        let sizes = &state.domains.ui.state.size_provider;
-        let reduced = display_state.reduce_poster_motion;
-        let message: UiMessage = SettingsUiMessage::Display(
-            DisplayMessage::SetReducePosterMotion(!reduced),
-        )
-        .into();
-        let toggle = iced::widget::toggler(reduced)
-            .label("Reduce poster motion")
-            .text_size(fonts.body)
-            .size(sizes.scale(22.))
-            .spacing(sizes.spacing.md)
-            .on_toggle(move |v| {
-                SettingsUiMessage::Display(
-                    DisplayMessage::SetReducePosterMotion(v),
-                )
-                .into()
-            });
-        content=content.push(keyboard_action_with_id(toggle,message,sizes.scale,"display-reduce-poster-motion"))
-            .push(text("Show artwork and poster menus immediately, without fades or flips.")
-                 .size(fonts.caption)
-                 .color(MediaServerTheme::TEXT_SECONDARY))
-            .push(Space::new().height(sizes.spacing.md));
+    if !desktop {
+        content = content.push(Space::new().height(24));
     }
 
     // Poster Quality section
@@ -194,4 +207,70 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .height(Length::Fill)
         .style(theme::Container::Default.style())
         .into()
+}
+
+/// A preset is a persistent choice. It keeps the same focus target when
+/// changing the scale wraps the buttons onto another line.
+fn desktop_presets(
+    sizes: &crate::infra::design_tokens::SizeProvider,
+    current: f32,
+) -> Element<'static, UiMessage> {
+    use crate::{
+        domains::ui::{
+            views::components::primitives::{
+                ControlRole, ControlState, ControlStyle,
+            },
+            widgets::keyboard_action::keyboard_action_with_id,
+        },
+        infra::design_tokens::ScalePreset,
+    };
+    use iced::widget::{button, row};
+    let mut presets = row![].spacing(sizes.spacing.sm);
+    for &preset in ScalePreset::ALL {
+        let selected = (current - preset.scale_factor()).abs() < 0.01;
+        let message: UiMessage =
+            SettingsUiMessage::SetScalePreset(preset).into();
+        let label = text(preset.display_name()).size(sizes.font.body);
+        let mut value = row![]
+            .spacing(sizes.spacing.xs)
+            .align_y(iced::Alignment::Center);
+        if selected {
+            value = value.push(crate::common::ui_utils::icon_text_with_size(
+                lucide_icons::Icon::Check,
+                sizes.font.caption,
+            ));
+        }
+        value = value.push(
+            text(format!("{:.0}%", 100. * preset.scale_factor()))
+                .size(sizes.font.caption),
+        );
+        let content = column![
+            if selected {
+                label.font(super::super::heading())
+            } else {
+                label
+            },
+            value,
+        ]
+        .spacing(sizes.spacing.xs)
+        .align_x(iced::Alignment::Center);
+        let control = button(container(content).center_x(Length::Fill))
+            .width(sizes.scale(116.))
+            .padding(sizes.spacing.sm)
+            .style(ControlStyle::new(sizes).button(
+                ControlRole::Secondary,
+                ControlState {
+                    selected,
+                    focused: false,
+                },
+            ))
+            .on_press(message.clone());
+        presets = presets.push(keyboard_action_with_id(
+            control,
+            message,
+            sizes.scale,
+            format!("display-scale-{preset:?}"),
+        ));
+    }
+    presets.wrap().into()
 }

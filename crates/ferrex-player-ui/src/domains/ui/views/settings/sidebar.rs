@@ -29,29 +29,77 @@ pub fn build_settings_sidebar(
     state: &State,
     active: SettingsSection,
 ) -> Element<'_, UiMessage> {
-    let fonts = state.domains.ui.state.size_provider.font;
-    let mut c = column![text("Account & settings").size(fonts.body_lg)]
-        .spacing(6)
-        .padding(12);
+    use crate::domains::ui::{
+        views::components::primitives::{ControlState, ControlStyle},
+        widgets::keyboard_action::keyboard_action_with_id,
+    };
+    use iced::widget::{Space, row};
+
+    let sizes = &state.domains.ui.state.size_provider;
+    let accent = theme::design_accent();
+    let mut c = column![
+        container(
+            text("Account & settings")
+                .font(super::heading())
+                .size(sizes.font.body)
+        )
+        .padding([sizes.spacing.sm, sizes.scale(10.)]),
+    ]
+    .spacing(sizes.spacing.xs)
+    .padding([sizes.spacing.md, sizes.scale(12.)]);
     for section in sections(state) {
-        let b = button(text(section.label()).size(fonts.caption))
-            .width(Length::Fill)
-            .padding([10, 12])
-            .style(if section == active {
-                theme::Button::Primary.style()
-            } else {
-                theme::Button::Secondary.style()
-            });
-        c = c.push(if state.domains.settings.workspace.busy {
-            b
-        } else {
-            b.on_press(SettingsUiMessage::NavigateToSection(section).into())
+        let selected = section == active;
+        let label = text(section.label()).size(sizes.font.body);
+        let mark = container(
+            Space::new()
+                .width(sizes.scale(3.))
+                .height(sizes.font.body_lg),
+        )
+        .style(move |_| container::Style {
+            background: selected.then_some(accent.into()),
+            border: iced::border::rounded(sizes.scale(2.)),
+            ..Default::default()
         });
+        let b = button(
+            row![
+                mark,
+                if selected {
+                    label.font(super::heading())
+                } else {
+                    label
+                }
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(sizes.scale(10.)),
+        )
+        .width(Length::Fill)
+        .padding(sizes.scale(10.))
+        .style(
+            ControlStyle::new(sizes)
+                .quiet_marker(ControlState::default(), accent),
+        );
+        let entry: Element<'_, UiMessage> =
+            if state.domains.settings.workspace.busy {
+                b.into()
+            } else {
+                let msg: UiMessage =
+                    SettingsUiMessage::NavigateToSection(section).into();
+                keyboard_action_with_id(
+                    b.on_press(msg.clone()),
+                    msg,
+                    sizes.scale,
+                    format!("settings-section-{section:?}"),
+                )
+            };
+        c = c.push(entry);
     }
     container(scrollable(c).id("settings-navigation"))
-        .width(state.domains.ui.state.size_provider.scale(200.))
+        .width(sizes.scale(208.))
         .height(Length::Fill)
-        .style(theme::Container::Card.style())
+        .style(|_| container::Style {
+            background: Some(theme::MediaServerTheme::CARD_BG.into()),
+            ..Default::default()
+        })
         .into()
 }
 pub fn build_settings_layout<'a>(
@@ -112,12 +160,12 @@ pub fn build_settings_layout<'a>(
                 pick_list(sections(state), Some(active), |s| {
                     SettingsUiMessage::NavigateToSection(s).into()
                 })
-                .text_size(sizes.font.caption)
-                .padding(10)
+                .text_size(sizes.font.body)
+                .padding(sizes.scale(10.))
                 .width(Length::Fill),
             ),
         )
-        .padding([if short { 0.0 } else { 8.0 }, 12.0])
+        .padding([if short { 0.0 } else { sizes.spacing.sm }, sizes.scale(12.)])
         .into()
     } else {
         container(iced::widget::Space::new()).height(0).into()

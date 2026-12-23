@@ -350,6 +350,7 @@ pub fn update(
                                     | ViewState::SeriesDetail { .. }
                                     | ViewState::SeasonDetail { .. }
                                     | ViewState::EpisodeDetail { .. }
+                                    | ViewState::UserSettings
                                     | ViewState::CollectionDetail { .. }
                             ) || channels::finite_review_tab_active(state))
                         {

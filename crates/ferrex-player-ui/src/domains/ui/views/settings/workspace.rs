@@ -21,17 +21,26 @@ fn action<'a>(
     label: impl Into<String>,
     m: Message,
 ) -> Element<'a, UiMessage> {
-    let b = button(
-        text(label.into())
-            .size(state.domains.ui.state.size_provider.font.caption),
-    )
-    .padding([10, 14])
-    .style(theme::Button::Secondary.style());
-    if state.domains.settings.workspace.busy {
-        b.into()
-    } else {
-        b.on_press(msg(m)).into()
-    }
+    use crate::domains::ui::views::components::primitives::{
+        ControlRole, text_action,
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let role = match &m {
+        Message::Ask(Action::Save) => ControlRole::Primary,
+        Message::Refresh | Message::Back => ControlRole::Quiet,
+        _ => ControlRole::Secondary,
+    };
+    let w = &state.domains.settings.workspace;
+    let label = label.into();
+    // A recycled list slot must never inherit focus from another account
+    // or device. Only route/action identities go into ids, never field data.
+    let key = match &m {
+        Message::Open(route) => format!("open-{route:?}"),
+        Message::Ask(action) => format!("ask-{action:?}"),
+        _ => label.clone(),
+    };
+    let id = format!("settings-{:?}-{key}", w.route);
+    text_action(sizes, label, id, (!w.busy).then(|| msg(m)), role)
 }
 fn device_name(device: &serde_json::Value) -> &str {
     device["name"]
@@ -177,7 +186,7 @@ fn field<'a>(
     let input = text_input(label, d.text(&key))
         .id(workspace::field_id(&key))
         .size(state.domains.ui.state.size_provider.font.body)
-        .padding(10);
+        .padding(state.domains.ui.state.size_provider.scale(10.));
     let input = if state.domains.settings.workspace.busy {
         input
     } else {
@@ -223,7 +232,7 @@ fn secret<'a>(
         }))
         .secure(true)
         .size(state.domains.ui.state.size_provider.font.body)
-        .padding(10);
+        .padding(state.domains.ui.state.size_provider.scale(10.));
     let input = if state.domains.settings.workspace.busy {
         input
     } else {
@@ -295,18 +304,28 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         Route::Policy => "Server security".into(),
         Route::Discovery => "Discovery model".into(),
     };
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut heading = row![]
+        .align_y(iced::Alignment::Center)
+        .spacing(sizes.spacing.sm);
+    // The global Back action already leaves the root settings screen.
+    if !w.stack.is_empty() || state.interface_mode.is_tenfoot() {
+        heading = heading.push(action(state, "Back", Message::Back));
+    }
     let mut c = column![
-        row![
-            action(state, "Back", Message::Back),
-            Space::new().width(Length::Fill),
-            action(state, "Refresh", Message::Refresh)
-        ]
-        .spacing(8),
-        text(title).size(fonts.title)
+        heading
+            .push(
+                text(title)
+                    .font(super::heading())
+                    .size(fonts.title_lg)
+                    .shaping(text::Shaping::Advanced)
+                    .width(Length::Fill)
+            )
+            .push(action(state, "Refresh", Message::Refresh))
     ]
-    .spacing(18)
-    .padding(12)
-    .max_width(820);
+    .spacing(sizes.spacing.md)
+    .padding(sizes.scale(12.))
+    .max_width(sizes.scale(820.));
     // Fixed feedback slots prevent an asynchronous status/error from moving
     // the form's widget-tree position and losing input focus.
     let mut feedback = Vec::new();
@@ -365,7 +384,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
             );
             c = c.push(field(state, &d, "display_name", "Display name"));
-            c = c.push(text("Change password (optional)").size(fonts.body_lg));
+            c = c.push(
+                text("Change password (optional)")
+                    .font(super::heading())
+                    .size(fonts.body_lg),
+            );
             c = c
                 .push(secret(state, "Current password", &w.current_password, 2))
                 .push(secret(state, "New password", &w.password, 0))
@@ -376,18 +399,17 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     1,
                 ));
             c=c.push(text("Changing your password signs out your sessions. Passwords are cleared after submission.").size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY));
-            c = c
-                .push(action(state, "Save profile", Message::Ask(Action::Save)))
-                .push(action(
-                    state,
-                    "Sessions",
-                    Message::Open(Route::Sessions(None)),
-                ));
-            c = c.push(
-                button(text("Log out").size(fonts.caption))
-                    .style(theme::Button::Destructive.style())
-                    .on_press(SettingsUiMessage::Logout.into()),
-            );
+            let logout: UiMessage = SettingsUiMessage::Logout.into();
+            c = c.push(row![
+                action(state, "Save profile", Message::Ask(Action::Save)),
+                action(state, "Sessions", Message::Open(Route::Sessions(None))),
+                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    button(text("Log out").size(fonts.caption))
+                        .padding([sizes.scale(10.),sizes.spacing.md])
+                        .style(theme::Button::Destructive.style())
+                        .on_press(logout.clone()),
+                    logout, sizes.scale, "settings-log-out"),
+            ].spacing(sizes.spacing.sm).wrap());
         }
         Route::Users => {
             let mut tools = row![].spacing(8);

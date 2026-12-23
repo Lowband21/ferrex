@@ -1018,30 +1018,28 @@ pub struct Slider;
 impl Slider {
     pub fn style() -> fn(&Theme, slider::Status) -> slider::Style {
         |_, status| {
-            let handle_color = match status {
-                slider::Status::Active => accent(),
-                slider::Status::Hovered => accent_hover(),
-                slider::Status::Dragged => accent_hover(),
+            // Iced paints the first rail up to the current value. Keep
+            // the rest visible on both the panel and the dark page.
+            let (fill, radius) = match status {
+                slider::Status::Active => (accent(), 8.),
+                slider::Status::Hovered => (accent_hover(), 9.),
+                slider::Status::Dragged => (accent_hover(), 10.),
             };
-
+            let fill = crate::infra::theme::accent::focus_on_slate(fill);
             slider::Style {
                 rail: slider::Rail {
                     backgrounds: (
-                        Background::Color(MediaServerTheme::CARD_BG),
-                        Background::Color(accent()),
+                        fill.into(),
+                        Color::from_rgb8(95, 123, 130).into(),
                     ),
-                    width: 4.0,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: 2.0.into(),
-                    },
+                    width: 4.,
+                    border: iced::border::rounded(2.),
                 },
                 handle: slider::Handle {
-                    shape: slider::HandleShape::Circle { radius: 8.0 },
-                    background: Background::Color(handle_color),
-                    border_width: 2.0,
-                    border_color: handle_color,
+                    shape: slider::HandleShape::Circle { radius },
+                    background: MediaServerTheme::TEXT_PRIMARY.into(),
+                    border_width: 2.,
+                    border_color: MediaServerTheme::CARD_BG,
                 },
             }
         }
@@ -1137,6 +1135,30 @@ impl Default for TextInput {
 }
 
 impl TextInput {
+    /// Entry fields sit between the dark input fill and a lighter form panel.
+    /// Delineate both edges, including with a dark saved focus colour.
+    pub(crate) fn form(
+        tenfoot: bool,
+    ) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + Copy {
+        move |theme, status| {
+            let mut field = Self::style()(theme, status);
+            if !tenfoot {
+                field.border.color = match status {
+                    text_input::Status::Active => {
+                        Color::from_rgb8(92, 122, 130)
+                    }
+                    text_input::Status::Focused { .. }
+                    | text_input::Status::Hovered => {
+                        crate::infra::theme::accent::focus_on_slate(
+                            field.border.color,
+                        )
+                    }
+                    text_input::Status::Disabled => field.border.color,
+                };
+            }
+            field
+        }
+    }
     pub fn style() -> fn(&Theme, text_input::Status) -> text_input::Style {
         |_, status| {
             let (border_color, border_width) = match status {

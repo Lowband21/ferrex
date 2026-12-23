@@ -119,3 +119,61 @@ fn native_desktop_foundation_detail_and_guided_form_scale() {
         "limits": ["stages recreate renderer; continuous input-focus/scroll retention not claimed", "no real-server authentication or account creation", "no physical monitor DPI transition"]
     })).unwrap()).unwrap();
 }
+
+/// Verify a saved accessibility control through the real Settings route,
+/// including the native ID after scaling and reflowing the workspace.
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_display_motion_from_keyboard_and_pointer() {
+    use super::collection_save_tests::{click_control, stage_live};
+    use crate::domains::ui::windows::WindowKind;
+    use ferrex_player_ui::common::{
+        focus::FocusMessage,
+        input_focus::{Action, Placement},
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_path_buf());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let state = PlayerScenario::SettingsDevices.build(&config);
+    assert!(!state.domains.settings.display.reduce_poster_motion);
+    let state = stage_live(
+        state,
+        &[
+            Step::Input("click \"Display\""),
+            scale(1.25),
+            Step::Message(DomainMessage::Focus(FocusMessage::Request {
+                window: WindowKind::Main,
+                action: Action::Focus {
+                    target: iced::widget::Id::new(
+                        "display-reduce-poster-motion",
+                    ),
+                    placement: Placement::Preserve,
+                },
+            })),
+            Step::Input("type enter"),
+        ],
+        &output.join("motion-keyboard.png"),
+        Size::new(1440., 900.),
+    );
+    assert!(state.domains.settings.display.reduce_poster_motion);
+    let small = Size::new(1280., 720.);
+    let state = stage_live(
+        state,
+        &[scale(1.5)],
+        &output.join("motion-scaled.png"),
+        small,
+    );
+    let click = click_control(&state, small, "display-reduce-poster-motion");
+    let state = stage_live(
+        state,
+        &[Step::Input(&click)],
+        &output.join("motion-pointer.png"),
+        small,
+    );
+    assert!(!state.domains.settings.display.reduce_poster_motion);
+}

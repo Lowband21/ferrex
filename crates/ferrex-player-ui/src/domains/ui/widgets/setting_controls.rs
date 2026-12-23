@@ -391,50 +391,10 @@ pub fn scale_slider<'a>(
                 .on_submit(on_release(parse_scale_input(
                     text_value, value, min, max
                 )))
-                .width(Length::Fixed(60.0))
+                .width(Length::Fixed((5. * fonts.small).max(60.)))
+                .padding(fonts.small * 0.5)
                 .size(fonts.small)
-                .style(|_theme, status| {
-                    let (background, border_color) = match status {
-                        text_input::Status::Active => (
-                            Color::from_rgba(0.1, 0.1, 0.1, 0.8),
-                            MediaServerTheme::BORDER_COLOR,
-                        ),
-                        text_input::Status::Hovered => (
-                            Color::from_rgba(0.15, 0.15, 0.15, 0.9),
-                            MediaServerTheme::BORDER_COLOR,
-                        ),
-                        text_input::Status::Focused { is_hovered } => {
-                            if is_hovered {
-                                (
-                                    Color::from_rgba(0.15, 0.15, 0.15, 1.00),
-                                    accent(),
-                                )
-                            } else {
-                                (
-                                    Color::from_rgba(0.15, 0.15, 0.15, 0.95),
-                                    accent(),
-                                )
-                            }
-                        }
-                        text_input::Status::Disabled => (
-                            Color::from_rgba(0.05, 0.05, 0.05, 0.5),
-                            MediaServerTheme::BORDER_COLOR,
-                        ),
-                    };
-
-                    text_input::Style {
-                        background: iced::Background::Color(background),
-                        border: Border {
-                            color: border_color,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        icon: MediaServerTheme::TEXT_SUBDUED,
-                        placeholder: MediaServerTheme::TEXT_DIMMED,
-                        value: MediaServerTheme::TEXT_PRIMARY,
-                        selection: accent().scale_alpha(0.3),
-                    }
-                }),
+                .style(theme::TextInput::form(false)),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
