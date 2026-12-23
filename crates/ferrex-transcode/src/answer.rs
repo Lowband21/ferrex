@@ -371,7 +371,7 @@ mod tests {
         // Nothing here can draw the pictures of track 3.
         assert_eq!(
             told(true, false),
-            [inside(2, Some("eng")), inside(4, Some("eng 2"))]
+            [inside(2, Some("en")), inside(4, Some("en 2"))]
         );
         assert_eq!(told(false, false), [file(2), file(4)]);
         assert_eq!(told(true, true), [file(2), inside(4, None)]);
@@ -425,7 +425,7 @@ mod tests {
         );
         assert_eq!(told.stream.unwrap(), "?main.m3u8");
         assert!(told.video.unwrap().original);
-        assert_eq!(told.audio[0].name, "eng");
+        assert_eq!(told.audio[0].name, "en");
         assert_eq!(told.qualities[0], Quality::Original);
         assert_eq!(told.qualities[1..], Quality::REDUCED);
 

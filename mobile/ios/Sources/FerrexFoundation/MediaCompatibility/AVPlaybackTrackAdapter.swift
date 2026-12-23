@@ -14,8 +14,12 @@ public final class AVPlaybackTrackAdapter {
     private var audible: AVMediaSelectionGroup?
     private var legible: AVMediaSelectionGroup?
     private var inspectedSubtitles = false
+    /// What the file or the stream calls its tracks. A display name says more than that.
+    private var titles: [AVMediaSelectionOption: String] = [:]
     private var plainAudio: PlaybackSound.Tracks = .unknown
     private var recovery = AudioSelectionRecovery()
+    /// Where in the film the subtitles were chosen last, or a place after it.
+    private var subtitlesSince = 0.0
     private var authorization: (@Sendable () -> Bool)?
     public init() {}
 
@@ -32,10 +36,14 @@ public final class AVPlaybackTrackAdapter {
         let attempt = generation
         do {
             let subtitles = try await item.asset.loadMediaSelectionGroup(for: .legible)
+            let titles = await Self.titles(subtitles)
             try Task.checkCancellation()
             guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
             legible = subtitles
+            self.titles.merge(titles) { $1 }
             inspectedSubtitles = true
+            // Those that show already were chosen before now.
+            subtitlesSince = item.currentTime().seconds
         } catch {
             let revoked = generation != attempt || !authorization()
             if error is CancellationError { throw CancellationError() }
@@ -53,6 +61,7 @@ public final class AVPlaybackTrackAdapter {
         do {
             guard authorization() else { throw LocalMediaError.revoked }
             let audio = try await item.asset.loadMediaSelectionGroup(for: .audible)
+            let titles = await Self.titles(audio)
             try Task.checkCancellation()
             guard generation == attempt, authorization() else { throw LocalMediaError.revoked }
             if inspectPlain, audio?.options.isEmpty != false {
@@ -71,6 +80,7 @@ public final class AVPlaybackTrackAdapter {
                 plainAudio = evidence
             }
             audible = audio
+            self.titles = titles
         } catch {
             let revoked = generation != attempt || !authorization()
             if generation == attempt { invalidate() }
@@ -82,8 +92,18 @@ public final class AVPlaybackTrackAdapter {
     public func invalidate() {
         generation = UUID(); item = nil; audible = nil; legible = nil; authorization = nil
         inspectedSubtitles = false
+        subtitlesSince = 0
+        titles = [:]
         plainAudio = .unknown
         recovery = AudioSelectionRecovery()
+    }
+    private static func titles(_ group: AVMediaSelectionGroup?) async -> [AVMediaSelectionOption: String] {
+        var titles: [AVMediaSelectionOption: String] = [:]
+        for option in group?.options ?? [] {
+            let named = AVMetadataItem.metadataItems(from: option.commonMetadata, filteredByIdentifier: .commonIdentifierTitle).first
+            titles[option] = try? await named?.load(.stringValue)
+        }
+        return titles
     }
     private func requireCurrent() throws -> AVPlayerItem {
         guard authorization?() == true, let item else { invalidate(); throw LocalMediaError.revoked }
@@ -97,8 +117,12 @@ public final class AVPlaybackTrackAdapter {
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
         return group.options.enumerated().compactMap { index, option in
             guard option.isPlayable else { return nil }
-            return Track(id: id(index, audio: audio), name: option.displayName, selected: option == selected,
-                         language: option.extendedLanguageTag ?? option.locale?.identifier, channels: nil)
+            let language = option.extendedLanguageTag ?? option.locale?.identifier
+            let title = titles[option]
+            // The server names a track without a title after its language.
+            let spoken = title == language ? language.flatMap { Locale.current.localizedString(forIdentifier: $0) } : nil
+            return Track(id: id(index, audio: audio), title: title, name: spoken ?? option.displayName,
+                         selected: option == selected, language: language, channels: nil)
         }
     }
     var canDisableSubtitles: Bool { legible?.allowsEmptySelection == true }
@@ -122,6 +146,16 @@ public final class AVPlaybackTrackAdapter {
             option = nil
         }
         item.select(option, in: group)
+        if !audio { subtitlesSince = item.currentTime().seconds }
+    }
+    /// AVPlayer loads the subtitles of a stream from where they were chosen on.
+    /// Going back to before that shows none until they are chosen again.
+    func wentBack(to seconds: Double) {
+        guard authorization?() == true, let item, let legible, legible.allowsEmptySelection, seconds < subtitlesSince,
+              let option = item.currentMediaSelection.selectedMediaOption(in: legible) else { return }
+        item.select(nil, in: legible)
+        item.select(option, in: legible)
+        subtitlesSince = seconds
     }
     func sampleAudio(for current: AVPlayerItem, into sound: inout PlaybackSound) {
         guard authorization?() == true, item === current, current.status == .readyToPlay else { return }
@@ -167,11 +201,14 @@ public final class AVPlaybackTrackAdapter {
         _ = try requireCurrent()
         let audio = selectionAudio(preferences.audio)
         let subtitles = (legible?.options ?? []).enumerated().map { index, option in
-            SelectionSubtitleTrack(id: id(index, audio: false), language: option.extendedLanguageTag ?? option.locale?.identifier,
+            let identifier = id(index, audio: false)
+            let evidence = preferences.subtitles.first { $0.id == identifier }
+            return SelectionSubtitleTrack(id: identifier, language: option.extendedLanguageTag ?? option.locale?.identifier,
                 isDefault: option === legible?.defaultOption,
                 isForced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
                 hearingImpaired: option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility)
-                    || option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility), playable: option.isPlayable)
+                    || option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility),
+                playable: option.isPlayable && (evidence?.playable ?? true))
         }
         let facts = TrackSelectionInput(
             preferredLanguage: preferences.preferredLanguage,

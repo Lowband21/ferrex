@@ -56,6 +56,10 @@ public final class LocalPlaybackEngine {
     private var recovery = AudioSelectionRecovery()
     private var priorAudio: AudioCounterSample?
     private var explicitAudioChoice = false
+    /// Subtitle files that the decoder reads, deleted with it.
+    private var subtitleFiles: [URL] = []
+    /// The subtitles chosen last, which a file that VLC takes in later must not change.
+    private var subtitleChoice: (turn: Int, id: String?) = (0, nil)
 
     public init() { view.backgroundColor = .black }
 
@@ -261,7 +265,7 @@ public final class LocalPlaybackEngine {
     public var audioTracks: [Track] { tracks(player?.audioTracks ?? []) }
     public var subtitleTracks: [Track] { tracks(player?.textTracks ?? []) }
     private func tracks(_ tracks: [VLCMediaPlayer.Track]) -> [Track] {
-        tracks.map { Track(id: trackID($0), name: $0.trackName, selected: $0.isSelected,
+        tracks.map { Track(id: trackID($0), title: $0.trackName, name: $0.trackName, selected: $0.isSelected,
                            language: $0.language, channels: $0.audio?.channelsNumber) }
     }
     private func trackID(_ track: VLCMediaPlayer.Track) -> String {
@@ -284,12 +288,13 @@ public final class LocalPlaybackEngine {
     public func applyTrackPolicy(_ preferences: TrackSelectionInput) throws -> TrackSelectionDecision {
         guard authorized else { invalidate(); throw LocalMediaError.revoked }
         let audio = selectionAudio(preferences.audio)
-        let subtitles = subtitleTracks.map { track in
+        let own = subtitleTracks
+        let subtitles = own.map { track in
             let evidence = preferences.subtitles.first(where: { $0.id == track.id })
             return SelectionSubtitleTrack(id: track.id, language: track.language ?? evidence?.language,
                                           isDefault: evidence?.isDefault ?? false, isForced: evidence?.isForced ?? false,
                                           hearingImpaired: evidence?.hearingImpaired ?? false, playable: evidence?.playable ?? true)
-        }
+        } + preferences.subtitles.filter { one in !own.contains { $0.id == one.id } }
         let facts = TrackSelectionInput(
             preferredLanguage: preferences.preferredLanguage,
             preferredSubtitleLanguage: preferences.preferredSubtitleLanguage,
@@ -302,8 +307,30 @@ public final class LocalPlaybackEngine {
             manualSubtitlesOff: preferences.manualSubtitlesOff)
         let decision = selectPlaybackTracks(input: facts)
         if let id = decision.audioId { try selectAudio(id: id) }
-        try selectSubtitle(id: decision.subtitleId)
+        // Others are the caller's to bring: files that the decoder has not seen yet.
+        try selectSubtitle(id: own.contains { $0.id == decision.subtitleId } ? decision.subtitleId : nil)
         return decision
+    }
+
+    /// Shows a subtitle file with the picture, unless something else is chosen before VLC has it. VLC lists it as one
+    /// more track, whose identity this returns.
+    func addSubtitles(_ text: Data, fileExtension: String) async throws -> String {
+        guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
+        let attempt = generation, before = subtitleChoice.turn
+        let known = Set(player.textTracks.map(\.trackId))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(fileExtension)")
+        guard (try? text.write(to: file)) != nil else { throw LocalMediaError.unavailableTrack }
+        subtitleFiles.append(file)
+        guard player.addPlaybackSlave(file, type: .subtitle, enforce: true) == 0 else { throw LocalMediaError.unavailableTrack }
+        for _ in 0..<100 {
+            if let track = player.textTracks.first(where: { !known.contains($0.trackId) }).map(trackID) {
+                try select(id: subtitleChoice.turn == before ? track : subtitleChoice.id, audio: false)
+                return track
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            guard generation == attempt, authorized else { throw LocalMediaError.revoked }
+        }
+        throw LocalMediaError.unavailableTrack
     }
     public func selectAudio(id: String?) throws {
         try select(id: id, audio: true)
@@ -311,7 +338,10 @@ public final class LocalPlaybackEngine {
         recovery = AudioSelectionRecovery()
         priorAudio = nil
     }
-    public func selectSubtitle(id: String?) throws { try select(id: id, audio: false) }
+    public func selectSubtitle(id: String?) throws {
+        try select(id: id, audio: false)
+        subtitleChoice = (subtitleChoice.turn + 1, id)
+    }
     private func select(id: String?, audio: Bool) throws {
         guard authorized, let player else { invalidate(); throw LocalMediaError.revoked }
         if let id {
@@ -347,6 +377,8 @@ public final class LocalPlaybackEngine {
             retiring = player
         }
         player = nil
+        for file in subtitleFiles { try? FileManager.default.removeItem(at: file) }
+        subtitleFiles = []
         view.subviews.forEach { $0.removeFromSuperview() }
     }
     /// The source's failure once a read failed. The input stream stays failed

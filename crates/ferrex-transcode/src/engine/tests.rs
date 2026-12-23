@@ -903,7 +903,7 @@ async fn subtitles_travel_in_the_same_pieces_as_the_picture() {
     let session = Session::new(source, stream, &now().await).unwrap();
     let main = session.main_playlist(&|name| format!("?{name}"));
     for (name, on, language) in
-        [("Track 1", "NO", ""), ("eng", "YES", ",LANGUAGE=\"en\"")]
+        [("Track 1", "NO", ""), ("en", "YES", ",LANGUAGE=\"en\"")]
     {
         let entry = format!(
             "NAME=\"{name}\",DEFAULT={on},AUTOSELECT={on},FORCED=NO{language},URI="

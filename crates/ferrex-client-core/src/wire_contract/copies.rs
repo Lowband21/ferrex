@@ -25,6 +25,16 @@ const IOS: &str = concat!(
 /// order. Every fixture has exactly one entry.
 const IOS_ANSWERS: &[(&str, &str, &str)] = &[
     (
+        "playback/original.json",
+        "playbackOriginal",
+        "A film the device plays as it is, with subtitles in and beside it.",
+    ),
+    (
+        "playback/converted.json",
+        "playbackConverted",
+        "The same film converted, with subtitles drawn into the picture.",
+    ),
+    (
         "catalog_directory/permitted.json",
         "catalogDirectory",
         "Two permitted libraries including private clips.",

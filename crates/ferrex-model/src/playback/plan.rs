@@ -178,9 +178,10 @@ pub enum ReasonKind {
     Unknown,
 }
 
-/// A playback that can start.
+/// A playback that can start. `F` is what is read of the file's facts: an app
+/// that reads less of them also understands a server that knows more kinds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Playback {
+pub struct Playback<F = MediaFacts> {
     /// Names this playback in later requests.
     pub session: Uuid,
     /// The player to use, by the app's own name.
@@ -197,8 +198,8 @@ pub struct Playback {
     pub reasons: Vec<Reason>,
     /// Absent when the server could not read the file. The original is then
     /// worth a try.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<MediaFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<F>,
     /// Absent for the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoOutput>,

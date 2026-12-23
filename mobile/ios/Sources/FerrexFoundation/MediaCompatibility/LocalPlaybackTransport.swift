@@ -12,6 +12,8 @@ public final class LocalPlaybackTransport {
     private var generation = UUID()
     private var acquisition = UUID()
     private var bytes: ScopedMediaByteSource?
+    /// The access the decoder reads with now, for what the server keeps beside the film.
+    private(set) var lease: PlaybackCookieLease?
     private let notifications = NativeNotificationSubscriptions()
     private var source: TicketSource?
     private var endpoint: URL?
@@ -79,6 +81,7 @@ public final class LocalPlaybackTransport {
             guard generation == attempt, authorization() else { throw PlaybackTransportError.staleAuthority }
             let bytes = try ScopedMediaByteSource(lease: lease, validUntil: deadline, authorization: authorization)
             self.bytes = bytes
+            self.lease = lease
             notifications.append(NotificationCenter.default.addObserver(
                 forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
             ) { [weak bytes] _ in bytes?.conserveMemory() })
@@ -158,6 +161,7 @@ public final class LocalPlaybackTransport {
             let (lease, deadline) = try await acquire(attempt, requestID)
             guard generation == attempt, acquisition == requestID, authorization?() == true else { throw PlaybackTransportError.staleAuthority }
             try bytes.renew(lease: lease, validUntil: deadline)
+            self.lease = lease
             try engine.renew(validFor: clock.now.duration(to: deadline))
             arm(deadline, attempt)
         } catch {
@@ -216,6 +220,7 @@ public final class LocalPlaybackTransport {
         renewal?.cancel(); renewal = nil
         cutoff?.cancel(); cutoff = nil
         bytes?.invalidate(); bytes = nil
+        lease = nil
         source = nil; endpoint = nil; mediaID = nil; authorization = nil
         engine.invalidate()
     }

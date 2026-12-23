@@ -38,6 +38,7 @@ profile-with-tracing = ["dep:profiling"]
 
 [dependencies]
 ash = { version = "0.38", default-features = false, optional = true }
+ferrex-client-core = { path = "../ferrex-client-core" }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = ["rkyv"] }
 ferrex-player-api = { workspace = true }
 ferrex-player-foundation = { workspace = true }
@@ -57,7 +58,7 @@ futures.workspace = true
 log.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 url = "2"
 zeroize.workspace = true
 uuid.workspace = true
@@ -79,3 +80,4 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

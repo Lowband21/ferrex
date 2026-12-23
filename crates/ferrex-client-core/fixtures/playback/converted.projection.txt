@@ -1,0 +1,76 @@
+00000000-0000-4000-8000-000000000512 VideoConverted
+FilmStart {
+    player: Some(
+        "media3",
+    ),
+    stream: Some(
+        "?transcode_session=00000000-0000-4000-8000-000000000512&asset=main.m3u8",
+    ),
+    note: Some(
+        "Converted to 2160p HDR · with subtitles in the picture",
+    ),
+    soundtracks: [
+        FilmSoundtrack {
+            track: 1,
+            name: Some(
+                "English",
+            ),
+            chosen: false,
+        },
+    ],
+    subtitles: [
+        FilmSubtitle {
+            choice: Track(
+                3,
+            ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Captions",
+            ),
+            is_default: true,
+            forced: false,
+            hearing_impaired: true,
+            commentary: false,
+            source: Server,
+        },
+        FilmSubtitle {
+            choice: Track(
+                4,
+            ),
+            language: Some(
+                "ger",
+            ),
+            title: None,
+            is_default: false,
+            forced: false,
+            hearing_impaired: false,
+            commentary: true,
+            source: Server,
+        },
+        FilmSubtitle {
+            choice: File(
+                "harbour.de.forced.srt",
+            ),
+            language: Some(
+                "de",
+            ),
+            title: None,
+            is_default: false,
+            forced: true,
+            hearing_impaired: false,
+            commentary: false,
+            source: Player {
+                name: Some(
+                    "German (forced)",
+                ),
+            },
+        },
+    ],
+    drawn: Some(
+        Track(
+            4,
+        ),
+    ),
+}

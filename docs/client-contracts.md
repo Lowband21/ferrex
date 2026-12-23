@@ -21,6 +21,8 @@ is the client data layer, described after it.
 | `POST /api/v1/stream/{id}/plan` | JSON playback-plan v1 request/response | Current session and media access; experimental server feature |
 | `POST /api/v1/stream/{id}/transcode` | JSON start request/response | Same authority; capacity and media support may refuse |
 | `DELETE /api/v1/stream/{id}/transcode/{session}` | Cancel that owned transcode session | Current authorized owner |
+| `POST /api/v1/stream/{id}/playback` | JSON `PlaybackRequest` / `ApiResponse<Playback>`: what this device plays, the original or a stream made of it | Current session with access to that media. A 422 carries a sentence for the viewer |
+| `DELETE /api/v1/stream/{id}/playback/{playback}` | The viewer has left; the server ends its work | Session that opened it |
 | `GET /api/v1/remote` | WebSocket JSON, `ClientFrame` / `ServerFrame` | A device-bound session's device identity, not client-supplied account claims; other sessions get 403 |
 
 Native password sign-in is device login (PIN login and TV authorization also
@@ -206,6 +208,7 @@ before the read). Android keeps its Kotlin decoders until it switches
 | Channel guide, authoring, sessions, artwork and playback receipts | JSON | iPhone uses `ferrex-client-core` through `ferrex-connect-ffi`. Android uses typed Kotlin documents and the shared reference resolver. |
 | Channel programme artwork and parent series labels on Android Home | JSON | `ferrex-client-core` validates each reference batch against the captured grant and projects only display fields and typed identities |
 | Foundation JSON (the table above: sign-in, refresh, content access, stream ticket, plan and transcode) and `users/me`, media query and other reference resolution | JSON | FerrexFoundation's Swift decoders and Android's own, for now |
+| Opening a film: the request, what its answer means for the app's players, and what to do when a film stops | JSON | `ferrex-client-core`, exported through `ferrex-connect-ffi` |
 | Remote WebSocket | JSON | `ferrex-remote-core` |
 
 `ferrex-client-core` is sans-IO. Hosts own transport, byte budgets, caches and

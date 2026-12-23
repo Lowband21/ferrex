@@ -81,7 +81,59 @@ const fn channel_art_probe(path: &'static str, probe: Probe) -> Strict {
     }
 }
 
+const PLAYS_ORIGINAL: &str =
+    "The original plays, as it does without an answer.";
+const SUBTITLE_CHOICE: Class = Class::Shared(
+    "SubtitleChoice: the next request names the viewer's choice by it.",
+);
+
 pub(crate) const TABLE: &[Strict] = &[
+    Strict {
+        root: "playback",
+        path: "$.data.method",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: Class::Shared(
+            "Method: a request lists by it what did not play (Attempt).",
+        ),
+        fallback: PLAYS_ORIGINAL,
+    },
+    Strict {
+        root: "playback",
+        path: "$.data.subtitle",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: SUBTITLE_CHOICE,
+        fallback: PLAYS_ORIGINAL,
+    },
+    Strict {
+        root: "playback",
+        path: "$.data.subtitles[].choice",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Fails,
+        class: SUBTITLE_CHOICE,
+        fallback: PLAYS_ORIGINAL,
+    },
+    Strict {
+        root: "playback",
+        path: "$.data.subtitles[].delivery",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "Subtitles that come in a way this app does not know are left out.",
+        ),
+        fallback: "The menu does not offer them.",
+    },
+    Strict {
+        root: "playback",
+        path: "$.data.subtitles[].delivery<file>.format",
+        probe: Probe::UnknownVariant,
+        outcome: Outcome::Changes,
+        class: Class::Tolerated(
+            "A subtitle file of a kind this app does not know is left out.",
+        ),
+        fallback: "The menu does not offer it.",
+    },
     Strict {
         root: "catalog_directory",
         path: "$.data.value.libraries[].family",

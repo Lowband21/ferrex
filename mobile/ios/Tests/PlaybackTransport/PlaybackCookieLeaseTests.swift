@@ -64,6 +64,31 @@ final class PlaybackCookieLeaseTests: XCTestCase {
                                                requestStartedAt: Date(), elapsed: .zero).renews(first))
     }
 
+    /// The server says what to add to the film's address, and an answer that names another place gets no cookie.
+    @MainActor
+    func testOnlyTheFilmsOwnAddressIsAskedForMore() async throws {
+        let url = URL(string: "https://media.example.test/prefix/api/v1/stream/\(media.uuidString.lowercased())")!
+        let lease = try PlaybackCookieLease(ticket: ticket(), mediaID: media, url: url, requestStartedAt: Date(), elapsed: .zero)
+        for address in ["https://other.example.test\(url.path)?subtitle=a", "//other.example.test\(url.path)?subtitle=a",
+                        "http://media.example.test\(url.path)?subtitle=a", "https://media.example.test:8443\(url.path)?subtitle=a",
+                        "/api/v1/users/me", "other?subtitle=a", "../stream?subtitle=a"] {
+            do {
+                _ = try await lease.fetch(address, limit: 1)
+                XCTFail("Asked \(address)")
+            } catch LocalMediaError.revoked {}
+        }
+    }
+
+    func testTheTicketBringsTheAccountsLanguages() throws {
+        func defaults(_ extra: String) throws -> PlaybackCookieTicket.Defaults? {
+            let json = #"{"access_token":"x","expires_in":300,"transport":"cookie_v1","cookie_name":"ferrex_playback_v1"\#(extra)}"#
+            return try JSONDecoder().decode(PlaybackCookieTicket.self, from: Data(json.utf8)).defaults
+        }
+        XCTAssertNil(try defaults(""), "An older server says nothing of them")
+        XCTAssertEqual(try defaults(#","playback_defaults":{"language":"de","region":"AT","subtitle_mode":"on"}"#),
+                       .init(language: "de", region: "AT", subtitleMode: "on"))
+    }
+
     func testLoopbackKeepsExactCapabilityPathAndPort() throws {
         let url = URL(string: "http://127.0.0.1:41234/__ferrex_connect/opaque/api/v1/stream/\(media.uuidString.lowercased())")!
         let lease = try PlaybackCookieLease(ticket: ticket(), mediaID: media, url: url, requestStartedAt: Date(), elapsed: .zero)

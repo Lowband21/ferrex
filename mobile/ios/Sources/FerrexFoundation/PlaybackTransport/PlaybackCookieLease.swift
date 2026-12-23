@@ -22,6 +22,9 @@ public enum PlaybackTransportError: Error, Sendable, Equatable {
     /// answer, a timeout, or an answer that was not the requested range).
     /// Nothing about the file was decided; asking again may succeed.
     case ticketUnavailable
+    /// Nothing on this device shows the file, in whatever form. The server's
+    /// sentence for the viewer, which names formats only.
+    case unsupported(String)
 }
 
 /// A ticket source throws this when the server could not be asked: no answer,
@@ -38,12 +41,25 @@ public struct PlaybackCookieTicket: Decodable, Sendable, CustomStringConvertible
     public let expiresIn: Int
     let transport: String
     let cookieName: String
+    /// What this account hears and reads unless the viewer says otherwise.
+    let defaults: Defaults?
+
+    struct Defaults: Decodable, Equatable, Sendable {
+        let language: String?
+        let region: String?
+        let subtitleMode: String?
+        enum CodingKeys: String, CodingKey {
+            case language, region
+            case subtitleMode = "subtitle_mode"
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
         case expiresIn = "expires_in"
         case transport
         case cookieName = "cookie_name"
+        case defaults = "playback_defaults"
     }
 
     public var description: String { "PlaybackCookieTicket([REDACTED])" }
@@ -132,6 +148,37 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
             && cookie.name == current.cookie.name && cookie.value == current.cookie.value
     }
 
+    /// One small answer from the film's own address, such as a subtitle file. `address` is what the server said to add
+    /// to it. Never an error that names the address or the cookie.
+    @MainActor
+    func fetch(_ address: String? = nil, limit: Int) async throws -> (body: Data, answer: HTTPURLResponse) {
+        guard Date() < expiresAt, let url = address.map({ URL(string: $0, relativeTo: self.url)?.absoluteURL }) ?? self.url,
+              url.path == self.url.path, url.host == self.url.host, url.port == self.url.port, url.scheme == self.url.scheme
+        else { throw LocalMediaError.revoked }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        for (name, value) in HTTPCookie.requestHeaderFields(with: [cookie]) { request.setValue(value, forHTTPHeaderField: name) }
+        let session = URLSession(configuration: Self.isolated, delegate: StayingRequests(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (body, answer) = try? await session.data(for: request), let answer = answer as? HTTPURLResponse else {
+            try Task.checkCancellation()
+            throw LocalMediaError.unreachable
+        }
+        guard body.count <= limit else { throw LocalMediaError.invalidResponse }
+        return (body, answer)
+    }
+
+    /// No shared cookies, credentials, cache or proxy for a request that carries the cookie itself.
+    static var isolated: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.connectionProxyDictionary = [:]
+        return configuration
+    }
+
     static func containsEnabledProxy(_ settings: [String: Any]) -> Bool {
         let switches = ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "FTPEnable",
                         "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
@@ -141,5 +188,13 @@ public struct PlaybackCookieLease: CustomStringConvertible, CustomDebugStringCon
             if let nested = value as? [String: Any], containsEnabledProxy(nested) { return true }
         }
         return false
+    }
+}
+
+/// The cookie goes nowhere but to the address it was made for.
+private final class StayingRequests: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

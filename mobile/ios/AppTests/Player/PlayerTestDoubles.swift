@@ -26,7 +26,7 @@ final class FakePlaybackOwner: PlaybackOwnerPort {
     let localPictureInPictureAvailable = false
     func startLocalPictureInPicture() {}
     func playbackTracks() async throws -> NativePlaybackTracks { throw LocalMediaError.unavailableTrack }
-    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws { throw LocalMediaError.unavailableTrack }
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws { throw LocalMediaError.unavailableTrack }
     @ObservationIgnored private(set) var receivedTap = false
     @ObservationIgnored private(set) var plays: [NativePlaybackRequest] = []
     @ObservationIgnored var playError: (any Error)?

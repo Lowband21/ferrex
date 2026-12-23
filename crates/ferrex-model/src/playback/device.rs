@@ -2,8 +2,9 @@
 //!
 //! An app reports this before it starts a film. It describes abilities, never
 //! a wish: how a film then reaches the device is the server's answer. Codec
-//! and container names are those in [`super::facts`]. An ability that an older
-//! server does not know reads as `Unknown` and is of no use to it.
+//! and container names are those in [`super::facts`], and `*` stands for all
+//! of them in what a [`Player`] takes. An ability that an older server does
+//! not know reads as `Unknown` and is of no use to it.
 
 use super::facts::Chroma;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,10 @@ pub struct VideoSupport {
     /// limit it.
     #[serde(default)]
     pub profiles: Vec<String>,
+    /// What an original MP4 file may call the codec for this to take it, such
+    /// as `hvc1`. Empty when any name will do.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub max_width: u32,
     pub max_height: u32,
     /// Pictures per second at the largest size; smaller pictures may come

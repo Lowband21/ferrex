@@ -48,13 +48,7 @@ public final class ScopedMediaByteSource: MediaByteSource, @unchecked Sendable {
         cookie = HTTPCookie.requestHeaderFields(with: [lease.cookie])["Cookie"] ?? ""
         guard !cookie.isEmpty else { throw PlaybackTransportError.invalidTicket }
         deadline = min(validUntil, clock.now.advanced(by: lease.lifetime))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.connectionProxyDictionary = [:]
+        let configuration = PlaybackCookieLease.isolated
         configuration.timeoutIntervalForResource = 15
         configuration.httpMaximumConnectionsPerHost = Self.parallelism
         session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)

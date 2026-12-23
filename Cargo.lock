@@ -2978,6 +2978,7 @@ name = "ferrex-player-playback"
 version = "0.1.2-alpha"
 dependencies = [
  "ash",
+ "ferrex-client-core",
  "ferrex-core",
  "ferrex-player-api",
  "ferrex-player-foundation",

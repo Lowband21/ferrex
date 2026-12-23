@@ -9,6 +9,7 @@ mod catalog;
 mod channels;
 mod collections;
 mod feature;
+mod playback;
 mod references;
 mod search;
 

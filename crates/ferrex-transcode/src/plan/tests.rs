@@ -60,8 +60,8 @@ fn iphone() -> Device {
             "video": [
                 {"codec": "h264", "profiles": ["High"], "max_width": 4096, "max_height": 2304,
                     "max_frame_rate": 60.0},
-                {"codec": "hevc", "max_width": 4096, "max_height": 2304, "max_frame_rate": 60.0,
-                    "bit_depth": 10, "dolby_vision": [5, 8]},
+                {"codec": "hevc", "tags": ["hvc1", "dvh1"], "max_width": 4096, "max_height": 2304,
+                    "max_frame_rate": 60.0, "bit_depth": 10, "dolby_vision": [5, 8]},
             ],
             "audio": [
                 {"codec": "aac", "max_channels": 8}, {"codec": "ac3", "max_channels": 6},
@@ -320,6 +320,29 @@ fn hdr_moves_to_the_player_that_can_show_it() {
             bit_rate: 768_000
         })
     );
+}
+
+/// Apple's player plays the sound of these and shows nothing.
+#[test]
+fn an_mp4_with_a_name_that_the_player_does_not_know_goes_another_way() {
+    let plan = |tag: &str, hdr: bool| {
+        let facts = film(|facts| {
+            uhd(facts);
+            facts.container = "mp4".into();
+            facts.video[0].tag = Some(tag.into());
+            if !hdr {
+                facts.video[0].transfer = Transfer::Sdr;
+            }
+        });
+        let plan = answer(&facts, &asks(iphone()));
+        (plan.player.clone(), plan.method, kinds(&plan))
+    };
+    let kept = |player: &str| (player.into(), Method::Original, Vec::new());
+    assert_eq!(plan("hvc1", true), kept("apple"));
+    assert_eq!(plan("hev1", false), kept("vlc"));
+    let (player, method, reasons) = plan("hev1", true);
+    assert_eq!((player.as_str(), method), ("apple", Method::Repackaged));
+    assert_eq!(reasons, [ReasonKind::KeepsHdr, ReasonKind::Container]);
 }
 
 #[test]

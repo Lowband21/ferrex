@@ -1,0 +1,72 @@
+00000000-0000-4000-8000-000000000511 Original
+FilmStart {
+    player: Some(
+        "media3",
+    ),
+    stream: None,
+    note: None,
+    soundtracks: [
+        FilmSoundtrack {
+            track: 1,
+            name: None,
+            chosen: false,
+        },
+        FilmSoundtrack {
+            track: 2,
+            name: None,
+            chosen: false,
+        },
+    ],
+    subtitles: [
+        FilmSubtitle {
+            choice: Track(
+                3,
+            ),
+            language: Some(
+                "eng",
+            ),
+            title: Some(
+                "Captions",
+            ),
+            is_default: true,
+            forced: false,
+            hearing_impaired: true,
+            commentary: false,
+            source: Player {
+                name: None,
+            },
+        },
+        FilmSubtitle {
+            choice: Track(
+                4,
+            ),
+            language: Some(
+                "ger",
+            ),
+            title: None,
+            is_default: false,
+            forced: false,
+            hearing_impaired: false,
+            commentary: true,
+            source: Server,
+        },
+        FilmSubtitle {
+            choice: File(
+                "harbour.de.forced.srt",
+            ),
+            language: Some(
+                "de",
+            ),
+            title: None,
+            is_default: false,
+            forced: true,
+            hearing_impaired: false,
+            commentary: false,
+            source: File {
+                address: "?subtitle=harbour.de.forced.srt&format=srt",
+                format: Srt,
+            },
+        },
+    ],
+    drawn: None,
+}

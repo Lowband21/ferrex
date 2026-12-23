@@ -46,7 +46,7 @@ protocol PlaybackOwnerPort: AnyObject {
     var localPictureInPictureAvailable: Bool { get }
     func startLocalPictureInPicture()
     func playbackTracks() async throws -> NativePlaybackTracks
-    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws
     func stopPlayback()
     /// Waits for eligible progress attempts. Offline work remains queued.
@@ -94,8 +94,8 @@ final class LivePlaybackOwner: PlaybackOwnerPort {
     var localPictureInPictureAvailable: Bool { owner.playback.localPictureInPictureAvailable }
     func startLocalPictureInPicture() { owner.startLocalPictureInPicture() }
     func playbackTracks() async throws -> NativePlaybackTracks { try await owner.playbackTracks() }
-    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) throws {
-        try owner.selectTrack(choice, generation: generation)
+    func selectTrack(_ choice: NativePlaybackTracks.Selection, generation: UUID) async throws {
+        try await owner.selectTrack(choice, generation: generation)
     }
     func play(_ request: NativePlaybackRequest, tap: PlaybackDiagnostics.Span?) async throws { try await owner.play(request, tap: tap) }
     func stopPlayback() { owner.stopPlayback() }

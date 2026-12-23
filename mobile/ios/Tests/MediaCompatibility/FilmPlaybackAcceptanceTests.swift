@@ -1,0 +1,451 @@
+#if os(iOS)
+import AVFoundation
+import Foundation
+import FerrexPresentationCore
+import UIKit
+import XCTest
+@testable import FerrexFoundation
+
+/// The production owner plays what the server says, in the player it names, and goes on at the same place when that
+/// stops. The answers are controlled; files and streams come from an authenticated origin on this device, and AVPlayer
+/// and VLC really decode them. Simulator evidence only.
+@MainActor
+final class FilmPlaybackAcceptanceTests: XCTestCase {
+    private static var pieces: [Data]?
+    /// Eight pieces of four seconds.
+    private func pieces() async throws -> [Data] {
+        if let pieces = Self.pieces { return pieces }
+        let made = try await AuthenticatedPlaybackFixture.pieces()
+        Self.pieces = made
+        return made
+    }
+
+    func testAStreamPlaysInPlaceOfTheFileUntilTheViewerLeaves() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let stream = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: stream)]
+        try await server.play(from: 9)
+        XCTAssertEqual(server.owner.playback.engine, .primary)
+        XCTAssertEqual(server.owner.player.currentTime().seconds, 9, accuracy: 0.5)
+        try await picture(of: server.owner, after: 9)
+        XCTAssertEqual(server.questions.count, 1)
+        XCTAssertEqual(server.questions[0]["position"] as? Double, 9)
+        XCTAssertEqual(server.connection.tickets, 1)
+        XCTAssertEqual(server.origin.snapshot().leakedAccountHeaders, 0)
+
+        server.owner.stopPlayback()
+        try await eventually("the server can end its work") { server.ended == [stream.session] }
+    }
+
+    func testTheServerNamesThePlayerAndTellsTheViewerWhenThereIsNone() async throws {
+        let server = try await FilmServer(try await MatchedAudioFixture.load().mkv)
+        defer { server.stop() }
+        // By what this device knows of it, AVPlayer would play the file.
+        server.answers = [server.plays("vlckit")]
+        try await server.play()
+        XCTAssertEqual(server.owner.playback.engine, .local)
+        try await picture(of: server.owner)
+        XCTAssertEqual(server.connection.tickets, 1)
+
+        let sentence = "This device cannot play AC-4 sound"
+        server.answers = [NativeResponse(status: 422, body: Data(#"{"status":"error","error":"\#(sentence)"}"#.utf8))]
+        do {
+            try await server.play()
+            XCTFail("A refused film played")
+        } catch PlaybackTransportError.unsupported(let message) { XCTAssertEqual(message, sentence) }
+        XCTAssertEqual(server.owner.playbackStop, .refused(sentence))
+        XCTAssertEqual(server.connection.tickets, 1)
+    }
+
+    func testAPlayerThatRefusesTheFileIsLeftOutOfTheNextAnswer() async throws {
+        let server = try await FilmServer(try await MatchedAudioFixture.load().mkv)
+        defer { server.stop() }
+        server.answers = [server.plays("avplayer"), server.plays("vlckit")]
+        try await server.play(from: 4)
+        try await eventually("the other player goes on", seconds: 20) { server.owner.playback.engine == .local }
+        try await picture(of: server.owner, after: 4)
+        let failed = try XCTUnwrap(server.questions.last?["failed"] as? [[String: String]])
+        XCTAssertEqual(failed.map { $0["player"] }, ["avplayer"])
+        XCTAssertEqual(server.questions.last?["position"] as? Double, 4)
+    }
+
+    /// AVPlayer keeps silent about it: the sound plays, and the screen stays black.
+    func testSoundWithoutAPictureLeadsToTheOtherPlayer() async throws {
+        var bytes = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 24, soundtrack: .stereoTones, codec: .hevc)
+        let name = try XCTUnwrap(bytes.range(of: Data("hvc1".utf8)))
+        bytes.replaceSubrange(name, with: Data("hev1".utf8))
+        let server = try await FilmServer(bytes)
+        defer { server.stop() }
+        server.answers = [server.plays("avplayer"), server.plays("vlckit")]
+        try await server.play()
+        XCTAssertEqual(server.owner.playback.engine, .primary)
+        try await eventually("the other player goes on", seconds: 20) { server.owner.playback.engine == .local }
+        try await picture(of: server.owner)
+        let failed = try XCTUnwrap(server.questions.last?["failed"] as? [[String: String]])
+        XCTAssertEqual(failed.map { $0["part"] }, ["video"])
+    }
+
+    func testAFilmGoesOnWhereItsStreamEnded() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let first = server.origin.addStream(try await pieces(), stoppingAt: 4, .ended)
+        let second = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: first), nil, server.plays("avplayer", stream: second)]
+        try await server.play(from: 9)
+        try await picture(of: server.owner, after: 9.2)
+        server.origin.endStreams()
+        try await eventually("the first stream is over", seconds: 20) { server.questions.count > 1 }
+        XCTAssertEqual(try XCTUnwrap(server.questions[1]["position"] as? Double), 16, accuracy: 1)
+        XCTAssertNil(server.questions[1]["failed"], "Nothing is wrong with how it played")
+        try await eventually("asked again until there is an answer", seconds: 20) { server.questions.count == 3 }
+        try await picture(of: server.owner, after: 16.5)
+        XCTAssertNil(server.owner.playbackStop)
+        XCTAssertLessThan(server.owner.player.currentTime().seconds, 24, "The film went on from another place")
+        server.owner.seek(seconds: 27)
+        try await picture(of: server.owner, after: 27)
+    }
+
+    /// While pieces fail AVPlayer does not begin with the ones it has, nor does
+    /// it once it has them all.
+    func testAFilmPlaysWhileItsServerIsAwayForAWhile() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let stream = server.origin.addStream(try await pieces(), stoppingAt: 4, .away(12))
+        server.answers = [server.plays("avplayer", stream: stream)]
+        try await server.play(from: 9)
+        try await picture(of: server.owner, after: 9.2, within: 8)
+        try await picture(of: server.owner, after: 16.5, within: 20)
+        XCTAssertEqual(server.questions.count, 1, "The stream was still there")
+        XCTAssertNil(server.owner.playbackStop)
+    }
+
+    /// For this AVPlayer waits for ever.
+    func testAFilmOutlivesAServerThatFallsSilent() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        server.owner.primaryPatience = 2
+        let first = server.origin.addStream(try await pieces(), stoppingAt: 4, .silent)
+        let second = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: first), server.plays("avplayer", stream: second)]
+        try await server.play(from: 13)
+        try await eventually("asked again", seconds: 20) { server.questions.count == 2 }
+        try await picture(of: server.owner, after: 16.5)
+        XCTAssertNil(server.owner.playbackStop)
+    }
+
+    /// AVPlayer says that it has enough, and waits all the same for as long as more comes.
+    func testAFilmBeginsWhenItComesHardlyFasterThanItPlays() async throws {
+        let pieces = try await pieces()
+        let second = pieces.dropFirst().map(\.count).reduce(0, +) / 32
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8), pace: second * 12 / 100)
+        defer { server.stop() }
+        server.answers = [server.plays("avplayer", stream: server.origin.addStream(pieces))]
+        try await server.play()
+        try await picture(of: server.owner, after: 6)
+        XCTAssertEqual(server.questions.count, 1)
+    }
+
+    /// AVPlayer does not list the last piece among those it has. The picture does not stand still for that.
+    func testAFilmPlaysToTheEndOfALongLastPiece() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let stream = server.origin.addStream(try await pieces(), joiningLast: 3)
+        server.answers = [server.plays("avplayer", stream: stream)]
+        try await server.play(from: 18)
+        // Without sound AVPlayer goes on only while its picture goes somewhere. In the app it always does.
+        let screen = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        try XCTUnwrap(server.owner.player.currentItem).add(screen)
+        try await eventually("the film ends", seconds: 25) { server.owner.playback.phase == .ended }
+        XCTAssertEqual(server.questions.count, 1)
+    }
+
+    func testSubtitlesOfAStreamAppearAndStayAfterAJumpBack() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let stream = server.origin.addStream(try await pieces(), words: ["Dialogue"])
+        server.answers = [server.plays("avplayer", stream: stream, subtitles: [server.inside("Dialogue", track: 2)])]
+        try await server.play(from: 20)
+        let owner = server.owner, words = try Words(of: owner)
+        let tracks = try await owner.playbackTracks()
+        XCTAssertEqual(tracks.subtitles.map(\.name), ["Dialogue"])
+        try await owner.selectTrack(.subtitle(tracks.subtitles[0].id), generation: tracks.generation)
+        try await eventually("its line is on the screen", seconds: 15) { words.last?.contains("Dialogue") == true }
+        XCTAssertEqual(server.questions.count, 1, "The player had them")
+        owner.seek(seconds: 9)
+        try await eventually("the lines from before the choice", seconds: 15) { words.last == "Dialogue 2" }
+    }
+
+    func testSubtitlesThatTheAccountAsksForAppearByThemselvesAndStayAfterAJumpBack() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        server.origin.accountWants(["language": "en", "subtitle_mode": "on"])
+        let stream = server.origin.addStream(try await pieces(), words: ["Commentary", "Dialogue"])
+        server.answers = [server.plays("avplayer", stream: stream, subtitles: [
+            server.inside("Commentary", track: 2).merging(["commentary": true]) { $1 }, server.inside("Dialogue", track: 3)
+        ])]
+        try await server.play(from: 20)
+        let words = try Words(of: server.owner)
+        try await eventually("a line of the film", seconds: 15) { words.last?.contains("Dialogue") == true }
+        server.owner.seek(seconds: 9)
+        try await eventually("the lines from before the start", seconds: 15) { words.last == "Dialogue 2" }
+        XCTAssertFalse(words.all.contains { $0.contains("Commentary") })
+        XCTAssertEqual(server.questions.count, 1)
+    }
+
+    /// The viewer jumps while the server looks for the subtitles they chose.
+    func testAJumpMadeDuringAChangeOfStreamsCounts() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let subtitles: [[String: Any]] = [["choice": ["track": 3], "language": "en", "delivery": ["from": "server"]]]
+        let without = server.origin.addStream(try await pieces()), with = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: without, subtitles: subtitles),
+                          server.plays("avplayer", stream: with, subtitles: subtitles, drawn: ["track": 3])]
+        try await server.play()
+        let owner = server.owner
+        try await picture(of: owner)
+        let tracks = try await owner.playbackTracks()
+        server.meanwhile = { owner.seek(seconds: 21) }
+        try await owner.selectTrack(.subtitle(tracks.subtitles[0].id), generation: tracks.generation)
+        XCTAssertLessThan(try XCTUnwrap(server.questions.last?["position"] as? Double), 10, "The jump came later")
+        XCTAssertEqual(owner.player.currentTime().seconds, 21, accuracy: 1.5)
+        try await picture(of: owner, after: 21)
+    }
+
+    func testSubtitlesFromAnotherStreamReplaceItOnlyOnceTheServerHasThem() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let subtitles: [[String: Any]] = [["choice": ["track": 3], "language": "en", "delivery": ["from": "server"]]]
+        let without = server.origin.addStream(try await pieces()), with = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: without, subtitles: subtitles), NativeResponse(status: 503)]
+        try await server.play()
+        let owner = server.owner
+        try await picture(of: owner)
+        var tracks = try await owner.playbackTracks()
+        XCTAssertEqual(tracks.subtitles.map(\.name), ["English"])
+        let item = owner.player.currentItem
+        do {
+            try await owner.selectTrack(.subtitle(tracks.subtitles[0].id), generation: tracks.generation)
+            XCTFail("A busy server drew subtitles")
+        } catch LocalMediaError.unavailableTrack {}
+        XCTAssertTrue(owner.player.currentItem === item, "The film did not play on")
+        try await eventually("it still plays") { owner.playback.phase == .playing }
+
+        server.answers = [server.plays("avplayer", stream: with, subtitles: subtitles, drawn: ["track": 3])]
+        try await owner.selectTrack(.subtitle(tracks.subtitles[0].id), generation: tracks.generation)
+        XCTAssertEqual(server.questions.last?["subtitle"] as? [String: Int], ["track": 3])
+        try await picture(of: owner)
+        tracks = try await owner.playbackTracks()
+        XCTAssertEqual(tracks.subtitles.map(\.selected), [true])
+    }
+
+    func testASubtitleFileFromBesideTheFilmShowsInTheLocalPlayer() async throws {
+        let server = try await FilmServer(try await MatchedAudioFixture.load().mkv)
+        defer { server.stop() }
+        let address = server.origin.addSubtitles("1\n00:00:00,000 --> 00:01:00,000\nGuten Abend\n", name: "film.de.srt")
+        server.answers = [server.plays("vlckit", subtitles: [
+            ["choice": ["file": "film.de.srt"], "language": "de", "delivery": ["from": "file", "address": address, "format": "srt"]]
+        ])]
+        try await server.play()
+        let owner = server.owner
+        try await picture(of: owner)
+        let tracks = try await owner.playbackTracks()
+        XCTAssertEqual(tracks.subtitles.map(\.name), ["German"])
+        for choice in [tracks.subtitles[0].id, nil, tracks.subtitles[0].id] {
+            try await owner.selectTrack(.subtitle(choice), generation: tracks.generation)
+            // VLC changes over a moment later.
+            var chosen: [Bool] = []
+            for _ in 0..<50 where chosen != [choice != nil] {
+                try await Task.sleep(for: .milliseconds(100))
+                chosen = try await owner.playbackTracks().subtitles.map(\.selected)
+            }
+            XCTAssertEqual(chosen, [choice != nil], "The file appears once, and shows what is chosen")
+        }
+        XCTAssertEqual(server.questions.count, 1)
+    }
+
+    func testASubtitleFileThatComesAfterTheViewerSwitchedThemOffStaysOff() async throws {
+        let server = try await FilmServer(try await MatchedAudioFixture.load().mkv)
+        defer { server.stop() }
+        server.origin.accountWants(["language": "de", "subtitle_mode": "on"])
+        let address = server.origin.addSubtitles("1\n00:00:00,000 --> 00:01:00,000\nGuten Abend\n", name: "film.de.srt", late: true)
+        server.answers = [server.plays("vlckit", subtitles: [
+            ["choice": ["file": "film.de.srt"], "language": "de", "delivery": ["from": "file", "address": address, "format": "srt"]]
+        ])]
+        try await server.play()
+        let owner = server.owner
+        try await picture(of: owner)
+        try await owner.selectTrack(.subtitle(nil), generation: owner.playbackTracks().generation)
+        server.origin.sendSubtitles()
+        try await Task.sleep(for: .seconds(2))
+        let subtitles = try await owner.playbackTracks().subtitles
+        XCTAssertEqual(subtitles.map(\.selected), [false])
+        XCTAssertEqual(server.questions.count, 1)
+    }
+
+    /// The server could not be asked for new access before the old one ran out.
+    func testAFilmGoesOnAfterItsAccessRanOut() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8), ticketLifetime: 6)
+        defer { server.stop() }
+        server.answers = [server.plays("avplayer", stream: server.origin.addStream(try await pieces()))]
+        try await server.play(from: 5)
+        try await picture(of: server.owner, after: 5)
+        server.connection.unanswered["api/v1/stream/\(server.origin.mediaID.uuidString.lowercased())/ticket"] = 3
+        try await eventually("the film is loaded again", seconds: 15) { server.questions.count > 1 }
+        let place = try XCTUnwrap(server.questions[1]["position"] as? Double)
+        XCTAssertGreaterThan(place, 6)
+        try await picture(of: server.owner, after: place + 0.5)
+        XCTAssertNil(server.owner.playbackStop)
+        XCTAssertLessThan(server.owner.player.currentTime().seconds, place + 8, "The film went on from another place")
+    }
+
+    func testAnAnswerForAViewerWhoHasLeftIsGivenBack() async throws {
+        let server = try await FilmServer(Data("Nothing here opens this file".utf8))
+        defer { server.stop() }
+        let stream = server.origin.addStream(try await pieces())
+        server.answers = [server.plays("avplayer", stream: stream)]
+        server.meanwhile = { server.owner.stopPlayback() }
+        do {
+            try await server.play()
+            XCTFail("A film that was closed played")
+        } catch PlaybackTransportError.staleAuthority {}
+        try await eventually("the server can end its work") { server.ended == [stream.session] }
+    }
+
+    // MARK: Helpers
+
+    /// A decoded picture from later than `seconds`, in whichever player is on.
+    private func picture(of owner: NativeAuthorityOwner, after seconds: Double = 0, within limit: Double = 25) async throws {
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        var item: AVPlayerItem?
+        defer { item?.remove(output) }
+        try await eventually("a picture after \(seconds) s", seconds: limit) {
+            if owner.playback.engine == .local {
+                return Double(owner.playback.observation?.positionUS ?? 0) > seconds * 1_000_000 && (owner.localLatest?.displayedPictures ?? 0) > 0
+            }
+            if item !== owner.player.currentItem {
+                item?.remove(output)
+                item = owner.player.currentItem
+                item?.add(output)
+            }
+            let time = owner.player.currentTime()
+            return time.isNumeric && time.seconds > seconds && output.hasNewPixelBuffer(forItemTime: time)
+        }
+    }
+
+    private func eventually(_ description: String, seconds: Double = 5, _ predicate: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while ContinuousClock.now < deadline {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail(description)
+        throw NativeRequestError.stale
+    }
+}
+
+/// The lines on the screen, and the last of them.
+private final class Words: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let output = AVPlayerItemLegibleOutput()
+    private var lines: [String?] = []
+    var all: [String] { lock.withLock { lines.compactMap { $0 } } }
+    var last: String? { lock.withLock { lines.last ?? nil } }
+
+    @MainActor
+    init(of owner: NativeAuthorityOwner) throws {
+        super.init()
+        output.setDelegate(self, queue: .main)
+        try XCTUnwrap(owner.player.currentItem).add(output)
+    }
+
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
+        lock.withLock { lines.append(strings.first?.string) }
+    }
+}
+
+/// A signed-in viewer, and what their server says about one film: one answer after the other, and the last one stays.
+/// Nil is no answer at all.
+@MainActor
+private final class FilmServer {
+    let origin: AuthenticatedPlaybackFixture
+    let connection = HintConnection()
+    let owner: NativeAuthorityOwner
+    var answers: [NativeResponse?] = []
+    /// What the viewer does while the next question is on its way.
+    var meanwhile: (() -> Void)?
+    private(set) var questions: [[String: Any]] = []
+    private(set) var ended: [String] = []
+    private let window: UIWindow
+
+    /// `pace`: what each answer brings in a tenth of a second, in bytes.
+    init(_ bytes: Data, ticketLifetime: Int = 300, pace: Int? = nil) async throws {
+        origin = try AuthenticatedPlaybackFixture(bytes: bytes, renewsInPlace: true, ticketLifetime: ticketLifetime,
+                                                  pacedPieceBytes: pace)
+        owner = NativeAuthorityOwner(store: connection.store,
+            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            player: AVPlayer(), connection: connection, platformEvents: false)
+        // VLC shows its pictures only in a window.
+        window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        owner.localSurface.frame = controller.view.bounds
+        controller.view.addSubview(owner.localSurface)
+
+        connection.playback = (origin, try await origin.start())
+        let film = "api/v1/stream/\(origin.mediaID.uuidString.lowercased())/playback"
+        connection.journalAnswer = { [unowned self] path, method, body in
+            if path == film, method == "POST" {
+                questions.append(try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any]))
+                if let act = meanwhile {
+                    meanwhile = nil
+                    act()
+                }
+                guard let answer = answers.count > 1 ? answers.removeFirst() : answers.first ?? nil else {
+                    throw DirectConnectionHost.Failure.unavailable
+                }
+                return answer
+            }
+            guard path.hasPrefix(film + "/"), method == "DELETE" else { return nil }
+            ended.append(String(path.dropFirst(film.count + 1)))
+            return NativeResponse(status: 204)
+        }
+        try owner.start()
+        try await owner.connect(input: "https://one.example")
+        try await owner.login(username: "alice", password: "fixture")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !owner.canBrowse, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    func stop() {
+        owner.stop()
+        origin.stop()
+        window.isHidden = true
+    }
+
+    func play(from seconds: UInt64 = 0) async throws {
+        try await owner.play(NativePlaybackRequest(
+            authority: XCTUnwrap(owner.session.state.identity).authority, file: origin.mediaID, logical: UUID(), kind: .movie,
+            title: "Fixture movie", startMS: seconds * 1000,
+            facts: EngineFacts(fileExtension: "mp4", videoCodec: "h264", audioCodec: "aac", colorTransfer: nil,
+                               localEngine: true, primaryRefused: false)))
+    }
+
+    /// English subtitles that the stream or the file brings.
+    func inside(_ name: String, track: Int) -> [String: Any] {
+        ["choice": ["track": track], "language": "en", "title": name, "delivery": ["from": "player", "name": name]]
+    }
+
+    /// The film in `player`: a stream made of it, or without one the file as it is.
+    func plays(_ player: String, stream: (session: String, address: String)? = nil, subtitles: [[String: Any]] = [],
+               drawn: [String: Any]? = nil) -> NativeResponse {
+        var answer: [String: Any] = ["session": stream?.session ?? UUID().uuidString.lowercased(), "player": player,
+                                     "method": stream == nil ? "original" : "video_converted", "subtitles": subtitles, "qualities": ["original"]]
+        answer["stream"] = stream?.address
+        answer["subtitle"] = drawn
+        return NativeResponse(status: 200, body: try! JSONSerialization.data(withJSONObject: ["status": "success", "data": answer]))
+    }
+}
+#endif

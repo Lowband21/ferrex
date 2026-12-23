@@ -2,6 +2,34 @@
 import AVFoundation
 import CFNetwork
 import Foundation
+import FerrexConnectFfi
+
+extension FilmTrouble {
+    /// AVPlayer names a decoder's trouble. Of a stream it says little that helps.
+    init(_ error: (any Error)?) {
+        guard let error = error as NSError? else { self = .unknown; return }
+        let decoder: [AVError.Code] = [.decoderNotFound, .decodeFailed, .decoderTemporarilyUnavailable]
+        if error.domain == NSURLErrorDomain { self = .network }
+        else if error.domain == AVFoundationErrorDomain, decoder.contains(where: { $0.rawValue == error.code }) {
+            self = error.userInfo[AVErrorMediaTypeKey] as? String == AVMediaType.audio.rawValue ? .audio : .video
+        } else { self = .unknown }
+    }
+}
+
+extension AVPlayerItem {
+    /// Everything that has come for this item, in bytes. Nil while AVPlayer does not say.
+    var received: Int64? {
+        let parts = (accessLog()?.events ?? []).map(\.numberOfBytesTransferred).filter { $0 >= 0 }
+        return parts.isEmpty ? nil : parts.reduce(0, +)
+    }
+
+    /// Changes for as long as anything comes. A slow file grows by bytes long before it grows by seconds.
+    struct Loaded: Equatable {
+        let ranges: [CMTimeRange]
+        let bytes: Int64?
+    }
+    var loaded: Loaded { Loaded(ranges: loadedTimeRanges.map(\.timeRangeValue), bytes: received) }
+}
 
 extension PlaybackCookieLease {
     /// Construct with supported AVFoundation options only. No shared cookie jar
@@ -58,6 +86,13 @@ public final class CookiePlaybackTransport {
     public var onAuthorityLoss: (@MainActor (PlaybackTransportError) -> Void)?
     var onItemInstalled: (@MainActor () -> Void)?
     var onItemReady: (@MainActor () -> Void)?
+    /// What made AVPlayer give up last, and the access it had then. Not its error: that can name the address.
+    var refusal: (trouble: FilmTrouble, lease: PlaybackCookieLease)? {
+        failure ?? leased.flatMap { $0.item.status == .failed ? (FilmTrouble($0.item.error), $0.lease) : nil }
+    }
+    private var failure: (trouble: FilmTrouble, lease: PlaybackCookieLease)?
+    /// The access of what plays now.
+    var lease: PlaybackCookieLease? { leased?.lease }
     /// The transient zero clock during renewal is not a playback checkpoint.
     private(set) var replacingItem = false
     private var generation: UInt64 = 0
@@ -65,6 +100,7 @@ public final class CookiePlaybackTransport {
     /// only if no pause came while it was installing the new item.
     private var pauseIntent = UUID()
     private var itemStatus: NSKeyValueObservation?
+    private let itemFailures = NativeNotificationSubscriptions()
     private var source: TicketSource?
     private var endpoint: URL?
     private var mediaID: UUID?
@@ -90,8 +126,13 @@ public final class CookiePlaybackTransport {
     #if os(iOS)
     /// Only the common owner supplies this capability. Both sides of acquisition
     /// check the native lifetime, in addition to this transport's operation fence.
-    public func replace(endpoint: NativeMediaEndpoint, ticketSource: @escaping TicketSource) async throws {
-        let url = try endpoint.resolve()
+    /// `stream` is what the server said to add to the address of the original for a stream made of it.
+    public func replace(endpoint: NativeMediaEndpoint, stream: String? = nil, ticketSource: @escaping TicketSource) async throws {
+        var url = try endpoint.resolve()
+        if let stream {
+            guard let address = URL(string: stream, relativeTo: url)?.absoluteURL else { throw PlaybackTransportError.invalidEndpoint }
+            url = address
+        }
         try await replace(url: url, mediaID: endpoint.mediaID) {
             _ = try endpoint.resolve()
             let ticket = try await ticketSource()
@@ -106,6 +147,7 @@ public final class CookiePlaybackTransport {
     /// authority-fenced endpoint; the common owner decides when to call play().
     func replace(url: URL, mediaID: UUID, ticketSource: @escaping TicketSource) async throws {
         invalidate()
+        failure = nil
         endpoint = url
         self.mediaID = mediaID
         source = ticketSource
@@ -150,7 +192,7 @@ public final class CookiePlaybackTransport {
                 // overlapping replacement still in progress is completed by
                 // the replacement path instead, which also clears its flag.
                 self.leased = (lease, leased.item)
-                observeStatus(of: leased.item, generation: expected)
+                observeStatus(of: leased.item)
                 armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: leased.item, generation: expected)
                 return
             }
@@ -169,12 +211,16 @@ public final class CookiePlaybackTransport {
             player.replaceCurrentItem(with: item)
             leased = (lease, item)
             onItemInstalled?()
-            observeStatus(of: item, generation: expected)
+            observeStatus(of: item)
             armDeadlines(deadline: started.advanced(by: .seconds(ticket.expiresIn)), item: item, generation: expected)
             if previous != nil && position.isNumeric && position.seconds >= 0 {
-                let sought = await player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
+                let sought = await begin(at: position)
                 guard generation == expected, player.currentItem === item else { throw PlaybackTransportError.staleAuthority }
-                guard sought else { throw PlaybackTransportError.renewalFailed }
+                // A false of an item that lives is the viewer's own jump, made meanwhile.
+                if sought == nil || item.status == .failed {
+                    giveUp(item.status == .failed ? FilmTrouble(item.error) : .network)
+                    throw PlaybackTransportError.renewalFailed
+                }
             }
             // A pause while the new item was seeking wins over the old item's rate.
             if rate > 0, pauseIntent == resumable { player.playImmediately(atRate: rate) }
@@ -198,25 +244,68 @@ public final class CookiePlaybackTransport {
         }
     }
 
-    private func observeStatus(of item: AVPlayerItem, generation expected: UInt64) {
+    /// Takes a new item to `position`, before it loads anything from its start. False when it failed or another one
+    /// took its place, nil when AVPlayer is not there and nothing has come for `patience` seconds.
+    ///
+    /// A player that has played before sometimes makes the jump and never says so.
+    func begin(at position: CMTime, patience: Int = 25) async -> Bool? {
+        guard let item = player.currentItem else { return false }
+        let jump = StartJump()
+        player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            Task { @MainActor in jump.answer = finished }
+        }
+        // Counted, because the time an app is suspended does not count.
+        let second = 100
+        var waited = 0, there = 0, loaded = item.loaded
+        while jump.answer == nil {
+            guard player.currentItem === item, item.status != .failed else { return false }
+            guard waited < patience * second else { return nil }
+            do { try await Task.sleep(for: .milliseconds(10)) } catch { return nil }
+            waited += 1
+            if waited % second == 0, item.loaded != loaded {
+                loaded = item.loaded
+                waited = 0
+            }
+            let arrived = item.status == .readyToPlay && abs((player.currentTime() - position).seconds) < 0.1
+            there = arrived ? there + 1 : 0
+            if there == second / 4 { return true }
+        }
+        return jump.answer
+    }
+
+    /// Even while a renewal is on its way: what matters is the item, not the operation.
+    private func observeStatus(of item: AVPlayerItem) {
+        let current = ObjectIdentifier(item)
         itemStatus?.invalidate()
         itemStatus = item.observe(\.status, options: [.initial, .new]) { [weak self] observed, _ in
-            // Transfer only a Boolean and the operation fence between KVO's
-            // callback executor and the main actor, never a raw AV error.
+            // Transfer only what the error was about and which item it was
+            // between KVO's callback executor and the main actor.
             let status = observed.status
             guard status == .failed || status == .readyToPlay else { return }
-            let ready = status == .readyToPlay
+            let trouble = status == .failed ? FilmTrouble(observed.error) : nil
             Task { @MainActor [weak self] in
-                guard let self, self.generation == expected else { return }
-                if ready {
-                    guard self.player.currentItem?.status == .readyToPlay else { return }
-                    self.onItemReady?()
-                    return
-                }
-                self.invalidate()
-                self.onAuthorityLoss?(.streamFailed)
+                guard let self, let item = self.leased?.item, ObjectIdentifier(item) == current else { return }
+                if let trouble { self.giveUp(trouble) }
+                else if item.status == .readyToPlay { self.onItemReady?() }
             }
         }
+        // An item that breaks in the middle stays "ready".
+        itemFailures.cancel()
+        itemFailures.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                                                   object: item, queue: .main) { [weak self] notification in
+            let trouble = FilmTrouble(notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)
+            MainActor.assumeIsolated {
+                guard let self, let item = self.leased?.item, ObjectIdentifier(item) == current else { return }
+                self.giveUp(trouble)
+            }
+        })
+    }
+
+    /// The current item will not go on by itself.
+    private func giveUp(_ trouble: FilmTrouble) {
+        failure = leased.map { (trouble, $0.lease) }
+        invalidate()
+        onAuthorityLoss?(.streamFailed)
     }
 
     private func armDeadlines(deadline: ContinuousClock.Instant, item: AVPlayerItem, generation expected: UInt64) {
@@ -291,6 +380,7 @@ public final class CookiePlaybackTransport {
         ticketTask = nil
         itemStatus?.invalidate()
         itemStatus = nil
+        itemFailures.cancel()
         renewal = nil
         cutoff = nil
         source = nil
@@ -302,6 +392,12 @@ public final class CookiePlaybackTransport {
         player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
     }
+}
+
+/// What AVPlayer says of a jump.
+@MainActor
+private final class StartJump {
+    var answer: Bool?
 }
 
 #endif

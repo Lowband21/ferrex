@@ -155,7 +155,10 @@ pub(crate) fn names<'a>(
 }
 
 fn name(label: &Label, n: usize) -> String {
-    let name = label.title.as_deref().or(label.language.as_deref());
+    let commentary = label.commentary.then_some("Commentary");
+    let name = label.title.as_deref().or(commentary).map(str::to_owned);
+    // The same as in LANGUAGE tells an app that the track has no title.
+    let name = name.or_else(|| spoken(label));
     let name = name.map(|name| {
         // A quoted value has no way to write these.
         name.replace(['"', '\n', '\r'], " ").trim().to_owned()
@@ -165,9 +168,13 @@ fn name(label: &Label, n: usize) -> String {
 }
 
 fn language(out: &mut String, label: &Label) {
-    if let Some(tag) = label.language.as_deref().and_then(language::tag) {
+    if let Some(tag) = spoken(label) {
         let _ = write!(out, ",LANGUAGE=\"{tag}\"");
     }
+}
+
+fn spoken(label: &Label) -> Option<String> {
+    label.language.as_deref().and_then(language::tag)
 }
 
 #[cfg(test)]

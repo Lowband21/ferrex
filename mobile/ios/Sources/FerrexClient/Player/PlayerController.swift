@@ -382,6 +382,7 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
                                colorTransfer: subject.file.colorTransfer, localEngine: true, primaryRefused: false),
             intent: decision.intent)
         native.startPaused = startPaused
+        native.nextEpisode = episodes != nil
         if let channel {
             guard let id = channel.launch, let confirmed = channel.view, let item = confirmed.load,
                   item.mediaId == DetailKey.canonical(request.subject.media) else { fail(.failed); return }
@@ -466,7 +467,8 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
             }
         }
         switch phase {
-        case .idle: break
+        // Nobody closed it here: its access was withdrawn before the film was there again.
+        case .idle: fail(.accessLapsed)
         case .loading: if status != .loading { status = .loading }
         case .buffering: if status != .buffering { status = .buffering }
         case .playing:

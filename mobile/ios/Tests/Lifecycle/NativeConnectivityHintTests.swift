@@ -152,15 +152,13 @@ final class NativeConnectivityHintTests: XCTestCase {
         let lease = try XCTUnwrap(owner.lifetime)
         try await owner.browse()
         let item = try XCTUnwrap(owner.items.first)
-        try await owner.play(item)
-        XCTAssertNil(owner.playbackStop)
-        // The refused loopback address fails the item on its own; report it
-        // explicitly too, exactly as the transport's item observer does. It
-        // never showed a frame, so Rust picks the local engine, which cannot
-        // read the refused address either. No byte was read, so nothing says
-        // the file is unplayable: it is a lost stream, which Retry may recover.
-        owner.transport.onAuthorityLoss?(.streamFailed)
-        try await eventually { owner.playbackStop == .streamFailed }
+        // Nothing answers at the media address, however often it is asked. No
+        // byte was read, so nothing says the file is unplayable: it is a lost
+        // stream, which Retry may recover.
+        do {
+            try await owner.play(item)
+            XCTFail("nothing can have been read")
+        } catch { XCTAssertEqual(error as? PlaybackTransportError, .ticketUnavailable) }
         XCTAssertEqual(owner.playback.phase, .stopped(.streamFailed))
         XCTAssertNil(owner.player.currentItem)
         XCTAssertNil(owner.observation)

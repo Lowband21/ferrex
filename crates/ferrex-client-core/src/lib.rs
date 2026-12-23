@@ -18,6 +18,7 @@ pub mod channels;
 pub mod collections;
 pub mod feature;
 pub mod home;
+pub mod playback;
 pub mod references;
 pub mod response;
 pub mod search;

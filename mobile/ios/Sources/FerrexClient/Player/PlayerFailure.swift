@@ -6,7 +6,8 @@ import FerrexFoundation
 /// `PlaybackFailureMapper` wording, so both apps say the same thing.
 /// Every panel offers Close; `retries` adds Retry.
 enum PlayerFailure: Hashable, Sendable {
-    /// Rust's launch gate or play intent refused, with its copy.
+    /// Rust's launch gate or play intent refused, or the server knows of
+    /// nothing here that shows the file, with their copy.
     case refused(String)
     /// A system proxy or VPN is on while the direct route is in use.
     case proxyIsolation
@@ -78,6 +79,7 @@ enum PlayerFailure: Hashable, Sendable {
             }
         case PlaybackTransportError.ticketUnavailable: self = .network
         case PlaybackTransportError.streamFailed: self = .unplayable(detail: detail)
+        case PlaybackTransportError.unsupported(let message): self = .refused(message)
         case PlaybackTransportError.staleAuthority, is CancellationError: return nil
         default: self = .failed
         }
@@ -91,6 +93,7 @@ enum PlayerFailure: Hashable, Sendable {
         case .grantLapsed: self = .accessLapsed
         case .streamFailed: self = .streamLost(positionSeconds: positionSeconds)
         case .unplayable: self = .unplayable(detail: detail)
+        case .refused(let message): self = .refused(message)
         case .pausedTooLong: self = .accessLapsed
         case .proxyIsolation: self = .proxyIsolation
         }

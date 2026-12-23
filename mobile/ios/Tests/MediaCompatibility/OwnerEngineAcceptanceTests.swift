@@ -165,7 +165,7 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         }
         let tracks = try await owner.playbackTracks()
         let audio = try XCTUnwrap(tracks.audio.first)
-        try owner.selectTrack(.audio(audio.id), generation: tracks.generation)
+        try await owner.selectTrack(.audio(audio.id), generation: tracks.generation)
         owner.pause()
         try await eventually("paused decoder") { owner.localSynchronizationObservation?.playing == false }
         let paused = try XCTUnwrap(owner.localSynchronizationObservation)
@@ -219,7 +219,10 @@ final class OwnerEngineAcceptanceTests: XCTestCase {
         XCTAssertEqual(fixture.tickets, 1)
         owner.stopPlayback()
         XCTAssertNil(owner.localSynchronizationObservation)
-        XCTAssertThrowsError(try owner.selectTrack(.subtitle(nil), generation: tracks.generation))
+        do {
+            try await owner.selectTrack(.subtitle(nil), generation: tracks.generation)
+            XCTFail("a closed player has no tracks")
+        } catch LocalMediaError.revoked {}
         XCTAssertEqual(owner.playback.rate, 1)
     }
 

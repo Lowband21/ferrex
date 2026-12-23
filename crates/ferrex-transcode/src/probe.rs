@@ -116,6 +116,7 @@ struct Stream {
     index: u32,
     codec_type: String,
     codec_name: String,
+    codec_tag_string: Option<String>,
     profile: Option<String>,
     #[serde(deserialize_with = "lenient")]
     level: Option<i64>,
@@ -224,7 +225,9 @@ impl Report {
         }
         for stream in self.streams.into_iter().take(MAX_TRACKS) {
             match stream.codec_type.as_str() {
-                "video" => facts.video.extend(stream.video()),
+                "video" => {
+                    facts.video.extend(stream.video(&facts.container));
+                }
                 "audio" => facts.audio.extend(stream.audio()),
                 "subtitle" => facts.subtitles.extend(stream.subtitle()),
                 "attachment" if stream.is_font() => facts.fonts += 1,
@@ -282,7 +285,7 @@ impl Stream {
             })
     }
 
-    fn video(self) -> Option<VideoTrack> {
+    fn video(self, container: &str) -> Option<VideoTrack> {
         if self.flag("attached_pic")
             || self.flag("still_image")
             || self.flag("timed_thumbnails")
@@ -361,6 +364,7 @@ impl Stream {
             default: self.flag("default"),
             codec: self.codec_name,
             profile: self.profile,
+            tag: self.codec_tag_string.filter(|_| container == "mp4"),
         };
         track.codec_string = codec_string::usual(&track);
         add_hdr_metadata(&mut track, &self.side_data_list);
@@ -613,6 +617,20 @@ mod tests {
         assert_eq!((facts.duration, facts.start), (None, 1.4));
         assert_eq!(facts.audio.len(), 1);
         assert_eq!(facts.audio[0].layout.as_deref(), Some("5.1(side)"));
+    }
+
+    #[test]
+    fn only_an_mp4_file_has_its_own_name_for_a_codec() {
+        let tag = |format: &str, tag: &str| {
+            let film = facts(&format!(
+                r#"{{"streams":[{{"index":0,"codec_name":"hevc","codec_tag_string":"{tag}","codec_type":"video",
+                "width":1920,"height":1080}}],"format":{{"format_name":"{format}"}}}}"#
+            ));
+            film.unwrap().video.remove(0).tag
+        };
+        let mp4 = tag("mov,mp4,m4a,3gp,3g2,mj2", "hev1");
+        assert_eq!(mp4.as_deref(), Some("hev1"));
+        assert_eq!(tag("matroska,webm", "[0][0][0][0]"), None);
     }
 
     #[test]

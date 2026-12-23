@@ -24,6 +24,9 @@ public enum NativePlaybackStop: Equatable, Sendable {
     case streamFailed
     /// The engine failed before reaching its playback fallback threshold.
     case unplayable(engine: NativePlaybackEngine)
+    /// Nothing on this device shows the film, in whatever form. The server's
+    /// sentence for the viewer, which names formats only.
+    case refused(String)
     /// Paused in the background for longer than the paused grace (ten minutes,
     /// as Android's playback service): released for good.
     case pausedTooLong
@@ -82,6 +85,8 @@ public struct NativePlaybackRequest: Equatable, Sendable {
     public var startMS: UInt64
     /// Load at the chosen position without starting either decoder's clock.
     public var startPaused: Bool = false
+    /// Chosen in the open player: languages chosen by hand for the episode before go on.
+    public var nextEpisode: Bool = false
     /// Channel playback reports through its own receipt chain. It must never
     /// create a parallel ordinary viewing or overwrite a local file bookmark.
     public var channelLaunchID: UUID? = nil

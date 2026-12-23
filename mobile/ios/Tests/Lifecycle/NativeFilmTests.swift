@@ -1,0 +1,103 @@
+#if os(iOS)
+import FerrexConnectFfi
+import XCTest
+@testable import FerrexFoundation
+
+/// The subtitle menu puts the player's own tracks and what the server knows of the film together.
+@MainActor
+final class NativeFilmTests: XCTestCase {
+    private func film(stream: Bool = false, subtitles: [[String: Any]], drawn: [String: Any]? = nil) throws -> NativeFilm {
+        let film = try NativeFilm(file: UUID())
+        try answer(film, stream: stream, ["subtitles": subtitles, "subtitle": drawn as Any?].compactMapValues { $0 })
+        return film
+    }
+    /// The server's answer to what the film asks for next. Returns the question.
+    @discardableResult
+    private func answer(_ film: NativeFilm, stream: Bool, _ more: [String: Any]) throws -> [String: Any] {
+        let session = UUID().uuidString.lowercased()
+        var answer: [String: Any] = ["session": session, "player": "vlckit", "method": stream ? "video_converted" : "original",
+                                     "subtitles": [Any](), "qualities": ["original"]]
+        if stream { answer["stream"] = "?transcode_session=\(session)&asset=main.m3u8" }
+        let question = try film.request(nothing, at: 0)
+        guard case .play = film.answered(NativeResponse(status: 200, body: try JSONSerialization.data(
+            withJSONObject: ["status": "success", "data": answer.merging(more) { $1 }]))) else { throw LocalMediaError.invalidResponse }
+        guard case .json(let asked)? = question.body else { throw LocalMediaError.invalidResponse }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: asked) as? [String: Any])
+    }
+    private let nothing = FilmLanguages(audioLanguage: nil, subtitleLanguage: nil, subtitleMode: nil)
+    private func track(_ id: String, title: String? = nil, selected: Bool = false) -> NativePlaybackTrack {
+        NativePlaybackTrack(id: id, title: title, name: "Track \(id)", selected: selected, language: nil, channels: nil)
+    }
+
+    func testAFileListsItsTracksInTheServersWordsAndEveryFileBesideItOnce() throws {
+        let film = try film(subtitles: [
+            ["choice": ["track": 2], "language": "eng", "hearing_impaired": true, "delivery": ["from": "player"]],
+            ["choice": ["track": 3], "language": "ger", "commentary": true, "delivery": ["from": "player"]],
+            ["choice": ["file": "film.fr.srt"], "language": "fr", "forced": true,
+             "delivery": ["from": "file", "address": "?subtitle=film.fr.srt&format=srt", "format": "srt"]],
+        ])
+        let own = [track("1", selected: true), track("2")]
+        XCTAssertEqual(film.menu(own).map(\.name), ["English (SDH)", "German (commentary)", "French (forced)"])
+        XCTAssertEqual(film.menu(own).map(\.selected), [true, false, false])
+
+        // VLC calls the file it was given a track of its own.
+        film.files[film.menu(own)[2].id] = "3"
+        let later = film.menu([track("1"), track("2"), track("3", selected: true)])
+        XCTAssertEqual(later.map(\.name), ["English (SDH)", "German (commentary)", "French (forced)"])
+        XCTAssertEqual(later.map(\.selected), [false, false, true])
+
+        // It counts them in another way than the server: better no name than a wrong one.
+        XCTAssertEqual(film.menu([track("1")]).map(\.name), ["Track 1", "French (forced)"])
+    }
+
+    func testAStreamsTracksAreFoundByNameAndADrawnOneIsOn() throws {
+        let film = try film(stream: true, subtitles: [
+            ["choice": ["track": 2], "language": "en", "title": "Signs", "delivery": ["from": "player", "name": "Signs"]],
+            ["choice": ["track": 3], "language": "en", "title": "Dialogue", "delivery": ["from": "player", "name": "Dialogue"]],
+            ["choice": ["track": 4], "language": "de", "delivery": ["from": "server"]],
+        ], drawn: ["track": 4])
+        let menu = film.menu([track("1", title: "Dialogue"), track("2", title: "Signs")])
+        XCTAssertEqual(menu.map(\.name), ["Dialogue", "Signs", "German"])
+        XCTAssertEqual(menu.map(\.selected), [false, false, true])
+        XCTAssertEqual(film.known("1", among: [track("1", title: "Dialogue")])?.choice, .track(3))
+        // Two lines on top of each other help nobody.
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "on")
+        XCTAssertTrue(film.preferences(account, nothing, audio: [], own: [track("1", title: "Dialogue")]).manualSubtitlesOff)
+    }
+
+    /// Two in one language, of which the language alone would find the wrong one.
+    func testAChosenSoundtrackStaysTheSameInEveryForm() throws {
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "auto")
+        let film = try NativeFilm(file: UUID())
+        try answer(film, stream: false, ["source": ["audio": [["index": 1], ["index": 3]]]])
+        let inFile = [track("a"), track("b", title: "Director")]
+        XCTAssertNil(film.preferences(account, nothing, audio: inFile, own: []).manualAudioId)
+        film.hears("b", among: inFile)
+
+        let question = try answer(film, stream: true, ["audio": [
+            ["track": 1, "name": "English", "codec": "aac", "channels": 2, "original": false],
+            ["track": 3, "name": "English 2", "codec": "aac", "channels": 2, "original": false],
+        ]])
+        XCTAssertEqual(question["audio"] as? Int, 3)
+        let inStream = [track("1", title: "English"), track("2", title: "English 2")]
+        XCTAssertEqual(film.preferences(account, nothing, audio: inStream, own: []).manualAudioId, "2")
+        film.hears("1", among: inStream)
+
+        try answer(film, stream: false, ["source": ["audio": [["index": 1], ["index": 3]]]])
+        XCTAssertEqual(film.preferences(account, nothing, audio: inFile, own: []).manualAudioId, "a")
+        // A player that counts them in another way: better none than a wrong one.
+        XCTAssertNil(film.preferences(account, nothing, audio: [track("a")], own: []).manualAudioId)
+    }
+
+    func testCommentaryIsNeverChosenForTheViewer() throws {
+        let commentary = FilmSubtitleChoice.track(2)
+        let film = try film(subtitles: [["choice": ["track": 2], "language": "en", "commentary": true, "delivery": ["from": "player"]]])
+        let account = PlaybackCookieTicket.Defaults(language: "en", region: nil, subtitleMode: "on")
+        XCTAssertEqual(film.preferences(account, nothing, audio: [], own: [track("1")]).subtitles.map(\.playable), [false])
+        film.chose(commentary)
+        let chosen = film.preferences(account, nothing, audio: [], own: [track("1")])
+        XCTAssertEqual(chosen.subtitles.map(\.playable), [true])
+        XCTAssertEqual(chosen.manualSubtitleId, "1")
+    }
+}
+#endif

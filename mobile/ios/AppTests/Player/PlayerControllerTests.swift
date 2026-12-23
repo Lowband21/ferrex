@@ -335,6 +335,21 @@ final class PlayerControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testAFilmWithdrawnWhileItIsLoadedAgainOffersRetry() async throws {
+        let harness = PlayerHarness()
+        harness.controller.play(H.request(start: .fromBeginning))
+        try await playerEventually { harness.owner.plays.count == 1 }
+        let steps: [(NativePlaybackState.Phase, PlayerController.Status)] = [
+            (.playing, .playing), (.loading, .loading), (.idle, .failed(.accessLapsed))
+        ]
+        for (phase, status) in steps {
+            harness.owner.phase = phase
+            try await playerEventually { harness.controller.status == status }
+        }
+        XCTAssertTrue(harness.controller.canRetry)
+    }
+
+    @MainActor
     func testControlsSeekWithinTheItem() async throws {
         let harness = PlayerHarness()
         harness.controller.play(H.request(start: .fromBeginning))
@@ -500,6 +515,7 @@ final class PlayerFailureTests: XCTestCase {
             (.ticketRefused(status: 418), .refusedStatus(418)),
             (.ticketUnavailable, .network),
             (.streamFailed, .unplayable(detail: "MKV")),
+            (.unsupported("This device cannot play AC-4 sound"), .refused("This device cannot play AC-4 sound")),
             (.renewalFailed, .failed),
         ]
         for (error, expected) in cases {
@@ -524,6 +540,7 @@ final class PlayerFailureTests: XCTestCase {
         XCTAssertEqual(PlayerFailure(stop: .proxyIsolation, positionSeconds: nil, detail: nil), .proxyIsolation)
         XCTAssertEqual(PlayerFailure(stop: .unplayable(engine: .primary), positionSeconds: nil, detail: "MP4, hevc"),
                        .unplayable(detail: "MP4, hevc"))
+        XCTAssertEqual(PlayerFailure(stop: .refused("No"), positionSeconds: nil, detail: "MP4, hevc"), .refused("No"))
         XCTAssertEqual(PlayerClock.label(65), "1:05")
         XCTAssertEqual(PlayerClock.label(-3), "0:00")
     }

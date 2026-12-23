@@ -114,6 +114,10 @@ pub struct VideoTrack {
     /// RFC 6381 name, as playlists and browsers write it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codec_string: Option<String>,
+    /// What an MP4 file calls the codec: `hvc1` or `hev1`, both HEVC. Not
+    /// every player takes both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub width: u32,
     pub height: u32,
     pub bit_depth: u8,
@@ -302,6 +306,7 @@ mod tests {
             profile: Some("High".into()),
             level: Some(41),
             codec_string: None,
+            tag: None,
             width,
             height,
             bit_depth: 8,

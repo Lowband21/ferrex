@@ -89,6 +89,7 @@ private struct PlayerTracks: View {
     @State private var tracks: NativePlaybackTracks?
     @State private var error: String?
     @State private var attempt = 0
+    @State private var changing = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -119,6 +120,8 @@ private struct PlayerTracks: View {
                 ProgressView("Loading tracks…")
             }
         }
+        .disabled(changing)
+        .overlay { if changing { ProgressView() } }
         .task(id: attempt) {
             self.error = nil
             tracks = nil
@@ -137,12 +140,18 @@ private struct PlayerTracks: View {
     }
 
     private func choose(_ choice: NativePlaybackTracks.Selection) {
-        guard let tracks else { return }
-        do {
-            try owner.selectTrack(choice, generation: tracks.generation)
-            dismiss()
-        } catch {
-            self.error = "That track is no longer available."
+        guard let tracks, !changing else { return }
+        changing = true
+        Task {
+            defer { changing = false }
+            do {
+                try await owner.selectTrack(choice, generation: tracks.generation)
+                dismiss()
+            } catch LocalMediaError.unavailableTrack {
+                self.error = "That track is not available right now."
+            } catch {
+                self.error = "That track is no longer available."
+            }
         }
     }
 }

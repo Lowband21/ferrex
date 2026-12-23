@@ -77,6 +77,30 @@ final class PlaybackRenewalRetryTests: XCTestCase {
         XCTAssertEqual(losses, [.expired])
     }
 
+    /// An item that fails is over, also when the server is slow to answer for the next grant.
+    func testAnItemThatFailsDuringARenewalIsReported() async throws {
+        let fixture = try AuthenticatedPlaybackFixture(bytes: Data("Nothing opens this file".utf8), renewsInPlace: true)
+        defer { fixture.stop() }
+        let stream = try await fixture.start()
+        let request = fixture.ticketRequest(stream: stream)
+        let transport = CookiePlaybackTransport(player: AVPlayer())
+        defer { transport.invalidate() }
+        var losses: [PlaybackTransportError] = []
+        transport.onAuthorityLoss = { losses.append($0) }
+        var asked = 0
+        try await transport.replace(url: stream, mediaID: fixture.mediaID) {
+            asked += 1
+            if asked > 1 { try await Task.sleep(for: .seconds(60)) }
+            return try await PlaybackCookieTicketLoader.load(authorizedRequest: request, streamURL: stream)
+        }
+        let renewal = Task { try await transport.renew() }
+        defer { renewal.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while losses.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(losses, [.streamFailed])
+        XCTAssertEqual(asked, 2)
+    }
+
     func testRefusedScheduledRenewalStillFailsClosed() async throws {
         let fixture = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(),
                                                        renewsInPlace: true, ticketLifetime: 10)

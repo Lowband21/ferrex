@@ -13,6 +13,7 @@ mod editing;
 mod errors;
 pub(crate) mod home;
 mod movie;
+pub(crate) mod playback;
 mod references;
 mod scans;
 mod search;
@@ -57,6 +58,7 @@ pub(crate) fn all() -> Vec<Root> {
         channels::mode_root(),
         channels::forecast_root(),
         movie::root(),
+        playback::root(),
         browse::root(),
         editing::capabilities_root(),
         editing::root(),

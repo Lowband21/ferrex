@@ -18,6 +18,380 @@ enum ClientCoreCorpus {
         var body: Data { Data((text + "\n").utf8) }
     }
 
+    /// `playback/original.json`: A film the device plays as it is, with subtitles in and beside it. (3791 bytes)
+    static let playbackOriginal = Answer(path: "playback/original.json", status: 200, retryAfter: nil,
+        sha256: "3e1a246762560c562a1458ac7450af142f75af6ffa7f807e30fefb508ad3c379", text: #"""
+        {
+          "data": {
+            "audio": [
+              {
+                "channels": 8,
+                "codec": "truehd",
+                "name": "",
+                "original": true,
+                "track": 1
+              }
+            ],
+            "method": "original",
+            "player": "media3",
+            "qualities": [
+              "original",
+              "1080p",
+              "720p",
+              "480p"
+            ],
+            "session": "00000000-0000-4000-8000-000000000511",
+            "source": {
+              "audio": [
+                {
+                  "atmos": true,
+                  "bit_rate": 4200000,
+                  "channels": 8,
+                  "codec": "truehd",
+                  "default": true,
+                  "index": 1,
+                  "language": "eng",
+                  "layout": "7.1",
+                  "profile": "Dolby TrueHD + Dolby Atmos",
+                  "sample_rate": 48000,
+                  "title": "Surround"
+                },
+                {
+                  "bit_rate": 640000,
+                  "channels": 6,
+                  "codec": "ac3",
+                  "index": 2,
+                  "language": "ger",
+                  "layout": "5.1(side)",
+                  "sample_rate": 48000,
+                  "visual_impaired": true
+                }
+              ],
+              "bit_rate": 62000000,
+              "container": "matroska",
+              "duration": 7265.5,
+              "fonts": 2,
+              "start": 0.0,
+              "subtitles": [
+                {
+                  "codec": "hdmv_pgs_subtitle",
+                  "form": "image",
+                  "index": 3,
+                  "indexed": true,
+                  "language": "eng"
+                },
+                {
+                  "codec": "dvd_subtitle",
+                  "form": "image",
+                  "index": 4,
+                  "language": "ger"
+                }
+              ],
+              "video": [
+                {
+                  "bit_depth": 10,
+                  "bit_rate": 58000000,
+                  "chroma": "4:2:0",
+                  "codec": "hevc",
+                  "codec_string": "hvc1.2.4.L153.B0",
+                  "color": {
+                    "chroma_location": "topleft",
+                    "matrix": "bt2020nc",
+                    "primaries": "bt2020",
+                    "range": "tv",
+                    "transfer": "smpte2084"
+                  },
+                  "default": true,
+                  "dolby_vision": {
+                    "compatibility": 6,
+                    "enhancement_layer": true,
+                    "level": 6,
+                    "profile": 7
+                  },
+                  "frame_rate": [
+                    24000,
+                    1001
+                  ],
+                  "hdr10_plus": true,
+                  "height": 2160,
+                  "index": 0,
+                  "interlaced": false,
+                  "level": 153,
+                  "light_level": {
+                    "max_content": 1000,
+                    "max_frame_average": 400
+                  },
+                  "mastering": {
+                    "blue": [
+                      0.131,
+                      0.046
+                    ],
+                    "green": [
+                      0.17,
+                      0.797
+                    ],
+                    "max_luminance": 1000.0,
+                    "min_luminance": 0.0001,
+                    "red": [
+                      0.708,
+                      0.292
+                    ],
+                    "white": [
+                      0.3127,
+                      0.329
+                    ]
+                  },
+                  "pixel_aspect": [
+                    1,
+                    1
+                  ],
+                  "pixel_format": "yuv420p10le",
+                  "profile": "Main 10",
+                  "rotation": 0,
+                  "transfer": "pq",
+                  "width": 3840
+                }
+              ]
+            },
+            "subtitles": [
+              {
+                "choice": {
+                  "track": 3
+                },
+                "default": true,
+                "delivery": {
+                  "from": "player"
+                },
+                "hearing_impaired": true,
+                "language": "eng",
+                "title": "Captions"
+              },
+              {
+                "choice": {
+                  "track": 4
+                },
+                "commentary": true,
+                "delivery": {
+                  "from": "server"
+                },
+                "language": "ger"
+              },
+              {
+                "choice": {
+                  "file": "harbour.de.forced.srt"
+                },
+                "delivery": {
+                  "address": "?subtitle=harbour.de.forced.srt&format=srt",
+                  "format": "srt",
+                  "from": "file"
+                },
+                "forced": true,
+                "language": "de"
+              }
+            ]
+          },
+          "status": "success"
+        }
+        """#)
+
+    /// `playback/converted.json`: The same film converted, with subtitles drawn into the picture. (4265 bytes)
+    static let playbackConverted = Answer(path: "playback/converted.json", status: 200, retryAfter: nil,
+        sha256: "20dc6406dad6a9bb53ddecc0a0cedb51c8a0ac58b41727ea2da9b552e0e4bf47", text: #"""
+        {
+          "data": {
+            "audio": [
+              {
+                "channels": 6,
+                "codec": "eac3",
+                "name": "English",
+                "original": false,
+                "track": 1
+              }
+            ],
+            "method": "video_converted",
+            "note": "Converted to 2160p HDR \#u{b7} with subtitles in the picture",
+            "player": "media3",
+            "qualities": [
+              "original",
+              "1080p",
+              "720p",
+              "480p"
+            ],
+            "reasons": [
+              {
+                "detail": "VobSub",
+                "kind": "subtitles"
+              }
+            ],
+            "session": "00000000-0000-4000-8000-000000000512",
+            "source": {
+              "audio": [
+                {
+                  "atmos": true,
+                  "bit_rate": 4200000,
+                  "channels": 8,
+                  "codec": "truehd",
+                  "default": true,
+                  "index": 1,
+                  "language": "eng",
+                  "layout": "7.1",
+                  "profile": "Dolby TrueHD + Dolby Atmos",
+                  "sample_rate": 48000,
+                  "title": "Surround"
+                },
+                {
+                  "bit_rate": 640000,
+                  "channels": 6,
+                  "codec": "ac3",
+                  "index": 2,
+                  "language": "ger",
+                  "layout": "5.1(side)",
+                  "sample_rate": 48000,
+                  "visual_impaired": true
+                }
+              ],
+              "bit_rate": 62000000,
+              "container": "matroska",
+              "duration": 7265.5,
+              "fonts": 2,
+              "start": 0.0,
+              "subtitles": [
+                {
+                  "codec": "hdmv_pgs_subtitle",
+                  "form": "image",
+                  "index": 3,
+                  "indexed": true,
+                  "language": "eng"
+                },
+                {
+                  "codec": "dvd_subtitle",
+                  "form": "image",
+                  "index": 4,
+                  "language": "ger"
+                }
+              ],
+              "video": [
+                {
+                  "bit_depth": 10,
+                  "bit_rate": 58000000,
+                  "chroma": "4:2:0",
+                  "codec": "hevc",
+                  "codec_string": "hvc1.2.4.L153.B0",
+                  "color": {
+                    "chroma_location": "topleft",
+                    "matrix": "bt2020nc",
+                    "primaries": "bt2020",
+                    "range": "tv",
+                    "transfer": "smpte2084"
+                  },
+                  "default": true,
+                  "dolby_vision": {
+                    "compatibility": 6,
+                    "enhancement_layer": true,
+                    "level": 6,
+                    "profile": 7
+                  },
+                  "frame_rate": [
+                    24000,
+                    1001
+                  ],
+                  "hdr10_plus": true,
+                  "height": 2160,
+                  "index": 0,
+                  "interlaced": false,
+                  "level": 153,
+                  "light_level": {
+                    "max_content": 1000,
+                    "max_frame_average": 400
+                  },
+                  "mastering": {
+                    "blue": [
+                      0.131,
+                      0.046
+                    ],
+                    "green": [
+                      0.17,
+                      0.797
+                    ],
+                    "max_luminance": 1000.0,
+                    "min_luminance": 0.0001,
+                    "red": [
+                      0.708,
+                      0.292
+                    ],
+                    "white": [
+                      0.3127,
+                      0.329
+                    ]
+                  },
+                  "pixel_aspect": [
+                    1,
+                    1
+                  ],
+                  "pixel_format": "yuv420p10le",
+                  "profile": "Main 10",
+                  "rotation": 0,
+                  "transfer": "pq",
+                  "width": 3840
+                }
+              ]
+            },
+            "stream": "?transcode_session=00000000-0000-4000-8000-000000000512&asset=main.m3u8",
+            "subtitle": {
+              "track": 4
+            },
+            "subtitles": [
+              {
+                "choice": {
+                  "track": 3
+                },
+                "default": true,
+                "delivery": {
+                  "from": "server"
+                },
+                "hearing_impaired": true,
+                "language": "eng",
+                "title": "Captions"
+              },
+              {
+                "choice": {
+                  "track": 4
+                },
+                "commentary": true,
+                "delivery": {
+                  "from": "server"
+                },
+                "language": "ger"
+              },
+              {
+                "choice": {
+                  "file": "harbour.de.forced.srt"
+                },
+                "delivery": {
+                  "from": "player",
+                  "name": "German (forced)"
+                },
+                "forced": true,
+                "language": "de"
+              }
+            ],
+            "video": {
+              "bit_rate": 25000000,
+              "codec": "hevc",
+              "frame_rate": [
+                24000,
+                1001
+              ],
+              "hdr": true,
+              "height": 2160,
+              "original": false,
+              "width": 3840
+            }
+          },
+          "status": "success"
+        }
+        """#)
+
     /// `catalog_directory/permitted.json`: Two permitted libraries including private clips. (1142 bytes)
     static let catalogDirectory = Answer(path: "catalog_directory/permitted.json", status: 200, retryAfter: nil,
         sha256: "25c9cccff2711a860c4d244c3f30e8da45f97a5cfc09a303d23605e651a7b4ec", text: #"""
@@ -3290,6 +3664,8 @@ enum ClientCoreCorpus {
 
     /// Every answer above, for the byte check.
     static let all: [Answer] = [
+        playbackOriginal,
+        playbackConverted,
         catalogDirectory,
         catalogMusic,
         catalogAudio,

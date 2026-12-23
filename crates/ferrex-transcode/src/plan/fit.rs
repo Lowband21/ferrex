@@ -85,9 +85,20 @@ pub(super) fn shown(
     track: &VideoTrack,
     copied: bool,
 ) -> Result<Range, Reason> {
-    let (fitting, lacking) = decoders(player, Picture::from(track));
+    let (mut fitting, lacking) = decoders(player, Picture::from(track));
     if fitting.is_empty() {
         return Err(lacking);
+    }
+    // A stream calls every codec by the name that all players know.
+    if let Some(tag) = track.tag.as_ref().filter(|_| !copied) {
+        fitting.retain(|one| one.tags.is_empty() || one.tags.contains(tag));
+        if fitting.is_empty() {
+            let codec = codec_label(&track.codec);
+            return Err(Reason {
+                kind: ReasonKind::Container,
+                detail: Some(format!("{codec} tagged {tag}")),
+            });
+        }
     }
     fitting
         .into_iter()

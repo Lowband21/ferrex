@@ -294,7 +294,12 @@ impl Session {
         address: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Asset, TrackError> {
         if name == "main.m3u8" {
-            return Ok(Asset::Playlist(self.main_playlist(address)));
+            // Not every player says what a broken stream answered. Whoever
+            // opens it again learns it here.
+            return match self.failure() {
+                Some(error) => Err(error),
+                None => Ok(Asset::Playlist(self.main_playlist(address))),
+            };
         }
         let (kind, n, rest) = split(name).ok_or(TrackError::NoSuchPiece)?;
         let prefix = &name[..name.len() - rest.len()];

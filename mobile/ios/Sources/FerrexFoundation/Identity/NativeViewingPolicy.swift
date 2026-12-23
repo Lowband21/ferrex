@@ -44,10 +44,10 @@ enum NativeViewingPolicy {
         "libraries/:id/movie-batches:sync", "libraries/:id/movie-batches:fetch",
         "libraries/:id/series-bundles:sync", "libraries/:id/series-bundles:fetch",
         "media/cards:resolve", "media/references:resolve", "media/query", "search", "images/manifest",
-        "watch/progress", "media/:id/complete", "stream/:token/:id/progress", "stream/:id/plan",
-        "stream/:id/transcode", "auth/logout",
+        "watch/progress", "media/:id/complete", "stream/:token/:id/progress", "stream/:id/playback",
+        "auth/logout",
     ]
-    private static let deletes = watched + ["watch/progress/:id", "stream/:id/transcode/:token"]
+    private static let deletes = watched + ["watch/progress/:id", "stream/:id/playback/:id"]
 
     private static func matches(_ path: String, in routes: [String]) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
