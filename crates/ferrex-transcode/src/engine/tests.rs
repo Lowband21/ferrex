@@ -363,11 +363,12 @@ async fn a_stream_nobody_watches_stops_and_starts_again() {
     let last = session.grid().len() - 1;
     let name = format!("v0-{last}.m4s");
     let open = session.asset(&name, &|_| String::new()).await.unwrap();
-    assert!(session.rest(Duration::ZERO, Duration::from_secs(60)));
+    session.rest(Duration::ZERO, Duration::from_secs(60));
     let Asset::Piece(open) = open else { panic!() };
     let ended = tokio::time::timeout(Duration::from_secs(5), open.whole());
     let _ = ended.await.expect("nobody waits for a stopped run");
     assert!(piece(&session, "v0", 0).await == first);
+    assert!(session.rest(Duration::ZERO, Duration::from_secs(60)));
     assert!(!piece(&session, "v0", last).await.is_empty());
     assert!(!session.rest(Duration::ZERO, Duration::ZERO));
 
@@ -593,26 +594,165 @@ async fn a_track_that_ends_early_is_empty_from_there() {
 #[tokio::test(flavor = "multi_thread")]
 async fn hdr_with_labels_missing_can_be_shown_on_any_screen() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("hdr.mkv");
-    let settings = "log-level=error:keyint=48:transfer=smpte2084";
-    let picture = ["-c:v", "libx265", "-preset", "ultrafast"];
-    let labels = ["-x265-params", settings, "-pix_fmt", "yuv420p10le"];
+    for (transfer, name) in
+        [(Transfer::Pq, "smpte2084"), (Transfer::Hlg, "arib-std-b67")]
+    {
+        let path = directory.path().join("hdr.mkv");
+        let settings = format!("log-level=error:keyint=48:transfer={name}");
+        let picture = ["-c:v", "libx265", "-preset", "ultrafast"];
+        let labels = ["-x265-params", &settings, "-pix_fmt", "yuv420p10le"];
+        let brief = Film {
+            seconds: [6; 2],
+            ..Film::default()
+        };
+        brief.make(&path, &[&picture[..], &labels, AAC].concat());
+        let form = small(VideoCodec::H264);
+        let (found, session) = session(&path, form, Some(STEREO)).await;
+        let video = found.facts.main_video().unwrap();
+        assert_eq!((video.transfer, &video.color.matrix), (transfer, &None));
+        let whole = all(&session, "v0").await;
+        let made = write(directory.path(), "sdr.mp4", &whole);
+        assert!(decoded(&made, &["-an"]).len().abs_diff(144) <= 1);
+        if transfer == Transfer::Hlg {
+            // It was made to look right on an SDR screen as it is.
+            let apart = brightness(&made).abs_diff(brightness(&path));
+            assert!(apart < 15, "{apart}");
+        }
+        let made = inspect(&tools(), &made, Effort::Quick).await.unwrap();
+        let color = &made.facts.main_video().unwrap().color;
+        assert_eq!(color.transfer.as_deref(), Some("bt709"));
+        assert_eq!(color.matrix.as_deref(), Some("bt709"));
+    }
+}
+
+/// The average of the first picture.
+fn brightness(file: &Path) -> u8 {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-vf", "scale=1:1:flags=area,format=gray", "-frames:v", "1"])
+        .args(["-f", "rawvideo", "-"])
+        .output();
+    output.unwrap().stdout[0]
+}
+
+/// The channels of 7.1 by a tone of their own, in hertz.
+const TONES: [f64; 8] =
+    [400.0, 550.0, 700.0, 50.0, 1000.0, 1150.0, 1300.0, 1450.0];
+
+/// How loud each tone is in each of the `channels` of a file, against the
+/// film it was made from.
+fn loudness(file: &Path, channels: usize) -> Vec<[f64; 8]> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", "2", "-t", "1", "-i"])
+        .arg(file)
+        .args(["-f", "f32le", "-"])
+        .output();
+    let bytes = output.unwrap().stdout;
+    let (samples, _) = bytes.as_chunks::<4>();
+    let samples = samples
+        .iter()
+        .map(|one| f64::from(f32::from_le_bytes(*one)));
+    let samples = samples.collect::<Vec<_>>();
+    let of = |channel: usize, tone: f64| {
+        let own = samples.iter().skip(channel).step_by(channels);
+        let turned = own.enumerate().map(|(n, value)| {
+            let angle = std::f64::consts::TAU * tone * n as f64 / 48_000.0;
+            (value * angle.cos(), value * angle.sin())
+        });
+        let (x, y) = turned.fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        x.hypot(y) * 2.0 / 48_000.0 / 0.1
+    };
+    let channels = 0..channels;
+    channels
+        .map(|one| TONES.map(|tone| of(one, tone)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_channel_is_heard_where_it_belongs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    let tones = TONES.map(|tone| format!("0.1*sin(2*PI*{tone}*t)"));
+    let tones = format!("aeval={}:c=7.1", tones.join("|"));
     let brief = Film {
         seconds: [6; 2],
         ..Film::default()
     };
-    brief.make(&path, &[&picture[..], &labels, AAC].concat());
-    let form = small(VideoCodec::H264);
-    let (found, session) = session(&path, form, Some(STEREO)).await;
-    let video = found.facts.main_video().unwrap();
-    assert_eq!((video.transfer, &video.color.matrix), (Transfer::Pq, &None));
-    let whole = all(&session, "v0").await;
-    let made = write(directory.path(), "sdr.mp4", &whole);
-    assert!(decoded(&made, &["-an"]).len().abs_diff(144) <= 1);
-    let made = inspect(&tools(), &made, Effort::Quick).await.unwrap();
-    let color = &made.facts.main_video().unwrap().color;
-    assert_eq!(color.transfer.as_deref(), Some("bt709"));
-    assert_eq!(color.matrix.as_deref(), Some("bt709"));
+    brief.make(&path, &[H264, &["-af", &tones, "-c:a", "flac"]].concat());
+    // Front left and right, centre, bass, back left and right, side left and
+    // right.
+    let stereo = [
+        [0.31, 0.0, 0.31, 0.0, 0.19, 0.0, 0.19, 0.0],
+        [0.0, 0.31, 0.31, 0.0, 0.0, 0.19, 0.0, 0.19],
+    ];
+    let surround = [
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.71, 0.0, 0.71, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.71, 0.0, 0.71],
+    ];
+    for (codec, expected) in [
+        (AudioCodec::Aac, &stereo[..]),
+        (AudioCodec::Aac, &surround),
+        (AudioCodec::Eac3, &surround),
+    ] {
+        let target = AudioTarget {
+            codec,
+            channels: expected.len() as u16,
+            bit_rate: 512_000,
+        };
+        let (_, session) = session(&path, VideoForm::Copy, Some(target)).await;
+        let sound = all(&session, "a0").await;
+        let sound = write(directory.path(), "sound.mp4", &sound);
+        let heard = loudness(&sound, expected.len());
+        for (heard, expected) in heard.iter().zip(expected) {
+            let mut both = heard.iter().zip(expected);
+            assert!(
+                both.all(|(one, other)| (one - other).abs() < 0.03),
+                "{codec:?}: {heard:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_keeps_time_when_its_channels_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = |name: &str| directory.path().join(name);
+    let part = |layout: &str| {
+        let film = Film {
+            seconds: [1, 6],
+            ..Film::default()
+        };
+        let layout = format!("aformat=channel_layouts={layout}");
+        film.make(&place("part.ac3"), &["-vn", "-af", &layout, "-c:a", "ac3"]);
+        std::fs::read(place("part.ac3")).unwrap()
+    };
+    // As when a film in surround follows an advertisement.
+    let sound = [part("stereo"), part("5.1(side)"), part("stereo")].concat();
+    std::fs::write(place("sound.ac3"), sound).unwrap();
+    let film = Film {
+        seconds: [18; 2],
+        ..Film::default()
+    };
+    let sound = place("sound.ac3");
+    let sound = ["-i", sound.to_str().unwrap(), "-map", "0:v", "-map", "2:a"];
+    let path = place("film.mkv");
+    film.make(&path, &[&sound, H264, &["-c:a", "copy"]].concat());
+
+    let (_, session) = session(&path, VideoForm::Copy, Some(STEREO)).await;
+    let sound = all(&session, "a0").await;
+    let times = packets(&write(directory.path(), "sound.mp4", &sound));
+    // AC-3 has blocks of 1536 samples, and each part ends with a whole one.
+    let blocks = 3 * (6 * 48_000_usize).div_ceil(1536) * 1536 / 1024;
+    assert!(times.len().abs_diff(blocks) <= 1, "{}", times.len());
+    for pair in times.windows(2) {
+        let gap = pair[1].0 - pair[0].0;
+        assert!((gap - 1024.0 / 48_000.0).abs() < 0.001, "{pair:?}");
+    }
 }
 
 /// A film longer than one run can cover, and than 32-bit times can express.

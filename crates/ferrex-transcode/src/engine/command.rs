@@ -169,7 +169,8 @@ impl Job<'_> {
         let edge = self.grid.start_ms(first) as f64 / 1000.0 + self.start;
         match self.work {
             Work::CopyPicture { track, base_layer } => {
-                self.open(&mut command, &[], place, track.index);
+                self.open(&mut command, &[], place);
+                command.args(["-map", &format!("0:{}", track.index)]);
                 command.args(["-c", "copy"]);
                 // Both have to be named, or one expression sets both.
                 let mut filter =
@@ -189,7 +190,8 @@ impl Job<'_> {
                 route,
             } => {
                 let recipe = route.recipe(self.features, track, target);
-                self.open(&mut command, &recipe.input, place, track.index);
+                self.open(&mut command, &recipe.input, place);
+                command.args(["-map", &format!("0:{}", track.index)]);
                 // Both `trim` and the encoder would round times to a unit of
                 // their own, which can be as long as a picture.
                 let filter = format!(
@@ -206,7 +208,8 @@ impl Job<'_> {
                 }
             }
             Work::CopySound { track } => {
-                self.open(&mut command, &[], place, track.index);
+                self.open(&mut command, &[], place);
+                command.args(["-map", &format!("0:{}", track.index)]);
                 command.args(["-c", "copy", "-strict", "unofficial"]);
                 if track.codec == "aac" {
                     // Transport streams keep the decoder's settings in every
@@ -217,7 +220,7 @@ impl Job<'_> {
                 }
             }
             Work::EncodeSound { track, target } => {
-                self.open(&mut command, &[], place, track.index);
+                self.open(&mut command, &[], place);
                 command.args(sound(track, target, edge, first == 0));
             }
         }
@@ -243,19 +246,12 @@ impl Job<'_> {
         command
     }
 
-    /// Reads stream `index` from `place` on.
-    fn open(
-        &self,
-        command: &mut Command,
-        options: &[String],
-        place: f64,
-        index: u32,
-    ) {
+    /// Reads the film from `place` on.
+    fn open(&self, command: &mut Command, options: &[String], place: f64) {
         if place > 0.0 {
             command.args(["-noaccurate_seek", "-ss", &format!("{place:.3}")]);
         }
         command.args(options).arg("-i").arg(local_file(self.path));
-        command.args(["-map", &format!("0:{index}"), "-sn", "-dn"]);
     }
 
     /// Times at which an encoder has to start afresh, if any are left.
@@ -296,35 +292,70 @@ fn sound(
     let first = (from * f64::from(SOUND_RATE)) as i64 / block;
     // A few blocks early, for the encoder to settle.
     let first = (first - if at_start { 0 } else { 4 }).max(0) * block;
-    let layout = match target.channels {
-        1 => "mono",
-        2 => "stereo",
-        3 => "3.0",
-        4 => "quad",
-        5 => "5.0",
-        _ if target.codec == AudioCodec::Aac => "5.1",
-        _ => "5.1(side)",
-    };
-    let mut filter = format!("aresample={SOUND_RATE}");
-    if target.channels < track.channels {
-        // Speech sits in the centre: keep it as loud as the sides, and the
-        // rest a little behind. The level is lowered as a whole so that
-        // nothing clips.
-        filter +=
-            ":center_mix_level=1.0:surround_mix_level=0.6:lfe_mix_level=0.0";
-        filter += ":rematrix_maxval=1.0";
-    }
-    // The second one only fills gaps. It counts in the rate it is given, so
-    // the first has to have changed that already.
-    filter += &format!(
-        ",aformat=channel_layouts={layout},atrim=start={:.6},\
-         aresample={SOUND_RATE}:async=1:first_pts={first}",
-        first as f64 / f64::from(SOUND_RATE)
+    // Where the number of channels changes on the way, as it does between a
+    // film and advertisements, FFmpeg sets up a graph afresh. The second one
+    // never sees that, so it can keep count of the time and fill gaps. FFmpeg
+    // crashes when the first one has nothing to hand on, as after the end of
+    // a soundtrack, so it begins with a single silent sample.
+    let (layout, mix) = mix(track, target);
+    let even = format!(
+        "anullsrc=r={SOUND_RATE}:cl={layout}:n=1,atrim=end_sample=1,\
+         asettb=AVTB[silence];\
+         [0:{}]aformat=sample_fmts=fltp,{mix},aresample={SOUND_RATE},\
+         asettb=AVTB[heard];[silence][heard]ainterleave[even]",
+        track.index,
     );
-    let mut arguments: Vec<String> =
-        ["-af", &filter, "-c:a", target.codec.name(), "-b:a"]
-            .map(String::from)
-            .to_vec();
-    arguments.push(target.bit_rate.to_string());
-    arguments
+    let timed = format!(
+        "[even]atrim=start_pts={},\
+         aresample={SOUND_RATE}:async=1:first_pts={first}[sound]",
+        // Without that sample.
+        first.max(1)
+    );
+    let bit_rate = target.bit_rate.to_string();
+    let codec = target.codec.name();
+    ["-filter_complex", &even, "-filter_complex", &timed]
+        .into_iter()
+        .chain(["-map", "[sound]", "-c:a", codec, "-b:a", &bit_rate])
+        .map(String::from)
+        .collect()
+}
+
+/// The layout for `target`, and what goes into each of its channels. Those a
+/// track does not have are passed over.
+fn mix(track: &AudioTrack, target: &AudioTarget) -> (&'static str, String) {
+    let sides = |mix: &dyn Fn(char) -> String| [mix('L'), mix('R')].join("|");
+    match target.channels {
+        1 => ("mono", "aformat=channel_layouts=mono".into()),
+        // Speech sits in the centre: keep it as loud as the sides, and what
+        // comes from behind a little quieter. `<` lowers it all until nothing
+        // clips.
+        2 => {
+            let sides = sides(&|side| {
+                format!(
+                    "F{side}<F{side}+FC+0.7*F{side}C+0.6*S{side}+0.6*B{side}\
+                     +0.42*BC"
+                )
+            });
+            ("stereo", format!("pan=stereo|{sides}"))
+        }
+        // The one layout with more channels that every decoder knows.
+        _ => {
+            let (layout, back) = match target.codec {
+                AudioCodec::Aac => ("5.1", 'B'),
+                AudioCodec::Ac3 | AudioCodec::Eac3 => ("5.1(side)", 'S'),
+            };
+            // As loud together as they were apart.
+            let share = if track.channels > 6 { 0.707 } else { 1.0 };
+            let front = |side| format!("F{side}=F{side}+0.707*F{side}C");
+            let behind = |side| {
+                format!("{back}{side}={share}*S{side}+{share}*B{side}+0.707*BC")
+            };
+            let mix = format!(
+                "pan={layout}|{}|FC=FC|LFE=LFE|{}",
+                sides(&front),
+                sides(&behind)
+            );
+            (layout, mix)
+        }
+    }
 }

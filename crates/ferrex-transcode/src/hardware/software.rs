@@ -16,7 +16,8 @@ pub(super) fn makes(
         VideoCodec::H264 => "libx264",
         VideoCodec::Hevc => "libx265",
     };
-    let colours = if !recolours(source, target) || features.has("tonemapx") {
+    let easy = !recolours(source, target) || source.transfer == Transfer::Hlg;
+    let colours = if easy || features.has("tonemapx") {
         true
     } else {
         // Common builds of FFmpeg cannot read Dolby Vision's own colours.
@@ -110,15 +111,27 @@ pub(super) fn filters(
     }
     steps.push(scale);
     if recolours(source, target) {
-        steps.push(recolour(features, target));
+        steps.push(recolour(features, source, target));
     }
     steps.push(format!("format={}", planar(target.bit_depth)));
     steps.join(",")
 }
 
 /// Changes the colours of a picture that has its final size already.
-pub(super) fn recolour(features: &Features, target: &VideoTarget) -> String {
+pub(super) fn recolour(
+    features: &Features,
+    source: &VideoTrack,
+    target: &VideoTarget,
+) -> String {
     let last = planar(target.bit_depth);
+    if source.transfer == Transfer::Hlg {
+        // Made to look right on an SDR screen, once the colours of a wider
+        // range are brought into its own. Tone mapping it leaves it dark.
+        return format!(
+            "format=yuv420p10le,setparams=color_trc=bt2020-10,\
+             colorspace=all=bt709:range=tv:format={last}"
+        );
+    }
     if !features.has("tonemapx") {
         return format!(
             "zscale=t=linear:npl=203,format=gbrpf32le,\

@@ -285,7 +285,7 @@ impl Routes {
     pub async fn now(&self, path: &Path) -> Now {
         let features = self.features().await;
         if let Err(error) = &features {
-            tracing::error!(%error, "nothing can be converted: FFmpeg does not run");
+            tracing::error!(%error, "nothing can be converted");
         }
         self.standing(features.ok(), path, None)
     }

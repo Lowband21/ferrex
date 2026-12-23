@@ -671,9 +671,10 @@ async fn main() -> Result<()> {
                 tool(ffmpeg, "FFMPEG_PATH", "ffmpeg"),
                 tool(ffprobe, "FFPROBE_PATH", "ffprobe"),
             ));
+            routes.features().await.context("FFmpeg cannot be used")?;
             let notes = tempfile::tempdir()?;
             routes.explore(&notes.path().join("hardware.json")).await;
-            let survey = routes.survey().context("FFmpeg does not run")?;
+            let survey = routes.survey().context("nothing could be tried")?;
             print!("{survey}");
         }
         Command::ShowToken { env_file } => {

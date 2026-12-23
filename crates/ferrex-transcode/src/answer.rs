@@ -97,7 +97,22 @@ fn note(
             format!("Converted to {lines}p{range}")
         }
     };
-    Some(match plan.reasons.first().and_then(because) {
+    // What is wrong with the sound or the file explains no new picture.
+    let explains = |reason: &&Reason| {
+        let sound = matches!(
+            reason.kind,
+            ReasonKind::AudioCodec | ReasonKind::AudioChannels
+        );
+        match plan.method {
+            Method::Original | Method::Repackaged => true,
+            Method::AudioConverted => sound,
+            Method::VideoConverted => {
+                !sound && reason.kind != ReasonKind::Container
+            }
+        }
+    };
+    let why = plan.reasons.iter().find(explains);
+    Some(match why.or(plan.reasons.first()).and_then(because) {
         Some(why) => format!("{what} · {why}"),
         None => what,
     })
@@ -219,7 +234,10 @@ mod tests {
         let mut plan = Plan {
             player: "tv".into(),
             method: Method::AudioConverted,
-            reasons: vec![reason(ReasonKind::AudioCodec, "DTS-HD MA")],
+            reasons: vec![
+                reason(ReasonKind::Container, "MKV"),
+                reason(ReasonKind::AudioCodec, "DTS-HD MA"),
+            ],
             stream: Some(Stream {
                 video: vec![VideoForm::Copy],
                 first: 0,
@@ -248,7 +266,7 @@ mod tests {
         assert_eq!(told.qualities, [Quality::Original, Quality::P720]);
 
         plan.method = Method::VideoConverted;
-        plan.reasons = vec![reason(ReasonKind::VideoCodec, "AV1")];
+        plan.reasons[1] = reason(ReasonKind::VideoCodec, "AV1");
         plan.stream.as_mut().unwrap().video =
             vec![VideoForm::Encode(VideoTarget {
                 codec: VideoCodec::Hevc,
@@ -265,7 +283,7 @@ mod tests {
             "Converted to 1080p HDR · AV1 cannot be played here"
         );
         assert_eq!(
-            refusal(&plan.reasons),
+            refusal(&plan.reasons[1..]),
             "This device cannot play this video: AV1 cannot be played here"
         );
     }

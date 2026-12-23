@@ -44,6 +44,9 @@ impl Features {
     }
 }
 
+/// The first release that can hand sound from one filter graph to another.
+const OLDEST: (u32, u32) = (7, 1);
+
 /// Variables passed on, by exact name or by a prefix ending in `_`.
 const PASSED_ON: &[&str] = &[
     "LANG",
@@ -153,15 +156,16 @@ impl Tools {
             ask("-filters"),
             ask("-encoders")
         )?;
+        let version = version.split_whitespace().nth(2).unwrap_or_default();
+        if release(version).is_some_and(|one| one < OLDEST) {
+            let found = version.to_owned();
+            return Err(ToolError::TooOld { found });
+        }
         // Flags come first, then the name.
         let names = filters.lines().chain(encoders.lines());
         let names = names.filter_map(|line| line.split_whitespace().nth(1));
         Ok(Features {
-            version: version
-                .split_whitespace()
-                .nth(2)
-                .unwrap_or_default()
-                .to_owned(),
+            version: version.to_owned(),
             names: names.map(String::from).collect(),
         })
     }
@@ -343,6 +347,20 @@ pub enum ToolError {
     /// goes to the server's log and never to a client.
     #[error("the program failed: {0}")]
     Failed(String),
+    #[error(
+        "FFmpeg {found} is too old, {}.{} or newer is needed",
+        OLDEST.0,
+        OLDEST.1
+    )]
+    TooOld { found: String },
+}
+
+/// The release FFmpeg was built from. Builds from between two releases are
+/// named after a day or a change, and tend to be recent.
+fn release(version: &str) -> Option<(u32, u32)> {
+    let version = version.trim_start_matches('n');
+    let mut numbers = version.split(|one: char| !one.is_ascii_digit());
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
 /// The end of what a program printed. FFmpeg names the cause first and then
@@ -475,6 +493,17 @@ mod tests {
         assert!(features.version.starts_with(|c: char| c.is_alphanumeric()));
         assert!(features.has("libx264") && features.has("scale"));
         assert!(!features.has("Filters:") && !features.has("libx263"));
+    }
+
+    #[test]
+    fn old_releases_are_recognized() {
+        for version in ["5.1.6-0+deb12u1", "n7.0.2", "4.4.2-0ubuntu0.22.04.1"] {
+            assert!(release(version).unwrap() < OLDEST, "{version}");
+        }
+        for version in ["7.1", "7.1.1-1+b1", "n8.0", "8.1.3-Jellyfin"] {
+            assert!(release(version).unwrap() >= OLDEST, "{version}");
+        }
+        assert_eq!(release("N-118000-gdeadbeef12"), None);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

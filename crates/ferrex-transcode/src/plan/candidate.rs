@@ -515,12 +515,9 @@ impl Context<'_> {
                 })
         };
         let heard = track.channels.min(self.device.audio_channels).max(1);
-        let surround = match heard {
-            0..=2 => None,
-            // No encoder here goes beyond 5.1.
-            6.. => Some(6),
-            other => Some(other),
-        };
+        // The encoders do not go beyond 5.1, and decoders do not know every
+        // layout below it.
+        let surround = (heard > 2).then_some(6);
         let low = budget.is_some_and(|total| total < 3_000_000);
         let plain = AudioTarget {
             codec: AudioCodec::Aac,

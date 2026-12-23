@@ -630,6 +630,19 @@ fn each_failure_leads_to_something_else_until_nothing_is_left() {
 }
 
 #[test]
+fn surround_comes_in_the_layout_every_decoder_knows() {
+    for (channels, expected) in [(1, 1), (2, 2), (3, 6), (5, 6), (8, 6)] {
+        let facts = film(|facts| {
+            facts.audio[0].codec = "flac".into();
+            facts.audio[0].channels = channels;
+        });
+        let plan = answer(&facts, &asks(iphone()));
+        let sound = plan.stream.unwrap().audio[0].encode.unwrap();
+        assert_eq!(sound.channels, expected, "{channels}");
+    }
+}
+
+#[test]
 fn a_failed_part_is_the_only_one_replaced() {
     let facts = film(|_| {});
     let mut request = asks(basic());

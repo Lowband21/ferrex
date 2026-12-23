@@ -61,13 +61,18 @@ impl Graphics {
             || software::makes(features, source, target)
     }
 
-    /// Intel's own filter knows HDR10 only, and only with its metadata.
+    /// The trials do this with HDR10 alone, and filters differ in what else
+    /// they know.
     fn colours_for(&self, source: &VideoTrack) -> Colours {
-        let known = source.transfer == Transfer::Pq
-            && source.mastering.is_some()
-            && !source.needs_dolby_vision();
+        // Intel's own filter goes by metadata that not every film has.
+        let complete =
+            source.mastering.is_some() && !source.needs_dolby_vision();
         match (self.colours, &self.device) {
-            (Colours::Device, Device::Vaapi(_)) if !known => Colours::Processor,
+            (Colours::Vulkan | Colours::VulkanDecoded, _) => self.colours,
+            _ if source.transfer == Transfer::Hlg => Colours::Processor,
+            (Colours::Device, Device::Vaapi(_)) if !complete => {
+                Colours::Processor
+            }
             (colours, _) => colours,
         }
     }
@@ -143,7 +148,9 @@ impl Graphics {
             )
         };
         match self.colours_for(source) {
-            Colours::Processor => copied(software::recolour(features, target)),
+            Colours::Processor => {
+                copied(software::recolour(features, source, target))
+            }
             Colours::Vulkan | Colours::VulkanDecoded => copied(format!(
                 "{},hwdownload,format={last}",
                 libplacebo(None, target)

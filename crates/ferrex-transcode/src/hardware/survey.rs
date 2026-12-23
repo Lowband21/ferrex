@@ -94,7 +94,7 @@ impl Routes {
         let features = match self.features().await {
             Ok(features) => features,
             Err(error) => {
-                tracing::error!(%error, "FFmpeg does not run");
+                tracing::error!(%error, "nothing can be converted");
                 return;
             }
         };
