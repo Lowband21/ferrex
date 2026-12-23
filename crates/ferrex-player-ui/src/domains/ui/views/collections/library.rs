@@ -240,27 +240,39 @@ fn collection_artwork_controls<'a>(
     let id = detail.summary.identity.id;
     use crate::domains::ui::artwork::{self, Entity, Variant};
     let identity = Entity::Collection(id.0);
-    let art = artwork::entity_image(
-        state,
-        identity,
-        Variant::Poster,
-        detail.summary.artwork.poster_iid,
-        art_height * 2.0 / 3.0 * scale,
-        art_height * scale,
-    );
-    row![
-        art,
-        artwork::entry(
+    // Keep a live artwork editor accessible, even with no custom cover.
+    // A current empty presentation takes precedence over the legacy ID.
+    let poster = detail.summary.artwork.poster_iid;
+    let has_cover = state
+        .domains
+        .ui
+        .state
+        .artwork
+        .presentations
+        .get(&identity)
+        .map_or(poster.is_some(), |art| art.poster.is_some());
+    let mut controls = row![]
+        .spacing(12.0 * scale)
+        .align_y(iced::Alignment::Center);
+    if has_cover {
+        controls = controls.push(artwork::entity_image(
+            state,
+            identity,
+            Variant::Poster,
+            poster,
+            art_height * 2.0 / 3.0 * scale,
+            art_height * scale,
+        ));
+    }
+    controls
+        .push(artwork::entry(
             state,
             identity,
             &detail.summary.title,
             artwork::can_edit_collection(state, &detail.summary)
-                && workspace.is_none_or(|w| !w.is_editing())
-        ),
-    ]
-    .spacing(12.0 * scale)
-    .align_y(iced::Alignment::Center)
-    .into()
+                && workspace.is_none_or(|w| !w.is_editing()),
+        ))
+        .into()
 }
 
 fn collection_items_section<'a>(
@@ -654,25 +666,54 @@ fn collection_item_grid<'a>(
                         state.domains.ui.state.scaled_layout.poster_width;
                     let height =
                         state.domains.ui.state.scaled_layout.poster_height;
+                    let sizes = &state.domains.ui.state.size_provider;
+                    // Keep the cover and title aligned with loaded neighbours.
+                    // Availability and retry still come from the member action.
+                    let mut placeholder = column![
+                        crate::common::ui_utils::icon_text_with_size(
+                            member_icon(member.media_id),
+                            (width * 0.22).clamp(14., 44.)
+                        )
+                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+                    ]
+                    .spacing(sizes.spacing.sm)
+                    .align_x(iced::Alignment::Center);
+                    if !candidate
+                        && member.action.is_some()
+                        && member.availability == "Available"
+                    {
+                        placeholder = placeholder.push(
+                            text(if failed {
+                                "Couldn’t load details"
+                            } else {
+                                presentation_label(
+                                    state,
+                                    collection_id,
+                                    member.media_id,
+                                    missing_summary,
+                                )
+                            })
+                            .size(sizes.font.caption)
+                            .align_x(iced::alignment::Horizontal::Center)
+                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                        );
+                    }
                     container(
                         column![
-                            container(text("Artwork unavailable").size(12))
+                            container(placeholder).padding(sizes.spacing.sm)
                                 .center_x(width)
                                 .center_y(height)
                                 .style(theme::Container::Card.style()),
-                            container(
-                                text(member.title.clone())
-                                    .width(width)
-                                    .wrapping(
-                                    iced::widget::text::Wrapping::WordOrGlyph
-                                )
-                            )
+                            container(crate::domains::ui::views::library_surface::card_text::bounded_text(
+                                None,member.title.clone(),15.*sizes.scale,2,
+                                theme::MediaServerTheme::TEXT_PRIMARY
+                            ))
                             .width(width)
-                            .height(40)
+                            .height(36. * sizes.scale)
                             .clip(true),
                             actions,
                         ]
-                        .spacing(8)
+                        .spacing(sizes.spacing.sm)
                         .width(width),
                     )
                     .width(geometry.card_width)
@@ -699,12 +740,20 @@ fn presentation_label(
         || cards::capability_error(state).is_some()
         || cards::error(state).is_some()
     {
-        return "Title metadata unavailable";
+        return "Preview unavailable";
     }
     match cards::support(state) {
         Some(false) => collections::hydration::label(state, id, media),
-        Some(true) => "Title metadata pending",
-        None => "Title metadata not checked",
+        Some(true) => "Waiting for details",
+        None => "Details not loaded",
+    }
+}
+
+fn member_icon(id: MediaID) -> lucide_icons::Icon {
+    if matches!(id, MediaID::Movie(_)) {
+        lucide_icons::Icon::Film
+    } else {
+        lucide_icons::Icon::Tv
     }
 }
 
@@ -735,6 +784,7 @@ fn collection_member_poster<'a>(
         crate::domains::ui::menu::DesktopMenu::new(state, instance.clone())
     });
     let mut poster = image_for(uuid)
+        .placeholder(member_icon(member.media_id))
         .iid(iid)
         .context_menu(menu.is_some())
         .desktop_menu(menu.as_ref().and_then(|m| m.selected))
@@ -787,20 +837,21 @@ fn collection_member_poster<'a>(
             _ => poster,
         }
     };
+    use crate::domains::ui::views::library_surface::card_text::bounded_text;
     let mut body = column![
-        poster,
-        container(
-            text(member.title.clone())
-                .size(sizes.font.body)
-                .width(layout.poster_width)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY)
-        )
+        poster.artwork(!state.interface_mode.is_tenfoot()),
+        container(bounded_text(
+            None,
+            member.title.clone(),
+            15.0 * sizes.scale,
+            2,
+            theme::MediaServerTheme::TEXT_PRIMARY
+        ))
         .width(layout.poster_width)
-        .height(sizes.font.body * 2.4)
+        .height(36. * sizes.scale)
         .clip(true),
     ]
-    .spacing(sizes.spacing.xs)
+    .spacing(sizes.spacing.sm)
     .width(Length::Fixed(layout.poster_width));
     if !member.subtitle.trim().is_empty()
         && !member
@@ -808,11 +859,13 @@ fn collection_member_poster<'a>(
             .trim()
             .eq_ignore_ascii_case(member.media_kind.trim())
     {
-        body = body.push(
-            text(member.subtitle.clone())
-                .size(sizes.font.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
+        body = body.push(bounded_text(
+            None,
+            member.subtitle.clone(),
+            sizes.font.caption,
+            1,
+            theme::MediaServerTheme::TEXT_SECONDARY,
+        ));
     }
     body = body.push(
         text(format!("{} · {}", member.media_kind, member.availability))

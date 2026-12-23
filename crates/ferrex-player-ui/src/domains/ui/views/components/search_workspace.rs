@@ -1723,7 +1723,7 @@ fn art<'a>(
             poster = poster.face(menu.face_from_angle()).rotation_y(menu.angle);
         }
     }
-    let image: Element<'_, UiMessage> = poster.into();
+    let image = poster.artwork(!backdrop && !state.interface_mode.is_tenfoot());
     image.map(Message::Ui)
 }
 

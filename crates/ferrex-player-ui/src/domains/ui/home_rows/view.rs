@@ -515,10 +515,15 @@ fn source_media_card<'a>(
         {
             image = image.progress(progress.clamp(0.0, 1.0));
         }
-        let card: Element<'a, UiMessage> = mouse_area(Element::from(image))
-            .on_enter(InteractionMessage::MediaHovered(poster.clone()).into())
-            .on_exit(InteractionMessage::MediaUnhovered(poster.clone()).into())
-            .into();
+        let card: Element<'a, UiMessage> =
+            mouse_area(image.artwork(!state.interface_mode.is_tenfoot()))
+                .on_enter(
+                    InteractionMessage::MediaHovered(poster.clone()).into(),
+                )
+                .on_exit(
+                    InteractionMessage::MediaUnhovered(poster.clone()).into(),
+                )
+                .into();
         if wide && let Some(message) = &details {
             crate::domains::ui::widgets::keyboard_action::media_action_with_menu(
                 card,

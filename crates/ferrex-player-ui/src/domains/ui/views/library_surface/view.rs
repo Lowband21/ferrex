@@ -433,6 +433,19 @@ fn wide_card_content<'a>(
     };
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
+    // Reserve the same artwork area while pending or missing. Give the
+    // small fallback poster a visible silhouette on an empty backdrop.
+    let desktop = !state.interface_mode.is_tenfoot();
+    let fallback = if desktop {
+        iced::Background::Gradient(
+            iced::gradient::Linear::new(iced::Radians::PI)
+                .add_stop(0., iced::Color::from_rgb8(28, 49, 58))
+                .add_stop(0.85, plane)
+                .into(),
+        )
+    } else {
+        plane.into()
+    };
     let artwork: Element<'a, UiMessage> = card
         .backdrop
         .filter(|_| card.media_id.is_some())
@@ -463,7 +476,7 @@ fn wide_card_content<'a>(
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(move |_| container::Style {
-                        background: Some(plane.into()),
+                        background: Some(fallback),
                         ..Default::default()
                     })
                     .into()
@@ -573,6 +586,22 @@ fn wide_card_content<'a>(
         ))
         .center_x(poster_width)
         .center_y(poster_height)
+        .style(move |_| {
+            if desktop {
+                container::Style {
+                    background: Some(iced::Color::from_rgb8(35, 51, 61).into()),
+                    text_color: Some(muted),
+                    border: iced::Border {
+                        radius: (4. * scale).into(),
+                        color: muted.scale_alpha(0.25),
+                        width: scale,
+                    },
+                    ..Default::default()
+                }
+            } else {
+                container::Style::default()
+            }
+        })
         .into()
     };
     let stack = Stack::new()

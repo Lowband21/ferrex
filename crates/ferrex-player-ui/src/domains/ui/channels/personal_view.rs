@@ -444,7 +444,7 @@ impl<'a> Context<'a> {
             .tight_bounds()
             .item_identity(identity)
             .priority(ferrex_core::player_prelude::Priority::Visible);
-        (art.into(), label)
+        (art.artwork(!self.root.interface_mode.is_tenfoot()), label)
     }
 
     fn episode_series_title(self, media: MediaID) -> Option<String> {

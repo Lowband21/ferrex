@@ -121,6 +121,7 @@ pub struct DetailStageSectionRenderState {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct DetailArtworkRenderOptions<'a> {
+    desktop: bool,
     item_identity: Option<&'a str>,
     carousel_key: Option<&'a CarouselKey>,
     request_size: Option<ImageSize>,
@@ -1672,7 +1673,10 @@ pub fn view_hero_art(
         Priority::Visible,
         Length::Fixed(plan.hero_art.width),
         Length::Fixed(plan.hero_art.height),
-        DetailArtworkRenderOptions::default(),
+        DetailArtworkRenderOptions {
+            desktop: plan.composition != DetailComposition::TenFoot,
+            ..Default::default()
+        },
     )
 }
 
@@ -2933,6 +2937,7 @@ fn media_rail_card_content(
         Length::Fixed(image_layout.width),
         Length::Fixed(image_layout.height),
         DetailArtworkRenderOptions {
+            desktop: plan.composition != DetailComposition::TenFoot,
             item_identity: Some(item_identity.as_str()),
             carousel_key: rail.carousel_key.as_ref(),
             request_size: image_request_size,
@@ -3230,7 +3235,8 @@ fn view_artwork(
                 image = image.rotation_y(*rotation_y);
             }
 
-            apply_artwork_render_options(image, options).into()
+            apply_artwork_render_options(image, options)
+                .artwork(options.desktop)
         }
         DetailArtwork::Still {
             media_uuid,
@@ -3249,7 +3255,8 @@ fn view_artwork(
                 .placeholder(Icon::Clapperboard)
                 .tight_bounds()
                 .no_animation();
-            apply_artwork_render_options(image, options).into()
+            apply_artwork_render_options(image, options)
+                .artwork(options.desktop)
         }
         DetailArtwork::Profile {
             media_uuid,
@@ -3268,7 +3275,8 @@ fn view_artwork(
                 .placeholder(Icon::User)
                 .tight_bounds()
                 .no_animation();
-            apply_artwork_render_options(image, options).into()
+            apply_artwork_render_options(image, options)
+                .artwork(options.desktop)
         }
         DetailArtwork::None { label } => container(
             text(label.clone())

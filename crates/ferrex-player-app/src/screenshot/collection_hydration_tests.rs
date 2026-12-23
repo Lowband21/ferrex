@@ -165,7 +165,15 @@ fn server(
                 );
                 (404, "{}".into())
             };
-            write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            // A client can finish a failed request as soon as it sees the
+            // status line. Write the small fixture response in one buffer.
+            let reply = format!(
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(reply.as_bytes()).unwrap_or_else(|error| {
+                panic!("responding to {line}: {error}")
+            });
         }
     });
     (

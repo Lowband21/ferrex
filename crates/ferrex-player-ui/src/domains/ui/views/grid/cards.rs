@@ -733,7 +733,7 @@ fn poster_card<'a>(
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::views::library_surface::card_text;
     let image_with_hover = |image: ImageFor| {
-        mouse_area(Element::from(image))
+        mouse_area(image.artwork(!state.interface_mode.is_tenfoot()))
             .on_enter(InteractionMessage::MediaHovered(instance.clone()).into())
             .on_exit(
                 InteractionMessage::MediaUnhovered(instance.clone()).into(),

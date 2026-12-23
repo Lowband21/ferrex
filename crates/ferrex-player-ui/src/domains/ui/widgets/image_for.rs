@@ -147,6 +147,59 @@ pub struct ImageFor {
 }
 
 impl ImageFor {
+    /// Keep the poster as the base layer so its bounds, progress, gestures
+    /// and menu hit targets survive when the catalogue has no image ID.
+    /// A pending request has an ID and is deliberately left unmarked.
+    pub(crate) fn artwork(self, desktop: bool) -> Element<'static, UiMessage> {
+        use iced::widget::{Stack, container};
+
+        if !desktop
+            || self.iid.is_some()
+            || self.layout_bounds != PosterLayoutBounds::Tight
+        {
+            return self.into();
+        }
+        let (Length::Fixed(width), Length::Fixed(height)) =
+            (self.width, self.height)
+        else {
+            return self.into();
+        };
+        let icon = self.placeholder_icon;
+        let show = self.face != Some(PosterFace::Back)
+            && self.rotation_y.is_none_or(|angle| angle.abs() < 0.001);
+        // Share one texture across titles with no cover. The poster
+        // shader still handles progress, hover, Play and the flip menu.
+        static MISSING: LazyLock<Handle> = LazyLock::new(|| {
+            Handle::from_rgba(1, 2, vec![35, 51, 61, 255, 19, 33, 40, 255])
+        });
+        let front = create_shader_from_cached(
+            MISSING.clone(),
+            instance_hash_for(&self),
+            None,
+            AnimationBehavior::constant(PosterAnimationType::None),
+            &self,
+            AnimatedPosterBounds::new(width, height),
+            0.,
+        );
+        let play = self.on_play.is_some();
+        let stack = Stack::new().push(front);
+        if !show || width.min(height) < 24. {
+            return stack.into();
+        }
+        let mark = crate::common::ui_utils::icon_text_with_size(
+            icon,
+            (width.min(height) * 0.22).clamp(14., 44.),
+        )
+        .color(Color::from_rgba8(218, 227, 224, 0.82));
+        // Leave the middle of interactive posters free for the Play target.
+        let mark = container(mark).center_x(width).center_y(if play {
+            height * 0.58
+        } else {
+            height
+        });
+        stack.push(mark).into()
+    }
+
     /// Create a new image widget for the given media ID
     #[cfg_attr(
         any(
