@@ -538,7 +538,7 @@ impl PlayerDomainState {
         Some(next)
     }
 
-    pub fn display_title(&self) -> Option<&str> {
+    pub(crate) fn named_title(&self) -> Option<&str> {
         self.presentation_title
             .as_ref()
             .filter(|(id, _)| Some(*id) == self.current_media_id)
@@ -548,11 +548,14 @@ impl PlayerDomainState {
                     .as_ref()
                     .and_then(|source| source.title())
             })
-            .or_else(|| {
-                self.current_media
-                    .as_ref()
-                    .map(|media| media.filename.as_str())
-            })
+    }
+
+    pub fn display_title(&self) -> Option<&str> {
+        self.named_title().or_else(|| {
+            self.current_media
+                .as_ref()
+                .map(|media| media.filename.as_str())
+        })
     }
 
     pub fn reset(&mut self) {

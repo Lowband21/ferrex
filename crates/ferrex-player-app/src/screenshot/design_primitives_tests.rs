@@ -1204,16 +1204,25 @@ fn native_ordinary_player_controls_reference() {
     for (name, bounds) in [
         ("desktop", Size::new(1440.0, 900.0)),
         ("short-window", Size::new(1120.0, 560.0)),
+        ("compact-controls", Size::new(480.0, 360.0)),
     ] {
         // No rebuilt buttons or replacement glyphs: render the existing native
         // top bar, seek bar and entire bottom controls row at their own spacing.
-        let element = container(
-            player
-                .build_controls(bounds.width)
-                .map(|_| Message::Action("player-control")),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let element =
+            container(player.build_controls(bounds.width).map(|message| {
+                use ferrex_player_playback::messages::PlayerMessage;
+                match message {
+                    PlayerMessage::Seek(seconds) => {
+                        Message::Note(seconds.to_string())
+                    }
+                    PlayerMessage::SeekRelease => Message::Action("release"),
+                    PlayerMessage::PlayPause => Message::Action("play-pause"),
+                    PlayerMessage::Stop => Message::Action("stop"),
+                    _ => Message::Action("player-control"),
+                }
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill);
         let mut ui = UserInterface::build(
             element,
             bounds,
@@ -1228,6 +1237,47 @@ fn native_ordinary_player_controls_reference() {
             bounds,
             1.0,
             mouse::Cursor::Unavailable,
+        );
+        // Exercise the native pointer path. The inset cannot seek and a
+        // click at three quarters of the rail must issue one bounded seek
+        // and release. The central action stays on the screen centre.
+        use ferrex_player_playback::constants::player_controls::SEEK_BAR_CENTER_FROM_BOTTOM;
+        let compact = name == "compact-controls";
+        // At this size the time readout sits under the tools. Probe actual
+        // window coordinates to detect clipped rows or mismatched hit testing.
+        let (y, play_y, stop) = if compact {
+            (189., 234., Point::new(186., 326.))
+        } else {
+            (
+                bounds.height - SEEK_BAR_CENTER_FROM_BOTTOM,
+                bounds.height - 46.,
+                Point::new(44., bounds.height - 46.),
+            )
+        };
+        assert!(click(&mut ui, &mut renderer, Point::new(5., y)).is_empty());
+        let messages =
+            click(&mut ui, &mut renderer, Point::new(bounds.width * 0.75, y));
+        let [Message::Note(value), Message::Action("release")] =
+            messages.as_slice()
+        else {
+            panic!(
+                "expected a single pointer seek and release at {name}: {messages:?}"
+            );
+        };
+        let fraction =
+            value.parse::<f64>().unwrap() / player.last_valid_duration;
+        assert!((0.74..0.78).contains(&fraction), "{name}: {fraction}");
+        assert_eq!(
+            click(
+                &mut ui,
+                &mut renderer,
+                Point::new(bounds.width * 0.5, play_y)
+            ),
+            vec![Message::Action("play-pause")]
+        );
+        assert_eq!(
+            click(&mut ui, &mut renderer, stop),
+            vec![Message::Action("stop")]
         );
         captures.push(serde_json::json!({"file":filename,"width":bounds.width,"height":bounds.height,"scale":1.0}));
     }

@@ -345,13 +345,19 @@ impl PlayerDomainState {
     }
 
     /// Build the controls overlay
-    fn controls_overlay(
+    pub(crate) fn controls_overlay(
         &self,
         size: iced::Size,
         scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
-        let controls = self.build_controls_at_scale(size.width, scale);
-        if size.height / scale < 360.0 {
+        let controls = self.build_controls_at_scale(size, scale);
+        // Allow vertical scrolling only when the compact rows no longer fit.
+        let min_height = if size.width < 390. * scale {
+            400.
+        } else {
+            320.
+        };
+        if size.height < min_height * scale {
             scrollable(controls).height(Length::Fill).into()
         } else {
             controls

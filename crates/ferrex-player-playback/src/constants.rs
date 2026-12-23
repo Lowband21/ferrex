@@ -18,18 +18,21 @@ pub mod seeking {
 
 /// Player controls layout constants.
 pub mod player_controls {
-    /// Padding around control buttons container (all sides).
-    pub const CONTROL_BUTTONS_PADDING: f32 = 40.0;
+    /// Bottom and side inset for ordinary playback controls.
+    pub const CONTROL_BUTTONS_PADDING: f32 = 24.0;
 
-    /// Height of the control buttons row.
-    pub const CONTROL_BUTTONS_HEIGHT: f32 = 36.0;
+    /// Height of the single-row transport controls.
+    pub const CONTROL_BUTTONS_HEIGHT: f32 = 44.0;
 
     /// Seek bar hit zone height (clickable area).
     pub const SEEK_BAR_HIT_ZONE_HEIGHT: f32 = 30.0;
 
-    /// Total height of the control buttons container including padding.
+    /// Space between the timeline hit zone and the transport buttons.
+    pub const SEEK_BAR_SPACING: f32 = 8.0;
+
+    /// Distance from the bottom of a standard, single-row player to the timeline.
     pub const CONTROL_CONTAINER_TOTAL_HEIGHT: f32 =
-        CONTROL_BUTTONS_PADDING * 2.0 + CONTROL_BUTTONS_HEIGHT;
+        CONTROL_BUTTONS_PADDING + SEEK_BAR_SPACING + CONTROL_BUTTONS_HEIGHT;
 
     /// Distance from bottom of screen to the visual center of the seek bar.
     pub const SEEK_BAR_CENTER_FROM_BOTTOM: f32 =
@@ -39,5 +42,5 @@ pub mod player_controls {
     pub const SEEK_BAR_BOTTOM_EDGE: f32 = CONTROL_CONTAINER_TOTAL_HEIGHT;
 
     /// Padding around the top bar (title and navigation).
-    pub const TOP_BAR_PADDING: f32 = 15.0;
+    pub const TOP_BAR_PADDING: f32 = 12.0;
 }

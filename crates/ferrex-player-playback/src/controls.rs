@@ -9,6 +9,7 @@ use super::track_selection::{
 };
 use super::view::playback_menu_picker;
 use crate::{
+    constants::player_controls,
     contract::{ChapterId, EditionId, TrackId},
     messages::PlayerMessage,
     state::PlayerDomainState,
@@ -144,13 +145,16 @@ fn labelled_icon_button(
         PlayerMessage,
         Theme,
         iced::Renderer,
-    > = button(icon_text(icon).size(20.0 * scale)).style(
+    > = button(
+        container(icon_text(icon).size(20.0 * scale)).center(40. * scale),
+    )
+    .style(
         theme::button_transparent
             as fn(&iced::Theme, button::Status) -> button::Style,
     );
 
     tooltip(
-        btn.on_press_maybe(message).padding(8.0 * scale),
+        btn.on_press_maybe(message).padding(0),
         text(label).size(16.0 * scale),
         tooltip::Position::Top,
     )
@@ -159,6 +163,7 @@ fn labelled_icon_button(
 
 fn scale_slider(mut style: slider::Style, scale: f32) -> slider::Style {
     style.rail.width *= scale;
+    style.handle.border_width *= scale;
     style.rail.border.radius.top_left *= scale;
     style.rail.border.radius.top_right *= scale;
     style.rail.border.radius.bottom_left *= scale;
@@ -169,10 +174,104 @@ fn scale_slider(mut style: slider::Style, scale: f32) -> slider::Style {
     style
 }
 
+// Reserve the third line for overflow detection. Use shaped cluster boundaries
+// so accents and joined glyphs survive truncation at the end of the second.
+fn fit_title(value: &str, width: f32, size: f32, font: iced::Font) -> String {
+    use iced::advanced::{
+        graphics::text::Paragraph,
+        text::{LineHeight, Paragraph as _, Text},
+    };
+    let value = value.replace(['\r', '\n'], " ");
+    let spec = Text {
+        content: value.as_str(),
+        bounds: iced::Size::new(width, 3. * size * 1.2),
+        font,
+        size: size.into(),
+        line_height: LineHeight::Relative(1.2),
+        align_x: Default::default(),
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::WordOrGlyph,
+    };
+    let layout = Paragraph::with_text(spec);
+    let mut lines = layout.buffer().layout_runs();
+    let Some(second) = lines.nth(1) else {
+        return value;
+    };
+    if lines.next().is_none() {
+        return value;
+    }
+    let mut end = second
+        .glyphs
+        .iter()
+        .map(|g| g.end)
+        .max()
+        .unwrap_or_default();
+    while end > 0 {
+        let head = value[..end].trim_end_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, '·' | '–' | '—' | '|' | ':')
+        });
+        let candidate = format!("{head}…");
+        let test = Paragraph::with_text(spec.with_content(candidate.as_str()));
+        if test.buffer().layout_runs().nth(2).is_none() {
+            return candidate;
+        }
+        end = second
+            .glyphs
+            .iter()
+            .map(|g| g.start)
+            .filter(|&i| i < head.len())
+            .max()
+            .unwrap_or_default();
+    }
+    "…".into()
+}
+
+fn playback_title(
+    title: &str,
+    width: f32,
+    scale: f32,
+) -> Element<'_, PlayerMessage> {
+    let size = 18. * scale;
+    if width < size * 1.2 {
+        return Space::new().into();
+    }
+    // A time or volume update should not reshape an unchanged title.
+    iced::widget::lazy(
+        (title, width.to_bits(), size.to_bits()),
+        move |(label, ..)| {
+            let font = iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::with_name("Inter")
+            };
+            container(
+                text(fit_title(label, width, size, font))
+                    .font(font)
+                    .shaping(text::Shaping::Advanced)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .align_x(Alignment::Center)
+                    .line_height(iced::advanced::text::LineHeight::Relative(
+                        1.2,
+                    ))
+                    .size(size)
+                    .color(iced::Color::WHITE),
+            )
+            .max_width(width)
+        },
+    )
+    .into()
+}
+
 impl PlayerDomainState {
     /// Ordinary overlay chrome uses explicit app scale; video bounds remain native.
     pub fn build_controls(&self, width: f32) -> Element<'_, PlayerMessage> {
-        self.build_controls_at_scale(width, 1.0)
+        iced::widget::responsive(move |bounds| {
+            self.controls_overlay(
+                iced::Size::new(width.min(bounds.width), bounds.height),
+                1.,
+            )
+        })
+        .into()
     }
     pub fn build_settings_panel(&self) -> Element<'_, PlayerMessage> {
         container(self.build_settings_panel_at_scale(1.0))
@@ -193,89 +292,162 @@ impl PlayerDomainState {
     /// Build the full controls overlay
     pub(crate) fn build_controls_at_scale(
         &self,
-        width: f32,
+        bounds: iced::Size,
         scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme, iced::Renderer> {
-        let controls = column![
-            // Top bar with title and buttons
-            container(
-                row![
-                    // Left side - navigation buttons with spacing
-                    row![
-                        icon_button(Icon::ArrowLeft, Some(PlayerMessage::NavigateBack), scale),
-                        Space::new().width(Length::Fixed(5.0 * scale)),
-                        icon_button(Icon::House, Some(PlayerMessage::NavigateHome), scale),
-                    ]
-                    .align_y(Alignment::Center),
-                    // Center - Title with HDR indicator
-                    container(
-                        row![
-                            text(
-                                self.display_title().map(str::to_owned)
-                                    .unwrap_or_else(|| "Unknown".to_string())
-                            )
-                            .size(18.0 * scale)
-                            .color([1.0, 1.0, 1.0, 1.0]),
-                            // HDR indicator
-                            if self.is_hdr_content {
-                                row![
-                                    Space::new().width(Length::Fixed(10.0 * scale)),
-                                    container(text("HDR").size(12.0 * scale).color([1.0, 0.8, 0.0, 1.0]))
-                                        .padding([2.0 * scale, 6.0 * scale])
-                                        .style(theme::container_hdr_badge),
+        // Never strip periods from a title supplied by the library or source.
+        let title = self
+            .named_title()
+            .or_else(|| {
+                let name = self.current_media.as_ref()?.filename.as_str();
+                Some(
+                    name.rsplit_once('.')
+                        .filter(|(stem, ext)| {
+                            !stem.is_empty()
+                                && [
+                                    "mp4", "mkv", "webm", "mov", "avi", "m4v",
+                                    "mpeg", "ts", "m2ts",
                                 ]
-                            } else {
-                                row![]
-                            }
-                        ]
-                        .align_y(Alignment::Center)
-                    )
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-                    // Right side - fullscreen button in top
-                    icon_button(
-                        if self.is_fullscreen {
-                            Icon::Minimize2
-                        } else {
-                            Icon::Maximize2
-                        },
-                        Some(PlayerMessage::ToggleFullscreen), scale),
-                ]
-                .spacing(10.0 * scale)
-                .align_y(Alignment::Center)
-                .padding(15.0 * scale)
-            )
-            .width(Length::Fill)
-            .style(theme::container_controls_overlay),
-            // Spacer to push controls to bottom
+                                .iter()
+                                .any(|known| ext.eq_ignore_ascii_case(known))
+                        })
+                        .map_or(name, |(stem, _)| stem),
+                )
+            })
+            .unwrap_or("Now playing");
+        // Preserve control sizes when the user raises the UI scale. In a
+        // short viewport the soft edges take less room, leaving three rows
+        // for the transport, volume and timing controls when necessary.
+        let short = bounds.height < 390. * scale;
+        let fade = if short { 20. } else { 72. } * scale;
+        let inset = if short {
+            14.
+        } else {
+            player_controls::CONTROL_BUTTONS_PADDING
+        } * scale;
+        let available = (bounds.width - 2. * inset).max(0.);
+        // Keep the title centered when possible. At the minimum window
+        // width the fullscreen button can give up its empty leading space.
+        let gap = 10. * scale;
+        let end_width = 90. * scale;
+        let fullscreen_width = 40. * scale;
+        let badge = if self.is_hdr_content { 56. * scale } else { 0. };
+        let room = available - end_width - 2. * gap - badge;
+        let right_width =
+            (room - 80. * scale).clamp(fullscreen_width, end_width);
+        let stacked = room - right_width < 70. * scale;
+        let title_width = if stacked {
+            available - badge
+        } else {
+            room - right_width
+        };
+
+        let navigation = row![
+            icon_button(
+                Icon::ArrowLeft,
+                Some(PlayerMessage::NavigateBack),
+                scale
+            ),
+            Space::new().width(6. * scale),
+            icon_button(Icon::House, Some(PlayerMessage::NavigateHome), scale),
+        ]
+        .align_y(Alignment::Center);
+        let fullscreen = icon_button(
+            if self.is_fullscreen {
+                Icon::Minimize2
+            } else {
+                Icon::Maximize2
+            },
+            Some(PlayerMessage::ToggleFullscreen),
+            scale,
+        );
+        let mut title_line = row![playback_title(title, title_width, scale)]
+            .spacing(gap)
+            .align_y(Alignment::Center);
+        if self.is_hdr_content {
+            title_line = title_line.push(
+                container(text("HDR").size(12. * scale).color([1., 0.8, 0.]))
+                    .padding([2. * scale, 6. * scale])
+                    .style(theme::container_hdr_badge),
+            );
+        }
+        let heading = container(title_line).center_x(Length::Fill);
+        let header: Element<'_, PlayerMessage> = if stacked {
+            column![
+                row![navigation, Space::new().width(Length::Fill), fullscreen]
+                    .align_y(Alignment::Center),
+                heading,
+            ]
+            .spacing(4. * scale)
+            .into()
+        } else {
+            row![
+                navigation.width(end_width),
+                heading,
+                container(fullscreen)
+                    .width(right_width)
+                    .align_x(Alignment::End)
+            ]
+            .spacing(gap)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let title_inset =
+            inset.min(((bounds.width - 126. * scale) / 2.).max(0.));
+        let mut lower = column![self.build_seek_bar(scale)];
+        if !self.seek_controls_enabled() {
+            let hint = if self.channel_suspended {
+                "Playback paused while the channel updates."
+            } else {
+                "Seeking is unavailable for this title."
+            };
+            lower = lower.push(
+                container(
+                    text(hint).size(14. * scale).style(theme::text_bright),
+                )
+                .padding(iced::Padding::ZERO.top(4. * scale)),
+            );
+        }
+        // One gradient per edge avoids a visible seam between the bar
+        // and its fade when the display scale puts the join between pixels.
+        let (buttons, button_height) =
+            self.build_control_buttons(available, scale);
+        let seek_gap = player_controls::SEEK_BAR_SPACING * scale;
+        let transport_height = button_height
+            + inset
+            + seek_gap
+            + player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale;
+        let top = player_controls::TOP_BAR_PADDING * scale;
+        let title_height = top + if stacked { 88. } else { 44. } * scale;
+        let controls = column![
+            container(header)
+                .padding(
+                    iced::Padding::ZERO
+                        .left(title_inset)
+                        .right(title_inset)
+                        .top(top)
+                        .bottom(fade)
+                )
+                .width(Length::Fill)
+                .style(move |_| theme::title_shade(
+                    title_height / (title_height + fade)
+                )),
             Space::new().height(Length::Fill),
             // Bottom controls
-            container(column![
-                // Seek bar - no padding so it reaches edges
-                self.build_seek_bar(scale),
-                if self.seek_controls_enabled() {
-                    Element::from(Space::new().height(0.0))
-                } else {
-                    Element::from(container(text(if self.channel_suspended {
-                        "Playback paused while the channel updates."
-                    } else {
-                        "Seeking is unavailable for this title."
-                    }).size(14.0 * scale).style(theme::text_bright))
-                    .padding([4.0 * scale,crate::constants::player_controls::CONTROL_BUTTONS_PADDING * scale]))
-                },
-                // Spacer between seek bar and controls (40px to match bottom padding)
-                //Space::new().height(Length::Fixed(15.0 * scale)),
-                // Control buttons - with padding
-                container(self.build_control_buttons(width - crate::constants::player_controls::CONTROL_BUTTONS_PADDING * 2.0 * scale, scale))
-                    .padding(
-                        crate::constants::player_controls::CONTROL_BUTTONS_PADDING * scale
-                    )
-                    .width(Length::Fill),
-            ]
-            .spacing(0.0)
-            .width(Length::Fill))
+            container(
+                lower.push(buttons).spacing(seek_gap).width(Length::Fill)
+            )
+            .padding(
+                iced::Padding::ZERO
+                    .left(inset)
+                    .right(inset)
+                    .bottom(inset)
+                    .top(fade)
+            )
             .width(Length::Fill)
-            .style(theme::container_controls_overlay),
+            .style(move |_| theme::transport_shade(
+                fade / (fade + transport_height)
+            )),
         ];
         controls.into()
     }
@@ -310,9 +482,7 @@ impl PlayerDomainState {
             PlayerMessage::Seek,
         )
         .step(0.1)
-        .height(
-            crate::constants::player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale,
-        )
+        .height(player_controls::SEEK_BAR_HIT_ZONE_HEIGHT * scale)
         .on_release(PlayerMessage::SeekRelease)
         .style(move |theme, status| {
             scale_slider(theme::slider_seek(theme, status), scale)
@@ -467,33 +637,41 @@ impl PlayerDomainState {
             .into()
     }
 
-    /// Build the main control buttons
+    /// Return the controls and the height to shade below the timeline.
+    /// Additional wrapping in very narrow windows only extends the shade.
     fn build_control_buttons(
         &self,
         width: f32,
         scale: f32,
-    ) -> Element<'_, PlayerMessage, Theme, iced::Renderer> {
-        {
-            let time = text(if self.last_valid_duration > 0.0 {
-                format!(
-                    "{} / {}",
-                    super::view::format_time(self.last_valid_position),
-                    super::view::format_time(self.last_valid_duration)
-                )
-            } else {
-                format!(
-                    "{} / --:--",
-                    super::view::format_time(self.last_valid_position)
-                )
-            })
-            .size(14.0 * scale)
-            .color(iced::Color::WHITE);
-            // Match the server-backed action. Older rotations advance a whole turn.
-            let channel = self
-                .queue
-                .as_ref()
-                .filter(|queue| queue.facts.source == QueueSource::Channel);
-            let transport = row![
+    ) -> (Element<'_, PlayerMessage, Theme>, f32) {
+        let time = text(if self.last_valid_duration > 0.0 {
+            format!(
+                "{} / {}",
+                super::view::format_time(self.last_valid_position),
+                super::view::format_time(self.last_valid_duration)
+            )
+        } else {
+            format!(
+                "{} / --:--",
+                super::view::format_time(self.last_valid_position)
+            )
+        })
+        .size(14.0 * scale)
+        .color(iced::Color::WHITE);
+        // Match the server-backed action. Older rotations advance a whole turn.
+        let channel = self
+            .queue
+            .as_ref()
+            .filter(|queue| queue.facts.source == QueueSource::Channel);
+        // A movie also has a queue containing its one current entry.
+        // Keep that entry accessible without disabled episode arrows.
+        let neighbors = self
+            .queue
+            .as_ref()
+            .is_some_and(|q| q.facts.source != QueueSource::OneOff);
+        let play_size = player_controls::CONTROL_BUTTONS_HEIGHT * scale;
+        let transport = row![
+            if neighbors {
                 labelled_icon_button(
                     Icon::SkipBack,
                     self.queue
@@ -509,20 +687,24 @@ impl PlayerDomainState {
                             } else {
                                 "Previous title unavailable".to_owned()
                             }
-                        }
+                        },
+                    ),
+                )
+            } else {
+                Space::new().into()
+            },
+            icon_button(
+                Icon::Rewind,
+                self.seek_controls_enabled().then_some(
+                    PlayerMessage::SeekRelative(
+                        -self.seek_amounts.backward_coarse
                     )
                 ),
-                icon_button(
-                    Icon::Rewind,
-                    self.seek_controls_enabled().then_some(
-                        PlayerMessage::SeekRelative(
-                            -self.seek_amounts.backward_coarse
-                        )
-                    ),
-                    scale
-                ),
-                tooltip(
-                    button(
+                scale
+            ),
+            tooltip(
+                button(
+                    container(
                         text(if self.is_playing() {
                             Icon::Pause.unicode()
                         } else {
@@ -531,30 +713,33 @@ impl PlayerDomainState {
                         .font(lucide_font())
                         .size(24.0 * scale)
                     )
-                    .on_press(PlayerMessage::PlayPause)
-                    .style(if self.is_playing() {
-                        theme::button_transparent
-                    } else {
-                        theme::button_play
-                    })
-                    .padding(8.0 * scale),
-                    text(if self.is_playing() {
-                        "Pause (Space)"
-                    } else {
-                        "Play (Space)"
-                    })
-                    .size(16.0 * scale),
-                    tooltip::Position::Top,
+                    .center(play_size)
+                )
+                .on_press(PlayerMessage::PlayPause)
+                .style(move |theme, status| {
+                    let mut style = theme::button_play(theme, status);
+                    style.border.radius = (play_size / 2.).into();
+                    style
+                })
+                .padding(0),
+                text(if self.is_playing() {
+                    "Pause (Space)"
+                } else {
+                    "Play (Space)"
+                })
+                .size(16.0 * scale),
+                tooltip::Position::Top,
+            ),
+            icon_button(
+                Icon::FastForward,
+                self.seek_controls_enabled().then_some(
+                    PlayerMessage::SeekRelative(
+                        self.seek_amounts.forward_coarse
+                    )
                 ),
-                icon_button(
-                    Icon::FastForward,
-                    self.seek_controls_enabled().then_some(
-                        PlayerMessage::SeekRelative(
-                            self.seek_amounts.forward_coarse
-                        )
-                    ),
-                    scale
-                ),
+                scale
+            ),
+            if neighbors {
                 labelled_icon_button(
                     Icon::SkipForward,
                     self.queue
@@ -569,126 +754,144 @@ impl PlayerDomainState {
                                 .next_disabled_reason
                                 .clone()
                                 .unwrap_or_else(|| queue.next_label.clone())
-                        }
-                    )
-                ),
-                icon_button(Icon::Square, Some(PlayerMessage::Stop), scale),
-            ]
-            .spacing(6.0 * scale)
-            .align_y(Alignment::Center);
-            let volume =
-                slider(0.0..=1.0, self.volume, PlayerMessage::SetVolume)
-                    .step(0.01)
-                    .width(Length::Fixed(if width < 780.0 * scale {
-                        60.0 * scale
-                    } else {
-                        80.0 * scale
-                    }))
-                    .height(22.0 * scale)
-                    .style(move |theme, status| {
-                        scale_slider(theme::slider_volume(theme, status), scale)
-                    });
-            let options = row![
-                icon_button(
-                    Icon::Radio,
-                    Some(PlayerMessage::OpenOutputPicker),
-                    scale
-                ),
-                if channel.is_some() {
-                    icon_button(
-                        Icon::ListVideo,
-                        Some(PlayerMessage::ToggleQueue),
-                        scale,
-                    )
+                        },
+                    ),
+                )
+            } else {
+                Space::new().into()
+            },
+        ]
+        .spacing(6.0 * scale)
+        .align_y(Alignment::Center);
+        let volume = slider(0.0..=1.0, self.volume, PlayerMessage::SetVolume)
+            .step(0.01)
+            .width(Length::Fixed(if width < 1_020.0 * scale {
+                60.0 * scale
+            } else {
+                80.0 * scale
+            }))
+            .height(22.0 * scale)
+            .style(move |theme, status| {
+                scale_slider(theme::slider_volume(theme, status), scale)
+            });
+        let options = row![
+            icon_button(
+                Icon::Radio,
+                Some(PlayerMessage::OpenOutputPicker),
+                scale
+            ),
+            if let Some(queue) = &self.queue {
+                let hint = match queue.facts.source {
+                    QueueSource::OneOff => "Now playing".to_owned(),
+                    QueueSource::Series => queue.up_next_label.clone(),
+                    QueueSource::Channel => "Channel lineup".to_owned(),
+                };
+                labelled_icon_button(
+                    Icon::ListVideo,
+                    Some(PlayerMessage::ToggleQueue),
+                    scale,
+                    hint,
+                )
+            } else {
+                Space::new().into()
+            },
+            icon_button(
+                if self.is_muted {
+                    Icon::VolumeX
                 } else {
-                    tooltip(
-                        button(text("Up next").size(14.0 * scale))
-                            .on_press_maybe(
-                                self.queue
-                                    .as_ref()
-                                    .map(|_| PlayerMessage::ToggleQueue),
-                            )
-                            .style(theme::button_transparent)
-                            .padding(8.0 * scale),
-                        text(
-                            self.queue
-                                .as_ref()
-                                .map(|queue| queue.up_next_label.clone())
-                                .unwrap_or_else(|| "Play queue".into()),
-                        ),
-                        tooltip::Position::Top,
-                    )
-                    .into()
+                    Icon::Volume2
                 },
-                icon_button(
-                    if self.is_muted {
-                        Icon::VolumeX
-                    } else {
-                        Icon::Volume2
-                    },
-                    Some(PlayerMessage::ToggleMute),
-                    scale
-                ),
-                volume,
-                tooltip(
-                    button(
-                        text(Icon::MessageSquare.unicode())
-                            .font(lucide_font())
-                            .size(20.0 * scale)
-                    )
-                    .on_press_maybe(
-                        (!self.available_subtitle_tracks.is_empty())
-                            .then_some(PlayerMessage::ToggleSubtitleMenu)
-                    )
-                    .style(if self.subtitles_enabled {
+                Some(PlayerMessage::ToggleMute),
+                scale
+            ),
+            volume,
+            Space::new().width(6. * scale),
+            tooltip(
+                button(
+                    container(icon_text(Icon::MessageSquare).size(20. * scale))
+                        .center(40. * scale)
+                )
+                .on_press_maybe(
+                    (!self.available_subtitle_tracks.is_empty())
+                        .then_some(PlayerMessage::ToggleSubtitleMenu)
+                )
+                .style(
+                    if self.subtitles_enabled
+                        && !self.available_subtitle_tracks.is_empty()
+                    {
                         theme::button_player_active
                     } else {
-                        theme::button_player
-                    })
-                    .padding(8.0 * scale),
-                    text(if self.available_subtitle_tracks.is_empty() {
-                        "No subtitles"
-                    } else {
-                        "Subtitles (Shift+S)"
-                    })
-                    .size(16.0 * scale),
-                    tooltip::Position::Top,
-                ),
-                icon_button(
-                    Icon::Gauge,
-                    Some(PlayerMessage::ToggleQualityMenu),
-                    scale
-                ),
-                icon_button(
-                    Icon::Settings,
-                    Some(PlayerMessage::ToggleSettings),
-                    scale
-                ),
-            ]
-            .spacing(6.0 * scale)
-            .align_y(Alignment::Center);
-            if width < 780.0 * scale {
+                        theme::button_transparent
+                    }
+                )
+                .padding(0),
+                text(if self.available_subtitle_tracks.is_empty() {
+                    "No subtitles"
+                } else {
+                    "Subtitles (Shift+S)"
+                })
+                .size(16.0 * scale),
+                tooltip::Position::Top,
+            ),
+            icon_button(
+                Icon::Gauge,
+                Some(PlayerMessage::ToggleQualityMenu),
+                scale
+            ),
+            icon_button(
+                Icon::Settings,
+                Some(PlayerMessage::ToggleSettings),
+                scale
+            ),
+        ]
+        .spacing(6.0 * scale)
+        .align_y(Alignment::Center);
+        let timing = row![
+            icon_button(Icon::Square, Some(PlayerMessage::Stop), scale),
+            time
+        ]
+        .spacing(6. * scale)
+        .align_y(Alignment::Center);
+        // Give timing and options equal space either side of Play.
+        let single_row = if neighbors {
+            1020.
+        } else if self.queue.is_some() {
+            900.
+        } else {
+            860.
+        };
+        let mut height = play_size;
+        let buttons = if width < single_row * scale {
+            height += (6. + 40.) * scale;
+            let tools: Element<'_, PlayerMessage> = if width < 580. * scale {
+                height += (4. + 40.) * scale;
                 column![
-                    container(transport.wrap()).center_x(Length::Fill),
-                    row![container(time).width(Length::Fill), options.wrap()]
-                        .align_y(Alignment::Center)
-                        .wrap(),
+                    container(options.wrap()).center_x(Length::Fill),
+                    container(timing).center_x(Length::Fill)
                 ]
-                .spacing(6.0 * scale)
+                .spacing(4. * scale)
                 .into()
             } else {
-                row![
-                    container(time).width(Length::Fill),
-                    transport,
-                    container(options)
-                        .width(Length::Fill)
-                        .align_x(Alignment::End),
-                ]
-                .spacing(12.0 * scale)
-                .align_y(Alignment::Center)
+                row![container(timing).width(Length::Fill), options]
+                    .align_y(Alignment::Center)
+                    .into()
+            };
+            column![container(transport.wrap()).center_x(Length::Fill), tools,]
+                .spacing(6.0 * scale)
                 .into()
-            }
-        }
+        } else {
+            row![
+                container(timing).width(Length::Fill),
+                transport,
+                container(options)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End),
+            ]
+            .spacing(12.0 * scale)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        (buttons, height)
     }
 
     /// Build the settings panel content
