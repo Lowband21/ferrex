@@ -1,5 +1,5 @@
 //! Content-first collection revisit with production effects and retained drafts.
-use super::collection_save_tests::{Step, stage};
+use super::collection_save_tests::{Step, click_control, stage};
 use super::*;
 use crate::{
     domains::ui::{
@@ -122,6 +122,22 @@ fn native_collection_shared_library_read_and_return() {
             .is_empty()
     );
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    // Use the catalogue's grant for the summary probe. Curated titles
+    // resolve locally and the two uncatalogued examples stay unavailable.
+    api.set_home_rows_fixture(
+        crate::infra::testing::stubs::api::HomeRowsFixture {
+            stamp:
+                ferrex_core::api::types::catalog_indices::AllLibraryIndexStamp {
+                    account_id: grant.account_id,
+                    server_id: grant.server_id,
+                    policy_revision: grant.policy_revision,
+                    corpus_revision: grant.corpus_revision,
+                    catalog_sequence: 1,
+                    watch_sequence: 1,
+                },
+            rows: vec![],
+        },
+    );
     state.api_service = api.clone();
     let movie = crate::domains::ui::views::library::catalogue_cards(&state)
         .unwrap()
@@ -165,15 +181,19 @@ fn native_collection_shared_library_read_and_return() {
     use Step::Input as I;
     state = stage(
         state,
-        &[
-            Step::Message(DomainMessage::Ui(
-                UiShellMessage::SelectDestination(
-                    crate::domains::ui::shell_ui::Destination::Home,
-                )
-                .into(),
-            )),
-            I("click \"Collections\""),
-        ],
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::SelectDestination(
+                crate::domains::ui::shell_ui::Destination::Home,
+            )
+            .into(),
+        ))],
+        &evidence.join("00-home.png"),
+        size,
+    );
+    let open = click_control(&state, size, "global-Collections");
+    state = stage(
+        state,
+        &[I(&open)],
         &evidence.join("00-collections-entry.png"),
         size,
     );
@@ -286,6 +306,7 @@ fn native_collection_shared_library_read_and_return() {
         &[
             I("click \"Filters\""),
             I("click \"Reset view\""),
+            I("type escape"),
             I("click \"Posters\""),
         ],
         &evidence.join("03-posters.png"),
@@ -302,11 +323,30 @@ fn native_collection_shared_library_read_and_return() {
         &evidence.join("04-wide-short.png"),
         Size::new(1100.0, 620.0),
     );
+    // Return to the three-column view before locating the third member.
+    state = stage(state, &[], &evidence.join("04-wide.png"), size);
+    let movie_member = original
+        .members
+        .iter()
+        .find(|member| member.media_id == MediaID::Movie(movie))
+        .unwrap();
+    let details = click_control(
+        &state,
+        size,
+        collections::collection_action_focus_id(
+            collection,
+            &movie_member.item_key,
+            false,
+        ),
+    );
     state = stage(
         state,
-        &[I("click \"Details\"")],
+        &[I(&details)],
         &evidence.join("05-movie-detail.png"),
         size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::MovieDetail {movie_id,..} if movie_id==movie)
     );
     state = stage(
         state,
@@ -343,13 +383,7 @@ fn native_collection_shared_library_read_and_return() {
         &[
             message(CollectionsMessage::MemberAction {
                 collection_id: collection,
-                item_key: original
-                    .members
-                    .iter()
-                    .find(|member| member.media_id == MediaID::Movie(movie))
-                    .unwrap()
-                    .item_key
-                    .clone(),
+                item_key: movie_member.item_key.clone(),
                 play: false,
             }),
             Step::Message(DomainMessage::Ui(
@@ -554,8 +588,8 @@ fn native_collection_shared_library_read_and_return() {
     })).unwrap()).unwrap();
 }
 
-/// Record clipped native control targets without dispatching their messages.
-/// These diagnostics expose unapproved responsive composition gaps.
+/// Measure the visible trigger at each width. When a command folds into a
+/// menu, record the menu opener separately from the command it leads to.
 fn collection_toolbar_reachability(
     state: &State,
     size: Size,
@@ -569,26 +603,38 @@ fn collection_toolbar_reachability(
         .get(crate::domains::ui::windows::WindowKind::Main)
         .unwrap();
     let mut controls = vec![];
-    for label in [
-        "Filters",
-        "Saved order",
-        "Wide",
-        "Posters",
-        "Edit",
-        "Details ▾",
+    for (label, direct) in [
+        ("Filters", "filters"),
+        ("Saved order", "sort"),
+        ("Wide", "wide"),
+        ("Posters", "posters"),
+        ("Edit", "edit"),
+        ("Details ▾", "details"),
     ] {
         let mut ui = iced_test::Simulator::with_size(
             Program::settings(&program),
             size,
             program.view(state, window),
         );
-        let target = ui.find(label).unwrap();
-        let bounds = target.bounds();
-        // The selector can retain bounds beyond the physical viewport.
-        // A real pointer can only click its intersection with the window.
-        let visible = target.visible_bounds().and_then(|bounds| {
-            bounds.intersection(&iced::Rectangle::with_size(size))
-        });
+        let mode = matches!(direct, "wide" | "posters").then_some("mode");
+        let more = (direct != "edit").then_some("more");
+        let (trigger, bounds, visible) = [Some(direct), mode, more]
+            .into_iter()
+            .flatten()
+            .find_map(|name| {
+                let id = format!("collection-toolbar-{name}");
+                let target = ui.find(iced_test::selector::id(id)).ok()?;
+                Some((name, target.bounds(), target.visible_bounds()))
+            })
+            .unwrap_or_else(|| {
+                panic!("missing {label} and its menu at {size:?}")
+            });
+        let visible = visible
+            .and_then(|b| b.intersection(&iced::Rectangle::with_size(size)));
+        assert!(
+            visible.is_some(),
+            "{label} via {trigger} is clipped at {size:?}"
+        );
         let click = visible.is_some_and(|bounds| {
             ui.point_at(bounds.center());
             ui.simulate(iced_test::simulator::click())
@@ -600,6 +646,7 @@ fn collection_toolbar_reachability(
             .collect();
         controls.push(serde_json::json!({
             "label":label,
+            "trigger":trigger,
             "bounds":{"x":bounds.x,"y":bounds.y,"width":bounds.width,"height":bounds.height},
             "visible_bounds":visible.map(|b|serde_json::json!({"x":b.x,"y":b.y,"width":b.width,"height":b.height})),
             "native_click_captured":click,

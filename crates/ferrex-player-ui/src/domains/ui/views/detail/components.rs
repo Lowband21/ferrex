@@ -2553,8 +2553,10 @@ fn view_action_button(
                 message.clone(),
                 plan.scale,
                 id,
-                (action.role == DetailActionRole::Primary)
-                    .then(|| Color::from_rgb8(10, 17, 23)),
+                (action.role == DetailActionRole::Primary).then(|| {
+                    use super::super::components::primitives::control;
+                    control::action_foreground(control::desktop_primary(sizes))
+                }),
             );
         }
     }
@@ -3678,7 +3680,12 @@ fn detail_action_style(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Clone + 'static {
-    let style = ControlStyle::new(sizes).contextual().button(
+    let controls = if plan.composition == DetailComposition::TenFoot {
+        ControlStyle::new(sizes).contextual()
+    } else {
+        ControlStyle::desktop(sizes)
+    };
+    let style = controls.button(
         if role == DetailActionRole::Primary {
             ControlRole::Primary
         } else {

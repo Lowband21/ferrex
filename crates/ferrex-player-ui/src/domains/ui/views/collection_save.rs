@@ -186,7 +186,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         // command uses the same filled treatment as the movie's Play.
         let button = control(
             if desktop && action.primary {
-                controls.contextual()
+                ControlStyle::desktop(sizes)
             } else {
                 controls
             },

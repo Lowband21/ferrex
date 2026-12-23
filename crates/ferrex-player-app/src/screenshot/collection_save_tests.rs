@@ -39,6 +39,37 @@ impl Step<'_> {
     }
 }
 
+/// Use the visible portion of a specific control. Labels such as
+/// “Details” can occur in both the toolbar and several different rows.
+pub(super) fn click_control(
+    state: &State,
+    size: Size,
+    id: impl Into<iced::widget::Id>,
+) -> String {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut ui = iced_test::Simulator::with_size(
+        Program::settings(&program),
+        size,
+        program.view(state, window),
+    );
+    let id = id.into();
+    let bounds = ui
+        .find(iced_test::selector::id(id.clone()))
+        .unwrap_or_else(|_| panic!("missing {id:?}"))
+        .visible_bounds()
+        .and_then(|b| b.intersection(&iced::Rectangle::with_size(size)))
+        .unwrap_or_else(|| panic!("outside viewport: {id:?}"));
+    let center = bounds.center();
+    format!("click ({},{})", center.x, center.y)
+}
+
 /// Retain the exact State and API across stages; recreate the interaction
 /// renderer, then render the retained production view after its shader fade.
 pub(super) fn stage(

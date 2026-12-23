@@ -306,11 +306,23 @@ impl<Message: Clone + 'static>
                         layout.bounds()
                     },
                     border: iced::Border {
-                        color: self.focus_ring.unwrap_or_else(
-                            crate::infra::theme::accent::accent,
-                        ),
+                        color: self.focus_ring.unwrap_or_else(|| {
+                            let accent = crate::infra::theme::accent::accent();
+                            if self.remember.is_some() {
+                                crate::infra::theme::accent::focus_on_slate(
+                                    accent,
+                                )
+                            } else {
+                                accent
+                            }
+                        }),
                         width: 2.0 * self.scale,
-                        radius: (2.0 * self.scale).into(),
+                        radius: ((if self.remember.is_some() {
+                            6.0
+                        } else {
+                            2.0
+                        }) * self.scale)
+                            .into(),
                     },
                     ..Default::default()
                 },

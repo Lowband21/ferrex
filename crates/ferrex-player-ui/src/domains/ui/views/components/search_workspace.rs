@@ -29,7 +29,14 @@ fn result_title<'a>(
         })
         .unwrap_or_default();
     if ranges.is_empty() {
-        return text(&result.title).size(size).into();
+        return text(&result.title)
+            .size(size)
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::with_name("Inter")
+            })
+            .shaping(iced::widget::text::Shaping::Advanced)
+            .into();
     }
     let mut spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
         Vec::new();
@@ -52,7 +59,10 @@ fn result_title<'a>(
         spans.push(iced::widget::span(&result.title[start..]));
     }
     iced::widget::rich_text(spans)
-        .font(iced::Font::with_name("Inter"))
+        .font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::with_name("Inter")
+        })
         .size(size)
         .into()
 }
@@ -62,7 +72,9 @@ use crate::domains::{
         collection_save::{CollectionSaveMessage, search_media_id},
         messages::UiMessage,
         shell_ui::UiShellMessage,
-        theme::Button as ButtonStyle,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
         widgets::image_for,
         windows::focus::SEARCH_WINDOW_INPUT_ID,
     },
@@ -107,48 +119,17 @@ const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const FOCUS: Color = Color::from_rgb8(133, 198, 200);
 const LINE: Color = Color::from_rgb8(56, 80, 90);
 
-// The approved copper/teal control hierarchy is local to this workspace.
-// Explicit design-bundle surface overrides still participate in native previews.
 fn workspace_button_style(
-    surfaces: SurfaceTokens,
-    variant: ButtonStyle,
-) -> impl Fn(&iced::Theme, button::Status) -> button::Style + Copy {
-    let primary = matches!(variant, ButtonStyle::Primary);
-    move |_, status| {
-        let hot =
-            matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let disabled = matches!(status, button::Status::Disabled);
-        let copper = Color::from_rgb8(183, 122, 83);
-        button::Style {
-            background: Some(
-                if primary {
-                    copper
-                } else {
-                    surfaces.surface(PLANE)
-                }
-                .into(),
-            ),
-            text_color: if disabled {
-                surfaces.secondary(MUTED)
-            } else if primary {
-                INK
-            } else {
-                surfaces.primary(WHITE)
-            },
-            border: Border {
-                radius: surfaces.control_radius(6.0).into(),
-                width: if hot { 2.0 } else { 1.0 },
-                color: if hot {
-                    surfaces.focus(FOCUS)
-                } else if primary {
-                    copper
-                } else {
-                    surfaces.border(LINE)
-                },
-            },
-            ..button::Style::default()
-        }
-    }
+    state: &State,
+    focused: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style + Copy + 'static {
+    ControlStyle::desktop(&state.domains.ui.state.size_provider).button(
+        ControlRole::Secondary,
+        ControlState {
+            focused,
+            ..Default::default()
+        },
+    )
 }
 /// Fresh entry and result workspaces retain one native query editor. Context
 /// actions keep their existing IDs and routes while the strip owns its measure.
@@ -319,6 +300,7 @@ fn workspace(
         None
     };
     let mut tabs = row![].spacing(6.0 * scale).align_y(Alignment::Center);
+    let controls = ControlStyle::desktop(&state.domains.ui.state.size_provider);
     for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
         let label = search.tab_result_count(tab).map_or_else(
             || tab.label().to_owned(),
@@ -327,32 +309,31 @@ fn workspace(
         let active = search.media_tab == tab;
         tabs = tabs.push(
             container(hint_tooltip(
-                button(text(label).size(14.0 * scale))
-                    .padding([6.0 * scale, 12.0 * scale])
-                    .on_press(Message::Search(SearchMessage::SetMediaTab(tab)))
-                    .style(move |_, status| button::Style {
-                        background: if active {
-                            Some(surfaces.background(INK).into())
-                        } else if matches!(
-                            status,
-                            button::Status::Hovered | button::Status::Pressed
-                        ) {
-                            Some(surfaces.surface(PLANE).into())
+                button(
+                    row![
+                        text(label).size(14.0 * scale),
+                        crate::common::ui_utils::icon_text_with_size(
+                            Icon::Check,
+                            14.0 * scale
+                        )
+                        .color(if active {
+                            surfaces.focus(FOCUS)
                         } else {
-                            None
-                        },
-                        text_color: if active {
-                            surfaces.primary(WHITE)
-                        } else {
-                            surfaces.secondary(MUTED)
-                        },
-                        border: Border {
-                            color: surfaces.focus(FOCUS),
-                            width: if active { 1.0 } else { 0.0 },
-                            radius: 4.0.into(),
-                        },
+                            Color::TRANSPARENT
+                        })
+                    ]
+                    .spacing(6. * scale)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6.0 * scale, 12.0 * scale])
+                .on_press(Message::Search(SearchMessage::SetMediaTab(tab)))
+                .style(controls.button(
+                    ControlRole::Quiet,
+                    ControlState {
+                        selected: active,
                         ..Default::default()
-                    }),
+                    },
+                )),
                 text("Switch media type · Ctrl+Tab").size(13.0 * scale),
                 tooltip::Position::Bottom,
                 scale,
@@ -501,10 +482,7 @@ fn workspace(
                         .on_press_maybe((!search.is_discovering).then_some(
                             Message::Search(SearchMessage::Discover)
                         ))
-                        .style(workspace_button_style(
-                            surfaces,
-                            ButtonStyle::Secondary
-                        ))
+                        .style(workspace_button_style(state, false))
                 )
                 .id("search-rerun-discovery"),
             ]
@@ -697,7 +675,7 @@ fn workspace(
                 (!search.is_searching)
                     .then_some(Message::Search(SearchMessage::LoadMore)),
             )
-            .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+            .style(workspace_button_style(state, false)),
         );
     }
     if let Some(proposal) = &search.discovery {
@@ -790,7 +768,15 @@ fn input_action(
             );
             let disabled = matches!(status, button::Status::Disabled);
             button::Style {
-                background: hot.then_some(surfaces.surface(PLANE).into()),
+                background: match status {
+                    button::Status::Pressed => {
+                        Some(surfaces.focus(FOCUS).scale_alpha(0.22).into())
+                    }
+                    button::Status::Hovered => {
+                        Some(surfaces.surface(PLANE).into())
+                    }
+                    _ => None,
+                },
                 text_color: if disabled {
                     surfaces.secondary(MUTED).scale_alpha(0.45)
                 } else if primary {
@@ -799,8 +785,8 @@ fn input_action(
                     surfaces.primary(WHITE)
                 },
                 border: Border {
-                    radius: 4.0.into(),
-                    width: if hot { 1.0 } else { 0.0 },
+                    radius: surfaces.control_radius(6.0 * scale).into(),
+                    width: if hot { scale } else { 0.0 },
                     color: surfaces.focus(FOCUS),
                 },
                 ..Default::default()
@@ -862,7 +848,7 @@ fn episode_card<'a>(
             ))
             .padding([12.0 * scale, 7.0 * scale])
             .on_press_maybe(details_event.clone())
-            .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+            .style(workspace_button_style(state, false)),
             details_event,
             format!("search-episode-details:{}", result_focus_key(result)),
             scale,
@@ -978,11 +964,19 @@ pub(crate) fn result_card<'a>(
     .width(Length::Fill);
     let facts = metadata(result);
     if !facts.is_empty() {
-        heading = heading.push(text(facts).size(14.0 * scale).color(MUTED));
+        heading = heading.push(
+            text(facts)
+                .size(14.0 * scale)
+                .color(surfaces.secondary(MUTED)),
+        );
     }
     let genres = genres(result);
     if !genres.is_empty() {
-        heading = heading.push(text(genres).size(14.0 * scale).color(MUTED));
+        heading = heading.push(
+            text(genres)
+                .size(14.0 * scale)
+                .color(surfaces.secondary(MUTED)),
+        );
     }
     let heading: Element<'a, Message> = if sideways && hydrated {
         row![
@@ -1048,7 +1042,7 @@ pub(crate) fn result_card<'a>(
         )
         .padding([7.0 * scale, 12.0 * scale])
         .on_press_maybe(details_event.clone())
-        .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+        .style(workspace_button_style(state, false)),
         details_event,
         format!("search-details:{identity}"),
         scale
@@ -1068,12 +1062,8 @@ pub(crate) fn result_card<'a>(
                     .padding([7.0 * scale, 12.0 * scale])
                     .on_press(event.clone())
                     .style(workspace_button_style(
-                        surfaces,
-                        if selected && state.domains.search.state.save_focused {
-                            ButtonStyle::Primary
-                        } else {
-                            ButtonStyle::Secondary
-                        },
+                        state,
+                        selected && state.domains.search.state.save_focused,
                     )),
                 Some(event),
                 format!("search-save-action:{identity}"),
@@ -1101,10 +1091,7 @@ pub(crate) fn result_card<'a>(
                 )
                 .padding([7.0 * scale, 12.0 * scale])
                 .on_press(event.clone())
-                .style(workspace_button_style(
-                    surfaces,
-                    ButtonStyle::Secondary,
-                )),
+                .style(workspace_button_style(state, false)),
                 Some(event),
                 format!("search-why-action:{identity}"),
                 scale,

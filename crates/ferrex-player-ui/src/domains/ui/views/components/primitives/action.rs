@@ -10,6 +10,66 @@ use iced::{
 };
 use lucide_icons::Icon;
 
+/// A labelled desktop command, including its native keyboard target. Keep
+/// selection, enablement and stable identity with the screen that owns it.
+pub(crate) fn text_action<'a, M: Clone + 'static>(
+    sizes: &SizeProvider,
+    label: impl text::IntoFragment<'a>,
+    id: impl Into<iced::widget::Id>,
+    message: Option<M>,
+    role: ControlRole,
+) -> Element<'a, M> {
+    labelled_action(sizes, label, id, message, role, Length::Shrink)
+}
+
+pub(crate) fn labelled_action<'a, M: Clone + 'static>(
+    sizes: &SizeProvider,
+    label: impl text::IntoFragment<'a>,
+    id: impl Into<iced::widget::Id>,
+    message: Option<M>,
+    role: ControlRole,
+    width: Length,
+) -> Element<'a, M> {
+    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring;
+    let form = width == Length::Fill;
+    let control = button(
+        text(label)
+            .size(if form {
+                sizes.font.body
+            } else {
+                sizes.font.caption
+            })
+            .shaping(text::Shaping::Advanced)
+            .font(iced::Font {
+                weight: iced::font::Weight::Medium,
+                ..iced::Font::with_name("Inter")
+            })
+            .width(width)
+            .center(),
+    )
+    .width(width)
+    .padding([sizes.scale(if form { 11. } else { 10. }), sizes.spacing.md])
+    .style(ControlStyle::desktop(sizes).button(role, ControlState::default()));
+    let Some(message) = message else {
+        return control.into();
+    };
+    let control = control.on_press(message.clone());
+    let stroke = if matches!(role, ControlRole::Primary) {
+        use super::control::{action_foreground, desktop_primary};
+        action_foreground(desktop_primary(sizes))
+    } else {
+        use crate::infra::theme::accent::{accent, focus_on_slate};
+        focus_on_slate(accent())
+    };
+    keyboard_action_with_id_and_focus_ring(
+        control,
+        message,
+        sizes.scale,
+        id,
+        stroke,
+    )
+}
+
 pub fn icon_action<'a, Message: Clone + 'static>(
     icon: Icon,
     label: impl Into<String>,

@@ -62,6 +62,39 @@ fn unpack_color(packed: u32) -> Color {
 // Public API - Accent Color Access
 // =============================================================================
 
+/// A restored palette has passed through HSLuv and the packed RGB store.
+/// Compare both representations so restoring defaults keeps the same buttons.
+pub(crate) fn is_default(color: Color) -> bool {
+    static RESTORED: std::sync::LazyLock<Color> =
+        std::sync::LazyLock::new(|| {
+            unpack_color(pack_color(
+                ferrex_player_settings::AccentColorConfig::default()
+                    .primary_color(),
+            ))
+        });
+    color == DEFAULT_ACCENT || color == *RESTORED
+}
+
+/// Focus can sit directly over reflected art. Keep the selected accent
+/// whenever it clears the darkest and brightest desktop reading surfaces.
+/// Only tint the stroke, never the stored colour or primary action.
+pub(crate) fn focus_on_slate(accent: Color) -> Color {
+    // Slightly brighter than the reflection's luminance ceiling of 0.07.
+    let slate = Color::from_rgb8(76, 76, 76);
+    let mut stroke = accent;
+    for _ in 0..8 {
+        if stroke.relative_contrast(slate) >= 3.0 {
+            break;
+        }
+        stroke = Color::from_rgb(
+            stroke.r + (1. - stroke.r) * 0.15,
+            stroke.g + (1. - stroke.g) * 0.15,
+            stroke.b + (1. - stroke.b) * 0.15,
+        );
+    }
+    stroke
+}
+
 /// Set the global accent color
 ///
 /// This updates the atomic storage that all theme functions read from.
@@ -142,6 +175,32 @@ impl AccentTheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_stays_visible_with_a_custom_dark_accent() {
+        assert_eq!(focus_on_slate(DEFAULT_ACCENT), DEFAULT_ACCENT);
+        for accent in [
+            Color::BLACK,
+            Color::from_rgb8(16, 48, 72),
+            Color::from_rgb8(150, 12, 20),
+        ] {
+            let stroke = focus_on_slate(accent);
+            for surface in
+                [Color::from_rgb8(76, 76, 76), Color::from_rgb8(17, 27, 35)]
+            {
+                assert!(stroke.relative_contrast(surface) >= 3.);
+            }
+        }
+    }
+
+    #[test]
+    fn restored_default_is_identified_after_storage() {
+        let saved = ferrex_player_settings::AccentColorConfig::default()
+            .primary_color();
+        assert!(is_default(DEFAULT_ACCENT));
+        assert!(is_default(unpack_color(pack_color(saved))));
+        assert!(!is_default(Color::from_rgb8(84, 136, 198)));
+    }
 
     #[test]
     fn test_pack_unpack_roundtrip() {

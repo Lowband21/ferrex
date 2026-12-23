@@ -29,6 +29,7 @@ pub struct ControlStyle {
     surfaces: SurfaceTokens,
     scale: f32,
     contextual: bool,
+    leading: Color,
 }
 
 impl ControlStyle {
@@ -37,6 +38,7 @@ impl ControlStyle {
             surfaces: SurfaceTokens::from_sizes(sizes),
             scale: sizes.scale,
             contextual: false,
+            leading: COPPER,
         }
     }
 
@@ -45,6 +47,15 @@ impl ControlStyle {
     pub fn contextual(mut self) -> Self {
         self.contextual = true;
         self
+    }
+
+    /// Resolve a saved desktop accent once, along with the surface tokens.
+    /// TV and the standalone design primitives keep their own palettes.
+    pub(crate) fn desktop(sizes: &SizeProvider) -> Self {
+        Self {
+            leading: desktop_primary(sizes),
+            ..Self::new(sizes).contextual()
+        }
     }
 
     /// Quiet markers own selection decoration; the border belongs only to focus.
@@ -134,7 +145,7 @@ impl ControlStyle {
                 let emphasized = primary || state.selected;
                 button::Style {
                     background: Some(Background::Color(if emphasized {
-                        COPPER
+                        self.leading
                     } else {
                         self.surfaces.surface(PLANE)
                     })),
@@ -145,7 +156,7 @@ impl ControlStyle {
                     },
                     border: Border {
                         color: if emphasized {
-                            COPPER
+                            self.leading
                         } else {
                             self.surfaces.border(LINE)
                         },
@@ -272,6 +283,22 @@ const FOCUS: Color = Color::from_rgb8(133, 198, 200);
 const LINE: Color = Color::from_rgb8(56, 80, 90);
 pub(crate) const COPPER: Color = Color::from_rgb8(183, 122, 83);
 
+pub(crate) fn desktop_primary(sizes: &SizeProvider) -> Color {
+    // Study tokens style focus separately from the leading action.
+    if sizes.design.is_some() {
+        return COPPER;
+    }
+    desktop_fill(theme::design_accent())
+}
+
+fn desktop_fill(accent: Color) -> Color {
+    if crate::infra::theme::accent::is_default(accent) {
+        COPPER
+    } else {
+        accent
+    }
+}
+
 fn mix(base: Color, target: Color, amount: f32) -> Color {
     Color::from_rgba(
         base.r + (target.r - base.r) * amount,
@@ -302,6 +329,35 @@ pub(crate) fn action_fill(base: Color, status: button::Status) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_reserves_copper_for_the_default_palette() {
+        use crate::infra::theme::accent::DEFAULT_ACCENT;
+        assert_eq!(desktop_fill(DEFAULT_ACCENT), COPPER);
+        let dark = Color::from_rgb8(29, 55, 63);
+        assert_eq!(desktop_fill(dark), dark);
+        let mut controls =
+            ControlStyle::new(&SizeProvider::default()).contextual();
+        controls.leading = dark;
+        for status in [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+        ] {
+            let paint = controls.button(
+                ControlRole::Primary,
+                ControlState {
+                    focused: true,
+                    selected: false,
+                },
+            )(&Theme::Dark, status);
+            let Some(Background::Color(fill)) = paint.background else {
+                panic!()
+            };
+            assert_eq!(fill, action_fill(dark, status));
+            assert!(paint.text_color.relative_contrast(fill) >= 4.5);
+            assert!(paint.border.color.relative_contrast(fill) >= 3.);
+        }
+    }
     #[test]
     fn primary_label_stays_readable_when_pressed_and_hovered() {
         use button::Status::{Active, Hovered, Pressed};

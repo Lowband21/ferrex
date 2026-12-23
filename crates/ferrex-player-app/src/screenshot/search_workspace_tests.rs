@@ -12,6 +12,10 @@ use ferrex_core::{
 use ferrex_model::{MediaID, MovieID};
 
 fn fixture() -> State {
+    search_fixture(SearchPresentation::Overlay)
+}
+
+fn search_fixture(presentation: SearchPresentation) -> State {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
     let media = state
@@ -52,12 +56,24 @@ fn fixture() -> State {
         })
         .collect();
     assert!(rows.len() >= 6);
+    let query = "An evening of science fiction".to_owned();
+    if presentation == SearchPresentation::Page {
+        // A desktop results page owns a navigation frame. Use the real
+        // entry path so Back has a caller and a session to restore.
+        drop(crate::domains::ui::search_surface::open_overlay(
+            &mut state,
+            Some(query.clone()),
+        ));
+        drop(crate::domains::ui::search_sessions::result_route(
+            &mut state, true,
+        ));
+    }
     let search = &mut state.domains.search.state;
-    search.query = "An evening of science fiction".into();
+    search.query = query;
     search.total_results = rows.len();
     search.loaded_groups = rows.len();
     search.results = rows;
-    search.presentation = SearchPresentation::Overlay;
+    search.presentation = presentation;
     state
 }
 
@@ -981,9 +997,7 @@ fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
     let messages = ui.into_messages().collect::<Vec<_>>();
     assert!(messages.iter().any(|m| matches!(
         m,
-        DomainMessage::Ui(UiMessage::Shell(
-            crate::domains::ui::shell_ui::UiShellMessage::UpdateSearchQuery(_)
-        ))
+        DomainMessage::Search(SearchMessage::UpdateQuery(value)) if value.ends_with('k')
     )));
     assert!(!messages.iter().any(|m| matches!(
         m,
@@ -2068,7 +2082,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         .map(PathBuf::from)
         .unwrap_or_else(|| temp.path().join("evidence"));
     fs::create_dir_all(&evidence).unwrap();
-    let mut state = fixture();
+    let mut state = search_fixture(SearchPresentation::Page);
     let size = Size::new(1280.0, 900.0);
     let original = state
         .domains
@@ -2142,9 +2156,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         )));
         assert!(messages.iter().any(|message| matches!(
             message,
-            DomainMessage::Ui(UiMessage::Shell(
-                UiShellMessage::UpdateSearchQuery(_)
-            ))
+            DomainMessage::Search(SearchMessage::UpdateQuery(value)) if value.ends_with('k')
         )));
         assert!(!messages.iter().any(|message| matches!(
             message,
@@ -2209,7 +2221,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     );
     assert_eq!(
         state.domains.search.state.presentation,
-        SearchPresentation::Overlay
+        SearchPresentation::Page
     );
     assert_eq!(
         state.domains.search.state.selected_index,

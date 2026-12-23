@@ -1,4 +1,6 @@
 mod library;
+use super::components::primitives::{ControlRole, text_action};
+use crate::infra::design_tokens::SizeProvider;
 
 use chrono::{DateTime, Utc};
 use ferrex_core::{
@@ -263,16 +265,21 @@ pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
         .map(|tab| tab.scrollable_id.clone())
         .unwrap_or_else(|| iced::widget::Id::from("collections-tab"));
 
-    let mut body = column![collections_header(state)].spacing(18).padding(24);
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut body = column![collections_header(state)]
+        .spacing(sizes.spacing.lg)
+        .padding(sizes.spacing.lg);
 
-    if let CollectionsLoadState::Error(message) = &load_state {
+    if let CollectionsLoadState::Error(message) = &load_state
+        && !summaries.is_empty()
+    {
         body = body.push(error_banner(message.clone()));
     }
 
     if let Some(create_form) = tab.map(|tab| &tab.create_form)
         && create_form.is_open
     {
-        body = body.push(collection_create_form(create_form, fonts));
+        body = body.push(collection_create_form(create_form, sizes));
     }
 
     body = match &load_state {
@@ -281,14 +288,14 @@ pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
         {
             body.push(center_panel(
                 "Loading collections…",
-                "Fetching collection summaries from the server.",
+                "Getting the latest titles and artwork.",
                 None,
                 fonts,
             ))
         }
         CollectionsLoadState::Empty => body.push(center_panel(
             "No collections yet",
-            "Collections will appear here after they are created or imported.",
+            "Choose New collection to start a list, or save a title from its details.",
             Some("Refresh"),
             fonts,
         )),
@@ -379,7 +386,7 @@ pub fn view_collection_detail(
                 title,
                 center_panel(
                     "Loading collection detail…",
-                    "Fetching metadata, status, and paginated items.",
+                    "Getting the latest titles and artwork.",
                     None,
                     fonts,
                 ),
@@ -391,6 +398,9 @@ pub fn view_collection_detail(
 
 fn collections_header(state: &State) -> Element<'_, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
+    let creating = collections::collections_tab(state)
+        .is_some_and(|tab| tab.create_form.is_open);
     let total = collections::collections_tab(state)
         .map(|tab| tab.summaries.len())
         .unwrap_or(0);
@@ -398,8 +408,7 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
         .map(|tab| tab.load_state.is_loading())
         .unwrap_or(false);
     let subtitle = if total == 0 {
-        "Browse curated, manual, imported, and dynamic server collections"
-            .to_string()
+        "Saved lists and collections from your library".to_string()
     } else {
         format!(
             "{total} collection{} available",
@@ -407,75 +416,103 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
         )
     };
 
-    container(
-        row![
-            column![
-                text("Collections")
-                    .size(fonts.title)
-                    .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                text(subtitle)
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            ]
-            .spacing(6),
-            Space::new().width(Length::Fill),
-            button(text("New collection").size(fonts.body))
-                .on_press(CollectionsMessage::ToggleCreateForm.into())
-                .style(theme::Button::Primary.style()),
-            button(
-                text(if loading { "Refreshing…" } else { "Refresh" })
-                    .size(fonts.body)
-            )
-            .on_press(CollectionsMessage::Refresh.into())
-            .style(theme::Button::Secondary.style()),
-        ]
-        .spacing(12)
-        .align_y(iced::Alignment::Center)
-        .wrap(),
-    )
-    .width(Length::Fill)
-    .into()
+    let description = column![
+        text("Collections")
+            .font(collection_heading())
+            .size(fonts.title_lg)
+            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+        text(subtitle)
+            .size(fonts.caption)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+    ]
+    .spacing(sizes.spacing.xs);
+    let mut actions = row![].spacing(sizes.spacing.sm);
+    if !creating {
+        actions = actions.push(text_action(
+            sizes,
+            "New collection",
+            "collection-new",
+            Some(UiMessage::from(CollectionsMessage::ToggleCreateForm)),
+            ControlRole::Primary,
+        ));
+    }
+    actions = actions.push(text_action(
+        sizes,
+        if loading { "Refreshing…" } else { "Refresh" },
+        "collection-refresh",
+        Some(UiMessage::from(CollectionsMessage::Refresh)),
+        ControlRole::Quiet,
+    ));
+    if state.window_size.width < sizes.scale(620.) {
+        column![description, actions.wrap()]
+            .spacing(sizes.spacing.sm)
+            .into()
+    } else {
+        row![description.width(Length::Fill), actions]
+            .spacing(sizes.spacing.md)
+            .align_y(iced::Alignment::Center)
+            .into()
+    }
+}
+
+fn collection_heading() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::with_name("Inter")
+    }
 }
 
 fn collection_create_form<'a>(
     form: &'a CollectionCreateFormState,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
+    sizes: &SizeProvider,
 ) -> Element<'a, UiMessage> {
-    let mut submit = button(
-        text(if form.submitting {
+    let fonts = &sizes.font;
+    let submit = text_action(
+        sizes,
+        if form.submitting {
             "Creating…"
         } else {
             "Create collection"
-        })
-        .size(fonts.body),
-    )
-    .style(theme::Button::Primary.style());
-    if !form.submitting {
-        submit = submit.on_press(CollectionsMessage::SubmitCreate.into());
-    }
-
+        },
+        "collection-create",
+        (!form.submitting)
+            .then(|| UiMessage::from(CollectionsMessage::SubmitCreate)),
+        ControlRole::Primary,
+    );
+    let caption = |label| {
+        text(label)
+            .size(fonts.caption)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY)
+    };
     let mut fields = column![
         text("Create collection")
+            .font(collection_heading())
             .size(fonts.subtitle)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text("Choose a name, then add titles to your collection.")
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        text_input("Collection title", &form.title)
-            .padding(12)
-            .size(fonts.body)
-            .style(theme::TextInput::style())
-            .on_input(
-                |value| CollectionsMessage::CreateTitleChanged(value).into()
-            )
-            .on_submit(CollectionsMessage::SubmitCreate.into()),
-        text_input("Description (optional)", &form.description)
-            .padding(12)
-            .size(fonts.body)
-            .style(theme::TextInput::style())
-            .on_input(|value| {
-                CollectionsMessage::CreateDescriptionChanged(value).into()
-            }),
+        caption("Choose a name, then add titles to your collection."),
+        column![
+            caption("Collection title"),
+            text_input("Collection title", &form.title)
+                .id("collection-title")
+                .padding(sizes.scale(10.))
+                .size(fonts.body)
+                .style(theme::TextInput::style())
+                .on_input(|value| CollectionsMessage::CreateTitleChanged(value)
+                    .into())
+                .on_submit(CollectionsMessage::SubmitCreate.into())
+        ]
+        .spacing(sizes.spacing.xs),
+        column![
+            caption("Description (optional)"),
+            text_input("Description (optional)", &form.description)
+                .padding(sizes.scale(10.))
+                .size(fonts.body)
+                .style(theme::TextInput::style())
+                .on_input(|value| {
+                    CollectionsMessage::CreateDescriptionChanged(value).into()
+                })
+        ]
+        .spacing(sizes.spacing.xs),
         row![
             column![
                 text("Include")
@@ -488,31 +525,37 @@ fn collection_create_form<'a>(
                         .into(),
                 )
                 .placeholder("Media scope")
-                .width(Length::Fixed(220.0)),
+                .text_size(fonts.body)
+                .padding(sizes.scale(9.))
+                .width(sizes.scale(208.)),
             ]
-            .spacing(6),
-            Space::new().width(Length::Fill),
+            .spacing(sizes.spacing.xs),
             submit,
-            button("Cancel")
-                .on_press(CollectionsMessage::ToggleCreateForm.into())
-                .style(theme::Button::Secondary.style()),
+            text_action(
+                sizes,
+                "Cancel",
+                "collection-cancel",
+                Some(UiMessage::from(CollectionsMessage::ToggleCreateForm)),
+                ControlRole::Quiet
+            ),
         ]
         .align_y(iced::Alignment::End)
-        .spacing(12)
+        .spacing(sizes.scale(12.))
         .wrap(),
     ]
-    .spacing(12);
+    .spacing(sizes.spacing.md);
 
     if let Some(error) = form.error.as_deref() {
         fields = fields.push(
             text(error)
                 .size(fonts.caption)
-                .color(theme::MediaServerTheme::ERROR),
+                .color(iced::Color::from_rgb8(255, 155, 139)),
         );
     }
 
     container(fields)
-        .padding(18)
+        .padding(sizes.spacing.lg)
+        .max_width(sizes.scale(720.))
         .style(theme::Container::Card.style())
         .into()
 }
@@ -538,6 +581,8 @@ fn collection_card<'a>(
         );
         let mut labels = column![
             text(summary.title.clone())
+                .shaping(text::Shaping::Advanced)
+                .font(collection_heading())
                 .size(fonts.subtitle)
                 .color(theme::MediaServerTheme::TEXT_PRIMARY),
             text(format!(

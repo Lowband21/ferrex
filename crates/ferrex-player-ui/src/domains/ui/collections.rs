@@ -1578,7 +1578,16 @@ pub fn update_collections_ui(
             let form = &mut collections_tab_mut(state).create_form;
             form.is_open = !form.is_open;
             form.error = None;
-            DomainUpdateResult::task(Task::none())
+            let target = if form.is_open {
+                "collection-title"
+            } else {
+                "collection-new"
+            };
+            DomainUpdateResult::task(if state.interface_mode.is_tenfoot() {
+                Task::none()
+            } else {
+                crate::common::input_focus::main(target)
+            })
         }
         CollectionsMessage::ToggleEditor(collection_id) => {
             let allowed = collections_tab(state)

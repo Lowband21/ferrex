@@ -522,34 +522,26 @@ fn collection_item_grid<'a>(
                     member.media_id,
                     MediaID::Movie(_) | MediaID::Series(_)
                 ) {
-                    actions = actions.push(
-                        container(collections::view::keyboard_action(
-                            paint
-                                .card_button(SourceCardAction::Play, "Play")
-                                .on_press(
-                                    CollectionsMessage::MemberAction {
-                                        collection_id,
-                                        item_key: member.item_key.clone(),
-                                        play: true,
-                                    }
-                                    .into(),
-                                ),
-                            CollectionsMessage::MemberAction {
-                                collection_id,
-                                item_key: member.item_key.clone(),
-                                play: true,
-                            }
-                            .into(),
-                            state.domains.ui.state.size_provider.scale,
-                        ))
-                        .id(
-                            collections::collection_action_focus_id(
-                                collection_id,
-                                &member.item_key,
-                                true,
-                            ),
-                        ),
+                    let message: UiMessage = CollectionsMessage::MemberAction {
+                        collection_id,
+                        item_key: member.item_key.clone(),
+                        play: true,
+                    }
+                    .into();
+                    let target = collections::collection_action_focus_id(
+                        collection_id,
+                        &member.item_key,
+                        true,
                     );
+                    let play = paint
+                        .card_button(SourceCardAction::Play, "Play")
+                        .on_press(message.clone());
+                    actions=actions.push(container(
+                        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
+                            play,message,paint.scale,target.clone(),
+                            crate::domains::ui::views::components::primitives::control::action_foreground(paint.card_primary_fill)
+                        )
+                    ).id(target));
                 }
                 if member.action.is_some() {
                     actions = actions.push(

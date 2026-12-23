@@ -39,17 +39,16 @@ pub(crate) fn wide_action<'a>(
     )
     .padding([sizes.scale(8.), sizes.scale(12.)])
     .on_press(message.clone())
-    .style(
-        ControlStyle::new(sizes)
-            .contextual()
-            .button(role, Default::default()),
-    );
+    .style(ControlStyle::desktop(sizes).button(role, Default::default()));
     media_action(
         control,
         message,
         sizes.scale,
         id,
-        primary.then(|| iced::Color::from_rgb8(10, 17, 23)),
+        primary.then(|| {
+            use super::super::components::primitives::control;
+            control::action_foreground(control::desktop_primary(sizes))
+        }),
     )
 }
 

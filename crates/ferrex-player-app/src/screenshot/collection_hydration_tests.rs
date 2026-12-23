@@ -1,6 +1,6 @@
 //! A real captured-session HTTP adapter repairs an Available saved identity
 //! absent from local metadata, then the native Details and Back controls run.
-use super::collection_save_tests::{Step, stage};
+use super::collection_save_tests::{Step, click_control, stage};
 use super::*;
 use crate::domains::ui::{
     collections::{self, CollectionsMessage},
@@ -144,6 +144,14 @@ fn server(
                             .to_string(),
                     )
                 }
+            } else if line
+                .starts_with("GET /api/v1/libraries/indices/capabilities ")
+            {
+                // Exercise the reference fallback on a pre-summary server.
+                (200, serde_json::json!({"status":"success","data":{
+                    "schema_version":1,"card_summaries_v1":false,
+                    "supported_sorts":[],"supported_filter_modes":[],"max_members":100
+                }}).to_string())
             } else if line.starts_with("GET /api/v1/users/me/content-access ") {
                 (
                     200,
@@ -262,7 +270,9 @@ fn native_collection_missing_metadata_retry_details_and_back() {
         "native journey must begin without metadata"
     );
     let (url, server) = server(target.media, grant.snapshot().clone());
-    let client = ApiClient::new(url.clone());
+    // Send fixture reads to the loopback server without replacing
+    // the active catalogue's connection and invalidating its grant.
+    let client = ApiClient::new(url);
     executor::block_on(client.set_token(Some(AuthToken {
         access_token: "native-reference-fixture".into(),
         refresh_token: "fixture".into(),
@@ -272,7 +282,6 @@ fn native_collection_missing_metadata_retry_details_and_back() {
         user_id: Some(grant.account_id),
         scope: Default::default(),
     })));
-    state.server_url = url;
     state.api_service = Arc::new(ApiClientAdapter::new(Arc::new(client)));
     let fixtures = TestApiService::new("http://127.0.0.1:9");
     let summary = executor::block_on(
@@ -299,14 +308,12 @@ fn native_collection_missing_metadata_retry_details_and_back() {
     member.availability.status = CollectionMemberAvailabilityStatus::Available;
     let key = member.item_key.clone();
     detail.items_preview = vec![member];
-    state.domains.ui.state.view = ViewState::CollectionDetail {
-        collection_id: collection,
-    };
     state.domains.ui.state.scope =
         crate::domains::ui::shell_ui::Scope::Collections;
     state
         .tab_manager
         .set_active_tab(crate::domains::ui::tabs::TabId::Collections);
+    drop(collections::open_collection_detail(&mut state, collection));
     let size = Size::new(1280.0, 900.0);
     state = stage(
         state,
@@ -371,9 +378,10 @@ fn native_collection_missing_metadata_retry_details_and_back() {
         .remove(0)
         .unwrap();
     assert_eq!(resolved.key, target.key);
+    let back = click_control(&state, size, "global-Back");
     state = stage(
         state,
-        &[Step::Input("click (102,32)")],
+        &[Step::Input(&back)],
         &evidence.join("03-returned-collection-artwork.png"),
         size,
     );
@@ -385,9 +393,14 @@ fn native_collection_missing_metadata_retry_details_and_back() {
             .published(),
         Some(&original)
     );
+    let details = click_control(
+        &state,
+        size,
+        collections::collection_action_focus_id(collection, &key, false),
+    );
     state = stage(
         state,
-        &[Step::Input("click \"Details\"")],
+        &[Step::Input(&details)],
         &evidence.join("04-restored-details-action.png"),
         size,
     );

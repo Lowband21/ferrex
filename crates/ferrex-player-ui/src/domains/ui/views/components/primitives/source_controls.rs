@@ -1,14 +1,13 @@
 //! Stateless paint and card-button geometry from the approved 023/022 sources.
 //! Callers own messages, eligibility, focus IDs, keyboard wrapping and layout.
 //! Control accents are resolved by callers, independently of background accent.
-//!
-//! This extraction preserves the sources' mixed scale behavior: card extents,
-//! content and border scale, while card padding and menu/filter/dialog paint
-//! metrics stay unscaled. Geometry corrections require a separate change.
+use super::control::{action_fill, action_foreground};
+use crate::common::ui_utils::icon_text_with_size;
 use iced::{
     Alignment, Border, Color, Theme,
-    widget::{Button, button, canvas, container, row, text, text_input},
+    widget::{Button, button, container, row, text, text_input},
 };
+use lucide_icons::Icon;
 
 #[derive(Debug, Clone, Copy)]
 pub enum SourceCardAction {
@@ -41,41 +40,48 @@ impl SourceControlPaint {
             SourceCardAction::Play => 92.0,
             SourceCardAction::Details => 114.0,
         };
+        let icon = match action {
+            SourceCardAction::Play => Icon::Play,
+            SourceCardAction::Details => Icon::Info,
+        };
+        // Both label and icon inherit the foreground of this exact fill.
         let label = row![
-            canvas(SourceActionIcon { action })
-                .width(16.0 * scale)
-                .height(16.0 * scale),
-            text(label.into()).size(16.0 * scale)
+            icon_text_with_size(icon, 16. * scale),
+            text(label.into())
+                .font(iced::Font::with_name("Inter"))
+                .size(16. * scale)
+                .wrapping(text::Wrapping::None)
         ]
         .spacing(8.0 * scale)
         .align_y(Alignment::Center);
-        button(label)
+        button(container(label).center(iced::Length::Fill))
             .width(width * scale)
             .height(38.0 * scale)
-            .padding([8, 12])
+            .padding([6. * scale, 10. * scale])
             .style(move |_, status| {
                 let disabled = status == button::Status::Disabled;
-                let hot = is_hot(status);
+                let primary = matches!(action, SourceCardAction::Play);
+                let fill = action_fill(base, status);
                 button::Style {
                     background: Some(
-                        (if disabled {
+                        if disabled {
                             base.scale_alpha(0.35)
-                        } else if hot {
-                            crate::infra::theme::lighten(base, 0.04)
                         } else {
-                            base
-                        })
+                            fill
+                        }
                         .into(),
                     ),
                     text_color: if disabled {
                         MUTED.scale_alpha(0.45)
+                    } else if primary {
+                        action_foreground(fill)
                     } else {
                         WHITE
                     },
                     border: Border {
-                        color: LINE,
+                        color: if primary && !disabled { fill } else { LINE },
                         width: scale,
-                        radius: (2.0 * scale).into(),
+                        radius: (6.0 * scale).into(),
                     },
                     ..Default::default()
                 }
@@ -86,9 +92,20 @@ impl SourceControlPaint {
         self,
     ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
         move |_, status| button::Style {
-            background: is_hot(status)
-                .then_some(Color::from_rgba8(133, 198, 200, 0.08).into()),
-            text_color: WHITE,
+            background: match status {
+                button::Status::Hovered => {
+                    Some(self.focus_accent.scale_alpha(0.10).into())
+                }
+                button::Status::Pressed => {
+                    Some(self.focus_accent.scale_alpha(0.2).into())
+                }
+                _ => None,
+            },
+            text_color: if status == button::Status::Disabled {
+                MUTED.scale_alpha(0.45)
+            } else {
+                WHITE
+            },
             border: Border {
                 radius: 2.0.into(),
                 ..Default::default()
@@ -126,16 +143,9 @@ impl SourceControlPaint {
         let focus = self.focus_accent;
         move |_, status| {
             let disabled = status == button::Status::Disabled;
-            let hot = is_hot(status);
+            let base = Color::from_rgb8(25, 51, 57);
             button::Style {
-                background: Some(
-                    Color::from_rgb8(
-                        if hot { 30 } else { 25 },
-                        if hot { 61 } else { 51 },
-                        if hot { 67 } else { 57 },
-                    )
-                    .into(),
-                ),
+                background: Some(action_fill(base, status).into()),
                 text_color: WHITE.scale_alpha(if disabled {
                     0.45
                 } else {
@@ -183,57 +193,6 @@ impl SourceControlPaint {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct SourceActionIcon {
-    action: SourceCardAction,
-}
-
-impl<Message> canvas::Program<Message> for SourceActionIcon {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &Self::State,
-        renderer: &iced::Renderer,
-        _: &Theme,
-        bounds: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        use canvas::{Frame, Path, Stroke};
-        use iced::Point;
-
-        let mut frame = Frame::new(renderer, bounds.size());
-        frame.scale(bounds.width / 16.0);
-        match self.action {
-            SourceCardAction::Play => frame.fill(
-                &Path::new(|p| {
-                    p.move_to(Point::new(3.0, 0.0));
-                    p.line_to(Point::new(3.0, 16.0));
-                    p.line_to(Point::new(15.0, 8.0));
-                    p.close();
-                }),
-                WHITE,
-            ),
-            SourceCardAction::Details => {
-                frame.stroke(
-                    &Path::circle(Point::new(8.0, 8.0), 7.1),
-                    Stroke::default().with_color(MUTED).with_width(0.9),
-                );
-                frame.stroke(
-                    &Path::line(Point::new(8.0, 7.1), Point::new(8.0, 11.6)),
-                    Stroke::default().with_color(WHITE).with_width(1.3),
-                );
-                frame.fill(&Path::circle(Point::new(8.0, 4.5), 0.65), WHITE);
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
-fn is_hot(status: button::Status) -> bool {
-    matches!(status, button::Status::Hovered | button::Status::Pressed)
-}
-
 const WHITE: Color = Color::from_rgb8(242, 242, 235);
 const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const LINE: Color = Color::from_rgb8(82, 101, 107);
@@ -247,7 +206,7 @@ impl SourceControlPaint {
             border: Border {
                 color: Color::from_rgb8(41, 60, 68),
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: 8.0.into(),
             },
             ..Default::default()
         }

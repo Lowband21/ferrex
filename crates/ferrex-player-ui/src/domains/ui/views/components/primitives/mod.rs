@@ -9,6 +9,7 @@ pub use control::{ControlRole, ControlState, ControlStyle};
 pub use panel::PinnedPanel;
 
 mod action;
+pub(crate) use action::text_action;
 mod material;
 pub use action::{action_row, icon_action};
 pub use material::material_surface;
