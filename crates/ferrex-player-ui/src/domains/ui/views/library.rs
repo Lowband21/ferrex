@@ -275,7 +275,6 @@ pub(crate) fn card_with_priority<'a>(
     use crate::domains::ui::{
         collection_save::CollectionSaveMessage, views::grid,
     };
-    use iced::widget::{button, row};
     let Some(media) = card.media else {
         return iced::widget::text(card.title).into();
     };
@@ -332,22 +331,35 @@ pub(crate) fn card_with_priority<'a>(
         LibraryUiMessage::BrowseAction(Message::Start(media, Action::Details));
     let play =
         LibraryUiMessage::BrowseAction(Message::Start(media, Action::Play));
+    let action = |name: &str, label: &'static str, primary, message| {
+        view::wide_action(
+            state,
+            format!(
+                "browse-action:{}:{:?}:{name}",
+                media.library_id, media.media_id
+            ),
+            label,
+            primary,
+            message,
+        )
+    };
+    let play_label = if matches!(media.media_id, MediaID::Series(_)) {
+        "Play next"
+    } else {
+        "Play"
+    };
     let actions = row![
-        button(text("Details"))
-            .on_press(details.into())
-            .style(theme::Button::Secondary.style()),
-        button(if matches!(media.media_id, MediaID::Series(_)) {
-            "Play next"
-        } else {
-            "Play"
-        })
-        .on_press(play.into())
-        .style(theme::Button::Secondary.style()),
-        button(text("Save"))
-            .on_press(CollectionSaveMessage::Open(media.media_id).into())
-            .style(theme::Button::Secondary.style())
+        action("play", play_label, true, play.into()),
+        action("details", "Details", false, details.into()),
+        action(
+            "save",
+            "Save",
+            false,
+            CollectionSaveMessage::Open(media.media_id).into()
+        )
     ]
-    .spacing(8);
+    .spacing(state.domains.ui.state.size_provider.scale(8.))
+    .wrap();
     // visible_card has already installed the current qualified yoke. Read only
     // the image IID; decoding a full model here would copy cast/details again.
     let poster = library_surface::card_summaries::lookup(

@@ -13,6 +13,52 @@ use iced::{
     widget::{Space, Stack, button, column, container, row, scrollable},
 };
 
+/// Home and Browse share hierarchy, spacing and keyboard targets. Each
+/// surface still supplies its qualified action and presentation identity.
+pub(crate) fn wide_action<'a>(
+    state: &'a State,
+    id: String,
+    label: &'static str,
+    primary: bool,
+    message: UiMessage,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::{
+        views::components::primitives::{ControlRole, ControlStyle},
+        widgets::keyboard_action::{
+            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
+        },
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let role = if primary {
+        ControlRole::Primary
+    } else {
+        ControlRole::Secondary
+    };
+    let control = button(
+        iced::widget::text(label)
+            .size(sizes.scale(14.))
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([sizes.scale(8.), sizes.scale(12.)])
+    .on_press(message.clone())
+    .style(
+        ControlStyle::new(sizes)
+            .contextual()
+            .button(role, Default::default()),
+    );
+    if primary {
+        keyboard_action_with_id_and_focus_ring(
+            control,
+            message,
+            sizes.scale,
+            id,
+            iced::Color::from_rgb8(10, 17, 23),
+        )
+    } else {
+        keyboard_action_with_id(control, message, sizes.scale, id)
+    }
+}
+
 pub(crate) fn wide_art_height(geometry: SurfaceGeometry, scale: f32) -> f32 {
     (geometry.card_width * 0.41)
         .clamp(130.0 * scale, 220.0 * scale)
@@ -312,10 +358,15 @@ fn wide_card_content<'a>(
     let plane = iced::Color::from_rgb8(10, 17, 23);
     let primary = iced::Color::from_rgb8(242, 242, 235);
     let muted = iced::Color::from_rgb8(179, 192, 194);
-    let text_cache = &super::retained(state).wide_text;
-    text_cache.authorize(state);
-    let card_text = |content, size, color| {
-        super::wide_text::retained_text(text_cache, content, size, color)
+    let text_cache = super::card_text::cache(state);
+    let card_text = |content, size, lines, color| {
+        super::card_text::bounded_text(
+            Some(text_cache),
+            content,
+            size,
+            lines,
+            color,
+        )
     };
     let art_height = if card.natural_height {
         (geometry.card_width * 0.41)
@@ -382,8 +433,8 @@ fn wide_card_content<'a>(
         );
     let heading = container(
         column![
-            card_text(card.title.clone(), 22.0 * scale, primary),
-            card_text(card.metadata.clone(), 14.0 * scale, muted)
+            card_text(card.title.clone(), 22.0 * scale, 2, primary),
+            card_text(card.metadata.clone(), 14.0 * scale, 1, muted)
         ]
         .spacing(6.0 * scale),
     )
@@ -395,11 +446,7 @@ fn wide_card_content<'a>(
     });
     let mut reading = column![heading].spacing(10.0 * scale);
     if let Some(synopsis) = card.synopsis {
-        reading = reading.push(card_text(
-            synopsis.chars().take(200).collect::<String>(),
-            14.0 * scale,
-            primary,
-        ));
+        reading = reading.push(card_text(synopsis, 14.0 * scale, 4, muted));
     }
     reading = reading
         .push(Space::new().height(if card.natural_height {

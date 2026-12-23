@@ -479,31 +479,22 @@ fn source_media_card<'a>(
             item.release_year
                 .map_or_else(String::new, |year| year.to_string())
         });
+        let caption = library_surface::card_text::caption(
+            Some(library_surface::card_text::cache(state)),
+            item.title.clone(),
+            metadata,
+            layout.scale,
+        );
         return container(
             column![
                 portrait(layout.poster_width, layout.poster_height),
-                container(
-                    text(item.title.clone())
-                        .size(sizes.font.body)
-                        .line_height(1.2)
-                        .color(theme::MediaServerTheme::TEXT_PRIMARY)
-                )
-                .width(layout.poster_width)
-                .height(sizes.font.body * 2.4)
-                .clip(true),
-                container(
-                    text(metadata)
-                        .size(sizes.font.caption)
-                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
-                )
-                .width(layout.poster_width)
-                .height(sizes.font.caption * 1.3)
-                .clip(true),
+                caption
             ]
-            .spacing(sizes.scale(4.0)),
+            .width(layout.poster_width)
+            .spacing(sizes.scale(8.)),
         )
-        .padding([sizes.scale(4.0), sizes.scale(4.0)])
-        .width(geometry.card_width)
+        .padding(sizes.scale(4.))
+        .center_x(geometry.card_width)
         .height(geometry.card_height)
         .into();
     }
@@ -516,30 +507,15 @@ fn source_media_card<'a>(
         ("Save", Action::Save, command(Action::Save)),
     ] {
         if let Some(message) = message {
-            controls = controls.push(keyboard_action_with_id(
-                button(text(label).size(14.0 * layout.scale))
-                    .padding([6.0 * layout.scale, 10.0 * layout.scale])
-                    .on_press(message.clone())
-                    .style(
-                        crate::domains::ui::views::components::primitives::ControlStyle::new(
-                            &state.domains.ui.state.size_provider,
-                        )
-                        .contextual()
-                        .button(
-                            if matches!(action, Action::Play) {
-                                crate::domains::ui::views::components::primitives::ControlRole::Primary
-                            } else {
-                                crate::domains::ui::views::components::primitives::ControlRole::Secondary
-                            },
-                            Default::default(),
-                        ),
-                    ),
-                message,
-                layout.scale,
-                Id::from(format!(
+            controls = controls.push(library_surface::view::wide_action(
+                state,
+                format!(
                     "desktop-home-action:{}:{action:?}",
                     occurrence.presentation_id()
-                )),
+                ),
+                label,
+                matches!(action, Action::Play),
+                message,
             ));
         }
     }
@@ -555,7 +531,7 @@ fn source_media_card<'a>(
                 .girth(4.0 * layout.scale),
         );
     }
-    reading = reading.push(controls);
+    reading = reading.push(controls.wrap());
     let Some(authority) = runtime::layout::artwork_authority(state, occurrence)
     else {
         return Space::new().into();

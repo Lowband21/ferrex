@@ -2779,7 +2779,8 @@ fn media_rail_card_content(
     native_caption: Option<iced::widget::Id>,
 ) -> Element<'static, UiMessage> {
     let image_layout = rail_art_layout(rail.card_variant, metrics, sizes);
-    let uses_shader_text = native_caption.is_none()
+    let uses_shader_text = plan.composition == DetailComposition::TenFoot
+        && native_caption.is_none()
         && rail_item_uses_shader_text(rail.card_variant, &item.artwork);
     let item_identity = format!("{}:{}", rail.stable_key, item.stable_id);
     let image_request_size = item.request_size();
@@ -2791,8 +2792,7 @@ fn media_rail_card_content(
         Length::Fixed(image_layout.width),
         Length::Fixed(image_layout.height),
         DetailArtworkRenderOptions {
-            item_identity: (uses_shader_text || native_caption.is_some())
-                .then_some(item_identity.as_str()),
+            item_identity: Some(item_identity.as_str()),
             carousel_key: rail.carousel_key.as_ref(),
             request_size: image_request_size,
             skip_request: image_request_size.is_none(),
@@ -2866,6 +2866,15 @@ fn media_rail_card_content(
         }
         content = content
             .push(container(captions).id(caption_id).width(Length::Fill));
+    } else if plan.composition != DetailComposition::TenFoot {
+        content = content.push(
+            crate::domains::ui::views::library_surface::card_text::caption(
+                None,
+                item.title.clone(),
+                meta.unwrap_or_default(),
+                plan.scale,
+            ),
+        );
     } else if !uses_shader_text {
         content = content
             .push(styled_text(
@@ -2917,11 +2926,19 @@ fn view_media_rail_item(
 
     if rail.activation_policy.allows_item_activation() {
         if let Some(message) = &item.on_press {
-            return button(content)
+            let target = button(content)
                 .padding(0)
                 .style(detail_rail_card_button_style())
-                .on_press(message.clone())
-                .into();
+                .on_press(message.clone());
+            if plan.composition == DetailComposition::TenFoot {
+                return target.into();
+            }
+            return keyboard_action_with_id(
+                target,
+                message.clone(),
+                plan.scale,
+                format!("rail-{}-{}", rail.stable_key, item.stable_id),
+            );
         }
     }
 

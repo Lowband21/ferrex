@@ -5,17 +5,18 @@
 //! and loading states.
 
 use crate::{
-    common::text,
     domains::ui::{
         interaction_ui::InteractionMessage,
         messages::UiMessage,
         playback_ui::PlaybackMessage,
         shell_ui::UiShellMessage,
-        theme,
         views::{
             grid::macros::parse_hex_color, virtual_carousel::types::CarouselKey,
         },
-        widgets::image_for,
+        widgets::{
+            image_for, image_for::ImageFor,
+            keyboard_action::keyboard_action_with_id,
+        },
     },
     infra::{
         repository::MaybeYoked,
@@ -32,13 +33,13 @@ use ferrex_core::player_prelude::{
 };
 
 use iced::{
-    Element, Length,
+    Element,
     widget::{column, container, mouse_area},
 };
 
 /// Layout-only caller adaptation. Poster rendering, hover/menu identity and
 /// actions stay on the same production path. Adjacent title layouts may omit
-/// duplicate shader captions without changing the font atlas or flip behavior.
+/// duplicate captions without changing flip behavior.
 #[derive(Debug, Clone, Copy)]
 pub struct PosterCardLayout {
     pub geometry: crate::infra::constants::layout::calculations::ScaledLayout,
@@ -178,8 +179,6 @@ pub fn movie_reference_card_with_layout<'a>(
     carousel_key: Option<&CarouselKey>,
     layout: PosterCardLayout,
 ) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-
     // Get scaled layout for dynamic poster dimensions
     let scaled_layout = &layout.geometry;
     let poster_quality = state.domains.settings.display.library_poster_quality;
@@ -187,64 +186,61 @@ pub fn movie_reference_card_with_layout<'a>(
 
     // Try from UI yoke cache first
     let uuid = movie_id.to_uuid();
-    let yoke_arc: Arc<crate::infra::repository::MovieYoke> = match state
-        .domains
-        .ui
-        .state
-        .movie_yoke_cache
-        .peek_ref(&uuid)
-    {
-        Some(arc) => arc.clone(),
-        _ => {
-            // Lazily fetch from repo and insert into cache
-            match state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .get_movie_yoke(&MediaID::Movie(movie_id))
-            {
-                Ok(yoke) => {
-                    let arc = Arc::new(yoke);
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .movie_yoke_cache
-                        .insert(uuid, arc.clone());
-                    arc
-                }
-                Err(e) => {
-                    // If this UUID actually belongs to a Series, gracefully fall back
-                    // to the series card builder to avoid a dangling placeholder and
-                    // to ensure images/types flow correctly without panics.
-                    if state
-                        .domains
-                        .ui
-                        .state
-                        .repo_accessor
-                        .get_series_yoke(&MediaID::Series(SeriesID(uuid)))
-                        .is_ok()
-                    {
-                        return series_reference_card_with_layout(
-                            state,
-                            SeriesID(uuid),
-                            is_hovered,
-                            is_visible,
-                            watch_progress,
-                            carousel_key,
-                            layout,
-                        );
+    let yoke_arc: Arc<crate::infra::repository::MovieYoke> =
+        match state.domains.ui.state.movie_yoke_cache.peek_ref(&uuid) {
+            Some(arc) => arc.clone(),
+            _ => {
+                // Lazily fetch from repo and insert into cache
+                match state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get_movie_yoke(&MediaID::Movie(movie_id))
+                {
+                    Ok(yoke) => {
+                        let arc = Arc::new(yoke);
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .movie_yoke_cache
+                            .insert(uuid, arc.clone());
+                        arc
                     }
+                    Err(e) => {
+                        // If this UUID actually belongs to a Series, gracefully fall back
+                        // to the series card builder to avoid a dangling placeholder and
+                        // to ensure images/types flow correctly without panics.
+                        if state
+                            .domains
+                            .ui
+                            .state
+                            .repo_accessor
+                            .get_series_yoke(&MediaID::Series(SeriesID(uuid)))
+                            .is_ok()
+                        {
+                            return series_reference_card_with_layout(
+                                state,
+                                SeriesID(uuid),
+                                is_hovered,
+                                is_visible,
+                                watch_progress,
+                                carousel_key,
+                                layout,
+                            );
+                        }
 
-                    log::warn!(
-                        "Failed to fetch movie yoke for {}: {:?}",
-                        uuid,
-                        e
-                    );
-                    let instance_key =
-                        PosterInstanceKey::new(uuid, carousel_key.cloned());
-                    let mut placeholder_widget = image_for(movie_id.to_uuid())
+                        log::warn!(
+                            "Failed to fetch movie yoke for {}: {:?}",
+                            uuid,
+                            e
+                        );
+                        let instance_key =
+                            PosterInstanceKey::new(uuid, carousel_key.cloned());
+                        let mut placeholder_widget = image_for(
+                            movie_id.to_uuid(),
+                        )
                         .request_size(poster_request_size)
                         .display_size(
                             scaled_layout.poster_width,
@@ -263,49 +259,22 @@ pub fn movie_reference_card_with_layout<'a>(
                         .on_click(
                             UiShellMessage::ViewMovieDetails(movie_id).into(),
                         );
-                    if let Some(key) = carousel_key {
-                        placeholder_widget =
-                            placeholder_widget.carousel_key(key.clone());
-                    }
-                    let placeholder_img: Element<'_, UiMessage> =
-                        placeholder_widget.into();
-                    let image_with_hover = mouse_area(placeholder_img)
-                        .on_enter(
-                            InteractionMessage::MediaHovered(
-                                instance_key.clone(),
-                            )
-                            .into(),
-                        )
-                        .on_exit(
-                            InteractionMessage::MediaUnhovered(instance_key)
-                                .into(),
+                        if let Some(key) = carousel_key {
+                            placeholder_widget =
+                                placeholder_widget.carousel_key(key.clone());
+                        }
+                        return poster_card(
+                            state,
+                            layout,
+                            placeholder_widget,
+                            instance_key,
+                            UiShellMessage::ViewMovieDetails(movie_id).into(),
+                            || ("Loading movie…".into(), String::new()),
                         );
-                    let poster_element = image_with_hover;
-                    let text_content = column![
-                        text("...").size(fonts.caption),
-                        text(" ")
-                            .size(fonts.small)
-                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ]
-                    .spacing(2);
-                    if !layout.caption {
-                        return poster_element.into();
                     }
-                    return column![
-                        poster_element,
-                        container(text_content)
-                            .padding(5)
-                            .width(Length::Fixed(scaled_layout.poster_width))
-                            .height(Length::Fixed(
-                                scaled_layout.text_area_height
-                            ))
-                    ]
-                    .spacing(5)
-                    .into();
                 }
             }
-        }
-    };
+        };
     let movie = yoke_arc.get();
 
     let media_id = movie.media_id();
@@ -397,24 +366,21 @@ pub fn movie_reference_card_with_layout<'a>(
         img = img.rotation_y(rot);
     }
 
-    if layout.caption {
-        // Add title and meta text to be rendered by the shader
-        let title = truncate(&mut movie.title().to_string());
-        img = img.title(title);
-        if let Some(year) = movie.release_year() {
-            img = img.meta(year.to_string());
-        }
-    }
-    // Create the full card manually to match media_card! structure
-    let image_element: Element<'_, UiMessage> = img.into();
-
-    // Wrap with hover detection
-    let image_with_hover = mouse_area(image_element)
-        .on_enter(InteractionMessage::MediaHovered(instance_key.clone()).into())
-        .on_exit(InteractionMessage::MediaUnhovered(instance_key).into());
-
-    // Return the poster card; ImageFor reserves the shader title/meta zone in layout.
-    image_with_hover.into()
+    poster_card(
+        state,
+        layout,
+        img,
+        instance_key,
+        UiShellMessage::ViewMovieDetails(movie_id).into(),
+        || {
+            (
+                movie.title().to_string(),
+                movie
+                    .release_year()
+                    .map_or_else(String::new, |year| year.to_string()),
+            )
+        },
+    )
 }
 
 #[cfg_attr(
@@ -456,8 +422,6 @@ pub fn series_reference_card_with_layout<'a>(
     carousel_key: Option<&CarouselKey>,
     layout: PosterCardLayout,
 ) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-
     // Get scaled layout for dynamic poster dimensions
     let scaled_layout = &layout.geometry;
     let poster_quality = state.domains.settings.display.library_poster_quality;
@@ -465,64 +429,61 @@ pub fn series_reference_card_with_layout<'a>(
 
     // Try from UI yoke cache first
     let uuid = series_id.to_uuid();
-    let yoke_arc: Arc<crate::infra::repository::SeriesYoke> = match state
-        .domains
-        .ui
-        .state
-        .series_yoke_cache
-        .peek_ref(&uuid)
-    {
-        Some(arc) => arc.clone(),
-        _ => {
-            // Lazily fetch from repo and insert into cache
-            match state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .get_series_yoke(&MediaID::Series(series_id))
-            {
-                Ok(yoke) => {
-                    let arc = Arc::new(yoke);
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .series_yoke_cache
-                        .insert(uuid, arc.clone());
-                    arc
-                }
-                Err(e) => {
-                    // If this UUID actually belongs to a Movie, gracefully fall back
-                    // to the movie card builder.
-                    if state
-                        .domains
-                        .ui
-                        .state
-                        .repo_accessor
-                        .get_movie_yoke(&MediaID::Movie(MovieID(uuid)))
-                        .is_ok()
-                    {
-                        return movie_reference_card_with_layout(
-                            state,
-                            MovieID(uuid),
-                            is_hovered,
-                            is_visible,
-                            _watch_status,
-                            carousel_key,
-                            layout,
-                        );
+    let yoke_arc: Arc<crate::infra::repository::SeriesYoke> =
+        match state.domains.ui.state.series_yoke_cache.peek_ref(&uuid) {
+            Some(arc) => arc.clone(),
+            _ => {
+                // Lazily fetch from repo and insert into cache
+                match state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get_series_yoke(&MediaID::Series(series_id))
+                {
+                    Ok(yoke) => {
+                        let arc = Arc::new(yoke);
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .series_yoke_cache
+                            .insert(uuid, arc.clone());
+                        arc
                     }
+                    Err(e) => {
+                        // If this UUID actually belongs to a Movie, gracefully fall back
+                        // to the movie card builder.
+                        if state
+                            .domains
+                            .ui
+                            .state
+                            .repo_accessor
+                            .get_movie_yoke(&MediaID::Movie(MovieID(uuid)))
+                            .is_ok()
+                        {
+                            return movie_reference_card_with_layout(
+                                state,
+                                MovieID(uuid),
+                                is_hovered,
+                                is_visible,
+                                _watch_status,
+                                carousel_key,
+                                layout,
+                            );
+                        }
 
-                    log::warn!(
-                        "Failed to fetch series yoke for {}: {:?}",
-                        uuid,
-                        e
-                    );
-                    // Fallback placeholder card preserving mouse handlers
-                    let instance_key =
-                        PosterInstanceKey::new(uuid, carousel_key.cloned());
-                    let mut placeholder_widget = image_for(series_id.to_uuid())
+                        log::warn!(
+                            "Failed to fetch series yoke for {}: {:?}",
+                            uuid,
+                            e
+                        );
+                        // Fallback placeholder card preserving mouse handlers
+                        let instance_key =
+                            PosterInstanceKey::new(uuid, carousel_key.cloned());
+                        let mut placeholder_widget = image_for(
+                            series_id.to_uuid(),
+                        )
                         .request_size(poster_request_size)
                         .display_size(
                             scaled_layout.poster_width,
@@ -539,49 +500,22 @@ pub fn series_reference_card_with_layout<'a>(
                         .is_hovered(is_hovered)
                         .hover_scale_enabled(false)
                         .on_click(UiShellMessage::ViewTvShow(series_id).into());
-                    if let Some(key) = carousel_key {
-                        placeholder_widget =
-                            placeholder_widget.carousel_key(key.clone());
-                    }
-                    let placeholder_img: Element<'_, UiMessage> =
-                        placeholder_widget.into();
-                    let image_with_hover = mouse_area(placeholder_img)
-                        .on_enter(
-                            InteractionMessage::MediaHovered(
-                                instance_key.clone(),
-                            )
-                            .into(),
-                        )
-                        .on_exit(
-                            InteractionMessage::MediaUnhovered(instance_key)
-                                .into(),
+                        if let Some(key) = carousel_key {
+                            placeholder_widget =
+                                placeholder_widget.carousel_key(key.clone());
+                        }
+                        return poster_card(
+                            state,
+                            layout,
+                            placeholder_widget,
+                            instance_key,
+                            UiShellMessage::ViewTvShow(series_id).into(),
+                            || ("Loading series…".into(), String::new()),
                         );
-                    let poster_element = image_with_hover;
-                    let text_content = column![
-                        text("...").size(fonts.caption),
-                        text(" ")
-                            .size(fonts.small)
-                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    ]
-                    .spacing(2);
-                    if !layout.caption {
-                        return poster_element.into();
                     }
-                    return column![
-                        poster_element,
-                        container(text_content)
-                            .padding(5)
-                            .width(Length::Fixed(scaled_layout.poster_width))
-                            .height(Length::Fixed(
-                                scaled_layout.text_area_height
-                            ))
-                    ]
-                    .spacing(5)
-                    .into();
                 }
             }
-        }
-    };
+        };
     let series = yoke_arc.get();
 
     let series_id = series.id();
@@ -663,43 +597,29 @@ pub fn series_reference_card_with_layout<'a>(
         img = img.rotation_y(rot);
     }
 
-    if layout.caption {
-        // Add title and meta text to be rendered by the shader
-        let title = truncate(&mut series.title().to_string());
-        img = img.title(title);
-
-        // 18+5 = 23
-        let mut buf = String::with_capacity(25);
-        if let ArchivedOption::Some(available_seasons) =
-            series.details.available_seasons
-            && let ArchivedOption::Some(num_seasons) =
-                series.details.number_of_seasons
-        {
-            buf.push_str(&available_seasons.to_string());
-            buf.push_str(" of ");
-            buf.push_str(&num_seasons.to_string());
-            buf.push_str(" seasons");
-            img = img.meta(buf);
-        } else {
-            buf.push_str(
-                &series
-                    .details
-                    .number_of_seasons
-                    .unwrap_or(0.into())
-                    .to_string(),
-            );
-            buf.push_str(" seasons");
-            img = img.meta(buf);
-        }
-    }
-    let image_element: Element<'_, UiMessage> = img.into();
-
-    let image_with_hover = mouse_area(image_element)
-        .on_enter(InteractionMessage::MediaHovered(instance_key.clone()).into())
-        .on_exit(InteractionMessage::MediaUnhovered(instance_key).into());
-
-    // Return the poster card; ImageFor reserves the shader title/meta zone in layout.
-    image_with_hover.into()
+    poster_card(
+        state,
+        layout,
+        img,
+        instance_key,
+        UiShellMessage::ViewTvShow(series_id).into(),
+        || {
+            let meta = match (
+                series.details.available_seasons.as_ref(),
+                series.details.number_of_seasons.as_ref(),
+            ) {
+                (Some(available), Some(total)) if available != total => {
+                    format!("{available} of {total} seasons")
+                }
+                (_, Some(total)) if total.to_native() == 1 => "1 season".into(),
+                (_, Some(total)) if total.to_native() > 0 => {
+                    format!("{total} seasons")
+                }
+                _ => "Series".into(),
+            };
+            (series.title().to_string(), meta)
+        },
+    )
 }
 
 /*
@@ -804,35 +724,60 @@ pub fn season_reference_card_with_state<'a, Season: MaybeYoked>(
 // NOTE: Removed stale episode card builder that used an outdated image_for API
 */
 
-// Take str instead?
-pub(crate) fn truncate(text: &mut String) -> String {
-    const LIMIT: usize = 28;
-
-    let text_len = text.len();
-
-    if text_len >= LIMIT {
-        // Byte index at the LIMIT-th char boundary.
-        let limit_idx = text
-            .char_indices()
-            .nth(LIMIT)
-            .map(|(i, _)| i)
-            .unwrap_or_else(|| text.len());
-
-        // Last whitespace before or at the limit.
-        let cut_at = text[..limit_idx]
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| c.is_whitespace())
-            .map(|(i, _)| i)
-            .unwrap_or(limit_idx);
-
-        // Trim any trailing spaces before adding ellipsis.
-        let cut_at = text[..cut_at].trim_end().len();
-
-        text.truncate(cut_at);
-        text.push_str("...");
+/// The virtual grid owns a fixed stride. The hit region and keyboard focus
+/// stay on the artwork, including while a requested texture is still missing.
+fn poster_card<'a>(
+    state: &'a State,
+    layout: PosterCardLayout,
+    image: ImageFor,
+    instance: PosterInstanceKey,
+    open: UiMessage,
+    copy: impl FnOnce() -> (String, String),
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::views::library_surface::card_text;
+    let image_with_hover = |image: ImageFor| {
+        mouse_area(Element::from(image))
+            .on_enter(InteractionMessage::MediaHovered(instance.clone()).into())
+            .on_exit(
+                InteractionMessage::MediaUnhovered(instance.clone()).into(),
+            )
+    };
+    if !layout.caption {
+        return image_with_hover(image).into();
     }
-    text.to_owned()
+    let (title, metadata) = copy();
+    if state.interface_mode.is_tenfoot() {
+        return image_with_hover(image.title(title).meta(metadata)).into();
+    }
+    let grid = layout.geometry;
+    let art = keyboard_action_with_id(
+        image_with_hover(image.tight_bounds()),
+        open,
+        grid.scale,
+        format!(
+            "poster-details-{}-{:?}",
+            instance.media_id, instance.carousel_key
+        ),
+    );
+    let caption_space = (card_text::CAPTION_HEIGHT + 8.) * grid.scale;
+    let top = grid
+        .v_animation_padding
+        .min((grid.row_height - grid.poster_height - caption_space).max(0.));
+    let label = card_text::caption(
+        Some(card_text::cache(state)),
+        title,
+        metadata,
+        grid.scale,
+    );
+    container(
+        column![art, label]
+            .width(grid.poster_width)
+            .spacing(8. * grid.scale),
+    )
+    .padding(iced::Padding::ZERO.top(top))
+    .center_x(grid.container_width)
+    .height(grid.row_height)
+    .into()
 }
 
 #[cfg(test)]

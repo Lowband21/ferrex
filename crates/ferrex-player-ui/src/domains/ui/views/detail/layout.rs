@@ -958,11 +958,26 @@ fn rail_variant_metrics(
     let edge_fade_width = rail_edge_fade_width(composition, scale);
     let scrollbar_policy = rail_scrollbar_policy(composition);
     let overscan = rail_overscan(composition);
-    let inline_text_zone = rail_inline_text_zone_height(typography, gap);
+    // Two title lines, metadata, spacing on both sides and playback progress.
+    let caption_height =
+        (super::super::library_surface::card_text::CAPTION_HEIGHT + 8.) * scale
+            + 3.;
+    let text_zone = |height| {
+        if composition == DetailComposition::TenFoot {
+            rail_shader_text_zone_height(height, scale)
+        } else {
+            caption_height
+        }
+    };
+    let inline_text_zone = if composition == DetailComposition::TenFoot {
+        rail_inline_text_zone_height(typography, gap)
+    } else {
+        caption_height
+    };
 
     let still_art_width = base_card_width;
     let still_art_height = still_art_width / STILL_ASPECT;
-    let still_text_zone = rail_shader_text_zone_height(still_art_height, scale);
+    let still_text_zone = text_zone(still_art_height);
     let still_wide = detail_rail_metrics(
         DetailRailCardVariant::StillWide,
         still_art_width,
@@ -978,8 +993,7 @@ fn rail_variant_metrics(
 
     let poster_card_width = base_card_width.min(content_width).max(1.0);
     let poster_art_height = poster_card_width / POSTER_ASPECT;
-    let poster_text_zone =
-        rail_shader_text_zone_height(poster_art_height, scale);
+    let poster_text_zone = text_zone(poster_art_height);
     let poster = detail_rail_metrics(
         DetailRailCardVariant::Poster,
         poster_card_width,
