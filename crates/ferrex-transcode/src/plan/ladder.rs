@@ -35,12 +35,12 @@ pub(crate) fn inside(
 /// The size worth encoding for a screen: more pixels than it has would only
 /// cost time. Small screens still get 720 lines, since a phone may be casting
 /// or zoomed.
-pub(super) fn for_screen(track: &VideoTrack, screen: Screen) -> (u32, u32) {
+pub(super) fn for_screen(picture: (u32, u32), screen: Screen) -> (u32, u32) {
     let (long, short) = (
         screen.width.max(screen.height),
         screen.width.min(screen.height),
     );
-    inside(track.display_size(), (long.max(1280), short.max(720)))
+    inside(picture, (long.max(1280), short.max(720)))
 }
 
 /// Bits per second at which an encoded picture is hard to tell from the

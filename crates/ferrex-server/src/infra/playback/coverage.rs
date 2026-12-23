@@ -5,8 +5,10 @@ use ferrex_core::{
     api::types::playback::{CoverageReason, PlaybackCoverage, UnplayableFile},
     database::repositories::media_inspections::Film,
     error::MediaError,
+    infra::media::providers::tmdb_api_provider::configured_locale,
 };
 use ferrex_model::playback::{
+    defaults::{Kept, PlaybackDefaults},
     device::Device,
     plan::{Method, PlaybackRequest, Quality, Reason},
 };
@@ -29,13 +31,22 @@ pub(super) async fn coverage(
         device,
         audio: None,
         subtitle: None,
+        kept: Kept::default(),
         position: None,
         quality: Quality::Auto,
         connection: None,
         failed: Vec::new(),
         replaces: None,
     });
-    let mut count = Count::default();
+    let (language, region) = configured_locale();
+    let mut count = Count {
+        defaults: PlaybackDefaults {
+            language,
+            region,
+            ..PlaybackDefaults::default()
+        },
+        ..Count::default()
+    };
     let mut after = None;
     loop {
         let films = inspector.store().films(after, BATCH).await?;
@@ -64,6 +75,8 @@ pub(super) async fn coverage(
 
 #[derive(Debug, Default)]
 struct Count {
+    /// Those of an account that never changed them.
+    defaults: PlaybackDefaults,
     coverage: PlaybackCoverage,
     reasons: HashMap<Reason, u32>,
 }
@@ -75,6 +88,7 @@ impl Count {
                 facts: &film.facts,
                 keyframes: film.keyframes.as_ref(),
                 files: &[],
+                defaults: &self.defaults,
                 request,
             },
             now,

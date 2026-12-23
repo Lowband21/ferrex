@@ -1,6 +1,7 @@
 use super::*;
 use crate::keyframes::KeyPoint;
 use ferrex_model::playback::{
+    defaults::{Kept, SubtitleMode},
     device::Screen,
     facts::Label,
     plan::{Attempt, Part},
@@ -19,6 +20,10 @@ enum Server {
 }
 
 impl Converter for Server {
+    fn draws(&self) -> bool {
+        matches!(self, Self::Fast | Self::Slow(_))
+    }
+
     fn convert(
         &self,
         _source: &VideoTrack,
@@ -186,11 +191,24 @@ fn asks(device: Device) -> PlaybackRequest {
         device,
         audio: None,
         subtitle: None,
+        kept: Kept::default(),
         position: None,
         quality: Quality::Auto,
         connection: None,
         failed: vec![],
         replaces: None,
+    }
+}
+
+/// Someone who needs subtitles for the English of [`film`].
+fn german() -> PlaybackDefaults {
+    speaks("de")
+}
+
+fn speaks(language: &str) -> PlaybackDefaults {
+    PlaybackDefaults {
+        language: Some(language.into()),
+        ..PlaybackDefaults::default()
     }
 }
 
@@ -218,6 +236,7 @@ fn answer_from(
         facts,
         keyframes: Some(&keyframes),
         files: &[],
+        defaults: &german(),
         request,
     };
     plan(&situation, server)
@@ -476,15 +495,256 @@ fn needed_subtitles_are_shown_by_the_cheapest_means() {
 }
 
 #[test]
-fn captions_in_the_films_own_language_stay_off() {
-    let mut facts = film(|facts| {
+fn a_picture_has_room_for_the_subtitles_drawn_into_it() {
+    let (disc, broadcast) = ("hdmv_pgs_subtitle", "dvb_subtitle");
+    for (codec, quality, size, without, with) in [
+        (disc, Quality::Auto, (1920, 800), (1920, 800), (1920, 1080)),
+        (disc, Quality::P720, (1920, 800), (1280, 532), (1280, 720)),
+        (
+            "dvd_subtitle",
+            Quality::Auto,
+            (640, 272),
+            (640, 272),
+            (640, 360),
+        ),
+        (
+            broadcast,
+            Quality::Auto,
+            (1920, 800),
+            (1920, 800),
+            (1920, 800),
+        ),
+    ] {
+        let film = film(|facts| {
+            let video = &mut facts.video[0];
+            (video.width, video.height) = size;
+            subtitle(facts, codec, SubtitleForm::Image);
+        });
+        let mut request = asks(basic());
+        request.quality = quality;
+        request.failed = vec![Attempt {
+            player: "media3".into(),
+            method: Method::Original,
+            part: Some(Part::Video),
+        }];
+        let plan = answer(&film, &request);
+        assert_eq!(encoded(&plan).size(), with, "{codec} {quality:?}");
+        request.subtitle = Some(SubtitleChoice::Off);
+        let plan = answer(&film, &request);
+        assert_eq!(encoded(&plan).size(), without, "{codec} {quality:?}");
+    }
+}
+
+fn beside(name: &str, codec: &str, language: &str, forced: bool) -> Beside {
+    Beside {
+        name: name.into(),
+        path: name.into(),
+        stream: 0,
+        codec: codec.into(),
+        form: SubtitleForm::Text,
+        label: Label {
+            language: Some(language.into()),
+            forced,
+            ..Label::default()
+        },
+    }
+}
+
+/// The soundtrack and subtitles that play.
+fn playing(
+    facts: &MediaFacts,
+    files: &[Beside],
+    defaults: &PlaybackDefaults,
+    request: &PlaybackRequest,
+) -> (Option<u32>, Option<SubtitleChoice>) {
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts,
+        keyframes: Some(&keyframes),
+        files,
+        defaults,
+        request,
+    };
+    let plan = plan(&situation, &Server::Fast).unwrap();
+    (plan.audio, plan.subtitle.map(|one| one.choice))
+}
+
+#[test]
+fn sound_and_subtitles_follow_the_viewers_languages() {
+    // English and French sound, and German subtitles, that are on by default.
+    let facts = film(|facts| {
+        let mut french = facts.audio[0].clone();
+        french.index = 2;
+        french.label.language = Some("fre".into());
+        facts.audio.push(french);
         subtitle(facts, "subrip", SubtitleForm::Text);
+        facts.subtitles[0].index = 3;
     });
-    assert_eq!(needed_subtitle(&facts, facts.main_audio()), Some(2));
-    facts.subtitles[0].label.language = Some("eng".into());
-    assert_eq!(needed_subtitle(&facts, facts.main_audio()), None);
-    facts.subtitles[0].label.forced = true;
-    assert_eq!(needed_subtitle(&facts, facts.main_audio()), Some(2));
+    let request = asks(basic());
+    let (one, two) = (Some(1), Some(2));
+    let german_text = Some(SubtitleChoice::Track(3));
+    let usual =
+        |language: &str| playing(&facts, &[], &speaks(language), &request);
+    assert_eq!(usual("en-US"), (one, None));
+    assert_eq!(usual("fr"), (two, None));
+    assert_eq!(usual("de"), (one, german_text.clone()));
+    // A choice for an earlier film goes before the account's.
+    let mut kept = request.clone();
+    kept.kept = Kept {
+        audio_language: Some("fr".into()),
+        subtitle_language: Some("de".into()),
+        subtitle_mode: None,
+    };
+    let english = speaks("en");
+    assert_eq!(playing(&facts, &[], &english, &kept), (two, german_text));
+    kept.kept.subtitle_mode = Some(SubtitleMode::Off);
+    assert_eq!(playing(&facts, &[], &english, &kept), (two, None));
+    // One for this film goes before everything.
+    kept.audio = one;
+    assert_eq!(playing(&facts, &[], &english, &kept), (one, None));
+}
+
+#[test]
+fn tracks_that_need_no_conversion_are_preferred() {
+    // The best sound is DTS, and the same in Dolby Digital follows.
+    let facts = film(|facts| {
+        let mut simple = facts.audio[0].clone();
+        dts(facts);
+        simple.index = 2;
+        simple.label.default = false;
+        facts.audio.push(simple);
+        subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image);
+        facts.subtitles[0].index = 3;
+    });
+    let request = asks(basic());
+    let found = playing(&facts, &[], &speaks("en"), &request);
+    assert_eq!(found, (Some(2), None));
+    // The words are there without another picture, too.
+    let file = beside("film.de.srt", "subrip", "ger", false);
+    let choice = SubtitleChoice::File(file.name.clone());
+    let found = playing(&facts, &[file], &german(), &request);
+    assert_eq!(found, (Some(2), Some(choice)));
+    let found = playing(&facts, &[], &german(), &request);
+    assert_eq!(found, (Some(2), Some(SubtitleChoice::Track(3))));
+}
+
+#[test]
+fn every_subtitle_track_says_how_it_can_be_shown() {
+    let facts = film(|facts| {
+        for (index, codec, form) in [
+            (2, "subrip", SubtitleForm::Text),
+            (3, "ass", SubtitleForm::Text),
+            (4, "hdmv_pgs_subtitle", SubtitleForm::Image),
+            // Nothing reads the words of these.
+            (5, "eia_608", SubtitleForm::Text),
+        ] {
+            subtitle(facts, codec, form);
+            facts.subtitles.last_mut().unwrap().index = index;
+        }
+    });
+    let mut hdr = facts.clone();
+    uhd(&mut hdr);
+    let files = [
+        beside("film.en.vtt", "webvtt", "eng", false),
+        beside("film.ja.ass", "ass", "jpn", false),
+    ];
+    let ways = |facts: &MediaFacts, device: Device, server: Server| {
+        let mut request = asks(device);
+        request.subtitle = Some(SubtitleChoice::Off);
+        let keyframes = keyframes();
+        let situation = Situation {
+            facts,
+            keyframes: Some(&keyframes),
+            files: &files,
+            defaults: &german(),
+            request: &request,
+        };
+        let plan = plan(&situation, &server).unwrap();
+        let ways = subtitle_ways(&situation, &plan, &server).into_iter();
+        let ways = ways.map(|(choice, _, way)| match choice {
+            SubtitleChoice::Track(index) => (index.to_string(), way),
+            SubtitleChoice::File(name) => (name, way),
+            SubtitleChoice::Off => unreachable!(),
+        });
+        (plan.method, ways.collect::<Vec<_>>())
+    };
+    let told = |ways: &[(&str, Way)]| {
+        let ways = ways.iter().map(|(name, way)| ((*name).to_owned(), *way));
+        ways.collect::<Vec<_>>()
+    };
+    let (ass, srt) = (SubtitleFormat::Ass, SubtitleFormat::Srt);
+
+    // The original has them, but not the files beside it.
+    let (method, found) = ways(&facts, desktop(), Server::Fast);
+    assert_eq!(method, Method::Original);
+    assert_eq!(
+        found,
+        told(&[
+            ("2", Way::Player),
+            ("3", Way::Player),
+            ("4", Way::Player),
+            ("film.en.vtt", Way::File(srt)),
+            ("film.ja.ass", Way::File(ass)),
+        ])
+    );
+    // A simpler player gets what it does not know as a file it does. Only
+    // pictures need another stream, and a server that can draw them.
+    for (server, pictures) in [(Server::Fast, true), (Server::Plain, false)] {
+        let (method, found) = ways(&facts, basic(), server);
+        assert_eq!(method, Method::Original);
+        let mut all = told(&[
+            ("2", Way::Player),
+            ("3", Way::File(srt)),
+            ("4", Way::Server),
+            ("film.en.vtt", Way::File(srt)),
+            ("film.ja.ass", Way::File(srt)),
+        ]);
+        all.retain(|(_, way)| pictures || *way != Way::Server);
+        assert_eq!(found, all);
+    }
+    // A stream brings its text along.
+    let (method, found) = ways(&hdr, iphone(), Server::Fast);
+    assert_eq!(method, Method::Repackaged);
+    assert_eq!(
+        found,
+        told(&[
+            ("2", Way::Player),
+            ("3", Way::Player),
+            ("4", Way::Server),
+            ("film.en.vtt", Way::Player),
+            ("film.ja.ass", Way::Player),
+        ])
+    );
+}
+
+#[test]
+fn a_stream_starts_with_the_subtitles_that_are_on() {
+    let facts = film(|facts| {
+        uhd(facts);
+        subtitle(facts, "subrip", SubtitleForm::Text);
+        subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image);
+        facts.subtitles[1].index = 3;
+    });
+    let files = [beside("film.ja.ass", "ass", "jpn", false)];
+    let mut request = asks(iphone());
+    request.subtitle = Some(SubtitleChoice::File("film.ja.ass".into()));
+    let keyframes = keyframes();
+    let situation = Situation {
+        facts: &facts,
+        keyframes: Some(&keyframes),
+        files: &files,
+        defaults: &german(),
+        request: &request,
+    };
+    let stream = plan(&situation, &Server::Fast).unwrap().stream.unwrap();
+    assert_eq!(
+        stream.subtitles,
+        [
+            SubtitleChoice::Track(2),
+            SubtitleChoice::File("film.ja.ass".into())
+        ]
+    );
+    assert_eq!(stream.subtitle, Some(1));
 }
 
 #[test]
@@ -572,6 +832,7 @@ fn a_chosen_quality_is_what_arrives() {
         facts: &facts,
         keyframes: Some(&keyframes),
         files: &[],
+        defaults: &german(),
         request: &request,
     };
     let offered = |server| qualities(&situation, &server);
@@ -702,6 +963,7 @@ fn a_slow_server_prefers_more_lines_to_a_newer_codec() {
         facts: &facts,
         keyframes: Some(&keyframes),
         files: &[],
+        defaults: &german(),
         request: &request,
     };
     let plan = plan(&situation, &Slow).unwrap();
@@ -733,16 +995,18 @@ fn every_answer_fits_the_player_it_names() {
     let containers = ["matroska", "mp4", "avi", "m2ts"];
     let codecs = ["h264", "hevc", "av1", "mpeg4", "vc1", "mpeg2video"];
     let sounds = [("aac", 2), ("eac3", 6), ("dts", 8), ("truehd", 8)];
-    let subtitles = [
-        None,
-        Some(("subrip", SubtitleForm::Text)),
-        Some(("hdmv_pgs_subtitle", SubtitleForm::Image)),
-    ];
+    let subtitles = [None, Some(SubtitleForm::Text), Some(SubtitleForm::Image)];
     let mut checked = 0;
     for container in containers {
         for codec in codecs {
             for (sound, channels) in sounds {
                 for shown in subtitles {
+                    // These files have no text in them.
+                    if shown == Some(SubtitleForm::Text)
+                        && matches!(container, "avi" | "m2ts")
+                    {
+                        continue;
+                    }
                     for hdr in [false, true] {
                         for interlaced in [false, true] {
                             let facts = film(|facts| {
@@ -754,7 +1018,14 @@ fn every_answer_fits_the_player_it_names() {
                                 facts.video[0].interlaced = interlaced;
                                 facts.audio[0].codec = sound.into();
                                 facts.audio[0].channels = channels;
-                                if let Some((codec, form)) = shown {
+                                let codec = match (shown, container) {
+                                    (Some(SubtitleForm::Image), _) => {
+                                        "hdmv_pgs_subtitle"
+                                    }
+                                    (_, "mp4") => "mov_text",
+                                    _ => "subrip",
+                                };
+                                if let Some(form) = shown {
                                     subtitle(facts, codec, form);
                                 }
                             });
@@ -770,7 +1041,7 @@ fn every_answer_fits_the_player_it_names() {
             }
         }
     }
-    assert_eq!(checked, 4 * 6 * 4 * 3 * 2 * 2 * 3);
+    assert_eq!(checked, (4 * 3 - 2) * 6 * 4 * 2 * 2 * 3);
 }
 
 fn check(facts: &MediaFacts, request: &PlaybackRequest, plan: &Plan) {

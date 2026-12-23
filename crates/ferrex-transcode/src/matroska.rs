@@ -8,7 +8,10 @@ use crate::{
     keyframes::{KeyPoint, KeyframeIndex},
     read_at::{ReadAt, exact, up_to},
 };
-use std::io;
+use std::{
+    io::{self, Read},
+    ops::Range,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MatroskaError {
@@ -35,6 +38,8 @@ const CLUSTER: u32 = 0x1F43_B675;
 const HEADER_LIMIT: u64 = 16 << 20;
 const INDEX_LIMIT: u64 = 64 << 20;
 const MAX_ENTRIES: usize = 1 << 20;
+/// A picture of a whole 4K screen of subtitles is smaller than this.
+const PACKET_LIMIT: u64 = 16 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackKind {
@@ -78,6 +83,17 @@ pub struct IndexEntry {
     /// Where the packet starts inside that cluster's contents.
     pub relative: Option<u64>,
     pub duration_ns: Option<u64>,
+}
+
+/// One packet of a track, ready for its decoder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Packet {
+    /// Nanoseconds from the start of the segment.
+    pub time_ns: u64,
+    pub duration_ns: Option<u64>,
+    pub data: Vec<u8>,
+    /// What a format keeps beside its data: where a line of WebVTT goes.
+    pub beside: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +203,138 @@ impl Matroska {
         Ok(entries)
     }
 
+    /// The packets of `track` in the clusters that start in this part of the
+    /// file. Everything else in them is stepped over.
+    pub(crate) fn packets<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        part: Range<u64>,
+    ) -> Result<Vec<Packet>> {
+        let mut packets = Vec::new();
+        let mut position = part.start;
+        while position < part.end {
+            let Some(one) = element(source, position)? else {
+                break;
+            };
+            if one.id != CLUSTER {
+                position = one.end()?;
+                continue;
+            }
+            let mut time = 0;
+            position = one.body;
+            while one.end().map_or(true, |end| position < end) {
+                let Some(child) = element(source, position)? else {
+                    return Ok(packets);
+                };
+                match child.id {
+                    0xE7 => time = number(&child.read(source)?),
+                    0xA0 | 0xA3 => {
+                        packets
+                            .extend(self.packet(source, track, child, time)?);
+                    }
+                    // Only what stands beside clusters has such a number. It
+                    // ends one that does not say how long it is.
+                    0x1000_0000.. => break,
+                    _ => {}
+                }
+                position = child.end()?;
+            }
+        }
+        Ok(packets)
+    }
+
+    /// The packet an index entry of `track` points to.
+    pub(crate) fn indexed_packet<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        entry: &IndexEntry,
+    ) -> Result<Option<Packet>> {
+        let Some(relative) = entry.relative else {
+            let same = |one: &Packet| one.time_ns == entry.time_ns;
+            let part = entry.cluster..entry.cluster.saturating_add(1);
+            let packets = self.packets(source, track, part)?;
+            return Ok(packets.into_iter().find(same));
+        };
+        let cluster = element(source, entry.cluster)?
+            .filter(|one| one.id == CLUSTER)
+            .ok_or(MatroskaError::Damaged("an index position is wrong"))?;
+        let Some(block) =
+            element(source, cluster.body.saturating_add(relative))?
+        else {
+            return Ok(None);
+        };
+        if !matches!(block.id, 0xA0 | 0xA3) {
+            return Ok(None);
+        }
+        let packet = self.packet(source, track, block, 0)?;
+        Ok(packet.map(|packet| Packet {
+            time_ns: entry.time_ns,
+            duration_ns: packet.duration_ns.or(entry.duration_ns),
+            ..packet
+        }))
+    }
+
+    /// The packet in a block, or in a group with a block, if it is one of
+    /// `track`. `cluster` is the time its own counts from.
+    fn packet<R: ReadAt + ?Sized>(
+        &self,
+        source: &R,
+        track: &Track,
+        outer: Element,
+        cluster: u64,
+    ) -> Result<Option<Packet>> {
+        let whole = outer.size.filter(|size| *size <= PACKET_LIMIT);
+        let start =
+            up_to(source, outer.body, 24.min(whole.unwrap_or(0)) as usize)?;
+        let block = match outer.id {
+            // The block comes first in its group, and starts with its track.
+            0xA0 => element_header(&start)
+                .filter(|(id, ..)| *id == 0xA1)
+                .and_then(|(_, _, header)| start.get(header..)),
+            _ => Some(&start[..]),
+        };
+        let owner = block.and_then(variable).map(|(owner, _)| owner);
+        if owner != Some(track.number) {
+            return Ok(None);
+        }
+        let bytes = outer.read_packet(source)?;
+        let (mut block, mut duration, mut beside) = (&bytes[..], None, &[][..]);
+        if outer.id == 0xA0 {
+            for field in children(&bytes) {
+                match field? {
+                    (0xA1, value) => block = value,
+                    (0x9B, value) => duration = Some(number(value)),
+                    (0x75A1, value) => {
+                        beside = addition(value)?.unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some((_, length)) = variable(block) else {
+            return Ok(None);
+        };
+        // A time of two bytes and one of flags follow.
+        let Some((head, data)) = block[length..].split_at_checked(3) else {
+            return Ok(None);
+        };
+        const SEVERAL_FRAMES: u8 = 0b110;
+        if head[2] & SEVERAL_FRAMES != 0 {
+            return Ok(None);
+        }
+        let offset = i64::from(i16::from_be_bytes([head[0], head[1]]));
+        let time = cluster.saturating_add_signed(offset);
+        Ok(Some(Packet {
+            time_ns: time.saturating_mul(self.timestamp_scale),
+            duration_ns: duration
+                .map(|time| time.saturating_mul(self.timestamp_scale)),
+            data: track.compression.undo(data)?,
+            beside: beside.to_vec(),
+        }))
+    }
+
     fn entry(&self, time: u64, bytes: &[u8]) -> Result<IndexEntry> {
         let scale = self.timestamp_scale;
         let mut entry = IndexEntry {
@@ -211,6 +359,25 @@ impl Matroska {
             }
         }
         Ok(entry)
+    }
+}
+
+impl Compression {
+    fn undo(&self, data: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::None => Ok(data.to_vec()),
+            Self::HeaderStripping(start) => Ok([start, data].concat()),
+            Self::Zlib => {
+                let mut whole = Vec::new();
+                flate2::read::ZlibDecoder::new(data)
+                    .take(PACKET_LIMIT)
+                    .read_to_end(&mut whole)?;
+                Ok(whole)
+            }
+            Self::Unsupported => {
+                Err(MatroskaError::Damaged("a track cannot be decompressed"))
+            }
+        }
     }
 }
 
@@ -280,6 +447,13 @@ impl Element {
             .ok_or(MatroskaError::Damaged("an element is too long"))?;
         Ok(exact(source, self.body, size as usize)?)
     }
+
+    fn read_packet<R: ReadAt + ?Sized>(self, source: &R) -> Result<Vec<u8>> {
+        let size = self.size.filter(|size| *size <= PACKET_LIMIT);
+        let size =
+            size.ok_or(MatroskaError::Damaged("a packet is too long"))?;
+        Ok(exact(source, self.body, size as usize)?)
+    }
 }
 
 /// The element at `position`, or `None` at the end of the file.
@@ -321,18 +495,17 @@ fn element_header(bytes: &[u8]) -> Option<(u32, Option<u64>, usize)> {
         .get(..id_length)?
         .iter()
         .fold(0, |id, byte| id << 8 | u32::from(*byte));
-    let first = *bytes.get(id_length)?;
-    let size_length = first.leading_zeros() as usize + 1;
-    if size_length > 8 {
-        return None;
-    }
-    let digits = bytes.get(id_length..id_length + size_length)?;
-    let mask = (1u64 << (7 * size_length)) - 1;
-    let size = digits
-        .iter()
-        .fold(0u64, |size, byte| size << 8 | u64::from(*byte))
-        & mask;
-    Some((id, (size != mask).then_some(size), id_length + size_length))
+    let (size, length) = variable(&bytes[id_length..])?;
+    let unknown = (1 << (7 * length)) - 1;
+    Some((id, (size != unknown).then_some(size), id_length + length))
+}
+
+/// A number that says itself how many bytes it takes, and how many it took.
+fn variable(bytes: &[u8]) -> Option<(u64, usize)> {
+    let length = bytes.first()?.leading_zeros() as usize + 1;
+    let digits = bytes.get(..length).filter(|_| length <= 8)?;
+    let mask = (1 << (7 * length)) - 1;
+    Some((number(digits) & mask, length))
 }
 
 /// The elements directly inside `bytes`.
@@ -364,6 +537,19 @@ fn number(bytes: &[u8]) -> u64 {
         .iter()
         .take(8)
         .fold(0, |value, byte| value << 8 | u64::from(*byte))
+}
+
+/// The first of the additions to a block.
+fn addition(bytes: &[u8]) -> Result<Option<&[u8]>> {
+    for more in children(bytes) {
+        let (0xA6, more) = more? else { continue };
+        for field in children(more) {
+            if let (0xA5, value) = field? {
+                return Ok(Some(value));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -509,6 +695,10 @@ pub(crate) mod tests {
 
     /// A film with its index at the end, as muxers write it.
     pub(crate) fn film() -> Vec<u8> {
+        film_of(&element_bytes(CLUSTER, &[0; 4096]))
+    }
+
+    fn film_of(clusters: &[u8]) -> Vec<u8> {
         let compressed = element_bytes(
             0x6D80,
             &element_bytes(
@@ -536,7 +726,6 @@ pub(crate) mod tests {
             ]
             .concat(),
         );
-        let clusters = element_bytes(CLUSTER, &[0; 4096]);
         let head_length = element_bytes(
             SEEK_HEAD,
             &element_bytes(
@@ -575,7 +764,7 @@ pub(crate) mod tests {
             ]
             .concat(),
         );
-        let segment = [head, info, tracks, clusters, cues].concat();
+        let segment = [&head, &info, &tracks, clusters, &cues[..]].concat();
         [element_bytes(EBML, &[]), element_bytes(SEGMENT, &segment)].concat()
     }
 
@@ -615,13 +804,108 @@ pub(crate) mod tests {
         assert_eq!(keyframes(&entries, 2), None);
     }
 
+    /// Two clusters with packets of a picture and of subtitles.
+    fn film_with_words() -> Vec<u8> {
+        let block = |track: u8, time: i16, data: &[u8]| {
+            let [high, low] = time.to_be_bytes();
+            [&[0x80 | track, high, low, 0], data].concat()
+        };
+        let addition = [uint(0xEE, 1), element_bytes(0xA5, b"line:0")];
+        let addition = element_bytes(0xA6, &addition.concat());
+        let group = [
+            element_bytes(0xA1, &block(3, -20, b"yo")),
+            uint(0x9B, 1500),
+            element_bytes(0x75A1, &addition),
+        ];
+        let first = [
+            uint(0xE7, 1000),
+            element_bytes(0xA3, &block(7, 0, &[9; 5000])),
+            element_bytes(0xA3, &block(3, 40, b"llo")),
+            element_bytes(0xA0, &group.concat()),
+        ];
+        // As recorders write it: it does not say how long it is.
+        let second = [
+            CLUSTER.to_be_bytes().to_vec(),
+            vec![0xFF],
+            uint(0xE7, 9000),
+            element_bytes(0xA3, &block(3, 0, b"!")),
+        ];
+        let first = element_bytes(CLUSTER, &first.concat());
+        film_of(&[first, second.concat()].concat())
+    }
+
+    #[test]
+    fn the_packets_of_a_track_are_found_among_the_others() {
+        let film = film_with_words();
+        let file = Matroska::open(&film[..]).unwrap();
+        let words = file.stream(2).unwrap();
+        let start = film
+            .windows(4)
+            .position(|four| four == CLUSTER.to_be_bytes());
+        let start = start.unwrap() as u64;
+        let packet = |ms: u64, lasts: Option<u64>, data: &[u8]| Packet {
+            time_ns: ms * 1_000_000,
+            duration_ns: lasts.map(|ms| ms * 1_000_000),
+            data: data.to_vec(),
+            beside: Vec::new(),
+        };
+        let placed = Packet {
+            beside: b"line:0".to_vec(),
+            ..packet(980, Some(1500), b"\x01\x02yo")
+        };
+        let all = file.packets(&film[..], words, start..u64::MAX).unwrap();
+        assert_eq!(
+            all,
+            [
+                packet(1040, None, b"\x01\x02llo"),
+                placed.clone(),
+                packet(9000, None, b"\x01\x02!"),
+            ]
+        );
+        let first = file.packets(&film[..], words, start..start + 1).unwrap();
+        assert_eq!(first, all[..2]);
+
+        // The same by way of the index, with and without a place in it.
+        let group = film
+            .windows(9)
+            .position(|bytes| bytes[..2] == [0xA0, 1] && bytes[2..8] == [0; 6]);
+        let body = start + 12;
+        for relative in [None, group.map(|at| at as u64 - body)] {
+            let entry = IndexEntry {
+                track: 3,
+                time_ns: 980_000_000,
+                duration_ns: None,
+                cluster: start,
+                relative,
+            };
+            let found = file.indexed_packet(&film[..], words, &entry).unwrap();
+            assert_eq!(found, Some(placed.clone()), "{relative:?}");
+        }
+    }
+
+    #[test]
+    fn packed_data_is_unpacked() {
+        use std::io::Write;
+        let mut packed = flate2::write::ZlibEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        );
+        packed.write_all(b"words").unwrap();
+        let packed = packed.finish().unwrap();
+        assert_eq!(Compression::Zlib.undo(&packed).unwrap(), b"words");
+        assert!(Compression::Zlib.undo(b"words").is_err());
+    }
+
     #[test]
     fn damaged_files_are_refused_without_trusting_their_lengths() {
-        let film = film();
+        let film = film_with_words();
         for cut in 0..film.len() {
             // Never panics, never reads past the end.
             if let Ok(file) = Matroska::open(&film[..cut]) {
                 let _ = file.index(&film[..cut]);
+                if let Some(words) = file.stream(2) {
+                    let _ = file.packets(&film[..cut], words, 300..u64::MAX);
+                }
             }
         }
         assert!(matches!(

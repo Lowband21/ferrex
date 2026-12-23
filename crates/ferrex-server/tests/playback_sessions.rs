@@ -8,7 +8,10 @@ use ferrex_core::{
     api::routes::{utils::replace_param, v1},
     domain::users::user::User,
 };
-use ferrex_model::playback::plan::{Method, Playback, ReasonKind};
+use ferrex_model::playback::{
+    device::SubtitleFormat,
+    plan::{Method, Playback, ReasonKind, SubtitleChoice, SubtitleDelivery},
+};
 use ferrex_server::infra::{
     app_state::AppState, playback::service, startup::NoopStartupHooks,
 };
@@ -106,18 +109,26 @@ impl Server {
     }
 }
 
-/// The picture is numbered and the sound is Dolby Digital 5.1.
+/// The picture is numbered and the sound is Dolby Digital 5.1. The same words
+/// are in the film and in a file beside it.
 fn film(path: &Path) {
+    let words = path.with_extension("en & more.srt");
+    std::fs::write(&words, WORDS).unwrap();
     let made = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi"])
         .args(["-i", "testsrc2=s=640x360:r=24:d=20", "-f", "lavfi"])
-        .args(["-i", "sine=f=440:b=4:r=48000:d=20", "-c:v", "libx264"])
+        .args(["-i", "sine=f=440:b=4:r=48000:d=20", "-i"])
+        .arg(&words)
+        .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264"])
         .args(["-preset", "veryfast", "-g", "48", "-c:a", "ac3", "-ac", "6"])
+        .args(["-c:s", "srt"])
         .arg(path)
         .status()
         .unwrap();
     assert!(made.success());
 }
+
+const WORDS: &str = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n";
 
 async fn add_film(pool: &PgPool, path: &Path) -> Uuid {
     let (library, id) = (Uuid::now_v7(), Uuid::now_v7());
@@ -298,6 +309,77 @@ fn count_packets(path: &Path) -> usize {
         .unwrap();
     assert!(read.stderr.is_empty(), "{read:?}");
     String::from_utf8(read.stdout).unwrap().lines().count()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn text_subtitles_come_with_any_playback(pool: PgPool) -> Result<()> {
+    let films = tempfile::tempdir()?;
+    let path = films.path().join("film.mkv");
+    film(&path);
+    let media = add_film(&pool, &path).await;
+    let server = server(&pool).await?;
+    let token = server.login("viewer").await?;
+    let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n";
+
+    // Beside the original, in the form this player takes.
+    let mut request = television("ac3", true);
+    let player = &mut request["device"]["players"][0];
+    player["subtitle_files"] = json!(["srt"]);
+    let playback = opened(&server.open(&token, media, &request).await);
+    assert_eq!(playback.method, Method::Original);
+    let choices = playback.subtitles.iter().map(|one| one.choice.clone());
+    assert_eq!(
+        choices.collect::<Vec<_>>(),
+        [
+            SubtitleChoice::Track(2),
+            SubtitleChoice::File("film.en & more.srt".into())
+        ]
+    );
+    for one in &playback.subtitles {
+        let SubtitleDelivery::File { address, format } = &one.delivery else {
+            panic!("{one:?}");
+        };
+        assert_eq!(*format, SubtitleFormat::Srt);
+        let file = server.get(&token, media, address).await;
+        file.assert_status_ok();
+        file.assert_text(WORDS);
+        let kind = "application/x-subrip; charset=utf-8";
+        file.assert_header("content-type", kind);
+        let file = address.replace("format=srt", "format=webvtt");
+        server.get(&token, media, &file).await.assert_text(vtt);
+    }
+    for missing in [
+        "?subtitle=1&format=srt",
+        "?subtitle=2&format=ass",
+        "?subtitle=film.srt&format=srt",
+        "?subtitle=..%2Ffilm.en%20%26%20more.srt&format=srt",
+    ] {
+        let missing = server.get(&token, media, missing).await;
+        missing.assert_status(StatusCode::NOT_FOUND);
+    }
+    let anyone = replace_param(v1::stream::PLAY, "{id}", media.to_string());
+    let refused = server.http.get(&format!("{anyone}?subtitle=2")).await;
+    refused.assert_status(StatusCode::UNAUTHORIZED);
+
+    // Inside a stream, where the player finds it by its name.
+    let mut request = television("aac", true);
+    request["device"]["players"][0]["stream"]["subtitles"] = json!(true);
+    let playback = opened(&server.open(&token, media, &request).await);
+    let SubtitleDelivery::Player { name: Some(name) } =
+        &playback.subtitles[0].delivery
+    else {
+        panic!("{:?}", playback.subtitles);
+    };
+    let main = playback.stream.unwrap();
+    let main = server.get(&token, media, &main).await.text();
+    let entry = main.lines().find(|line| line.contains("TYPE=SUBTITLES"));
+    let entry = entry.unwrap();
+    assert!(entry.contains(&format!("NAME=\"{name}\"")), "{main}");
+    let list = server.get(&token, media, &addresses(entry)[0]).await.text();
+    let piece = server.get(&token, media, &addresses(&list)[0]).await;
+    piece.assert_header("content-type", "text/vtt; charset=utf-8");
+    assert!(piece.text().ends_with(&vtt["WEBVTT\n".len()..]));
+    Ok(())
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

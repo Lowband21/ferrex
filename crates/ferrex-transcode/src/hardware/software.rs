@@ -1,6 +1,6 @@
 //! Converting on the processor.
 
-use super::{Pixels, Recipe, colours, curve, rate, recolours, words};
+use super::{Pixels, Recipe, burn, colours, curve, rate, recolours, words};
 use crate::{
     plan::{VideoCodec, VideoTarget},
     tools::Features,
@@ -41,6 +41,9 @@ pub(super) fn threads(features: &Features, work: Pixels) -> f64 {
     if work.interlaced {
         cost += work.read * 0.012;
     }
+    if work.drawn {
+        cost += work.written * 0.005;
+    }
     cost += work.written
         * encoder
         * match work.codec {
@@ -56,6 +59,7 @@ pub(super) fn recipe(
     target: &VideoTarget,
 ) -> Recipe {
     let mut steps = vec![filters(features, source, target)];
+    steps.extend(burn::room(source, target));
     steps.push("setsar=1".into());
     steps.extend(colours::labels(source, target));
     let level = target.level();
@@ -88,11 +92,12 @@ pub(super) fn recipe(
     Recipe {
         input: Vec::new(),
         filter: steps.join(","),
+        last: None,
         output,
     }
 }
 
-/// Everything between a decoder and an encoder, in the server's memory.
+/// The size and colours of the target, in the server's memory.
 pub(super) fn filters(
     features: &Features,
     source: &VideoTrack,
@@ -102,7 +107,7 @@ pub(super) fn filters(
     if source.interlaced {
         steps.push("bwdif=mode=send_frame:deint=all".to_owned());
     }
-    let (width, height) = target.size();
+    let (width, height) = burn::film_size(source, target);
     // Smaller first, since what follows works on every pixel.
     let mut scale =
         format!("scale=w={width}:h={height}:flags=bicubic:out_range=tv");
@@ -143,7 +148,7 @@ pub(super) fn recolour(
     format!("format=yuv420p10le,tonemapx={curve}:format={last}")
 }
 
-fn planar(bit_depth: u8) -> &'static str {
+pub(super) fn planar(bit_depth: u8) -> &'static str {
     if bit_depth > 8 {
         "yuv420p10le"
     } else {

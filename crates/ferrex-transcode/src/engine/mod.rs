@@ -11,6 +11,7 @@ mod grid;
 mod pieces;
 mod playlist;
 mod session;
+mod text;
 mod track;
 
 #[cfg(test)]
@@ -18,5 +19,6 @@ mod tests;
 
 pub(crate) use fragments::count_samples;
 pub use grid::Grid;
+pub(crate) use playlist::names;
 pub use session::{Asset, Saved, Session, SessionError, Source};
 pub use track::{Piece, TrackError};

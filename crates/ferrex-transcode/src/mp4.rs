@@ -38,20 +38,69 @@ pub struct Mp4Track {
 
 /// The tracks of an MP4 file in file order.
 pub(crate) fn tracks<R: ReadAt + ?Sized>(source: &R) -> Result<Vec<Mp4Track>> {
-    let moov = moov(source)?;
+    each_track(&moov(source)?, |tables, movie_scale| {
+        let (sample_entry, config) = describe(tables.description)?;
+        let keyframes = (&tables.handler == b"vide")
+            .then(|| keyframes(tables, movie_scale))
+            .flatten();
+        Ok(Mp4Track {
+            handler: tables.handler,
+            sample_entry,
+            config,
+            keyframes,
+        })
+    })
+}
+
+/// One packet of a track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sample {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub offset: u64,
+    pub size: u32,
+}
+
+/// What every track with text holds, by its place in the file.
+pub(crate) fn text_samples<R: ReadAt + ?Sized>(
+    source: &R,
+) -> Result<Vec<(u32, Vec<Sample>)>> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    each_track(&moov(source)?, |tables, movie_scale| {
+        let (kind, _) = describe(tables.description)?;
+        if TEXT_ENTRIES.contains(&&kind) {
+            let samples = samples(tables, movie_scale).unwrap_or_default();
+            found.push((index, samples));
+        }
+        index += 1;
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// Text as MP4 files have it, and as QuickTime had it before.
+pub(crate) const TEXT_ENTRIES: [&[u8; 4]; 2] = [b"tx3g", b"text"];
+
+fn each_track<T>(
+    moov: &[u8],
+    mut read: impl FnMut(&Tables<'_>, u32) -> Result<T>,
+) -> Result<Vec<T>> {
     let mut movie_scale = 0;
     let mut tracks = Vec::new();
-    for child in boxes(&moov) {
+    for child in boxes(moov) {
         match child? {
             (b"mvhd", body) => movie_scale = time_scale(body)?,
             (b"trak", body) => tracks.push(body),
             _ => {}
         }
     }
-    tracks
-        .into_iter()
-        .map(|track| read_track(track, movie_scale))
-        .collect()
+    let tracks = tracks.into_iter().map(|track| {
+        let mut tables = Tables::default();
+        collect(track, &mut tables)?;
+        read(&tables, movie_scale)
+    });
+    tracks.collect()
 }
 
 fn moov<R: ReadAt + ?Sized>(source: &R) -> Result<Vec<u8>> {
@@ -161,22 +210,8 @@ struct Tables<'a> {
     chunk_runs: &'a [u8],
     chunks: &'a [u8],
     wide_chunks: bool,
+    sizes: &'a [u8],
     edits: Option<&'a [u8]>,
-}
-
-fn read_track(track: &[u8], movie_scale: u32) -> Result<Mp4Track> {
-    let mut tables = Tables::default();
-    collect(track, &mut tables)?;
-    let (sample_entry, config) = describe(tables.description)?;
-    let keyframes = (&tables.handler == b"vide")
-        .then(|| keyframes(&tables, movie_scale))
-        .flatten();
-    Ok(Mp4Track {
-        handler: tables.handler,
-        sample_entry,
-        config,
-        keyframes,
-    })
 }
 
 fn collect<'a>(bytes: &'a [u8], tables: &mut Tables<'a>) -> Result<()> {
@@ -198,6 +233,7 @@ fn collect<'a>(bytes: &'a [u8], tables: &mut Tables<'a>) -> Result<()> {
             b"stss" => tables.sync = Some(body),
             b"stsc" => tables.chunk_runs = body,
             b"stco" => tables.chunks = body,
+            b"stsz" => tables.sizes = body,
             b"co64" => (tables.chunks, tables.wide_chunks) = (body, true),
             b"elst" => tables.edits = Some(body),
             _ => {}
@@ -336,6 +372,43 @@ fn keyframes(tables: &Tables<'_>, movie_scale: u32) -> Option<KeyframeIndex> {
         decode = decode.checked_add(u64::from(duration))?;
     }
     KeyframeIndex::new(points)
+}
+
+fn samples(tables: &Tables<'_>, movie_scale: u32) -> Option<Vec<Sample>> {
+    let scale = i128::from(tables.scale);
+    let shift = shift(tables.edits, tables.scale, movie_scale)?;
+    let ms = |time: i128| u64::try_from(time * 1000 / scale).unwrap_or(0);
+    // Either one size for all of them, or a list that follows their number.
+    let size = |n: usize| match u32_at(tables.sizes, 4)? {
+        0 => u32_at(tables.sizes, 12 + n * 4),
+        all => Some(all),
+    };
+    let mut times = Runs::new(tables.times);
+    let mut places = Places::new(tables);
+    let mut samples = Vec::new();
+    let mut time = i128::from(shift);
+    // The chunk of the last one, and how much of it has been passed.
+    let (mut chunk, mut passed) = (0, 0);
+    while let Some(duration) = times.step().filter(|_| scale > 0) {
+        let place = places.step()?;
+        if places.chunk != chunk {
+            (chunk, passed) = (places.chunk, 0);
+        }
+        let end = time + i128::from(duration);
+        let size = size(samples.len())?;
+        samples.push(Sample {
+            start_ms: ms(time),
+            end_ms: ms(end),
+            offset: place.checked_add(passed)?,
+            size,
+        });
+        passed += u64::from(size);
+        time = end;
+        if samples.len() as u64 > MAX_SAMPLES {
+            return None;
+        }
+    }
+    Some(samples)
 }
 
 /// The chunk each sample is in, in sample order.

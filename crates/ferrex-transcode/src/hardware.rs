@@ -5,6 +5,7 @@
 //! fails later is left out for a while, and the next best one takes over. One
 //! that turns out slower than its trial is given less to do.
 
+pub(crate) mod burn;
 pub(crate) mod colours;
 pub mod devices;
 mod graphics;
@@ -45,7 +46,11 @@ pub enum Route {
 pub(crate) struct Recipe {
     /// Before the input: which device to open and how to decode.
     pub input: Vec<String>,
+    /// To the size and colours of the target. If subtitles are to be drawn,
+    /// the picture is then in the server's memory.
     pub filter: String,
+    /// What is left to do for the encoder once they have been.
+    pub last: Option<String>,
     /// The encoder and its settings.
     pub output: Vec<String>,
 }
@@ -57,12 +62,10 @@ impl Route {
         source: &VideoTrack,
         target: &VideoTarget,
     ) -> bool {
-        // Drawing subtitles into a picture comes later.
-        target.burn.is_none()
-            && match self {
-                Self::Software => software::makes(features, source, target),
-                Self::Graphics(one) => one.makes(features, source, target),
-            }
+        match self {
+            Self::Software => software::makes(features, source, target),
+            Self::Graphics(one) => one.makes(features, source, target),
+        }
     }
 
     pub(crate) fn recipe(
@@ -144,6 +147,12 @@ impl Unit {
                 (wanted.read / tried.read).max(wanted.written / tried.written);
             most = most.max(share / speed * HARDER);
         }
+        if wanted.drawn {
+            // One thread of the processor does most of that. A machine with
+            // many has faster ones.
+            let able = (threads as f64 * 16.0).min(250.0);
+            most = most.max(wanted.written / able);
+        }
         Some(most)
     }
 }
@@ -157,6 +166,8 @@ struct Pixels {
     codec: VideoCodec,
     recolours: bool,
     interlaced: bool,
+    /// Subtitles are drawn into it.
+    drawn: bool,
     /// Nothing but flat colours.
     plain: bool,
 }
@@ -173,6 +184,7 @@ impl Pixels {
             codec: target.codec,
             recolours: recolours(source, target),
             interlaced: source.interlaced,
+            drawn: target.burn.is_some(),
             plain: false,
         }
     }
@@ -499,6 +511,10 @@ impl Now {
 impl Converter for Now {
     fn works(&self) -> bool {
         self.features.is_some()
+    }
+
+    fn draws(&self) -> bool {
+        self.works()
     }
 
     fn convert(

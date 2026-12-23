@@ -3,6 +3,7 @@
 
 use super::{
     coverage::coverage,
+    documents::Documents,
     inspector::{Inspector, InspectorError},
 };
 use chrono::{Duration as Interval, Utc};
@@ -16,15 +17,20 @@ use ferrex_core::{
     },
     error::MediaError,
 };
-use ferrex_model::playback::plan::{
-    Method, Playback, PlaybackRequest, Quality, Reason,
+use ferrex_model::playback::{
+    defaults::PlaybackDefaults,
+    device::SubtitleFormat,
+    plan::{
+        Method, Playback, PlaybackRequest, Quality, Reason, SubtitleChoice,
+    },
 };
 use ferrex_transcode::{
-    answer::answer,
+    answer::{Addresses, answer},
     engine::{Asset, Saved, Session, Source, TrackError},
     hardware::{Now, Routes},
     inspect::InspectError,
-    plan::{Situation, plan, qualities},
+    plan::{Situation, plan},
+    subtitles::{self, Beside},
 };
 use sqlx::PgPool;
 use std::{
@@ -35,6 +41,7 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+use url::form_urlencoded::byte_serialize;
 use uuid::Uuid;
 
 /// A paused player keeps what it has loaded and asks for nothing. Its
@@ -52,6 +59,7 @@ pub struct Playbacks {
     inspector: Arc<Inspector>,
     store: Store,
     routes: Routes,
+    documents: Documents,
     live: Mutex<HashMap<Uuid, Arc<Live>>>,
     /// A player asks for picture and sound at once. The first of them brings
     /// a stream back after a restart, and the other waits for it.
@@ -82,6 +90,8 @@ pub struct Viewing {
     pub device: Option<Uuid>,
     pub media: Uuid,
     pub path: PathBuf,
+    /// What they usually hear and read.
+    pub defaults: PlaybackDefaults,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +131,7 @@ impl Playbacks {
             inspector,
             store: Store::new(pool),
             routes,
+            documents: Documents::new(),
             live: Mutex::default(),
             restoring: Mutex::default(),
         }
@@ -163,10 +174,12 @@ impl Playbacks {
                 return Ok(original);
             }
         };
+        let files = beside(&viewing.path).await;
         let situation = Situation {
             facts: &known.facts,
             keyframes: known.keyframes.as_ref(),
-            files: &[],
+            files: &files,
+            defaults: &viewing.defaults,
             request: &request,
         };
         self.pause(&viewing, &request);
@@ -177,7 +190,7 @@ impl Playbacks {
             Some(stream) => {
                 let start = request.position.unwrap_or(0.0).max(0.0) * 1000.0;
                 let session = Session::new(
-                    source(viewing.path.clone(), &known),
+                    source(viewing.path.clone(), &known, files.clone()),
                     stream.clone(),
                     &now,
                 );
@@ -200,8 +213,7 @@ impl Playbacks {
         tracing::info!(playback = %id, media = %viewing.media,
             player = %plan.player, method = ?plan.method,
             reasons = ?plan.reasons, "playback opened");
-        let reduced = qualities(&situation, &now);
-        Ok(answer(id, &situation, &plan, reduced, &address(id)))
+        Ok(answer(id, &situation, &plan, &now, &Relative(id)))
     }
 
     fn start(&self, id: Uuid, viewing: &Viewing, session: Session) -> Saved {
@@ -310,14 +322,14 @@ impl Playbacks {
             return Err(AssetError::Ended);
         }
         *lock(&live.used) = Instant::now();
-        let asset =
-            live.session
-                .asset(name, &address(id))
-                .await
-                .map_err(|error| match error {
-                    TrackError::NoSuchPiece => AssetError::NotFound,
-                    error => AssetError::Failed(error),
-                })?;
+        let asset = live
+            .session
+            .asset(name, &|name| Relative(id).asset(name))
+            .await
+            .map_err(|error| match error {
+                TrackError::NoSuchPiece => AssetError::NotFound,
+                error => AssetError::Failed(error),
+            })?;
         if matches!(asset, Asset::Head(_)) {
             self.save(id, &live).await;
         }
@@ -354,7 +366,8 @@ impl Playbacks {
         } = stored;
         let known = self.inspector.facts(media_file_id, &path).await.ok()?;
         let now = self.routes.now(&path).await;
-        let source = source(path, &known);
+        let files = beside(&path).await;
+        let source = source(path, &known, files);
         match Session::restore(source, stream.clone(), &now) {
             Ok(session) => {
                 tracing::info!(playback = %id, "a stream goes on");
@@ -379,6 +392,20 @@ impl Playbacks {
                 tracing::warn!(playback = %id, %error, "a stream was not saved");
             }
         }
+    }
+
+    /// A subtitle track as a file, for players that load it beside `film`.
+    /// `None` when there is none, or it cannot be read.
+    pub async fn subtitles(
+        &self,
+        media: Uuid,
+        film: PathBuf,
+        choice: SubtitleChoice,
+        format: SubtitleFormat,
+    ) -> Option<String> {
+        let known = self.inspector.facts(media, &film).await.ok()?;
+        let reading = self.documents.read(film, known.facts, choice);
+        reading.await?.write(format)
     }
 
     /// Devices that told what they can play.
@@ -460,18 +487,53 @@ pub fn explore(
     })
 }
 
-fn source(path: PathBuf, known: &Facts) -> Source<'_> {
+fn source(path: PathBuf, known: &Facts, files: Vec<Beside>) -> Source<'_> {
     Source {
         path,
         facts: &known.facts,
         keyframes: known.keyframes.as_ref(),
+        files,
     }
 }
 
-/// Where a player finds the parts of a stream, relative to the address of the
-/// original. The way to it may have a prefix the server does not know of.
-fn address(id: Uuid) -> impl Fn(&str) -> String + Sync {
-    move |name| format!("?transcode_session={id}&asset={name}")
+/// The subtitle files that belong to a film.
+async fn beside(film: &Path) -> Vec<Beside> {
+    let film = film.to_owned();
+    let find = move || subtitles::find(&film);
+    tokio::task::spawn_blocking(find).await.unwrap_or_default()
+}
+
+/// Where a player finds the parts of a playback, relative to the address of
+/// the original. The way to it may have a prefix the server does not know of.
+struct Relative(Uuid);
+
+impl Addresses for Relative {
+    fn asset(&self, name: &str) -> String {
+        format!("?transcode_session={}&asset={name}", self.0)
+    }
+
+    fn subtitles(
+        &self,
+        choice: &SubtitleChoice,
+        format: SubtitleFormat,
+    ) -> String {
+        let format = match format {
+            SubtitleFormat::Ass => "ass",
+            SubtitleFormat::Srt => "srt",
+            SubtitleFormat::WebVtt | SubtitleFormat::Unknown => "webvtt",
+        };
+        // Names of files have a dot, so that no number is one.
+        let name = match choice {
+            SubtitleChoice::Off => String::new(),
+            SubtitleChoice::Track(index) => index.to_string(),
+            SubtitleChoice::File(name) => {
+                let name = byte_serialize(name.as_bytes());
+                // Not everyone takes a plus for a space.
+                name.collect::<String>().replace('+', "%20")
+            }
+        };
+        format!("?subtitle={name}&format={format}")
+    }
 }
 
 /// The answer for a file nothing is known about.

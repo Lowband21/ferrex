@@ -2,7 +2,7 @@
 
 use super::stream_handlers::{
     PlaybackHttpError, asset_bytes_response, ensure_playback_source_available,
-    load_playback_source,
+    load_playback_source, playback_defaults,
 };
 use crate::infra::{
     app_state::AppState,
@@ -20,7 +20,10 @@ use ferrex_core::{
     api::types::ApiResponse,
     domain::{content_access::AuthorizedCorpus, users::user::User},
 };
-use ferrex_model::playback::plan::{PlaybackRequest, Reason};
+use ferrex_model::playback::{
+    device::SubtitleFormat,
+    plan::{PlaybackRequest, Reason, SubtitleChoice},
+};
 use ferrex_transcode::{
     answer::refusal,
     engine::{Asset, Piece, TrackError},
@@ -52,6 +55,7 @@ pub async fn open(
         device,
         media,
         path: source.path,
+        defaults: playback_defaults(&user),
     };
     match state.playbacks().open(viewing, request).await {
         Ok(playback) => {
@@ -147,6 +151,7 @@ pub(super) async fn asset(
         Asset::Playlist(text) => {
             Ok(asset_bytes_response(text.into(), PLAYLIST_TYPE, range))
         }
+        Asset::Text(text) => Ok(asset_bytes_response(text, WEBVTT, range)),
         Asset::Head(bytes) => Ok(asset_bytes_response(bytes, TYPE, range)),
         Asset::Piece(piece) => {
             // FFmpeg asks for everything in these words.
@@ -164,6 +169,39 @@ pub(super) async fn asset(
         }
     }
 }
+
+/// A subtitle track of `media` as a file: its index, or the name of a file
+/// beside the film. The caller has checked that the film may be watched.
+pub(super) async fn subtitles(
+    state: &AppState,
+    media: Uuid,
+    name: String,
+    format: SubtitleFormat,
+    range: Option<&str>,
+) -> Result<Response, PlaybackHttpError> {
+    let source = load_playback_source(state, media).await?;
+    ensure_playback_source_available(state, &source).await?;
+    let choice = match name.parse() {
+        Ok(index) => SubtitleChoice::Track(index),
+        Err(_) => SubtitleChoice::File(name),
+    };
+    let playbacks = state.playbacks();
+    let text = playbacks
+        .subtitles(media, source.path, choice, format)
+        .await;
+    let text = text.ok_or(PlaybackHttpError::plain(
+        StatusCode::NOT_FOUND,
+        "There are no such subtitles.",
+    ))?;
+    let kind = match format {
+        SubtitleFormat::Ass => "text/x-ssa; charset=utf-8",
+        SubtitleFormat::Srt => "application/x-subrip; charset=utf-8",
+        SubtitleFormat::WebVtt | SubtitleFormat::Unknown => WEBVTT,
+    };
+    Ok(asset_bytes_response(text.into(), kind, range))
+}
+
+const WEBVTT: &str = "text/vtt; charset=utf-8";
 
 /// Where the part of something that is asked for starts.
 fn first_byte(range: &str) -> Option<usize> {

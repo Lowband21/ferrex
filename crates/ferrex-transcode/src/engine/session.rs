@@ -5,12 +5,14 @@ use super::{
     fragments::Head,
     grid::Grid,
     playlist::{self, Rendition},
-    track::{Piece, Setup, Track, TrackError},
+    text::Text,
+    track::{Film, Piece, Setup, Track, TrackError},
 };
 use crate::{
     hardware::{Now, Route},
     keyframes::KeyframeIndex,
     plan::{AudioForm, Stream, VideoCodec, VideoForm, VideoTarget},
+    subtitles::Beside,
 };
 use bytes::Bytes;
 use ferrex_model::playback::facts::{
@@ -33,6 +35,7 @@ pub struct Session {
     grid: Grid,
     pictures: Vec<Picture>,
     sounds: Vec<Sound>,
+    texts: Vec<Text>,
     /// The piece asked for last, on any track.
     near: AtomicUsize,
 }
@@ -71,6 +74,8 @@ pub enum Asset {
     /// What precedes the first piece of a track.
     Head(Bytes),
     Piece(Arc<Piece>),
+    /// A piece of subtitles, as WebVTT.
+    Text(Bytes),
 }
 
 /// What a stream is made from.
@@ -79,6 +84,8 @@ pub struct Source<'a> {
     pub path: PathBuf,
     pub facts: &'a MediaFacts,
     pub keyframes: Option<&'a KeyframeIndex>,
+    /// Subtitle files beside the film.
+    pub files: Vec<Beside>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -141,6 +148,7 @@ impl Session {
             path,
             facts,
             keyframes,
+            files,
         } = source;
         let Saved {
             stream,
@@ -149,15 +157,21 @@ impl Session {
             heads,
         } = saved;
         let video = facts.main_video().ok_or(SessionError::SourceChanged)?;
+        let film = Arc::new(Film {
+            path,
+            facts: facts.clone(),
+            files,
+        });
+        let texts = stream.subtitles.iter().map(|one| Text::new(&film, one));
+        let texts = texts.collect::<Option<Vec<_>>>();
+        let texts = texts.ok_or(SessionError::SourceChanged)?;
         let start = (facts.start * 1000.0).round() as u64;
         let keyframes = keyframes.map(|index| index.moved_back(start));
         let features = now.features.clone().ok_or(SessionError::NoTools)?;
         let setup = Arc::new(Setup {
             routes: now.routes.clone(),
             features,
-            path,
-            container: facts.container.clone(),
-            start: facts.start,
+            film,
             keyframes: keyframes.clone(),
             grid: grid.clone(),
         });
@@ -203,6 +217,7 @@ impl Session {
             grid,
             pictures,
             sounds,
+            texts,
             near: AtomicUsize::new(0),
         })
     }
@@ -245,6 +260,12 @@ impl Session {
                 address: address(&format!("a{n}.m3u8")),
             }
         });
+        let texts = self.texts.iter().enumerate();
+        let texts = texts.map(|(n, text)| playlist::TextEntry {
+            label: &text.label,
+            on: self.stream.subtitle == Some(n),
+            address: address(&format!("s{n}.m3u8")),
+        });
         // A player starts with the first quality it is offered.
         let mut order = (0..self.pictures.len()).collect::<Vec<_>>();
         order.rotate_left(self.stream.first);
@@ -258,7 +279,12 @@ impl Session {
                 codecs.push(sound.codec.as_str());
             }
         }
-        playlist::main(sounds, pictures, &codecs)
+        playlist::main(
+            &sounds.collect::<Vec<_>>(),
+            &texts.collect::<Vec<_>>(),
+            pictures,
+            &codecs,
+        )
     }
 
     /// Finds an asset by its name in this stream's playlists.
@@ -270,12 +296,19 @@ impl Session {
         if name == "main.m3u8" {
             return Ok(Asset::Playlist(self.main_playlist(address)));
         }
-        let (track, rest) = self.track(name).ok_or(TrackError::NoSuchPiece)?;
+        let (kind, n, rest) = split(name).ok_or(TrackError::NoSuchPiece)?;
         let prefix = &name[..name.len() - rest.len()];
+        let track = match kind {
+            b'v' => self.pictures.get(n).map(|one| &one.track),
+            b'a' => self.sounds.get(n).map(|one| &one.track),
+            b's' => return self.text(n, prefix, rest, address).await,
+            _ => None,
+        };
+        let track = track.ok_or(TrackError::NoSuchPiece)?;
         match rest {
             ".m3u8" => Ok(Asset::Playlist(playlist::track(
                 &self.grid,
-                address(&format!("{prefix}.mp4")),
+                Some(address(&format!("{prefix}.mp4"))),
                 |n| address(&format!("{prefix}-{n}.m4s")),
             ))),
             ".mp4" => {
@@ -284,11 +317,8 @@ impl Session {
                 Ok(Asset::Head(bytes))
             }
             _ => {
-                let n = rest
-                    .strip_prefix('-')
-                    .and_then(|rest| rest.strip_suffix(".m4s"))
-                    .and_then(|number| number.parse().ok())
-                    .ok_or(TrackError::NoSuchPiece)?;
+                let n = piece_number(rest, ".m4s");
+                let n = n.ok_or(TrackError::NoSuchPiece)?;
                 let piece = track.piece(n)?;
                 self.near.store(n, Ordering::Relaxed);
                 Ok(Asset::Piece(piece))
@@ -296,17 +326,22 @@ impl Session {
         }
     }
 
-    /// The track an asset's name starts with, and the rest of the name.
-    fn track<'n>(&self, name: &'n str) -> Option<(&Arc<Track>, &'n str)> {
-        let after = name.get(1..)?;
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        let number: usize = after[..digits].parse().ok()?;
-        let track = match name.as_bytes()[0] {
-            b'v' => &self.pictures.get(number)?.track,
-            b'a' => &self.sounds.get(number)?.track,
-            _ => return None,
-        };
-        Some((track, &after[digits..]))
+    async fn text(
+        &self,
+        n: usize,
+        prefix: &str,
+        rest: &str,
+        address: &(dyn Fn(&str) -> String + Sync),
+    ) -> Result<Asset, TrackError> {
+        let text = self.texts.get(n).ok_or(TrackError::NoSuchPiece)?;
+        if rest == ".m3u8" {
+            let piece = |n| address(&format!("{prefix}-{n}.vtt"));
+            let list = playlist::track(&self.grid, None, piece);
+            return Ok(Asset::Playlist(list));
+        }
+        let n = piece_number(rest, ".vtt").filter(|n| *n < self.grid.len());
+        let n = n.ok_or(TrackError::NoSuchPiece)?;
+        Ok(Asset::Text(text.piece(&self.grid, n).await))
     }
 
     /// Pictures before sounds.
@@ -330,6 +365,19 @@ impl Session {
     pub fn grid(&self) -> &Grid {
         &self.grid
     }
+}
+
+/// The kind of track an asset's name starts with, its number, and the rest.
+fn split(name: &str) -> Option<(u8, usize, &str)> {
+    let after = name.get(1..)?;
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, rest) = after.split_at(digits);
+    Some((name.as_bytes()[0], number.parse().ok()?, rest))
+}
+
+fn piece_number(rest: &str, kind: &str) -> Option<usize> {
+    let number = rest.strip_prefix('-')?.strip_suffix(kind)?;
+    number.parse().ok()
 }
 
 impl Drop for Session {

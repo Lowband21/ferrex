@@ -9,7 +9,8 @@
 //! takes the whole screen down.
 
 use super::{
-    Recipe, colours, curve, devices::Device, rate, recolours, software, words,
+    Recipe, burn, colours, curve, devices::Device, rate, recolours, software,
+    words,
 };
 use crate::{
     plan::{VideoCodec, VideoTarget},
@@ -89,20 +90,19 @@ impl Graphics {
             && matches!(self.colours, Colours::Vulkan | Colours::VulkanDecoded);
         let mut input = device.open(vulkan);
         let last = memory_format(target.bit_depth);
-        let size = target.size();
+        let size = burn::film_size(source, target);
         let mut steps = Vec::new();
+        // The form of the picture in the device's memory, while it is there.
+        let mut held = None;
         if is_unusual(source) || source.interlaced && !self.deinterlaces {
             // Everything but the encoder is the processor's.
             steps.push(software::filters(features, source, target));
-            steps.push(format!("format={last}"));
-            steps.push(device.upload());
         } else if recolours && self.colours == Colours::VulkanDecoded {
             input.extend(words(
                 "-hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan",
             ));
             steps.push(libplacebo(Some(size), target));
             steps.push(format!("hwdownload,format={last}"));
-            steps.push(device.upload());
         } else {
             input.extend(device.decode());
             // A codec the device does not know is decoded in memory.
@@ -116,10 +116,27 @@ impl Graphics {
             }
             let between = if recolours { "p010le" } else { last };
             steps.push(device.scale(size, between));
+            held = Some(match device {
+                Device::Apple => memory_format(source.bit_depth),
+                _ => between,
+            });
             if recolours {
-                steps.push(self.recolour(features, source, target));
+                let (filter, stays) = self.recolour(features, source, target);
+                steps.push(filter);
+                held = stays.then_some(last);
             }
         }
+        let upload = format!("format={last},{}", device.upload());
+        let last = if target.burn.is_some() {
+            steps.extend(held.map(|held| format!("hwdownload,format={held}")));
+            let planar = software::planar(target.bit_depth);
+            steps.push(format!("format={planar}"));
+            steps.extend(burn::room(source, target));
+            Some(upload)
+        } else {
+            steps.extend(held.is_none().then_some(upload));
+            None
+        };
         steps.push("setsar=1".into());
         steps.extend(colours::labels(source, target));
         let mut output = device.encoder(target, self.low_power);
@@ -128,33 +145,33 @@ impl Graphics {
         Recipe {
             input,
             filter: steps.join(","),
+            last,
             output,
         }
     }
 
-    /// Changes the colours of a picture of the final size, which is and stays
-    /// in the device's memory.
+    /// Changes the colours of a picture of the final size in the device's
+    /// memory, and says whether it stays there.
     fn recolour(
         &self,
         features: &Features,
         source: &VideoTrack,
         target: &VideoTarget,
-    ) -> String {
+    ) -> (String, bool) {
         let last = memory_format(target.bit_depth);
         let copied = |filter: String| {
-            format!(
-                "hwdownload,format=p010le,{filter},format={last},{}",
-                self.device.upload()
-            )
+            (format!("hwdownload,format=p010le,{filter}"), false)
         };
-        match self.colours_for(source) {
+        let filter = match self.colours_for(source) {
             Colours::Processor => {
-                copied(software::recolour(features, source, target))
+                return copied(software::recolour(features, source, target));
             }
-            Colours::Vulkan | Colours::VulkanDecoded => copied(format!(
-                "{},hwdownload,format={last}",
-                libplacebo(None, target)
-            )),
+            Colours::Vulkan | Colours::VulkanDecoded => {
+                return copied(format!(
+                    "{},hwdownload,format={last}",
+                    libplacebo(None, target)
+                ));
+            }
             Colours::OpenCl => format!(
                 "hwmap=derive_device=opencl:mode=read,\
                  tonemap_opencl=format={last}:{},\
@@ -175,7 +192,8 @@ impl Graphics {
                     )
                 }
             },
-        }
+        };
+        (filter, true)
     }
 }
 

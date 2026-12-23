@@ -13,9 +13,11 @@ use super::{
 use crate::{
     hardware::{Busy, Routes},
     keyframes::KeyframeIndex,
+    subtitles::{Beside, Pictures},
     tools::{Features, complaint, read_tail},
 };
 use bytes::Bytes;
+use ferrex_model::playback::facts::MediaFacts;
 use futures_util::{Stream, stream};
 use std::{
     collections::BTreeMap,
@@ -27,7 +29,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{sync::watch, task::AbortHandle};
+use tokio::{
+    sync::{OnceCell, watch},
+    task::{AbortHandle, spawn_blocking},
+};
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum TrackError {
@@ -69,12 +74,19 @@ const JUDGED_OVER: Duration = Duration::from_secs(10);
 pub(crate) struct Setup {
     pub routes: Routes,
     pub features: Arc<Features>,
-    pub path: PathBuf,
-    pub container: String,
-    pub start: f64,
+    pub film: Arc<Film>,
     /// Counted from the start of the film, like the grid.
     pub keyframes: Option<KeyframeIndex>,
     pub grid: Grid,
+}
+
+/// The film a stream is made from.
+#[derive(Debug)]
+pub(super) struct Film {
+    pub path: PathBuf,
+    pub facts: MediaFacts,
+    /// Subtitles beside it.
+    pub files: Vec<Beside>,
 }
 
 #[derive(Debug)]
@@ -83,6 +95,8 @@ pub(crate) struct Track {
     work: Work,
     /// The head players already have, from before the server restarted.
     given: Option<u64>,
+    /// Subtitles to draw into this picture, once a run needed them.
+    words: OnceCell<Option<Arc<Pictures>>>,
     head: watch::Sender<Option<Head>>,
     state: Mutex<State>,
 }
@@ -155,6 +169,7 @@ impl Track {
             setup,
             work,
             given,
+            words: OnceCell::new(),
             head: watch::Sender::new(None),
             state: Mutex::new(State {
                 pieces: BTreeMap::new(),
@@ -314,7 +329,7 @@ impl Track {
         let Err(TrackError::Stopped(_) | TrackError::Stalled) = &result else {
             return result;
         };
-        match tokio::fs::File::open(&self.setup.path).await {
+        match tokio::fs::File::open(&self.setup.film.path).await {
             Ok(_) => result,
             Err(error) => Err(TrackError::Unreadable(Arc::new(error))),
         }
@@ -334,8 +349,8 @@ impl Track {
                     | TrackError::Stopped(_)
                     | TrackError::Stalled = &error
                 {
-                    let Setup { routes, path, .. } = &*self.setup;
-                    routes.failed(route, path);
+                    let Setup { routes, film, .. } = &*self.setup;
+                    routes.failed(route, &film.path);
                 }
                 state.end_run(&error);
                 state.failure = Some(error);
@@ -356,19 +371,26 @@ impl Track {
         mut asked: watch::Receiver<usize>,
     ) -> Result<(), TrackError> {
         let setup = &*self.setup;
+        let words = self.words.get_or_init(|| self.find_words()).await;
+        let facts = &setup.film.facts;
         let job = Job {
             tools: setup.routes.tools(),
             features: &setup.features,
-            path: &setup.path,
-            container: &setup.container,
-            start: setup.start,
+            path: &setup.film.path,
+            container: &facts.container,
+            start: facts.start,
             keyframes: setup.keyframes.as_ref(),
             grid: &setup.grid,
             work: &self.work,
+            words: words.as_deref(),
         };
         let mut tried = 0;
         loop {
-            let places = job.places(first);
+            let since = match words {
+                Some(words) => since(words, setup.grid.start_ms(first)).await,
+                None => None,
+            };
+            let places = job.places(first, since);
             // The last try has to do with what it finds.
             let slack = job.slack_ms(first);
             let slack = slack.filter(|_| tried + 1 < places.len());
@@ -382,6 +404,26 @@ impl Track {
                 End::Missed => tried += 1,
             }
         }
+    }
+
+    /// The subtitles that belong into this picture. A film goes on without
+    /// them where they cannot be read.
+    async fn find_words(&self) -> Option<Arc<Pictures>> {
+        let Work::EncodePicture { target, .. } = &self.work else {
+            return None;
+        };
+        let choice = target.burn.clone()?;
+        let film = Arc::clone(&self.setup.film);
+        let open = move || {
+            Pictures::open(&film.path, &film.facts, &film.files, &choice)
+        };
+        let found = spawn_blocking(open).await.map_err(io::Error::other);
+        let found = found.and_then(|found| found);
+        let found = found.inspect_err(|error| {
+            tracing::warn!(film = %self.setup.film.path.display(), %error,
+                "subtitles are not drawn");
+        });
+        found.ok().map(Arc::new)
     }
 
     /// Runs FFmpeg once, reading from `place`, for piece `first` and what
@@ -616,9 +658,9 @@ impl Track {
         let own = state.run.as_ref().filter(|run| run.number == number);
         let Some(run) = own else { return Ok(()) };
         let waits = run.next <= *run.wanted.borrow() + 1;
-        let Setup { features, path, .. } = &*self.setup;
+        let Setup { features, film, .. } = &*self.setup;
         let better = run.busy.as_ref().is_some_and(|busy| {
-            busy.fell_behind(speed, features, path, track, target)
+            busy.fell_behind(speed, features, &film.path, track, target)
         });
         if waits && better {
             return Err(TrackError::TooSlow);
@@ -661,6 +703,13 @@ impl Track {
     pub(crate) fn work(&self) -> &Work {
         &self.work
     }
+}
+
+/// Since when the words have been on the screen that are there at `ms`.
+async fn since(words: &Arc<Pictures>, ms: u64) -> Option<u64> {
+    let words = Arc::clone(words);
+    let since = spawn_blocking(move || words.since(ms)).await;
+    since.ok()?.ok()?
 }
 
 /// A piece of a track. It can be read while it is still being made.

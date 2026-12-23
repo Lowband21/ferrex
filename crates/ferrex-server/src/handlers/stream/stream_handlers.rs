@@ -14,7 +14,11 @@ use ferrex_core::domain::{
     watch::{WatchProgressInput, WatchProgressValidation},
 };
 use ferrex_core::error::MediaError;
-use ferrex_model::VideoMediaType;
+use ferrex_core::infra::media::providers::tmdb_api_provider::configured_locale;
+use ferrex_model::{
+    VideoMediaType,
+    playback::{defaults::PlaybackDefaults, device::SubtitleFormat},
+};
 use serde::Deserialize;
 use serde::Serialize;
 use std::io::ErrorKind;
@@ -329,6 +333,10 @@ pub struct StreamAuthQuery {
     #[serde(default)]
     asset: Option<String>,
     #[serde(default)]
+    subtitle: Option<String>,
+    #[serde(default)]
+    format: Option<SubtitleFormat>,
+    #[serde(default)]
     access_token: Option<String>,
 }
 
@@ -387,10 +395,18 @@ pub async fn stream_with_progress_handler(
             body
         }
     };
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    if let Some(name) = query.subtitle {
+        let format = query.format.unwrap_or(SubtitleFormat::WebVtt);
+        let response =
+            super::playback::subtitles(&state, media_id, name, format, range)
+                .await?;
+        let (parts, body) = response.into_parts();
+        return Ok(Response::from_parts(parts, guard(body)));
+    }
     if let Some(session) = query.transcode_session {
-        let range = headers
-            .get(header::RANGE)
-            .and_then(|value| value.to_str().ok());
         let user = validated.user_id;
         let name = query.asset.as_deref().unwrap_or("index.m3u8");
         let response = if state.transcoding_sessions.contains(session).await {
@@ -596,8 +612,7 @@ pub struct PlaybackTicketResponse {
     pub transport: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cookie_name: Option<&'static str>,
-    pub playback_defaults:
-        ferrex_core::api::types::playback_defaults::PlaybackDefaults,
+    pub playback_defaults: PlaybackDefaults,
 }
 
 /// Issue a short-lived playback token suitable for query-string embedding.
@@ -672,21 +687,12 @@ pub async fn playback_ticket_handler(
         (token.as_str().to_owned(), token.expires_at())
     };
     let expires_in = (expires_at - Utc::now()).num_seconds().max(0);
-    let (language, region) = ferrex_core::infra::media::providers::tmdb_api_provider::configured_locale();
     let body = PlaybackTicketResponse {
         access_token,
         expires_in,
         transport: native.then_some("cookie_v1"),
         cookie_name: native.then_some(super::playback_cookie::COOKIE_NAME),
-        playback_defaults:
-            ferrex_core::api::types::playback_defaults::PlaybackDefaults {
-                language,
-                region,
-                subtitle_mode: user
-                    .preferences
-                    .subtitle_preferences
-                    .effective_mode(),
-            },
+        playback_defaults: playback_defaults(&user),
     };
 
     let mut response = axum::Json(ApiResponse::success(body)).into_response();
@@ -694,6 +700,17 @@ pub async fn playback_ticket_handler(
         .headers_mut()
         .insert(header::CACHE_CONTROL, CACHE_CONTROL_PRIVATE_NO_STORE);
     Ok(response)
+}
+
+/// What this account hears and reads unless it says otherwise.
+pub(super) fn playback_defaults(user: &User) -> PlaybackDefaults {
+    let (language, region) = configured_locale();
+    let subtitles = &user.preferences.subtitle_preferences;
+    PlaybackDefaults {
+        language,
+        region,
+        subtitle_mode: subtitles.effective_mode(),
+    }
 }
 
 /// Report playback progress during streaming

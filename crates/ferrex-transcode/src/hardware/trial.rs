@@ -112,6 +112,7 @@ impl Task {
             codec: target.codec,
             recolours: self == Self::Sdr,
             interlaced: self == Self::Interlaced,
+            drawn: false,
             plain: true,
         }
     }
@@ -172,11 +173,14 @@ impl Bench {
             path: path.to_owned(),
             facts: &film.facts,
             keyframes: film.keyframes.as_ref(),
+            files: Vec::new(),
         };
         let stream = Stream {
             video: vec![VideoForm::Encode(task.target())],
             first: 0,
             audio: Vec::new(),
+            subtitles: Vec::new(),
+            subtitle: None,
         };
         let now = self.routes.now(path).await;
         let routes = vec![Some(route.clone())];
@@ -195,7 +199,7 @@ impl Bench {
                     media.extend_from_slice(&bytes);
                     continue;
                 }
-                Asset::Playlist(_) => continue,
+                Asset::Playlist(_) | Asset::Text(_) => continue,
             };
             let mut parts = pin!(piece.read());
             loop {

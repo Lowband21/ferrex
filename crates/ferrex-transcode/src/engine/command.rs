@@ -2,9 +2,10 @@
 
 use super::grid::Grid;
 use crate::{
-    hardware::{Route, colours},
+    hardware::{Route, burn, colours},
     keyframes::KeyframeIndex,
     plan::{AudioCodec, AudioTarget, VideoTarget},
+    subtitles::Pictures,
     tools::{Features, Tools, local_file},
 };
 use ferrex_model::playback::facts::{AudioTrack, VideoTrack};
@@ -72,6 +73,8 @@ pub(crate) struct Job<'a> {
     pub keyframes: Option<&'a KeyframeIndex>,
     pub grid: &'a Grid,
     pub work: &'a Work,
+    /// Subtitles to draw into the picture, once they were found.
+    pub words: Option<&'a Pictures>,
 }
 
 const PICTURE_SCALE: u32 = 90_000;
@@ -90,11 +93,18 @@ const SPAN: usize = 4_000;
 /// picture where it was to start.
 const FURTHER_BACK: [f64; 4] = [0.0, 2.0, 10.0, 60.0];
 
+/// Seconds before a run to read a file of subtitles from, for the words that
+/// are on the screen when it starts.
+const WORDS_LAST: f64 = 10.0;
+
 impl Job<'_> {
     /// Where to start reading for piece `first`, in seconds from the start of
-    /// the film: the best guess, and then places further back.
-    pub(crate) fn places(&self, first: usize) -> Vec<f64> {
-        let edge = self.grid.start_ms(first) as f64 / 1000.0;
+    /// the film: the best guess, and then places further back. Words that are
+    /// on the screen `since` an earlier time have to be read too.
+    pub(crate) fn places(&self, first: usize, since: Option<u64>) -> Vec<f64> {
+        let edge_ms = self.grid.start_ms(first);
+        let edge_ms = since.map_or(edge_ms, |since| since.min(edge_ms));
+        let edge = edge_ms as f64 / 1000.0;
         // Transport and program streams have no index. FFmpeg searches them
         // for a time, and ends up somewhere before it.
         let searched = matches!(self.container, "mpegts" | "m2ts" | "mpeg");
@@ -104,7 +114,7 @@ impl Job<'_> {
             return vec![(edge - margin).max(0.0)];
         }
         let known = self.keyframes.map(|index| {
-            let before = index.last_before(self.grid.start_ms(first) + 10);
+            let before = index.last_before(edge_ms + 10);
             before.map_or(0.0, |time| time as f64 / 1000.0)
         });
         let mut places = Vec::new();
@@ -190,8 +200,34 @@ impl Job<'_> {
                 route,
             } => {
                 let recipe = route.recipe(self.features, track, target);
-                self.open(&mut command, &recipe.input, place);
-                command.args(["-map", &format!("0:{}", track.index)]);
+                let mut input = recipe.input;
+                let mut words = None;
+                if let Some(one) = self.words {
+                    let size = one.screen.map(|(width, height)| {
+                        let size = format!("{width}x{height}");
+                        ["-canvas_size:s".to_owned(), size]
+                    });
+                    let size = size.into_iter().flatten();
+                    match one.file() {
+                        None => input.extend(size),
+                        Some(path) => words = Some((path, size)),
+                    }
+                }
+                self.open(&mut command, &input, place);
+                let number = usize::from(words.is_some());
+                if let Some((path, size)) = words {
+                    let from = edge - self.start - WORDS_LAST;
+                    command.args(["-protocol_whitelist", "file,pipe"]);
+                    command.args(size);
+                    if from > 0.0 {
+                        command.args(["-noaccurate_seek", "-seek_timestamp"]);
+                        command.args(["1", "-ss", &format!("{from:.3}")]);
+                    }
+                    // Its times count from the start of the film.
+                    let start = format!("{:.6}", self.start);
+                    command.args(["-itsoffset", &start]);
+                    command.arg("-i").arg(local_file(path));
+                }
                 // Both `trim` and the encoder would round times to a unit of
                 // their own, which can be as long as a picture.
                 let filter = format!(
@@ -200,7 +236,26 @@ impl Job<'_> {
                     colours::complete(track),
                     recipe.filter
                 );
-                command.args(["-vf", &filter]);
+                let film = format!("0:{}", track.index);
+                let last = recipe.last.as_deref();
+                if let Some(one) = self.words {
+                    let graph = burn::graph(
+                        (&film, &filter),
+                        (
+                            &format!("{number}:{}", one.stream),
+                            one.gain(track.transfer, target.transfer),
+                        ),
+                        (track, target),
+                        last,
+                    );
+                    command.args(["-filter_complex", &graph]);
+                    command.args(["-map", "[picture]"]);
+                } else {
+                    let filters = [Some(filter.as_str()), last];
+                    let filters = filters.into_iter().flatten();
+                    let filters = filters.collect::<Vec<_>>().join(",");
+                    command.args(["-map", &film, "-vf", &filters]);
+                }
                 command.args(["-enc_time_base", "demux"]);
                 command.args(&recipe.output);
                 if let Some(times) = self.edges_after(first) {

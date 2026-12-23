@@ -1,6 +1,7 @@
 //! The server's answer to a device that wants to play a file.
 
 use super::{
+    defaults::Kept,
     device::{Device, SubtitleFormat},
     facts::{Label, MediaFacts, Ratio},
 };
@@ -12,12 +13,15 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackRequest {
     pub device: Device,
-    /// Soundtrack by its index in the file. The file's own default if absent.
+    /// Soundtrack by its index in the file. If absent, what `kept` and the
+    /// account's language lead to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<u32>,
-    /// Absent: what the file marks as needed.
+    /// The same for subtitles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<SubtitleChoice>,
+    #[serde(default)]
+    pub kept: Kept,
     /// Where playback will start, in seconds. That part is made first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<f64>,
@@ -198,8 +202,8 @@ pub struct Playback {
     /// Absent for the original.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoOutput>,
-    /// Soundtracks in the stream, the one that plays first. Empty for the
-    /// original, whose tracks are in `source`.
+    /// Soundtracks in the stream, the one that plays first. For the original
+    /// only the one to play; all of them are in `source`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio: Vec<AudioOutput>,
     /// Every subtitle track that can be shown, inside or beside the file.
@@ -232,6 +236,9 @@ pub struct VideoOutput {
 pub struct AudioOutput {
     /// The track's index in the file.
     pub track: u32,
+    /// The name the player finds it by in the stream.
+    #[serde(default)]
+    pub name: String,
     pub codec: String,
     pub channels: u16,
     pub original: bool,
@@ -249,15 +256,20 @@ pub struct SubtitleOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "from")]
 pub enum SubtitleDelivery {
-    /// The player finds it in what it is already playing.
-    Player,
+    /// The player finds it in what it is already playing: in a stream by its
+    /// name, and in the original by the track's index.
+    Player {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// The app loads it from an address relative to the original's.
     File {
         address: String,
         format: SubtitleFormat,
     },
-    /// The server draws it into the picture; choosing it takes a new request.
-    Picture,
+    /// The server has to make something else of the film first, so choosing
+    /// it takes a new request.
+    Server,
     /// From a newer server.
     #[serde(other)]
     Unknown,

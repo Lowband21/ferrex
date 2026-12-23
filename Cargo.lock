@@ -3270,7 +3270,10 @@ name = "ferrex-transcode"
 version = "0.1.2-alpha"
 dependencies = [
  "bytes",
+ "encoding_rs",
  "ferrex-model",
+ "ferrex-presentation",
+ "flate2",
  "futures-util",
  "libc",
  "serde",

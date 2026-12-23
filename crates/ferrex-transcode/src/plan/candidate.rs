@@ -2,12 +2,14 @@
 
 use super::{
     AudioCodec, AudioForm, AudioTarget, Context, Converter, Plan, Selection,
-    Shown, ShownBy, Situation, Stream, VideoCodec, VideoForm, VideoTarget,
+    Shown, ShownBy, Situation, Stream, Subtitle, SubtitleSource, VideoCodec,
+    VideoForm, VideoTarget,
     fit::{self, Picture, Range},
     ladder,
 };
+use crate::subtitles;
 use ferrex_model::playback::{
-    device::{StreamSupport, SubtitleFormat},
+    device::{Player, StreamSupport, SubtitleFormat},
     facts::{AudioTrack, SubtitleForm, Transfer},
     plan::{Attempt, Limits, Method, Part, Quality, Reason, ReasonKind},
 };
@@ -83,19 +85,9 @@ impl Context<'_> {
                 return Err(reasons);
             }
         };
-        let shown = subtitle.map(|one| {
-            let inside = matches!(one.source, super::SubtitleSource::Track(_))
-                && self.player.subtitles.iter().any(|name| name == one.codec);
-            Shown {
-                choice: one.choice(),
-                by: if inside {
-                    ShownBy::Player
-                } else if self.takes_file(one.form) {
-                    ShownBy::File
-                } else {
-                    ShownBy::Nobody
-                },
-            }
+        let shown = subtitle.map(|one| Shown {
+            choice: one.choice(),
+            by: shown_with_original(self.player, &one),
         });
         Ok(Candidate {
             loss: Loss {
@@ -109,7 +101,7 @@ impl Context<'_> {
                 range,
                 fewer_channels: false,
                 sound_encoded: false,
-                plain_subtitles: self.loses_style(&shown),
+                plain_subtitles: self.loses_style(&shown, false),
                 method: Method::Original,
                 order: self.order,
             },
@@ -133,7 +125,10 @@ impl Context<'_> {
             return Vec::new();
         }
         let mut found = Vec::new();
-        let shown = self.subtitle_in_stream(support);
+        let shown = self.selection.subtitle.map(|one| Shown {
+            choice: one.choice(),
+            by: shown_with_stream(self.player, support, &one),
+        });
         // Better without subtitles than not at all.
         let burned = by(&shown) == Some(ShownBy::Picture);
         let bare = shown.clone().map(|one| Shown {
@@ -210,7 +205,7 @@ impl Context<'_> {
         let lines = match &video {
             VideoForm::Copy => 0,
             VideoForm::Encode(target) => {
-                let all = self.worthwhile_size().1;
+                let all = self.worthwhile_size(target.burn.is_some()).1;
                 Some(all.saturating_sub(target.height))
                     // Encoders may round a side by a few pixels.
                     .filter(|lost| *lost > 16)
@@ -218,6 +213,12 @@ impl Context<'_> {
             }
         };
         let rate = self.situation.facts.bit_rate;
+        let texts = self.situation.subtitles().filter(|one| one.readable);
+        let texts = texts.filter(|_| support.subtitles);
+        let texts = texts.map(|one| one.choice()).collect::<Vec<_>>();
+        let on = subtitle.as_ref().filter(|one| one.by == ShownBy::Player);
+        let on =
+            on.and_then(|on| texts.iter().position(|one| *one == on.choice));
         Some(Candidate {
             loss: Loss {
                 unwanted: if encoded {
@@ -236,7 +237,7 @@ impl Context<'_> {
                 range,
                 fewer_channels,
                 sound_encoded,
-                plain_subtitles: self.loses_style(&subtitle),
+                plain_subtitles: self.loses_style(&subtitle, true),
                 method,
                 order: self.order,
             },
@@ -245,6 +246,8 @@ impl Context<'_> {
                 first: ladder.iter().position(|one| *one == video)?,
                 video: ladder,
                 audio,
+                subtitles: texts,
+                subtitle: on,
             }),
             subtitle,
             slow_server: false,
@@ -295,10 +298,11 @@ impl Context<'_> {
             return Vec::new();
         }
         let plainest = failures == 1;
+        let drawn = by(shown) == Some(ShownBy::Picture);
         let takes = |codec: VideoCodec| {
             support.video.iter().any(|name| name == codec.name())
         };
-        let size = match self.worthwhile_size() {
+        let size = match self.worthwhile_size(drawn) {
             size if plainest => ladder::inside(size, (1920, 1080)),
             size => size,
         };
@@ -326,7 +330,7 @@ impl Context<'_> {
                     .min(most.unwrap_or(u64::MAX)),
                 burn: shown
                     .as_ref()
-                    .filter(|one| one.by == ShownBy::Picture)
+                    .filter(|_| drawn)
                     .map(|one| one.choice.clone()),
             });
         };
@@ -398,11 +402,21 @@ impl Context<'_> {
             .or_else(|| steps().last())
     }
 
+    /// The size of the whole picture, with the room around it that subtitles
+    /// need if they are drawn into it.
+    fn picture_size(&self, drawn: bool) -> (u32, u32) {
+        let size = self.selection.video.display_size();
+        match self.selection.subtitle.filter(|_| drawn) {
+            Some(one) => subtitles::screen(one.codec, size),
+            None => size,
+        }
+    }
+
     /// The size to encode when nothing but the screen and the chosen quality
     /// limits it.
-    fn worthwhile_size(&self) -> (u32, u32) {
+    fn worthwhile_size(&self, drawn: bool) -> (u32, u32) {
         let screen =
-            ladder::for_screen(self.selection.video, self.device.screen);
+            ladder::for_screen(self.picture_size(drawn), self.device.screen);
         match self.reduced_to() {
             Some(limits) => {
                 ladder::inside(screen, (limits.width, limits.height))
@@ -441,7 +455,8 @@ impl Context<'_> {
         {
             ladder.push(VideoForm::Copy);
         }
-        let size = ladder::for_screen(video, self.device.screen);
+        let picture = self.picture_size(target.burn.is_some());
+        let size = ladder::for_screen(picture, self.device.screen);
         let steps = ladder::steps(video.display_size(), facts.bit_rate);
         let steps = steps.map(|limits| {
             let (width, height) =
@@ -554,45 +569,66 @@ impl Context<'_> {
         })
     }
 
-    fn subtitle_in_stream(&self, support: &StreamSupport) -> Option<Shown> {
-        let subtitle = self.selection.subtitle?;
-        let text = subtitle.form == SubtitleForm::Text;
-        Some(Shown {
-            choice: subtitle.choice(),
-            by: if text && support.subtitles {
-                ShownBy::Player
-            } else if self.takes_file(subtitle.form) {
-                ShownBy::File
-            } else {
-                ShownBy::Picture
-            },
+    /// Whether styled subtitles would come out as plain text.
+    fn loses_style(&self, shown: &Option<Shown>, in_stream: bool) -> bool {
+        let styled = self.selection.subtitle.filter(Subtitle::styled);
+        styled.is_some_and(|one| match by(shown) {
+            // Streams carry WebVTT.
+            Some(ShownBy::Player) => in_stream,
+            Some(ShownBy::File) => {
+                file_format(self.player, &one) != Some(SubtitleFormat::Ass)
+            }
+            Some(ShownBy::Picture | ShownBy::Nobody) | None => false,
         })
     }
+}
 
-    fn takes_file(&self, form: SubtitleForm) -> bool {
-        form == SubtitleForm::Text && !self.player.subtitle_files.is_empty()
+/// How subtitles get on the screen while the original plays.
+pub(super) fn shown_with_original(
+    player: &Player,
+    one: &Subtitle<'_>,
+) -> ShownBy {
+    let inside = matches!(one.source, SubtitleSource::Track(_));
+    if inside && player.subtitles.iter().any(|name| name == one.codec) {
+        ShownBy::Player
+    } else if file_format(player, one).is_some() {
+        ShownBy::File
+    } else {
+        ShownBy::Nobody
     }
+}
 
-    /// Whether styled subtitles would come out as plain text.
-    fn loses_style(&self, shown: &Option<Shown>) -> bool {
-        let styled = self.selection.subtitle.is_some_and(|one| one.styled());
-        let inside =
-            |name: &str| self.player.subtitles.iter().any(|one| one == name);
-        styled
-            && match by(shown) {
-                Some(ShownBy::Player) => !inside("ass"),
-                Some(ShownBy::File) => {
-                    !self.player.subtitle_files.contains(&SubtitleFormat::Ass)
-                }
-                Some(ShownBy::Picture | ShownBy::Nobody) | None => false,
-            }
+/// How they do while a stream plays that is made with them in mind.
+pub(super) fn shown_with_stream(
+    player: &Player,
+    support: &StreamSupport,
+    one: &Subtitle<'_>,
+) -> ShownBy {
+    if one.readable && support.subtitles {
+        ShownBy::Player
+    } else if file_format(player, one).is_some() {
+        ShownBy::File
+    } else if one.form == SubtitleForm::Image {
+        ShownBy::Picture
+    } else {
+        ShownBy::Nobody
     }
+}
+
+/// The form in which a player takes them beside the picture.
+pub(super) fn file_format(
+    player: &Player,
+    one: &Subtitle<'_>,
+) -> Option<SubtitleFormat> {
+    let format = subtitles::format(one.codec, &player.subtitle_files);
+    format.filter(|_| one.readable)
 }
 
 impl Candidate {
     pub(super) fn into_plan(
         self,
         situation: &Situation<'_>,
+        selection: Selection<'_>,
         limits: super::Limits,
         others: &[Self],
         refused: &[(usize, Vec<Reason>)],
@@ -635,6 +671,7 @@ impl Candidate {
             method: self.loss.method,
             reasons,
             stream: self.stream,
+            audio: selection.audio.map(|track| track.index),
             subtitle: self.subtitle,
         }
     }

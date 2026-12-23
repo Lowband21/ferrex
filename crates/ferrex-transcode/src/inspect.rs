@@ -236,9 +236,9 @@ fn read_mp4(
     }
     // Every sample's position is in the header, whatever it holds.
     for track in &mut facts.subtitles {
-        track.indexed = tracks
-            .get(track.index as usize)
-            .is_some_and(|entry| &entry.sample_entry == b"tx3g");
+        track.indexed = tracks.get(track.index as usize).is_some_and(|entry| {
+            mp4::TEXT_ENTRIES.contains(&&entry.sample_entry)
+        });
     }
     let main = facts.main_video()?.index as usize;
     tracks.get_mut(main)?.keyframes.take()

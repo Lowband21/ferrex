@@ -36,3 +36,6 @@ uuid.workspace = true
 chrono = { workspace = true, optional = true }
 url.workspace = true
 sqlx = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

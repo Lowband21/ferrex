@@ -2,5 +2,6 @@
 //! original cannot be played.
 
 mod coverage;
+mod documents;
 pub mod inspector;
 pub mod service;

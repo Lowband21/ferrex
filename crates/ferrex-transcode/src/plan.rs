@@ -8,14 +8,20 @@
 mod candidate;
 mod fit;
 mod ladder;
+mod tracks;
 
 pub(crate) use ladder::inside;
 
-use crate::keyframes::KeyframeIndex;
+use crate::{
+    keyframes::KeyframeIndex,
+    subtitles::{self, Beside},
+};
 use ferrex_model::playback::{
-    device::{Device, Player},
+    defaults::PlaybackDefaults,
+    device::{Device, Player, SubtitleFormat},
     facts::{
-        AudioTrack, MediaFacts, Ratio, SubtitleForm, Transfer, VideoTrack,
+        AudioTrack, Label, MediaFacts, Ratio, SubtitleForm, Transfer,
+        VideoTrack,
     },
     plan::{
         Method, PlaybackRequest, Quality, Reason, ReasonKind, SubtitleChoice,
@@ -31,17 +37,31 @@ pub struct Situation<'a> {
     /// be copied into a stream.
     pub keyframes: Option<&'a KeyframeIndex>,
     /// Subtitle files beside the video.
-    pub files: &'a [SubtitleFile],
+    pub files: &'a [Beside],
+    /// What this viewer usually hears and reads.
+    pub defaults: &'a PlaybackDefaults,
     pub request: &'a PlaybackRequest,
 }
 
-/// A subtitle file beside the video.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubtitleFile {
-    pub name: String,
-    pub codec: String,
-    pub form: SubtitleForm,
-    pub label: ferrex_model::playback::facts::Label,
+impl<'a> Situation<'a> {
+    /// Every subtitle track, those inside the video first.
+    fn subtitles(&self) -> impl Iterator<Item = Subtitle<'a>> + use<'a> {
+        let MediaFacts { container, .. } = self.facts;
+        let inside = self.facts.subtitles.iter().map(|track| Subtitle {
+            source: SubtitleSource::Track(track.index),
+            codec: &track.codec,
+            form: track.form,
+            label: &track.label,
+            readable: subtitles::readable(container, &track.codec),
+        });
+        inside.chain(self.files.iter().map(|file| Subtitle {
+            source: SubtitleSource::File(&file.name),
+            codec: &file.codec,
+            form: file.form,
+            label: &file.label,
+            readable: file.form == SubtitleForm::Text,
+        }))
+    }
 }
 
 /// What this server's hardware can do.
@@ -49,6 +69,11 @@ pub trait Converter {
     /// Whether anything can be made of a file at all, even a copy.
     fn works(&self) -> bool {
         true
+    }
+
+    /// Whether it can draw subtitles into a picture.
+    fn draws(&self) -> bool {
+        false
     }
 
     /// What it can make of `wanted` in time: the same, or a smaller picture.
@@ -67,6 +92,9 @@ pub struct Plan {
     pub reasons: Vec<Reason>,
     /// `None` for the original.
     pub stream: Option<Stream>,
+    /// The soundtrack that plays, by its index in the file.
+    #[serde(default)]
+    pub audio: Option<u32>,
     pub subtitle: Option<Shown>,
 }
 
@@ -80,6 +108,12 @@ pub struct Stream {
     pub first: usize,
     /// The soundtrack that plays, then the others the player may change to.
     pub audio: Vec<AudioForm>,
+    /// Subtitles that travel as text for the player to draw.
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleChoice>,
+    /// Which of them is on from the start.
+    #[serde(default)]
+    pub subtitle: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -280,6 +314,9 @@ struct Subtitle<'a> {
     source: SubtitleSource<'a>,
     codec: &'a str,
     form: SubtitleForm,
+    label: &'a Label,
+    /// Whether the server can get at its words.
+    readable: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -306,7 +343,7 @@ pub fn plan(
     situation: &Situation<'_>,
     server: &dyn Converter,
 ) -> Result<Plan, Unplayable> {
-    let Some(selection) = select(situation) else {
+    let Some(selection) = tracks::select(situation, server) else {
         return Err(Unplayable {
             reasons: vec![Reason {
                 kind: ReasonKind::VideoCodec,
@@ -341,9 +378,13 @@ pub fn plan(
             .unwrap_or_default();
         return Err(Unplayable { reasons });
     };
-    Ok(best
-        .clone()
-        .into_plan(situation, limits, &candidates, &refused))
+    Ok(best.clone().into_plan(
+        situation,
+        selection,
+        limits,
+        &candidates,
+        &refused,
+    ))
 }
 
 /// The qualities a viewer can choose instead of the original: those this
@@ -377,76 +418,50 @@ pub fn qualities(
     choices
 }
 
-/// The soundtrack and subtitles that are on unless the viewer chose others.
-fn select<'a>(situation: &Situation<'a>) -> Option<Selection<'a>> {
-    let Situation {
-        facts,
-        files,
-        request,
-        ..
-    } = *situation;
-    let audio = request
-        .audio
-        .and_then(|index| facts.audio.iter().find(|one| one.index == index))
-        .or_else(|| facts.main_audio());
-    let subtitle = match &request.subtitle {
-        Some(SubtitleChoice::Off) => None,
-        Some(SubtitleChoice::Track(index)) => track_subtitle(facts, *index),
-        Some(SubtitleChoice::File(name)) => files
-            .iter()
-            .find(|file| file.name == *name)
-            .map(|file| Subtitle {
-                source: SubtitleSource::File(&file.name),
-                codec: &file.codec,
-                form: file.form,
-            }),
-        None => needed_subtitle(facts, audio)
-            .and_then(|index| track_subtitle(facts, index)),
+/// How an app gets subtitles on the screen while something else plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// They are in what plays, for the player to draw.
+    Player,
+    /// The app loads them beside it.
+    File(SubtitleFormat),
+    /// The server has to make something else of the film.
+    Server,
+}
+
+/// Every subtitle track that can be shown while `plan` plays, and how.
+pub(crate) fn subtitle_ways<'a>(
+    situation: &Situation<'a>,
+    plan: &Plan,
+    server: &dyn Converter,
+) -> Vec<(SubtitleChoice, &'a Label, Way)> {
+    let device = &situation.request.device;
+    let mut players = device.players.iter();
+    let Some(player) = players.find(|one| one.name == plan.player) else {
+        return Vec::new();
     };
-    Some(Selection {
-        video: facts.main_video()?,
-        audio,
-        subtitle,
-    })
-}
-
-fn track_subtitle(facts: &MediaFacts, index: u32) -> Option<Subtitle<'_>> {
-    facts
-        .subtitles
-        .iter()
-        .find(|track| track.index == index)
-        .map(|track| Subtitle {
-            source: SubtitleSource::Track(track.index),
-            codec: &track.codec,
-            form: track.form,
-        })
-}
-
-/// Subtitles a film cannot be followed without: those for foreign lines, or
-/// all of them when the soundtrack is in another language. A default flag on
-/// captions in the film's own language is only a habit of whoever made the
-/// file.
-fn needed_subtitle(
-    facts: &MediaFacts,
-    audio: Option<&AudioTrack>,
-) -> Option<u32> {
-    let spoken = audio.and_then(|track| track.label.language.as_deref());
-    let forced = facts.subtitles.iter().find(|track| {
-        track.label.forced
-            && (spoken.is_none()
-                || track.label.language.is_none()
-                || track.label.language.as_deref() == spoken)
+    let stream = player.stream.as_ref().filter(|_| server.works());
+    let ways = situation.subtitles().filter_map(|one| {
+        let format = || candidate::file_format(player, &one);
+        let made = stream
+            .map(|support| candidate::shown_with_stream(player, support, &one));
+        let made = made.filter(|by| match by {
+            ShownBy::Picture => server.draws(),
+            by => *by != ShownBy::Nobody,
+        });
+        let now = match plan.stream {
+            Some(_) => made,
+            None => Some(candidate::shown_with_original(player, &one)),
+        };
+        let way = match (now, made) {
+            (Some(ShownBy::Player), _) => Way::Player,
+            (Some(ShownBy::File), _) => Way::File(format()?),
+            (_, Some(_)) => Way::Server,
+            _ => return None,
+        };
+        Some((one.choice(), one.label, way))
     });
-    let foreign = || {
-        facts.subtitles.iter().find(|track| {
-            track.label.default
-                && !track.label.commentary
-                && track.label.language.is_some()
-                && spoken.is_some()
-                && track.label.language.as_deref() != spoken
-        })
-    };
-    foreign().or(forced).map(|track| track.index)
+    ways.collect()
 }
 
 /// The largest picture and rate this request allows.

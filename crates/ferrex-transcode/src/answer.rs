@@ -1,23 +1,42 @@
 //! What an app is told about a plan.
 
-use crate::plan::{Plan, Situation, VideoForm};
+use crate::{
+    engine::names,
+    plan::{
+        AudioForm, Converter, Plan, Situation, VideoForm, Way, qualities,
+        subtitle_ways,
+    },
+};
 use ferrex_model::playback::{
+    device::SubtitleFormat,
     facts::Transfer,
     plan::{
-        AudioOutput, Method, Playback, Quality, Reason, ReasonKind, VideoOutput,
+        AudioOutput, Method, Playback, Quality, Reason, ReasonKind,
+        SubtitleChoice, SubtitleDelivery, SubtitleOutput, VideoOutput,
     },
 };
 use uuid::Uuid;
 
-/// The answer to `situation.request`. `reduced` are the qualities to offer
-/// beside the original, and `address` turns the name of an asset into where
-/// the app finds it.
+/// Where an app finds what a server made for it, relative to the address of
+/// the original.
+pub trait Addresses {
+    /// A part of the stream, by its name.
+    fn asset(&self, name: &str) -> String;
+    /// Subtitles to load beside the picture.
+    fn subtitles(
+        &self,
+        choice: &SubtitleChoice,
+        format: SubtitleFormat,
+    ) -> String;
+}
+
+/// The answer to `situation.request`.
 pub fn answer(
     session: Uuid,
     situation: &Situation<'_>,
     plan: &Plan,
-    reduced: Vec<Quality>,
-    address: &dyn Fn(&str) -> String,
+    server: &dyn Converter,
+    addresses: &dyn Addresses,
 ) -> Playback {
     let facts = situation.facts;
     let source = facts.main_video();
@@ -47,34 +66,79 @@ pub fn answer(
             },
         })
     });
+    let original = plan.audio.map(|track| AudioForm {
+        track,
+        encode: None,
+    });
+    let original = original.filter(|_| plan.stream.is_none());
     let tracks = plan.stream.iter().flat_map(|stream| &stream.audio);
-    let audio = tracks.filter_map(|form| {
-        let track = facts.audio.iter().find(|one| one.index == form.track)?;
-        Some(AudioOutput {
+    let tracks = tracks.chain(&original).filter_map(|form| {
+        let track = facts.audio.iter().find(|one| one.index == form.track);
+        Some((form, track?))
+    });
+    let tracks = tracks.collect::<Vec<_>>();
+    let named = names(tracks.iter().map(|(_, track)| &track.label));
+    let audio = tracks.into_iter().zip(named).map(|((form, track), name)| {
+        AudioOutput {
             track: form.track,
+            name: if original.is_none() {
+                name
+            } else {
+                String::new()
+            },
             codec: match form.encode {
                 Some(target) => target.codec.name().into(),
                 None => track.codec.clone(),
             },
             channels: form.encode.map_or(track.channels, |one| one.channels),
             original: form.encode.is_none(),
-        })
+        }
     });
     let audio = audio.collect::<Vec<_>>();
+    let reduced = qualities(situation, server);
     Playback {
         session,
         player: plan.player.clone(),
         method: plan.method,
-        stream: plan.stream.as_ref().map(|_| address("main.m3u8")),
+        stream: plan.stream.as_ref().map(|_| addresses.asset("main.m3u8")),
         note: note(plan, video.as_ref(), audio.first()),
         reasons: plan.reasons.clone(),
         source: Some(facts.clone()),
         video,
         audio,
-        subtitles: Vec::new(),
+        subtitles: subtitles(situation, plan, server, addresses),
         subtitle: plan.subtitle.as_ref().map(|shown| shown.choice.clone()),
         qualities: [vec![Quality::Original], reduced].concat(),
     }
+}
+
+fn subtitles(
+    situation: &Situation<'_>,
+    plan: &Plan,
+    server: &dyn Converter,
+    addresses: &dyn Addresses,
+) -> Vec<SubtitleOutput> {
+    let ways = subtitle_ways(situation, plan, server);
+    let inside = ways.iter().filter(|(.., way)| *way == Way::Player);
+    let named = names(inside.map(|(_, label, _)| *label));
+    let mut named = named.into_iter();
+    let outputs = ways.iter().map(|(choice, label, way)| SubtitleOutput {
+        choice: choice.clone(),
+        label: (*label).clone(),
+        delivery: match way {
+            Way::Player => {
+                let name = named.next();
+                let name = name.filter(|_| plan.stream.is_some());
+                SubtitleDelivery::Player { name }
+            }
+            Way::File(format) => SubtitleDelivery::File {
+                address: addresses.subtitles(choice, *format),
+                format: *format,
+            },
+            Way::Server => SubtitleDelivery::Server,
+        },
+    });
+    outputs.collect()
 }
 
 /// One line for the viewer: what they get, and why it is not the original.
@@ -187,44 +251,136 @@ fn because(reason: &Reason) -> Option<String> {
 mod tests {
     use super::*;
     use crate::plan::{
-        AudioCodec, AudioForm, AudioTarget, Stream, VideoCodec, VideoTarget,
+        AudioCodec, AudioTarget, Stream, VideoCodec, VideoTarget,
     };
     use ferrex_model::playback::{
-        device::{Device, Screen},
-        facts::MediaFacts,
+        defaults::PlaybackDefaults,
+        facts::{MediaFacts, VideoTrack},
         plan::PlaybackRequest,
     };
+    use serde_json::json;
+
+    struct Server;
+
+    impl Converter for Server {
+        fn convert(
+            &self,
+            _source: &VideoTrack,
+            wanted: &VideoTarget,
+        ) -> Option<VideoTarget> {
+            Some(wanted.clone())
+        }
+    }
+
+    struct Here;
+
+    impl Addresses for Here {
+        fn asset(&self, name: &str) -> String {
+            format!("?{name}")
+        }
+
+        fn subtitles(
+            &self,
+            choice: &SubtitleChoice,
+            format: SubtitleFormat,
+        ) -> String {
+            format!("{choice:?} as {format:?}")
+        }
+    }
+
+    /// An AV1 film with DTS and three subtitle tracks, two of them alike.
+    fn film() -> MediaFacts {
+        serde_json::from_value(json!({
+            "container": "matroska", "duration": 60.0, "bit_rate": 30_000_000,
+            "video": [{"index": 0, "codec": "av1", "width": 3840, "height": 2160,
+                "bit_depth": 10, "chroma": "4:2:0", "pixel_format": "yuv420p10le",
+                "transfer": "pq"}],
+            "audio": [{"index": 1, "codec": "dts", "profile": "DTS-HD MA",
+                "channels": 8, "sample_rate": 48000, "language": "eng"}],
+            "subtitles": [
+                {"index": 2, "codec": "subrip", "form": "text", "language": "eng"},
+                {"index": 3, "codec": "hdmv_pgs_subtitle", "form": "image"},
+                {"index": 4, "codec": "ass", "form": "text", "language": "eng"},
+            ],
+        }))
+        .unwrap()
+    }
+
+    fn television(stream: bool) -> PlaybackRequest {
+        serde_json::from_value(json!({"device": {
+            "screen": {"width": 3840, "height": 2160},
+            "audio_channels": 6,
+            "players": [{
+                "name": "tv",
+                "containers": ["matroska"],
+                "video": [{"codec": "hevc", "max_width": 3840, "max_height": 2160,
+                    "bit_depth": 10}],
+                "audio": [{"codec": "eac3", "max_channels": 6},
+                    {"codec": "aac", "max_channels": 2}],
+                "subtitles": ["ass"],
+                "subtitle_files": ["srt"],
+                "stream": {"video": ["hevc"], "audio": ["eac3", "aac"],
+                    "subtitles": stream},
+            }],
+        }}))
+        .unwrap()
+    }
+
+    #[test]
+    fn subtitles_say_where_they_are() {
+        let facts = film();
+        let told = |stream: bool, original: bool| {
+            let request = television(stream);
+            let situation = Situation {
+                facts: &facts,
+                keyframes: None,
+                files: &[],
+                defaults: &PlaybackDefaults::default(),
+                request: &request,
+            };
+            let mut plan = crate::plan::plan(&situation, &Server).unwrap();
+            if original {
+                plan.stream = None;
+            }
+            let told = answer(Uuid::nil(), &situation, &plan, &Server, &Here);
+            assert_eq!(told.subtitle, None);
+            let told = told.subtitles.into_iter();
+            told.map(|one| (one.choice, one.delivery))
+                .collect::<Vec<_>>()
+        };
+        let inside = |index: u32, name: Option<&str>| {
+            let name = name.map(str::to_owned);
+            (
+                SubtitleChoice::Track(index),
+                SubtitleDelivery::Player { name },
+            )
+        };
+        let file = |index: u32| {
+            let format = SubtitleFormat::Srt;
+            let address = format!("Track({index}) as Srt");
+            (
+                SubtitleChoice::Track(index),
+                SubtitleDelivery::File { address, format },
+            )
+        };
+        // Nothing here can draw the pictures of track 3.
+        assert_eq!(
+            told(true, false),
+            [inside(2, Some("eng")), inside(4, Some("eng 2"))]
+        );
+        assert_eq!(told(false, false), [file(2), file(4)]);
+        assert_eq!(told(true, true), [file(2), inside(4, None)]);
+    }
 
     #[test]
     fn the_viewer_is_told_what_changed_and_why() {
-        let facts: MediaFacts = serde_json::from_str(
-            r#"{"container":"matroska","duration":60.0,"bit_rate":30000000,
-            "video":[{"index":0,"codec":"av1","width":3840,"height":2160,"bit_depth":10,
-            "chroma":"4:2:0","pixel_format":"yuv420p10le","transfer":"pq"}],
-            "audio":[{"index":1,"codec":"dts","profile":"DTS-HD MA","channels":8,"sample_rate":48000}]}"#,
-        )
-        .unwrap();
-        let request = PlaybackRequest {
-            device: Device {
-                players: Vec::new(),
-                screen: Screen {
-                    width: 3840,
-                    height: 2160,
-                },
-                audio_channels: 6,
-            },
-            audio: None,
-            subtitle: None,
-            position: None,
-            quality: Quality::Auto,
-            connection: None,
-            failed: Vec::new(),
-            replaces: None,
-        };
+        let facts = film();
+        let request = television(true);
         let situation = Situation {
             facts: &facts,
             keyframes: None,
             files: &[],
+            defaults: &PlaybackDefaults::default(),
             request: &request,
         };
         let reason = |kind, detail: &str| Reason {
@@ -249,21 +405,24 @@ mod tests {
                         bit_rate: 768_000,
                     }),
                 }],
+                subtitles: Vec::new(),
+                subtitle: None,
             }),
+            audio: Some(1),
             subtitle: None,
         };
-        let tell = |plan: &Plan| {
-            let reduced = vec![Quality::P720];
-            answer(Uuid::nil(), &situation, plan, reduced, &|name| name.into())
-        };
+        let tell =
+            |plan: &Plan| answer(Uuid::nil(), &situation, plan, &Server, &Here);
         let told = tell(&plan);
         assert_eq!(
             told.note.unwrap(),
             "Original picture, Dolby Digital Plus 5.1 sound · DTS-HD MA cannot be played here"
         );
-        assert_eq!(told.stream.unwrap(), "main.m3u8");
+        assert_eq!(told.stream.unwrap(), "?main.m3u8");
         assert!(told.video.unwrap().original);
-        assert_eq!(told.qualities, [Quality::Original, Quality::P720]);
+        assert_eq!(told.audio[0].name, "eng");
+        assert_eq!(told.qualities[0], Quality::Original);
+        assert_eq!(told.qualities[1..], Quality::REDUCED);
 
         plan.method = Method::VideoConverted;
         plan.reasons[1] = reason(ReasonKind::VideoCodec, "AV1");

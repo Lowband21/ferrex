@@ -12,10 +12,14 @@ use crate::{
         AudioCodec, AudioForm, AudioTarget, Stream, VideoCodec, VideoForm,
         VideoTarget,
     },
+    subtitles::{find, made},
     tools::Tools,
 };
 use bytes::Bytes;
-use ferrex_model::playback::facts::{DolbyVision, Transfer};
+use ferrex_model::playback::{
+    facts::{DolbyVision, Transfer},
+    plan::SubtitleChoice,
+};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -110,6 +114,7 @@ fn source<'a>(path: &Path, found: &'a Inspection) -> Source<'a> {
         path: path.to_owned(),
         facts: &found.facts,
         keyframes: found.keyframes.as_ref(),
+        files: Vec::new(),
     }
 }
 
@@ -138,6 +143,8 @@ fn open(
             track,
             encode: audio,
         }],
+        subtitles: Vec::new(),
+        subtitle: None,
     };
     Session::new(source(path, found), stream, now).unwrap()
 }
@@ -831,6 +838,242 @@ async fn a_jump_leaves_nothing_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn subtitles_travel_in_the_same_pieces_as_the_picture() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    let words = directory.path().join("film.en.srt");
+    let text = "1\n00:00:01,000 --> 00:00:02,000\nShort\n\n\
+        2\n00:00:03,000 --> 00:00:09,000\nLong\n\n";
+    std::fs::write(&words, text).unwrap();
+    let inside = ["-i", words.to_str().unwrap(), "-map", "0", "-map", "1"];
+    let inside = [&inside[..], &["-map", "2", "-c:s", "ass"]].concat();
+    film(&path, &[&inside, H264].concat(), AC3);
+    let found = inspect(&tools(), &path, Effort::Quick).await.unwrap();
+    let source = Source {
+        files: find(&path),
+        ..source(&path, &found)
+    };
+    let stream = Stream {
+        video: vec![VideoForm::Copy],
+        first: 0,
+        audio: Vec::new(),
+        subtitles: vec![
+            SubtitleChoice::Track(2),
+            SubtitleChoice::File("film.en.srt".into()),
+        ],
+        subtitle: Some(1),
+    };
+    let session = Session::new(source, stream, &now().await).unwrap();
+    let main = session.main_playlist(&|name| format!("?{name}"));
+    for (name, on, language) in
+        [("Track 1", "NO", ""), ("eng", "YES", ",LANGUAGE=\"en\"")]
+    {
+        let entry = format!(
+            "NAME=\"{name}\",DEFAULT={on},AUTOSELECT={on},FORCED=NO{language},URI="
+        );
+        assert!(main.contains(&entry), "{main}");
+    }
+    assert!(main.contains(",SUBTITLES=\"text\"\n?v0.m3u8"), "{main}");
+
+    let read = async |name: String| match session
+        .asset(&name, &|name| format!("?{name}"))
+        .await
+    {
+        Ok(Asset::Playlist(text)) => text,
+        Ok(Asset::Text(text)) => String::from_utf8(text.into()).unwrap(),
+        other => panic!("{name}: {other:?}"),
+    };
+    let edge = session.grid().start_ms(1);
+    assert!((3000..9000).contains(&edge));
+    let edge = format!("00:00:0{}.{:03}", edge / 1000, edge % 1000);
+    let head = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n";
+    for track in ["s0", "s1"] {
+        let pieces = read(format!("{track}.m3u8")).await;
+        assert!(!pieces.contains("EXT-X-MAP"), "{pieces}");
+        assert!(pieces.contains(&format!(",\n?{track}-1.vtt\n")), "{pieces}");
+        assert_eq!(
+            read(format!("{track}-0.vtt")).await,
+            format!(
+                "{head}\n00:00:01.000 --> 00:00:02.000\nShort\n\n\
+                 00:00:03.000 --> {edge}\nLong\n"
+            )
+        );
+        assert_eq!(
+            read(format!("{track}-1.vtt")).await,
+            format!("{head}\n{edge} --> 00:00:09.000\nLong\n")
+        );
+    }
+    for name in ["s0-999.vtt", "s0-0.m4s", "s2.m3u8", "s0.mp4", "s0"] {
+        let missing = session.asset(name, &|_| String::new()).await;
+        assert!(matches!(missing, Err(TrackError::NoSuchPiece)), "{name}");
+    }
+}
+
+/// How bright a part of each picture is, from black to the brightest a
+/// signal can say.
+fn levels(file: &Path, part: &str, deep: bool) -> Vec<f64> {
+    let filter = format!("crop={part},extractplanes=y,scale=1:1:flags=area");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(file)
+        .args(["-an", "-vf", &filter, "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let bytes = output.stdout;
+    if !deep {
+        let share = |one: &u8| (f64::from(*one) - 16.0) / 219.0;
+        return bytes.iter().map(share).collect();
+    }
+    let share =
+        |one: &[u8; 2]| (f64::from(u16::from_le_bytes(*one)) - 64.0) / 876.0;
+    bytes.as_chunks().0.iter().map(share).collect()
+}
+
+/// Where the box of the made subtitles is on a picture of 640 × 360.
+const BOX: &str = "200:24:220:318";
+
+async fn drawing(
+    path: &Path,
+    choice: SubtitleChoice,
+    codec: VideoCodec,
+    transfer: Transfer,
+) -> Session {
+    let found = inspect(&tools(), path, Effort::Thorough).await.unwrap();
+    let source = Source {
+        files: find(path),
+        ..source(path, &found)
+    };
+    let stream = Stream {
+        video: vec![VideoForm::Encode(VideoTarget {
+            codec,
+            width: 640,
+            height: 360,
+            transfer,
+            bit_depth: if codec == VideoCodec::Hevc { 10 } else { 8 },
+            frame_rate: None,
+            bit_rate: 3_000_000,
+            burn: Some(choice),
+        })],
+        first: 0,
+        audio: Vec::new(),
+        subtitles: Vec::new(),
+        subtitle: None,
+    };
+    Session::new(source, stream, &now().await).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn picture_subtitles_are_drawn_where_and_when_they_belong() {
+    let directory = tempfile::tempdir().unwrap();
+    let place = |name: &str| directory.path().join(name);
+    let lines = [(2000, 4000), (7000, 14_000), (16_000, 17_000)];
+    let disc = made::blu_ray(180, &lines);
+    std::fs::write(place("words.sup"), &disc).unwrap();
+    std::fs::write(place("disc.sup"), &disc).unwrap();
+    let (index, pictures) = made::dvd(&lines);
+    std::fs::write(place("dvd.idx"), index).unwrap();
+    std::fs::write(place("dvd.sub"), pictures).unwrap();
+    // Wider than the screens of discs, so that the words are below it.
+    let wide = Film {
+        size: "640x270",
+        seconds: [20; 2],
+        ..Film::default()
+    };
+    let words = place("words.sup");
+    let words = ["-i", words.to_str().unwrap(), "-map", "0", "-map", "1"];
+    let words = [&words[..], &["-map", "2", "-c:s", "copy"]].concat();
+    wide.make(&place("film.mkv"), &[&words, H264, AC3].concat());
+    // A film whose clock starts later than its subtitles'.
+    let later = ["-output_ts_offset", "5"];
+    wide.make(&place("disc.mkv"), &[H264, AC3, &later].concat());
+    wide.make(&place("dvd.mkv"), &[H264, AC3].concat());
+
+    let file = |name: &str| SubtitleChoice::File(name.into());
+    for (film, choice, level) in [
+        ("film.mkv", SubtitleChoice::Track(2), 0.75),
+        ("disc.mkv", file("disc.sup"), 0.75),
+        ("dvd.mkv", file("dvd.idx"), 1.0),
+    ] {
+        let session = async || {
+            let choice = choice.clone();
+            let codec = VideoCodec::H264;
+            drawing(&place(film), choice, codec, Transfer::Sdr).await
+        };
+        let first = session().await;
+        let whole = write(directory.path(), "a.mp4", &all(&first, "v0").await);
+        let bars = levels(&whole, "200:24:220:8", false);
+        assert_eq!(bars.len().abs_diff(480), 0, "{film}");
+        assert!(bars.iter().all(|one| one.abs() < 0.02), "{film}");
+        let picture = levels(&whole, "200:200:220:80", false);
+        assert!(picture.iter().all(|one| *one > 0.2), "{film}");
+        // Common builds of FFmpeg show and clear them a little late.
+        const LATE: f64 = 350.0;
+        for (n, one) in levels(&whole, BOX, false).iter().enumerate() {
+            let time = n as f64 * 1001.0 / 24.0;
+            let during = |late_start: f64, late_end: f64| {
+                lines.iter().any(|(start, end)| {
+                    let start = *start as f64 + late_start;
+                    (start..*end as f64 + late_end).contains(&time)
+                })
+            };
+            if during(LATE, -50.0) {
+                assert!((one - level).abs() < 0.05, "{film} {time}: {one}");
+            } else if !during(-50.0, LATE) {
+                assert!(one.abs() < 0.05, "{film} {time}: {one}");
+            }
+        }
+
+        // A run that starts while words are on the screen has them at once.
+        let again = session().await;
+        let starts = |n: &usize| again.grid().start_ms(*n);
+        let mut pieces = 0..again.grid().len();
+        let n = pieces
+            .find(|n| (8000..12_000).contains(&starts(n)))
+            .unwrap();
+        let part = piece(&again, "v0", n).await;
+        let parts = [head(&again, "v0").await.to_vec(), part];
+        let part = write(directory.path(), "b.mp4", &parts);
+        let early = &levels(&part, BOX, false)[..24];
+        for one in early {
+            assert!((one - level).abs() < 0.05, "{film}: {early:?}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drawn_words_are_as_bright_in_hdr_as_a_disc_has_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("film.mkv");
+    let brief = Film {
+        seconds: [5; 2],
+        ..Film::default()
+    };
+    let picture = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params"];
+    let settings = "log-level=error:keyint=48:transfer=smpte2084:\
+                    colorprim=bt2020:colormatrix=bt2020nc";
+    let settings = [settings, "-pix_fmt", "yuv420p10le"];
+    brief.make(&path, &[&picture[..], &settings, AAC].concat());
+    for (white, codec, transfer, level) in [
+        // Made for SDR, and drawn into HDR.
+        (191, VideoCodec::Hevc, Transfer::Pq, 0.6),
+        // The other way round.
+        (147, VideoCodec::H264, Transfer::Sdr, 0.8),
+    ] {
+        let words = made::blu_ray(white, &[(1000, 4000)]);
+        std::fs::write(directory.path().join("film.sup"), words).unwrap();
+        let choice = SubtitleChoice::File("film.sup".into());
+        let session = drawing(&path, choice, codec, transfer).await;
+        let whole = all(&session, "v0").await;
+        let made = write(directory.path(), "made.mp4", &whole);
+        let deep = codec == VideoCodec::Hevc;
+        for one in &levels(&made, BOX, deep)[48..84] {
+            assert!((one - level).abs() < 0.04, "{transfer:?}: {one}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_says_what_each_track_needs() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("film.mkv");
@@ -850,6 +1093,8 @@ async fn a_playlist_says_what_each_track_needs() {
             },
             other,
         ],
+        subtitles: Vec::new(),
+        subtitle: None,
     };
     let now = now().await;
     let main = |found: &Inspection| {
