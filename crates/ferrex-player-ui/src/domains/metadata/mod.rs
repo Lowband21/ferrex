@@ -15,9 +15,14 @@ use ferrex_player_api::services::api::ApiService;
 use iced::Task;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Instant,
 };
+
+/// The player retains the wake channel across connection epochs. Only the
+/// current image loader borrows the receiving end.
+pub type ImageWakeReceiver =
+    Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>>;
 
 /// Cross-domain events relevant to metadata/image state.
 pub trait MetadataExternalEvent {
@@ -34,8 +39,6 @@ pub struct MetadataDomainState {
     pub tmdb_poster_urls: HashMap<String, String>,
     pub metadata_fetch_attempts: HashMap<String, Instant>,
     pub image_service: Arc<UnifiedImageService>,
-    pub image_receiver:
-        Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
     pub planner_handle: Option<PlannerHandle>,
     pub planner_join: Option<tokio::task::JoinHandle<()>>,
     pub api_service: Option<Arc<dyn ApiService>>,
@@ -55,7 +58,6 @@ impl MetadataDomainState {
             tmdb_poster_urls: HashMap::new(),
             metadata_fetch_attempts: HashMap::new(),
             image_service,
-            image_receiver: Arc::new(Mutex::new(None)),
             planner_handle: Some(planner_handle),
             planner_join: Some(planner_join),
             api_service,

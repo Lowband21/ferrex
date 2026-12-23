@@ -1,6 +1,8 @@
 use super::MetadataMessage;
 
-use crate::domains::metadata::image_service::UnifiedImageService;
+use crate::domains::metadata::{
+    ImageWakeReceiver, image_service::UnifiedImageService,
+};
 use crate::infra::cache::handle_from_encoded_bytes;
 use crate::infra::image_log::log_fetch_failure_once;
 use crate::infra::service_registry::get_image_service;
@@ -23,15 +25,15 @@ use futures::{
 
 use iced::Subscription;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
-use tokio::sync::Semaphore;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{OwnedMutexGuard, Semaphore, mpsc::UnboundedReceiver};
 use uuid::Uuid;
 
 /// Creates a subscription for loading images from the server
 pub(crate) fn image_loading(
     api_service: Arc<dyn ApiService>,
     server_url: String,
-    receiver: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
+    receiver: ImageWakeReceiver,
     disk_cache: Option<Arc<PlayerDiskImageCache>>,
 ) -> Subscription<MetadataMessage> {
     // Subscription data that includes both ID and context
@@ -40,7 +42,7 @@ pub(crate) fn image_loading(
         id: u64,
         api_service: Arc<dyn ApiService>,
         server_url: String,
-        receiver: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
+        receiver: ImageWakeReceiver,
         disk_cache: Option<Arc<PlayerDiskImageCache>>,
     }
 
@@ -214,15 +216,32 @@ async fn decode_off_runtime(
 fn image_loader_stream_concurrent(
     api_service: Arc<dyn ApiService>,
     server_url: String,
-    wake_receiver_arc: Arc<
-        Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>,
-    >,
+    receiver: ImageWakeReceiver,
+    disk_cache: Option<Arc<PlayerDiskImageCache>>,
+) -> impl futures::Stream<Item = MetadataMessage> {
+    // Sign-in replaces the epoch-scoped subscription on the same State.
+    // Dropping the old stream releases its guard, even during recv(). Acquire
+    // before checking the queue so demand during the handoff is also seen.
+    stream::once(receiver.lock_owned()).flat_map(move |receiver| {
+        run_image_loader(
+            api_service.clone(),
+            server_url.clone(),
+            receiver,
+            disk_cache.clone(),
+        )
+    })
+}
+
+fn run_image_loader(
+    api_service: Arc<dyn ApiService>,
+    server_url: String,
+    receiver: OwnedMutexGuard<UnboundedReceiver<()>>,
     disk_cache: Option<Arc<PlayerDiskImageCache>>,
 ) -> impl futures::Stream<Item = MetadataMessage> {
     enum ImageLoaderState {
         Running {
             last_spawn_time: Option<std::time::Instant>,
-            receiver: Option<tokio::sync::mpsc::UnboundedReceiver<()>>,
+            receiver: OwnedMutexGuard<UnboundedReceiver<()>>,
             inflight:
                 FuturesUnordered<tokio::task::JoinHandle<MetadataMessage>>,
         },
@@ -233,13 +252,12 @@ fn image_loader_stream_concurrent(
     stream::unfold(
         ImageLoaderState::Running {
             last_spawn_time: None,
-            receiver: None,
+            receiver,
             inflight: FuturesUnordered::new(),
         },
         move |state| {
             let server_url = server_url.clone();
             let api_service = Arc::clone(&api_service);
-            let wake_receiver_arc = Arc::clone(&wake_receiver_arc);
             let disk_cache = disk_cache.clone();
             async move {
                 match state {
@@ -599,18 +617,8 @@ fn image_loader_stream_concurrent(
                             ));
                         }
 
-                        // No tasks: wait for wake-up
-                        if receiver.is_none()
-                            && let Ok(mut guard) = wake_receiver_arc.lock()
-                            && let Some(res) = guard.take()
-                        {
-                            receiver = Some(res);
-                        }
-                        // A subscription owns the receiver after taking it.
-                        // Replacement subscriptions cannot reclaim a dropped
-                        // receiver, and a closed channel cannot wake us again.
-                        // End either stream instead of producing ready NoOps.
-                        receiver.as_mut()?.recv().await?;
+                        // A closed channel must end the stream without spinning.
+                        receiver.recv().await?;
 
                         Some((
                             MetadataMessage::NoOp,
@@ -633,6 +641,140 @@ mod tests {
     use crate::infra::testing::stubs::TestApiService;
     use futures::FutureExt;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn cold_home_poster_loads_after_interactive_sign_in() {
+        use crate::connection::testing::{sign_in, signed_out};
+        use crate::domains::metadata::update::update_metadata;
+        use crate::infra::cache::PlayerDiskImageCacheLimits;
+        use crate::infra::service_registry::init_registry;
+        use crate::state::State;
+        use ferrex_core::infra::cache::ImageCacheRoot;
+        use ferrex_core::player_prelude::{
+            ImageManifestResponse, ImageManifestResult, PosterSize,
+        };
+        use image::ImageEncoder;
+        use tokio::io::{
+            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader,
+        };
+
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut state = Box::new(State::new(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        )));
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(
+            PlayerDiskImageCache::try_new_for_root(
+                ImageCacheRoot::new(dir.path().join("images")),
+                PlayerDiskImageCacheLimits::defaults(),
+            )
+            .unwrap(),
+        );
+        state.disk_image_cache = Some(cache.clone());
+        init_registry(state.image_service.clone());
+        let loader = |state: &State| {
+            Box::pin(image_loader_stream_concurrent(
+                state.api_service.clone(),
+                state.server_url.clone(),
+                state.image_receiver.clone(),
+                state.disk_image_cache.clone(),
+            ))
+        };
+
+        // The app keys subscriptions by connection epoch. Let the signed-out
+        // loader go idle, then replace it before Home has any image demand.
+        signed_out(&mut state);
+        let epoch = state.connection.epoch();
+        let mut before = loader(&state);
+        assert!(before.next().now_or_never().is_none());
+        sign_in(&mut state);
+        assert_ne!(epoch, state.connection.epoch());
+        drop(before);
+        let mut after = loader(&state);
+        assert!(
+            after.next().now_or_never().is_none(),
+            "new loader stopped before Home arrived"
+        );
+
+        let request = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        assert!(cache.read_bytes(&request).await.is_none());
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[80; 24], 2, 3, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let manifest =
+            rkyv::to_bytes::<rkyv::rancor::Error>(&ImageManifestResponse {
+                results: vec![ImageManifestResult {
+                    iid: request.iid,
+                    imz: request.size,
+                    status: ImageManifestStatus::Ready {
+                        token: "abcd".into(),
+                        byte_len: png.len() as u64,
+                    },
+                }],
+            })
+            .unwrap();
+        let serve = async {
+            for (expected, bytes) in [
+                ("POST /api/v1/images/manifest ", manifest.as_slice()),
+                ("GET /api/v1/images/blob/abcd ", png.as_slice()),
+            ] {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with(expected), "{line}");
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line
+                        .to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(bytes).await.unwrap();
+            }
+        };
+        state.image_service.request_image(request.clone());
+        let load = async {
+            loop {
+                let message = after.next().await.expect("loader ended");
+                match message {
+                    MetadataMessage::NoOp => continue,
+                    MetadataMessage::UnifiedImageLoaded(..) => {
+                        drop(update_metadata(&mut state, message));
+                        break;
+                    }
+                    other => panic!("unexpected image result: {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, load)
+        })
+        .await
+        .expect("poster request stalled after sign-in");
+        assert!(state.image_service.get(&request).is_some());
+        assert_eq!(cache.read_bytes(&request).await.unwrap(), png);
+        assert!(after.next().now_or_never().is_none());
+    }
 
     #[test]
     fn only_readable_images_pass_the_cache_and_response_check() {
@@ -663,45 +805,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_loader_terminates_without_a_live_wake_receiver() {
+    async fn replacing_an_idle_loader_preserves_wakes_and_stops_on_close() {
         let api: Arc<dyn ApiService> = Arc::new(TestApiService::default());
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        drop(sender);
-
-        // Replacing the emulator leaves no receiver in retained State. A
-        // disconnected receiver has the same terminal behavior; neither may
-        // continuously produce NoOp events and prevent the UI from settling.
-        for receiver in [None, Some(receiver)] {
-            let stream = image_loader_stream_concurrent(
-                Arc::clone(&api),
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let loader = || {
+            Box::pin(image_loader_stream_concurrent(
+                api.clone(),
                 String::new(),
-                Arc::new(Mutex::new(receiver)),
+                receiver.clone(),
                 None,
-            );
-            futures::pin_mut!(stream);
-            assert!(
-                tokio::time::timeout(Duration::from_secs(1), stream.next())
-                    .await
-                    .expect("a terminal wake receiver must not block")
-                    .is_none(),
-                "a terminal wake receiver must not produce NoOp messages"
-            );
-        }
-
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let stream = image_loader_stream_concurrent(
-            api,
-            String::new(),
-            Arc::new(Mutex::new(Some(receiver))),
-            None,
-        );
-        futures::pin_mut!(stream);
-        assert!(stream.next().now_or_never().is_none());
+            ))
+        };
+        let mut old = loader();
+        assert!(old.next().now_or_never().is_none());
+        let mut next = loader();
+        assert!(next.next().now_or_never().is_none());
         sender.send(()).unwrap();
-        assert!(matches!(stream.next().await, Some(MetadataMessage::NoOp)));
-        assert!(stream.next().now_or_never().is_none());
-        drop(sender);
-        assert!(stream.next().await.is_none());
+        drop(old);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            assert!(matches!(next.next().await, Some(MetadataMessage::NoOp)));
+            assert!(next.next().now_or_never().is_none());
+            drop(sender);
+            assert!(next.next().await.is_none());
+            assert!(loader().next().await.is_none());
+        })
+        .await
+        .expect("a replaced or disconnected image stream stalled");
     }
 
     #[tokio::test]

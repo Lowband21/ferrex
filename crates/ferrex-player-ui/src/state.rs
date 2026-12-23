@@ -10,7 +10,10 @@ use crate::{
         auth::{AuthDomainState, AuthManager},
         library::LibraryDomainState,
         media::MediaDomainState,
-        metadata::{MetadataDomainState, image_service::UnifiedImageService},
+        metadata::{
+            ImageWakeReceiver, MetadataDomainState,
+            image_service::UnifiedImageService,
+        },
         player::PlayerDomain,
         search::SearchDomain,
         settings::SettingsDomainState,
@@ -131,8 +134,7 @@ pub struct State {
     pub scan_monitor: crate::domains::library::update_handlers::scan_monitor::ScanMonitorState,
     /// The connection lifecycle's verified receipt, while access may be used.
     pub content_access: Option<ferrex_player_api::content_access::ContentAccessReceipt>,
-    pub image_receiver:
-        Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
+    pub image_receiver: ImageWakeReceiver,
     /// Top-level application state
     pub loading: bool,
     pub is_authenticated: bool,
@@ -525,7 +527,7 @@ impl State {
             disk_media_repo_cache,
             scan_monitor: Default::default(),
             content_access: None,
-            image_receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
+            image_receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
             loading: true,
             is_authenticated: false,
             window_size: iced::Size::new(1280.0, 720.0),
