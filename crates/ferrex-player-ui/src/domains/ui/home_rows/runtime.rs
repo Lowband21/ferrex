@@ -263,7 +263,11 @@ pub fn initialize(state: &mut State) {
             .state
             .carousel_registry
             .get(&spec.key.carousel)
-            .map_or(width, |vc| vc.viewport_width);
+            .map_or_else(||{
+                let inset=super::view::rail_inset(state,spec.kind);
+                let reserved=crate::infra::constants::grid::VERTICAL_SCROLLBAR_RESERVED_WIDTH;
+                (width-inset-inset.max(reserved)).max(1.)
+            }, |vc| vc.viewport_width);
         let total = spec.total;
         let metrics = super::view::row_geometry(state, spec.kind);
         let channel_scrollable = (channels::slot_count(state, &spec.key.query)

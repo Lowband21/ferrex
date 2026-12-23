@@ -32,14 +32,26 @@ pub(crate) fn wide_action<'a>(
     } else {
         ControlRole::Secondary
     };
-    let control = button(
-        iced::widget::text(label)
-            .size(sizes.scale(14.))
-            .wrapping(iced::widget::text::Wrapping::None),
-    )
-    .padding([sizes.scale(8.), sizes.scale(12.)])
-    .on_press(message.clone())
-    .style(ControlStyle::desktop(sizes).button(role, Default::default()));
+    let text = iced::widget::text(label)
+        .size(sizes.scale(14.))
+        .font(iced::Font {
+            weight: iced::font::Weight::Medium,
+            ..iced::Font::with_name("Inter")
+        })
+        .wrapping(iced::widget::text::Wrapping::None);
+    let mut content = row![]
+        .spacing(sizes.scale(6.))
+        .align_y(iced::Alignment::Center);
+    if primary {
+        content = content.push(crate::common::ui_utils::icon_text_with_size(
+            lucide_icons::Icon::Play,
+            sizes.scale(15.),
+        ));
+    }
+    let control = button(content.push(text))
+        .padding([sizes.scale(9.), sizes.scale(12.)])
+        .on_press(message.clone())
+        .style(ControlStyle::desktop(sizes).button(role, Default::default()));
     media_action(
         control,
         message,
@@ -310,7 +322,11 @@ pub(crate) fn wide_discovery_card<'a>(
             poster_identity: identity,
             media_id: Some(item.media_id),
             title: item.title.clone(),
-            metadata: item.subtitle.clone().unwrap_or_default(),
+            metadata: if state.interface_mode.is_tenfoot() {
+                item.subtitle.clone().unwrap_or_default()
+            } else {
+                continue_metadata(item)
+            },
             synopsis: item.reason.clone(),
             backdrop: item.backdrop_iid,
         },
@@ -319,6 +335,40 @@ pub(crate) fn wide_discovery_card<'a>(
         priority,
         actions,
     )
+}
+
+/// Time remaining comes from the disclosed position on this Home card.
+/// Do not infer the next episode or round a nearly-finished title to zero.
+fn continue_metadata(item: &DiscoveryItem) -> String {
+    let label = item
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| item.release_year.map(|year| year.to_string()));
+    let remaining = item.watch.as_ref().and_then(|watch| {
+        let position = watch.position_seconds?;
+        let duration = watch.duration_seconds?;
+        if !position.is_finite()
+            || !duration.is_finite()
+            || position <= 0.
+            || position >= duration
+        {
+            return None;
+        }
+        let minutes = ((duration - position) / 60.).ceil() as u32;
+        Some(match (minutes / 60, minutes % 60) {
+            (0, m) => format!("{m} min left"),
+            (h, 0) => format!("{h}h left"),
+            (h, m) => format!("{h}h {m}m left"),
+        })
+    });
+    label
+        .into_iter()
+        .chain(remaining)
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Render inputs only. These keys never establish catalogue or library identity.
@@ -352,13 +402,19 @@ fn wide_card_content<'a>(
     let primary = iced::Color::from_rgb8(242, 242, 235);
     let muted = iced::Color::from_rgb8(179, 192, 194);
     let text_cache = super::card_text::cache(state);
-    let card_text = |content, size, lines, color| {
-        super::card_text::bounded_text(
+    use super::card_text::Treatment;
+    let card_text = |content, size, lines, color, treatment| {
+        super::card_text::styled(
             Some(text_cache),
             content,
             size,
             lines,
             color,
+            if state.interface_mode.is_tenfoot() {
+                Treatment::Label
+            } else {
+                treatment
+            },
         )
     };
     let art_height = if card.natural_height {
@@ -426,8 +482,20 @@ fn wide_card_content<'a>(
         );
     let heading = container(
         column![
-            card_text(card.title.clone(), 22.0 * scale, 2, primary),
-            card_text(card.metadata.clone(), 14.0 * scale, 1, muted)
+            card_text(
+                card.title.clone(),
+                22.0 * scale,
+                2,
+                primary,
+                Treatment::Heading
+            ),
+            card_text(
+                card.metadata.clone(),
+                14.0 * scale,
+                1,
+                muted,
+                Treatment::Label
+            )
         ]
         .spacing(6.0 * scale),
     )
@@ -439,7 +507,13 @@ fn wide_card_content<'a>(
     });
     let mut reading = column![heading].spacing(10.0 * scale);
     if let Some(synopsis) = card.synopsis {
-        reading = reading.push(card_text(synopsis, 14.0 * scale, 4, muted));
+        reading = reading.push(card_text(
+            synopsis,
+            14.0 * scale,
+            4,
+            muted,
+            Treatment::Synopsis,
+        ));
     }
     reading = reading
         .push(Space::new().height(if card.natural_height {
@@ -576,17 +650,64 @@ pub fn sections_indexed_inset<'a, Message: Clone + 'a>(
     render_card: impl Fn(usize, usize, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
+    aligned_sections(
+        groups,
+        retained,
+        geometry,
+        inset,
+        None,
+        render_card,
+        on_scroll,
+    )
+}
+
+pub(crate) struct SectionHeading {
+    pub(crate) art_inset: f32,
+    pub(crate) title_size: f32,
+}
+
+pub(crate) fn aligned_sections<'a, Message: Clone + 'a>(
+    groups: &[(&str, usize)],
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    inset: f32,
+    heading: Option<SectionHeading>,
+    render_card: impl Fn(usize, usize, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
     let mut content = column![].spacing(0);
     let mut top = 0.0;
-    let header = 48.0;
+    let header = SurfaceGeometry::SECTION_HEIGHT;
+    // The centered block includes empty columns at the end of a short
+    // row. Match its left edge, then account for the poster's own padding.
+    let full_width = geometry.columns as f32 * geometry.card_width
+        + geometry.columns.saturating_sub(1) as f32 * geometry.gap;
+    let heading_row = |label: String, title: bool| -> Element<'a, Message> {
+        let Some(heading) = &heading else {
+            let line = text(label);
+            return container(if title { line.size(24) } else { line })
+                .height(header)
+                .into();
+        };
+        let size = heading.title_size.min(header / 1.25);
+        let line = text(label)
+            .size(if title { size } else { size * 0.7 })
+            .shaping(iced::widget::text::Shaping::Advanced);
+        container(
+            container(line)
+                .padding(iced::Padding::ZERO.left(heading.art_inset))
+                .width(full_width)
+                .center_y(header),
+        )
+        .center_x(Length::Fill)
+        .into()
+    };
     for (group, (label, count)) in groups.iter().enumerate() {
-        content = content
-            .push(container(text(label.to_string()).size(24)).height(header));
+        content = content.push(heading_row(label.to_string(), true));
         top += header;
         if *count == 0 {
-            content = content.push(
-                container(text("No titles available yet")).height(header),
-            );
+            content = content
+                .push(heading_row("No titles available yet".into(), false));
             top += header;
             continue;
         }
@@ -606,8 +727,6 @@ pub fn sections_indexed_inset<'a, Message: Clone + 'a>(
                         .height(geometry.card_height),
                 );
             }
-            let full_width = geometry.columns as f32 * geometry.card_width
-                + geometry.columns.saturating_sub(1) as f32 * geometry.gap;
             content = content.push(if inset > 0.0 {
                 container(cards.width(full_width))
                     .width(Length::Fill)

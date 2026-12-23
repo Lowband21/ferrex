@@ -153,9 +153,14 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
                     &sizes.font,
                     &carousel_layout,
                     grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
-                    info,
-                    see_all,
-                    disclosure,
+                    Some(virtual_carousel::view::HomeHeader {
+                        sizes,
+                        page_inset: page_inset(state),
+                        rail_inset: rail_inset(state, section.kind),
+                        info,
+                        see_all,
+                        disclosure,
+                    }),
                 );
                 content = content.push(container(view).height(measured.height));
                 continue;
@@ -214,13 +219,7 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         }
         content = content.push(
             container(status)
-                .padding([
-                    0.0,
-                    library_surface::view::content_inset(
-                        state.window_size.width,
-                        sizes.scale,
-                    ),
-                ])
+                .padding([0.0, page_inset(state)])
                 .height(measured.height),
         );
     }
@@ -332,6 +331,27 @@ fn source_channel_card<'a>(
         )
     }
 }
+fn page_inset(state: &State) -> f32 {
+    library_surface::view::content_inset(
+        state.window_size.width,
+        state.domains.ui.state.size_provider.scale,
+    )
+}
+/// Centre the poster in its existing effect padding. Its visible left edge
+/// lines up with wide artwork and the section heading.
+pub(super) fn rail_inset(state: &State, kind: HomeRowKind) -> f32 {
+    let layout = &state.domains.ui.state.scaled_layout;
+    let padding = if matches!(
+        kind,
+        HomeRowKind::ContinueWatching | HomeRowKind::Channels
+    ) {
+        0.
+    } else {
+        (layout.container_width - layout.poster_width).max(0.) / 2.
+    };
+    (page_inset(state) - padding).max(0.)
+}
+
 /// Existing wide/reflection and portrait geometry, independently of Channels.
 pub(super) fn layout_card_geometry(
     state: &State,

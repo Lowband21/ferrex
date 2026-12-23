@@ -168,6 +168,10 @@ pub struct SurfaceGeometry {
     pub gap: f32,
 }
 impl SurfaceGeometry {
+    /// One heading or empty-row slot. Shared by layout, scroll anchors,
+    /// image demand and visibility checks for All libraries.
+    pub const SECTION_HEIGHT: f32 = 48.0;
+
     pub fn new(
         mode: ViewMode,
         width: f32,
@@ -255,9 +259,9 @@ impl SurfaceGeometry {
     ) -> Option<ItemKey> {
         let mut top = 0.0;
         for items in groups {
-            top += 48.0;
+            top += SurfaceGeometry::SECTION_HEIGHT;
             let height = if items.is_empty() {
-                48.0
+                SurfaceGeometry::SECTION_HEIGHT
             } else {
                 items.len().div_ceil(self.columns) as f32 * self.row_height
             };
@@ -288,12 +292,12 @@ impl SurfaceGeometry {
         };
         let mut top = 0.0;
         for items in groups {
-            top += 48.0;
+            top += SurfaceGeometry::SECTION_HEIGHT;
             if let Some(index) = items.iter().position(|i| &i.key == key) {
                 return top + (index / self.columns) as f32 * self.row_height;
             }
             top += if items.is_empty() {
-                48.0
+                SurfaceGeometry::SECTION_HEIGHT
             } else {
                 items.len().div_ceil(self.columns) as f32 * self.row_height
             };

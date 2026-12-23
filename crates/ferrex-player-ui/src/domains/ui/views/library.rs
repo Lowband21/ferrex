@@ -683,11 +683,24 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             .snapshot
             .as_ref()
             .expect("applied index has verified authority");
-        let grid = library_surface::view::sections_indexed_inset(
+        let layout = &state.domains.ui.state.scaled_layout;
+        let heading = (!state.interface_mode.is_tenfoot()).then(|| {
+            library_surface::view::SectionHeading {
+                art_inset: if mode == ViewMode::Posters {
+                    ((layout.container_width - layout.poster_width) * 0.5)
+                        .max(0.)
+                } else {
+                    0.
+                },
+                title_size: state.domains.ui.state.size_provider.font.title,
+            }
+        });
+        let grid = library_surface::view::aligned_sections(
             &[("Movies", groups[0].len()), ("Series", groups[1].len())],
             retained,
             geometry(state, mode, size.width),
             desktop_content_inset(state),
+            heading,
             |group, index, g| {
                 library_surface::catalogue::visible_card(
                     state,
@@ -700,14 +713,15 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                         g,
                         index / g.columns,
                         if group == 0 {
-                            48.0
+                            SurfaceGeometry::SECTION_HEIGHT
                         } else {
-                            96.0 + if groups[0].is_empty() {
-                                48.0
-                            } else {
-                                groups[0].len().div_ceil(g.columns) as f32
-                                    * g.row_height
-                            }
+                            2. * SurfaceGeometry::SECTION_HEIGHT
+                                + if groups[0].is_empty() {
+                                    SurfaceGeometry::SECTION_HEIGHT
+                                } else {
+                                    groups[0].len().div_ceil(g.columns) as f32
+                                        * g.row_height
+                                }
                         },
                     ),
                 )

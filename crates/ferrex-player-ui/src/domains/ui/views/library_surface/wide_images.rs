@@ -116,7 +116,7 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
                 crate::domains::ui::library_ui::all_libraries::applied(state)?;
             let mut top = 0.0;
             for group in applied.index.groups() {
-                top += 48.0;
+                top += SurfaceGeometry::SECTION_HEIGHT;
                 for row in geometry.section_rows(group.len(), top, surface) {
                     if keys.len() >= 48 {
                         break;
@@ -131,7 +131,7 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
                     }
                 }
                 top += if group.is_empty() {
-                    48.0
+                    SurfaceGeometry::SECTION_HEIGHT
                 } else {
                     group.len().div_ceil(geometry.columns) as f32
                         * geometry.row_height

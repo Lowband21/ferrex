@@ -20,9 +20,9 @@ impl BrowseIndex {
     ) -> Option<MediaKey> {
         let mut top = 0.0;
         for items in self.groups() {
-            top += 48.0;
+            top += SurfaceGeometry::SECTION_HEIGHT;
             let height = if items.is_empty() {
-                48.0
+                SurfaceGeometry::SECTION_HEIGHT
             } else {
                 items.len().div_ceil(geometry.columns) as f32
                     * geometry.row_height
@@ -49,7 +49,7 @@ impl BrowseIndex {
         let mut result = Vec::new();
         let mut top = 0.0;
         for items in self.groups() {
-            top += 48.0;
+            top += SurfaceGeometry::SECTION_HEIGHT;
             let rows = geometry.section_rows(items.len(), top, surface);
             let start = (rows.start * geometry.columns).min(items.len());
             let end = (rows.end * geometry.columns).min(items.len());
@@ -60,7 +60,7 @@ impl BrowseIndex {
                     .take(limit.saturating_sub(result.len())),
             );
             top += if items.is_empty() {
-                48.0
+                SurfaceGeometry::SECTION_HEIGHT
             } else {
                 items.len().div_ceil(geometry.columns) as f32
                     * geometry.row_height
@@ -76,13 +76,13 @@ impl BrowseIndex {
         let Some(key) = key else { return 0.0 };
         let mut top = 0.0;
         for items in self.groups() {
-            top += 48.0;
+            top += SurfaceGeometry::SECTION_HEIGHT;
             if let Some(index) = items.iter().position(|media| *media == key) {
                 return top
                     + (index / geometry.columns) as f32 * geometry.row_height;
             }
             top += if items.is_empty() {
-                48.0
+                SurfaceGeometry::SECTION_HEIGHT
             } else {
                 items.len().div_ceil(geometry.columns) as f32
                     * geometry.row_height

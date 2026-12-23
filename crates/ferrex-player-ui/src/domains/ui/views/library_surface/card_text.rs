@@ -23,8 +23,19 @@ use std::{cell::RefCell, collections::VecDeque};
 const CAPACITY: usize = 128;
 const MAX_CONTENT_BYTES: usize = 1024;
 
+/// A role changes both glyph metrics and the truncation boundary. Include
+/// it in the retained shape so a reused card cannot inherit the wrong cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Treatment {
+    #[default]
+    Label,
+    Heading,
+    Synopsis,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
+    treatment: Treatment,
     content: String,
     size: u32,
     width: u32,
@@ -188,7 +199,19 @@ pub(crate) fn bounded_text<'a, Message: 'a>(
     lines: usize,
     color: Color,
 ) -> Element<'a, Message> {
+    styled(cache, content, size, lines, color, Treatment::Label)
+}
+
+pub(crate) fn styled<'a, Message: 'a>(
+    cache: Option<&'a Cache>,
+    content: String,
+    size: f32,
+    lines: usize,
+    color: Color,
+    treatment: Treatment,
+) -> Element<'a, Message> {
     Element::new(BoundedText {
+        treatment,
         content: if content.contains(['\r', '\n']) {
             content.replace(['\r', '\n'], " ")
         } else {
@@ -202,6 +225,7 @@ pub(crate) fn bounded_text<'a, Message: 'a>(
 }
 
 struct BoundedText<'a> {
+    treatment: Treatment,
     cache: Option<&'a Cache>,
     content: String,
     size: f32,
@@ -222,13 +246,21 @@ impl Shaped {
 
     fn update(&mut self, label: &BoundedText<'_>, width: f32) -> bool {
         // One extra line detects overflow without laying out an entire synopsis.
-        let line = label.size * 1.2;
+        let (weight, leading) = match label.treatment {
+            Treatment::Label => (iced::font::Weight::Normal, 1.2),
+            Treatment::Heading => (iced::font::Weight::Semibold, 1.2),
+            Treatment::Synopsis => (iced::font::Weight::Normal, 1.36),
+        };
+        let line = label.size * leading;
         let text = Text {
             content: label.content.as_str(),
             bounds: Size::new(width, (label.lines + 1) as f32 * line),
             size: label.size.into(),
-            line_height: LineHeight::Relative(1.2),
-            font: Font::with_name("Inter"),
+            line_height: LineHeight::Relative(leading),
+            font: Font {
+                weight,
+                ..Font::with_name("Inter")
+            },
             align_x: Default::default(),
             align_y: iced::alignment::Vertical::Top,
             shaping: Shaping::Advanced,
@@ -299,6 +331,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for BoundedText<'_> {
         let state = tree.state.downcast_mut::<Shaped>();
         let width = limits.max().width.max(1.);
         let key = || Key {
+            treatment: self.treatment,
             content: self.content.clone(),
             size: self.size.to_bits(),
             width: width.to_bits(),
@@ -374,6 +407,7 @@ mod tests {
     use super::*;
     fn label(content: &str) -> BoundedText<'static> {
         BoundedText {
+            treatment: Treatment::Label,
             cache: None,
             content: content.into(),
             size: 15.,
