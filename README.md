@@ -79,6 +79,8 @@ Optional performance preset (huge pages + io_uring + larger Postgres buffers):
 docker compose -f docker-compose.yml -f docker-compose.perf.yml up -d
 ```
 
+The server converts films that a device cannot play. To let it use Intel, AMD or NVIDIA graphics, see [Converting films](https://ferrexmedia.org/operator/conversion/).
+
 Unraid note: see the [Unraid deployment notes](https://ferrexmedia.org/operator/unraid/) for recommended paths and `PUID`/`PGID` support.
 
 ### Development (build from source)

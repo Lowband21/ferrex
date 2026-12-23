@@ -7,7 +7,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Lowband21/ferrex/issues</Support>
   <Project>https://github.com/Lowband21/ferrex</Project>
-  <Overview>Ferrex is a native media server and player focused on delivering a smooth, low-latency experience with hardware-accelerated playback. Features responsive UI, animated poster grids, and Wayland HDR support. This container runs only the server: it needs a separate PostgreSQL database and Redis instance, set through DATABASE_URL and REDIS_URL.</Overview>
+  <Overview>Ferrex is a native media server and player focused on delivering a smooth, low-latency experience with hardware-accelerated playback. Features responsive UI, animated poster grids, and Wayland HDR support. This container runs only the server: it needs a separate PostgreSQL database and Redis instance, set through DATABASE_URL and REDIS_URL. To convert films on Intel or AMD graphics, add the device /dev/dri; for NVIDIA see https://ferrexmedia.org/operator/conversion/</Overview>
   <Category>MediaServer:Video</Category>
   <WebUI>http://[IP]:[PORT:3000]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Lowband21/ferrex/main/unraid/ferrex.xml</TemplateURL>

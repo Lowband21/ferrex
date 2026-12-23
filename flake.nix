@@ -681,6 +681,9 @@
             doCheck = false;
           });
 
+          # What the server converts films with; `ferrexctl hardware` tries the same.
+          ferrexFfmpeg = pkgs.callPackage ./nix/ffmpeg.nix { };
+
           # The server binary carries no revision, so it is identical across landings that do not
           # change its sources; this wrapper adds the release identity /health reports.
           releaseWrapped = bin: name:
@@ -690,6 +693,7 @@
             } ''
               mkdir -p "$out/bin"
               makeWrapper "${bin}/bin/ferrex-server" "$out/bin/ferrex-server" \
+                --prefix PATH : ${ferrexFfmpeg}/bin \
                 --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
                 --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             '';
@@ -1017,7 +1021,15 @@
             releaseWrapped ferrexServerDiagnosticsBin "ferrex-server-discovery-diagnostics";
           ferrex-server = releaseWrapped ferrexServerBin "ferrex-server";
           ferrex-server-unwrapped = ferrexServerBin;
-          ferrexctl = ferrexCtlBin;
+          ferrexctl =
+            pkgs.runCommand "ferrexctl-${workspaceVersion}" {
+              nativeBuildInputs = [ pkgs.makeWrapper ];
+              meta.mainProgram = "ferrexctl";
+            } ''
+              makeWrapper "${ferrexCtlBin}/bin/ferrexctl" "$out/bin/ferrexctl" \
+                --prefix PATH : ${ferrexFfmpeg}/bin
+            '';
+          ferrex-ffmpeg = ferrexFfmpeg;
           ferrex-connect-directory = ferrexConnectDirectoryBin;
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {

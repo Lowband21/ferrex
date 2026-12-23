@@ -89,9 +89,13 @@ in
     };
 
     ctlPackage = lib.mkOption {
-      type = lib.types.package;
-      default = pkgs.ferrexctl;
-      description = "Package providing ferrexctl (used for DB migrations).";
+      type = lib.types.nullOr lib.types.package;
+      default = pkgs.ferrexctl or null;
+      defaultText = lib.literalExpression "pkgs.ferrexctl or null";
+      description = ''
+        Package providing ferrexctl. As the server's user,
+        `sudo -u ferrex ferrexctl hardware` tries what films are converted with.
+      '';
     };
 
     # ── Core server ──────────────────────────────────────────────────
@@ -311,7 +315,11 @@ in
     ffmpeg.ffmpegPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Override path to ffmpeg binary (FFMPEG_PATH).";
+      description = ''
+        Another ffmpeg to convert films with (FFMPEG_PATH). The server's
+        package brings its own, together with drivers for Intel and AMD
+        graphics.
+      '';
     };
 
     ffmpeg.ffprobePath = lib.mkOption {
@@ -426,7 +434,12 @@ in
     users.users.${cfg.user} = {
       isSystemUser = true;
       group = cfg.group;
+      # Films are converted on the machine's graphics where that works.
+      extraGroups = [ "render" ];
     };
+
+    environment.systemPackages =
+      lib.optional (cfg.ctlPackage != null) cfg.ctlPackage;
 
     systemd.tmpfiles.rules = [
       "d ${toString cfg.cacheDir} 0750 ${cfg.user} ${cfg.group} -"

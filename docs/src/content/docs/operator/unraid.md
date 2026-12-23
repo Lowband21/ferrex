@@ -22,6 +22,9 @@ path today is running the provided Compose stack (server + Postgres + Redis).
 - `/mnt/user/appdata/ferrex/docker-compose.perf.yml` (optional)
 - `/mnt/user/appdata/ferrex/seccomp-allow-iouring.json` (required with the perf
   overlay)
+- `/mnt/user/appdata/ferrex/docker-compose.graphics.yml` or
+  `docker-compose.nvidia.yml` (optional: graphics hardware for
+  [converting films](/operator/conversion/#unraid))
 - `/mnt/user/appdata/ferrex/.env` (create from `.env.example`)
 
 2) Edit `.env`:

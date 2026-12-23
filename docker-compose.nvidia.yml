@@ -1,0 +1,13 @@
+# NVIDIA graphics overlay: the server converts films on this machine's card.
+# Needs NVIDIA's driver and the NVIDIA Container Toolkit on the machine.
+#
+# docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d
+services:
+  ferrex:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -20,6 +20,10 @@ use ferrex_core::api::{
 use iced::Task;
 use reqwest::Method;
 use serde_json::{Value, json};
+use std::{process::Stdio, time::Duration};
+
+/// What to do about a device that films are not converted with.
+const HELP: &str = "https://ferrexmedia.org/operator/conversion/";
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -27,6 +31,9 @@ pub enum Message {
     Tick,
     Limit(ConversionLimits),
     TestAgain,
+    Help,
+    /// Whether a browser took the page.
+    Helped(bool),
     Told(u64, Result<PlaybackActivity, String>),
 }
 
@@ -71,6 +78,15 @@ pub fn update(state: &mut State, action: Message) -> DomainUpdateResult {
             w.told_playback(number, answer);
             w.next_limits().map(|limits| w.set_limits(limits))
         }
+        Message::Help => Some(Task::perform(browse(HELP), |opened| {
+            message(Message::Helped(opened))
+        })),
+        Message::Helped(opened) => {
+            if !opened {
+                w.error = Some(format!("Open {HELP} in a browser."));
+            }
+            None
+        }
         _ if !shown || w.busy => None,
         Message::Tick if w.playback.asked.is_none() => {
             Some(w.ask_playback(Method::GET, routes::ACTIVITY, None))
@@ -90,6 +106,33 @@ pub fn update(state: &mut State, action: Message) -> DomainUpdateResult {
         Message::Tick | Message::TestAgain => None,
     };
     DomainUpdateResult::task(task.unwrap_or_else(Task::none))
+}
+
+/// Opens a page in the browser, unless there is none.
+async fn browse(address: &'static str) -> bool {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg(address)
+        // The browser has its own libraries.
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = tokio::time::timeout(Duration::from_secs(5), command.status());
+    match status.await {
+        // Explorer reports a failure in any case.
+        Ok(Ok(status)) => status.success() || cfg!(windows),
+        Ok(Err(_)) => false,
+        // It is the browser itself.
+        Err(_) => true,
+    }
 }
 
 impl workspace::Workspace {

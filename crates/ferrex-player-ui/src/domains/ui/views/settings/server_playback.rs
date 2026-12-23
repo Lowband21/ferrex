@@ -276,17 +276,39 @@ fn converter<'a>(
         .align_y(Alignment::Center);
     let color = if one.films > 0 { PLAIN } else { SOFT };
     let state = words(sizes, &*one.state, color).into();
-    setting(sizes, name.into(), &*one.about, state)
+    let about = words(sizes, &*one.about, SOFT);
+    let about = if one.works {
+        about.into()
+    } else {
+        let id = format!("server-playback-help-{}", one.name);
+        let help = action(sizes, "Docs", Message::Help, id);
+        row![about, help].spacing(sizes.scale(8.0)).wrap().into()
+    };
+    setting(sizes, name.into(), about, state)
+}
+
+/// A word that does something.
+fn action<'a>(
+    sizes: &SizeProvider,
+    label: &'static str,
+    message: Message,
+    id: impl Into<iced::advanced::widget::Id>,
+) -> Element<'a, UiMessage> {
+    let press = send(message);
+    let action = button(words(sizes, label, design_accent()))
+        .padding(0)
+        .style(|_, _| button::Style::default())
+        .on_press(press.clone());
+    keyboard_action_with_id(action, press, sizes.scale, id)
 }
 
 /// What it is, what there is to know about it, and what it is set to.
 fn setting<'a>(
     sizes: &SizeProvider,
     name: Element<'a, UiMessage>,
-    about: impl text::IntoFragment<'a>,
+    about: Element<'a, UiMessage>,
     value: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
-    let about = words(sizes, about, SOFT).into();
     cells(
         sizes,
         [
@@ -306,14 +328,8 @@ fn test_again<'a>(
     let label = match (now.testing, now.conversions) {
         (true, _) => "Testing…",
         (false, 0) => {
-            let label = words(sizes, "Test again", design_accent());
-            let press = send(Message::TestAgain);
-            let action = button(label)
-                .padding(0)
-                .style(|_, _| button::Style::default())
-                .on_press(press.clone());
             let id = "server-playback-test";
-            return keyboard_action_with_id(action, press, sizes.scale, id);
+            return action(sizes, "Test again", Message::TestAgain, id);
         }
         _ => "Test again when no film is converted",
     };
@@ -326,6 +342,7 @@ fn limits<'a>(
 ) -> Vec<Element<'a, UiMessage>> {
     let limits = now.limits;
     let name = |name| words(sizes, name, PLAIN).into();
+    let soft = |about: String| words(sizes, about, SOFT).into();
     let change = |limits| send(Message::Limit(limits));
 
     let turned = move |convert| change(ConversionLimits { convert, ..limits });
@@ -365,14 +382,14 @@ fn limits<'a>(
         setting(
             sizes,
             name("Convert films"),
-            "Off: every app plays only what it can play as it is",
+            soft("Off: every app plays only what it can play as it is".into()),
             convert,
         ),
-        setting(sizes, name("At the same time"), about, films),
+        setting(sizes, name("At the same time"), soft(about), films),
         setting(
             sizes,
             name("Largest picture"),
-            "For converted films only",
+            soft("For converted films only".into()),
             largest,
         ),
     ]

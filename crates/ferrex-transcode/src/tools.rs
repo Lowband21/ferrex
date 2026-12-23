@@ -134,6 +134,13 @@ impl Tools {
             command.pre_exec(|| {
                 // The server itself and its database come first.
                 libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+                // It crashes when a device cannot read a film at all, which a
+                // trial finds out. That is no reason to keep its memory.
+                let none = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                libc::setrlimit(libc::RLIMIT_CORE, &none);
                 #[cfg(target_os = "linux")]
                 leave_network();
                 Ok(())

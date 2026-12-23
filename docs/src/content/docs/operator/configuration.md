@@ -79,6 +79,7 @@ just run-player-release
 - `docker-compose.yml` is the default self-host stack and pulls the published server image.
 - `docker-compose.dev.yml` adds a local build of `ferrex-server` (used by `just` via `FERREX_COMPOSE_FILES`).
 - `docker-compose.perf.yml` enables the Postgres performance preset (huge pages `on`, io_uring, larger buffers). Postgres will not start with it unless the host has huge pages reserved; set `FERREX_POSTGRES_HUGE_PAGES=try` to fall back to normal pages.
+- `docker-compose.graphics.yml` and `docker-compose.nvidia.yml` give the server Intel, AMD or NVIDIA graphics to [convert films](/operator/conversion/) with.
 
 Unraid: see [Unraid](/operator/unraid/).
 

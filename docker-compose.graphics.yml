@@ -1,0 +1,8 @@
+# Intel or AMD graphics overlay: the server converts films on the graphics of
+# this machine. Docker refuses to start the server where /dev/dri does not exist.
+#
+# docker compose -f docker-compose.yml -f docker-compose.graphics.yml up -d
+services:
+  ferrex:
+    devices:
+      - /dev/dri:/dev/dri
