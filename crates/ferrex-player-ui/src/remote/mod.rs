@@ -1784,6 +1784,8 @@ fn source_failure(state: &mut State, detail: String) -> Task<DomainMessage> {
     fail(state, &detail)
 }
 
+const IDLE_PING_INTERVAL: Duration = Duration::from_secs(5);
+
 fn tick(state: &mut State) -> Task<DomainMessage> {
     let now = Instant::now();
     controller::tick(state);
@@ -1819,7 +1821,7 @@ fn tick(state: &mut State) -> Task<DomainMessage> {
     } else if party::active(state) {
         Duration::from_secs(1)
     } else {
-        Duration::from_secs(5)
+        IDLE_PING_INTERVAL
     };
     if state.remote.linked
         && state.remote.you.is_some()

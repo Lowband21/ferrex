@@ -807,6 +807,15 @@ fn launch(
 
 // A renderer's actual sample stays separate from both the timeline estimate
 // and the state advertised for ordinary remote control.
+pub(super) fn needs_tick(state: &State) -> bool {
+    let v = view(state);
+    (!state.remote.linked && v.available)
+        || v.joining
+        || v.searching
+        || v.choosing
+        || active(state)
+}
+
 pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     if !state.remote.linked && view(state).available {
         tasks.push(disconnect(state));

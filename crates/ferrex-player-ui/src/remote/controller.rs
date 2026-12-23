@@ -260,6 +260,10 @@ pub(super) fn refresh_lineup(
     state.remote.controller.last_lineup_read = Some((target, now));
     channel_playback::refresh_queue(state, target, opening)
 }
+pub(super) fn needs_tick(state: &State) -> bool {
+    queue_is_open(state) || !state.remote.controller.waits.is_empty()
+}
+
 pub(super) fn tick(state: &mut State) {
     let now = Instant::now();
     let us = state.remote.us(now);
