@@ -165,14 +165,13 @@ impl VirtualCarouselState {
     pub fn update_scroll(&mut self, viewport: scrollable::Viewport) {
         let new_x = viewport.absolute_offset().x;
         let vw = viewport.bounds().width;
-        self.scroll_x = new_x.clamp(0.0, self.max_scroll);
-        self.index_position = self.scroll_to_index(self.scroll_x);
+        // Apply the reported offset against the new extent. The previous
+        // viewport may have had no overflow at all.
         if (vw - self.viewport_width).abs() > 0.5 {
             self.viewport_width = vw;
             self.recompute_metrics();
-        } else {
-            self.recompute_visible_range();
         }
+        self.set_scroll_x(new_x);
     }
 
     /// Calculate the prefetch window (ahead of visible window).
@@ -195,58 +194,42 @@ impl VirtualCarouselState {
         start..end
     }
 
-    /// Compute a page-sized absolute offset to the next page (index-aligned).
-    /// Page stride is items_per_page - 1 (overlap the last fully visible item),
-    /// except when only one item fits, then stride is 1.
-    /// Special case: at the end of the list, right-align the final item by
-    /// targeting raw `max_scroll` instead of the last aligned boundary.
+    /// Overlap one fully visible card when paging, if there is room.
+    pub(crate) fn page_stride(&self) -> usize {
+        self.items_per_page.saturating_sub(1).max(1)
+    }
+
+    /// A partial last step has its own index. Reversing a step from there
+    /// goes back to the last fully aligned card.
+    pub(crate) fn step_target(
+        &self,
+        from: f32,
+        right: bool,
+        count: usize,
+    ) -> f32 {
+        let distance = count as f32;
+        let next = if right {
+            from.floor() + distance
+        } else {
+            from.ceil() - distance
+        };
+        next.clamp(0., self.max_start_index() as f32)
+    }
+
     pub fn page_right_index_target(&self) -> f32 {
-        let i0 = self.reference_index.floor() as usize;
-        let page_stride = self.items_per_page.saturating_sub(1).max(1);
-        let target_i = i0.saturating_add(page_stride);
-        let max_i = self.max_start_index();
-        if target_i > max_i {
-            // Special case: right-align at the end
-            return max_i as f32;
-        }
-        target_i as f32
+        self.step_target(self.reference_index, true, self.page_stride())
     }
 
-    /// Compute a page-sized absolute offset to the previous page (index-aligned).
     pub fn page_left_index_target(&self) -> f32 {
-        let i0 = self.reference_index.floor() as usize;
-        let page_stride = self.items_per_page.saturating_sub(1).max(1);
-        let target_i = i0.saturating_sub(page_stride);
-        target_i as f32
+        self.step_target(self.reference_index, false, self.page_stride())
     }
 
-    /// Compute a one-item step absolute offset to the right (index-aligned).
-    /// Special case: stepping beyond the last aligned boundary goes to max_scroll.
     pub fn step_right_index_target(&self) -> f32 {
-        let eps = 1e-4;
-        let next_i = (self.reference_index + eps).ceil() as usize;
-        let max_i = self.max_start_index();
-        if next_i > max_i {
-            return max_i as f32;
-        }
-        next_i as f32
+        self.step_target(self.reference_index, true, 1)
     }
 
-    /// Compute a one-item step absolute offset to the left (index-aligned).
     pub fn step_left_index_target(&self) -> f32 {
-        let eps = 1e-4;
-        // If we're at right-aligned end, first restore left-aligned boundary
-        if (self.scroll_x - self.max_scroll).abs() <= eps {
-            let max_i = self.max_start_index();
-            let aligned = max_i as f32;
-            if (self.reference_index - aligned).abs() > eps {
-                return aligned;
-            }
-        }
-        // Move to the previous aligned boundary: floor((i - eps))
-        let target_i =
-            ((self.reference_index - eps).floor() as isize).max(0) as usize;
-        target_i as f32
+        self.step_target(self.reference_index, false, 1)
     }
 
     /// Recompute items/page, overscan, visible range, and max scroll from current dimensions.
@@ -323,14 +306,11 @@ impl VirtualCarouselState {
             + (self.total_items.saturating_sub(1)) as f32 * s
     }
 
-    /// Maximum start index so that a fully aligned item start does not exceed max_scroll.
+    /// Last navigation stop. A clipped final card needs a separate stop
+    /// even when the entire row overflows by less than one card.
     #[inline]
     pub fn max_start_index(&self) -> usize {
-        let stride = self.stride();
-        if stride <= 0.0 {
-            return 0;
-        }
-        (self.max_scroll / stride).floor() as usize
+        (self.max_scroll / self.stride()).ceil() as usize
     }
 
     /// Right-most aligned scroll not exceeding max_scroll.
@@ -340,31 +320,27 @@ impl VirtualCarouselState {
         (self.max_scroll / stride).floor() * stride
     }
 
-    /// Map an index position to a scroll offset in pixels. Applies the special-case
-    /// right alignment at the end of the list.
-    #[inline]
-    pub fn index_to_scroll(&self, index: f32) -> f32 {
-        let stride = self.stride();
-        let max_i = self.max_start_index() as f32;
-        if index >= max_i {
-            return self.max_scroll;
-        }
-        (index * stride).clamp(0.0, self.max_scroll)
+    // The last interval can be shorter than a stride. Keep its fraction
+    // invertible for intermediate frames and restored scroll positions.
+    fn last_interval(&self) -> (f32, f32) {
+        let index = self.max_start_index().saturating_sub(1) as f32;
+        (index, index * self.stride())
     }
 
-    /// Inverse mapping from scroll offset to index position. If at the far right
-    /// (within epsilon of max_scroll), returns the max start index.
-    #[inline]
+    pub fn index_to_scroll(&self, index: f32) -> f32 {
+        let (start, x) = self.last_interval();
+        if index <= start {
+            return index.max(0.) * self.stride();
+        }
+        x + (index - start).min(1.) * (self.max_scroll - x)
+    }
+
     pub fn scroll_to_index(&self, scroll: f32) -> f32 {
-        let stride = self.stride();
-        if self.max_scroll <= 0.0 || stride <= 0.0 {
-            return 0.0;
+        let (start, x) = self.last_interval();
+        if scroll <= x || self.max_scroll <= x {
+            return scroll.clamp(0., self.max_scroll) / self.stride();
         }
-        let eps = 1e-4;
-        if (scroll - self.max_scroll).abs() <= eps {
-            return self.max_start_index() as f32;
-        }
-        (scroll / stride).clamp(0.0, self.max_start_index() as f32)
+        start + (scroll.min(self.max_scroll) - x) / (self.max_scroll - x)
     }
 }
 
@@ -407,6 +383,45 @@ mod tests {
         state.set_scroll_x(220.0);
 
         assert_eq!(state.visible_range, 1..8);
+    }
+
+    #[test]
+    fn partial_rail_can_reach_both_edges_and_retrace_its_steps() {
+        // Three cards of width 100 with two 10 px gaps.
+        for (viewport, stops) in [
+            (320., &[0.][..]),
+            (317., &[0., 3.]),
+            (225., &[0., 95.]),
+            (210., &[0., 110.]),
+            (178., &[0., 110., 142.]),
+        ] {
+            let mut rail = detail_state(3, viewport);
+            assert_eq!(rail.scroll_x, 0.);
+            for (i, &x) in stops.iter().enumerate().skip(1) {
+                let next = rail.step_right_index_target();
+                rail.set_index_position(next);
+                assert_eq!(rail.scroll_x, x);
+                rail.set_reference_index(next);
+                let midpoint = (x + stops[i - 1]) / 2.;
+                assert!(
+                    (rail.index_to_scroll(rail.scroll_to_index(midpoint))
+                        - midpoint)
+                        .abs()
+                        < 0.01
+                );
+            }
+            assert_eq!(rail.scroll_x, rail.max_scroll);
+            for &x in stops.iter().rev().skip(1) {
+                let prev = rail.step_left_index_target();
+                rail.set_index_position(prev);
+                rail.set_reference_index(prev);
+                assert_eq!(rail.scroll_x, x);
+            }
+            rail.update_dimensions(305.);
+            assert_eq!(rail.scroll_x, 0.);
+            rail.set_index_position(rail.page_right_index_target());
+            assert_eq!(rail.scroll_x, 15.);
+        }
     }
 
     #[test]

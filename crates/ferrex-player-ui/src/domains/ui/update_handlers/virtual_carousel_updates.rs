@@ -327,10 +327,10 @@ pub fn handle_virtual_carousel_message(
             }
             Task::none()
         }
-        VCM::NextPage(key) => start_snap_to_page(state, key, true),
-        VCM::PrevPage(key) => start_snap_to_page(state, key, false),
-        VCM::NextItem(key) => start_snap_to_step(state, key, true),
-        VCM::PrevItem(key) => start_snap_to_step(state, key, false),
+        VCM::NextPage(key) => start_snap(state, key, true, SnapStep::Page),
+        VCM::PrevPage(key) => start_snap(state, key, false, SnapStep::Page),
+        VCM::NextItem(key) => start_snap(state, key, true, SnapStep::Item),
+        VCM::PrevItem(key) => start_snap(state, key, false, SnapStep::Item),
         VCM::FocusKey(key) => {
             if !carousel_key_is_registered_and_relevant(state, &key) {
                 return Task::none();
@@ -386,25 +386,25 @@ pub fn handle_virtual_carousel_message(
             let Some(key) = active_carousel_key(state) else {
                 return Task::none();
             };
-            start_snap_to_page(state, key, true)
+            start_snap(state, key, true, SnapStep::Page)
         }
         VCM::PrevPageActive => {
             let Some(key) = active_carousel_key(state) else {
                 return Task::none();
             };
-            start_snap_to_page(state, key, false)
+            start_snap(state, key, false, SnapStep::Page)
         }
         VCM::NextItemActive => {
             let Some(key) = active_carousel_key(state) else {
                 return Task::none();
             };
-            start_snap_to_step(state, key, true)
+            start_snap(state, key, true, SnapStep::Item)
         }
         VCM::PrevItemActive => {
             let Some(key) = active_carousel_key(state) else {
                 return Task::none();
             };
-            start_snap_to_step(state, key, false)
+            start_snap(state, key, false, SnapStep::Item)
         }
         VCM::StartRightActive => {
             let Some(key) = active_carousel_key(state) else {
@@ -1089,96 +1089,23 @@ fn active_carousel_key(state: &State) -> Option<CarouselKey> {
     }
 }
 
-fn start_snap_to_page(
-    state: &mut State,
-    key: CarouselKey,
-    to_right: bool,
-) -> Task<ui::UiMessage> {
-    // Read snap animation settings from runtime config
-    let rc = &state.runtime_config;
-    let snap_easing = rc.snap_easing().to_u8();
-    let snap_page_duration = rc.snap_page_duration_ms();
-    let snap_epsilon = rc.snap_epsilon_fraction();
-
-    // Set keyboard focus to this carousel when user presses page chevrons
-    state
-        .domains
-        .ui
-        .state
-        .carousel_focus
-        .set_keyboard_active(Some(key.clone()));
-    // Keep All view's vertical focus in sync so Up/Down moves from this row
-    if matches!(state.domains.ui.state.scope, Scope::Home)
-        && matches!(state.tab_manager.active_tab_id(), TabId::Home)
-        && let Some(TabState::Home(all_state)) =
-            state.tab_manager.get_tab_mut(TabId::Home)
-    {
-        all_state.focus.active_carousel = Some(key.clone());
-    }
-    let (current_x, target_x, target_index): (f32, f32, f32);
-    let (easing, duration_ms): (u8, u64);
-    let (stride, max_scroll): (f32, f32);
-
-    let _scroll_id: iced::widget::Id;
-    {
-        let Some(vc) = state.domains.ui.state.carousel_registry.get(&key)
-        else {
-            return Task::none();
-        };
-        current_x = vc.scroll_x;
-        // Page calculations use a stable reference index to avoid drifting bases after holds.
-        let ti = if to_right {
-            vc.page_right_index_target()
-        } else {
-            vc.page_left_index_target()
-        };
-        target_index = ti;
-        target_x = vc.index_to_scroll(ti);
-        easing = snap_easing;
-        duration_ms = snap_page_duration;
-        _scroll_id = vc.scrollable_id.clone();
-        stride = (vc.item_width + vc.item_spacing).max(1.0);
-        max_scroll = vc.max_scroll;
-    }
-
-    // Set up animator
-    {
-        // Allow tiny moves if they land on the end boundary
-        let boundary_eps = stride * snap_epsilon;
-        let near_end_target = (max_scroll - target_x).abs() <= boundary_eps;
-        if (target_x - current_x).abs() <= boundary_eps && !near_end_target {
-            return Task::none();
-        }
-    }
-
-    // Always animate snaps across all views (All and Details)
-    let anim = state
-        .domains
-        .ui
-        .state
-        .carousel_registry
-        .ensure_animator(&key);
-    anim.start_at(current_x, target_x, duration_ms, easing, Instant::now());
-    state.domains.ui.state.carousel_registry.set_motion_state(
-        &key,
-        MotionState::Snap {
-            target_index,
-            target_x,
-        },
-    );
-    maybe_send_snapshot_for_key(state, &key, true);
-    Task::none()
+enum SnapStep {
+    Item,
+    Page,
 }
 
-fn start_snap_to_step(
+fn start_snap(
     state: &mut State,
     key: CarouselKey,
     to_right: bool,
+    step: SnapStep,
 ) -> Task<ui::UiMessage> {
-    // Read snap animation settings from runtime config
     let rc = &state.runtime_config;
     let snap_easing = rc.snap_easing().to_u8();
-    let snap_item_duration = rc.snap_item_duration_ms();
+    let duration = match step {
+        SnapStep::Item => rc.snap_item_duration_ms(),
+        SnapStep::Page => rc.snap_page_duration_ms(),
+    };
     let snap_epsilon = rc.snap_epsilon_fraction();
 
     // Set keyboard focus to this carousel when user presses chevron buttons
@@ -1197,124 +1124,44 @@ fn start_snap_to_step(
         all_state.focus.active_carousel = Some(key.clone());
     }
 
-    let current_x: f32;
-    let target_x: f32;
-    let target_index: f32;
-    let easing: u8;
-    let duration_ms: u64;
-    let stride: f32;
-    let near_end_target: bool;
-    let _scroll_id: iced::widget::Id;
-    {
-        let Some(vc) = state.domains.ui.state.carousel_registry.get(&key)
-        else {
-            return Task::none();
-        };
-        current_x = vc.scroll_x;
-        let motion =
-            state.domains.ui.state.carousel_registry.motion_state(&key);
-        let eps = 1e-4;
-        stride = (vc.item_width + vc.item_spacing).max(1.0);
-        let end_eps = stride * snap_epsilon;
-
-        // If already at or targeting the end, ignore further right steps
-        if to_right {
-            let at_end = (vc.max_scroll - vc.scroll_x).abs() <= end_eps
-                || matches!(motion, MotionState::Snap { target_x, .. } if (vc.max_scroll - target_x).abs() <= end_eps);
-            if at_end {
-                return Task::none();
-            }
+    let registry = &mut state.domains.ui.state.carousel_registry;
+    let Some(vc) = registry.get(&key) else {
+        return Task::none();
+    };
+    let current_x = vc.scroll_x;
+    // Stack rapid presses on the pending destination, including a reversal
+    // before the first animation frame. After a free scroll, step from the
+    // current position if it has left the previously committed stop.
+    let (base, previous_x) = match registry.motion_state(&key) {
+        MotionState::Snap {
+            target_index,
+            target_x,
+        } => (target_index, target_x),
+        _ => {
+            let anchor = vc.index_to_scroll(vc.reference_index);
+            let tolerance = (vc.item_width + vc.item_spacing) * snap_epsilon;
+            let index = if (current_x - anchor).abs() <= tolerance {
+                vc.reference_index
+            } else {
+                vc.index_position
+            };
+            (index, current_x)
         }
-
-        // Base steps on the last committed reference to avoid hold-induced drift.
-        // If we're currently snapping, stack on the active snap's target.
-        let base_index = match motion {
-            MotionState::Snap { target_index, .. } => target_index,
-            _ => vc.reference_index,
-        };
-
-        let tentative = if to_right {
-            (base_index + 1.0).min(vc.max_start_index() as f32)
-        } else {
-            (base_index - 1.0).max(0.0)
-        };
-
-        target_index = tentative;
-
-        // End-of-carousel nuance for single-item steps (state-driven)
-        if to_right
-            && (target_index - vc.max_start_index() as f32).abs() <= 1e-4
-        {
-            let max_aligned = vc.max_aligned_scroll();
-            let remainder = (vc.max_scroll - max_aligned).max(0.0);
-
-            match motion {
-                MotionState::Snap {
-                    target_x: prev_tx, ..
-                } => {
-                    if (vc.max_scroll - prev_tx).abs() <= end_eps {
-                        return Task::none(); // already targeting end; no toggle
-                    }
-                    if (prev_tx - max_aligned).abs() <= eps {
-                        // Second tap while snapping to last aligned -> decide end or stay
-                        // Previous threshold used item_spacing, which prevented ever choosing
-                        // the right-aligned end in common layouts. Any non-zero remainder
-                        // means there is additional content to reveal to the right, so
-                        // prefer max_scroll when remainder is meaningful (> eps).
-                        target_x = if remainder > eps {
-                            vc.max_scroll
-                        } else {
-                            max_aligned
-                        };
-                    } else {
-                        // First time approaching the last aligned boundary
-                        target_x = max_aligned;
-                    }
-                }
-                _ => {
-                    // Not snapping: compute from current alignment
-                    let at_left_aligned_max =
-                        (vc.scroll_x - max_aligned).abs() <= eps;
-                    if at_left_aligned_max {
-                        // If there's any remainder beyond the last aligned boundary,
-                        // allow transitioning to the true right-aligned end.
-                        target_x = if remainder > eps {
-                            vc.max_scroll
-                        } else {
-                            max_aligned
-                        };
-                    } else {
-                        target_x = max_aligned;
-                    }
-                }
-            }
-        } else {
-            target_x = vc.index_to_scroll(target_index);
-        }
-
-        easing = snap_easing;
-        duration_ms = snap_item_duration;
-        near_end_target = (vc.max_scroll - target_x).abs() <= end_eps;
-        _scroll_id = vc.scrollable_id.clone();
+    };
+    let count = match step {
+        SnapStep::Item => 1,
+        SnapStep::Page => vc.page_stride(),
+    };
+    let target_index = vc.step_target(base, to_right, count);
+    let target_x = vc.index_to_scroll(target_index);
+    // A stride-based dead zone can swallow the last few pixels of a row.
+    if (target_x - previous_x).abs() <= 0.5 {
+        return Task::none();
     }
 
-    // If there is effectively no movement and not targeting the end boundary, do nothing
-    {
-        let boundary_eps = stride * snap_epsilon;
-        if (target_x - current_x).abs() <= boundary_eps && !near_end_target {
-            return Task::none();
-        }
-    }
-
-    // Always animate snaps across all views (All and Details)
-    let anim = state
-        .domains
-        .ui
-        .state
-        .carousel_registry
-        .ensure_animator(&key);
-    anim.start_at(current_x, target_x, duration_ms, easing, Instant::now());
-    state.domains.ui.state.carousel_registry.set_motion_state(
+    let anim = registry.ensure_animator(&key);
+    anim.start_at(current_x, target_x, duration, snap_easing, Instant::now());
+    registry.set_motion_state(
         &key,
         MotionState::Snap {
             target_index,
@@ -1373,7 +1220,7 @@ fn handle_release_snap_align(
 
     if moved_units.abs() < 0.5 || (held_ms as u64) < snap_hold_threshold {
         // Treat as tap: single step in the direction (robust to timing jitter)
-        return start_snap_to_step(state, key, dir > 0);
+        return start_snap(state, key, dir > 0, SnapStep::Item);
     }
 
     // Align toward the direction of travel to avoid bounce/stutter with end nuance
@@ -1612,5 +1459,40 @@ pub(crate) fn maybe_send_snapshot_for_key(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::views::virtual_carousel::types::CarouselConfig;
+
+    #[tokio::test]
+    async fn short_home_rail_accepts_next_and_immediate_reverse() {
+        let mut state = State::default();
+        let key = CarouselKey::Custom("slight-overflow");
+        let rail = state.domains.ui.state.carousel_registry.ensure_default(
+            key.clone(),
+            2,
+            206.,
+            CarouselConfig::detail_rail(100., 10.),
+            1.,
+        );
+        assert_eq!(rail.scroll_x, 0.);
+        // Four pixels is less than the normal settle tolerance.
+        for (command, expected) in [
+            (VCM::NextItem(key.clone()), 4.),
+            (VCM::PrevItem(key.clone()), 0.),
+            (VCM::NextPage(key.clone()), 4.),
+            (VCM::PrevPage(key.clone()), 0.),
+        ] {
+            drop(handle_virtual_carousel_message(&mut state, command));
+            let MotionState::Snap { target_x, .. } =
+                state.domains.ui.state.carousel_registry.motion_state(&key)
+            else {
+                panic!("a clipped card needs a real scroll destination")
+            };
+            assert_eq!(target_x, expected);
+        }
     }
 }

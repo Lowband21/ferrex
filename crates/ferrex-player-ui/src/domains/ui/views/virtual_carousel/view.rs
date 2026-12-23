@@ -72,8 +72,8 @@ where
     F: Fn(usize) -> Option<Element<'a, UiMessage>>,
 {
     // Header with title and nav buttons
-    let can_left = state.scroll_x > 0.0;
-    let can_right = state.scroll_x < state.max_scroll;
+    let can_left = state.scroll_x > 0.5;
+    let can_right = state.max_scroll - state.scroll_x > 0.5;
 
     let control = |left: bool| -> Element<'a, UiMessage> {
         let enabled = if left { can_left } else { can_right };
