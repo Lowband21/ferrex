@@ -239,6 +239,21 @@ async fn home_summaries_disclose_current_authority_and_leave_persisted_state_unc
     );
     tx.commit().await?;
     assert_eq!(domain_snapshot(&f).await?, helper_before);
+    let guide = repo.directory(f.owner).await?;
+    assert!(
+        guide
+            .entries
+            .iter()
+            .all(|entry| entry.id != collection_personal.id
+                && entry.id != foreign_channel.id)
+    );
+    let lineup = guide
+        .entries
+        .iter()
+        .find(|entry| entry.id == collection_finite.id)
+        .unwrap();
+    assert_eq!(lineup.state, ChannelDirectoryStateV1::CollectionUnavailable);
+    assert_eq!(domain_snapshot(&f).await?, helper_before);
     assert_eq!(
         repo.get_qualified(f.owner, collection_finite.id, Some(1))
             .await?
@@ -361,6 +376,21 @@ async fn home_summaries_disclose_current_authority_and_leave_persisted_state_unc
         && card.preview_stale));
     assert!(revoked.cards[0].future_empty);
     assert!(!serde_json::to_string(&revoked)?.contains("Connected episode"));
+    let directory = repo.directory(f.owner).await?;
+    assert!(
+        directory
+            .entries
+            .iter()
+            .all(|entry| entry.id != finite.id && entry.id != fresh.id)
+    );
+    let retained = directory
+        .entries
+        .iter()
+        .find(|entry| entry.id == empty.id)
+        .unwrap();
+    assert_eq!(retained.state, ChannelDirectoryStateV1::NeedsAttention);
+    assert!(!serde_json::to_string(&directory)?.contains("Connected episode"));
+    assert_eq!(domain_snapshot(&f).await?, revoked_before);
 
     let helper_before = domain_snapshot(&f).await?;
     let mut tx = f.pool.begin().await?;
@@ -484,5 +514,83 @@ async fn home_summaries_disclose_current_authority_and_leave_persisted_state_unc
     tx.commit().await?;
     let after_rows: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM channel_modes WHERE owner_id=$1),(SELECT count(*) FROM watch_viewings WHERE owner_id=$1)").bind(untouched).fetch_one(&f.pool).await?;
     assert_eq!(after_rows, rows);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn directory_preserves_active_progress_and_archived_lineups_without_starting_playback(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let repo = PostgresChannelRepository::new(f.pool.clone());
+    let DomainContext::Personal { ticket, .. } =
+        channel(&f, true, 1, Uuid::now_v7()).await?
+    else {
+        unreachable!()
+    };
+    let personal_id = ticket.ticket.channel_id;
+    // The older personal channel must still follow all finite lineups.
+    let finite = finite_card_definition(&f).await?;
+    repo.archive_qualified(
+        f.owner,
+        finite.id,
+        ArchiveChannelRequest {
+            expected_revision: finite.revision,
+            archived: true,
+        },
+        Some(1),
+    )
+    .await?;
+    sqlx::query("UPDATE channels SET document=jsonb_set(document,'{session,position_ms}','42000') WHERE id=$1")
+        .bind(personal_id).execute(&f.pool).await?;
+
+    let before = domain_snapshot(&f).await?;
+    let guide = repo.directory(f.owner).await?;
+    assert_eq!(guide.entries.len(), 2);
+    let first = &guide.entries[0];
+    assert_eq!(first.id, finite.id);
+    assert!(first.archived && !first.selected);
+    let second = &guide.entries[1];
+    assert_eq!(second.id, personal_id);
+    assert!(second.selected);
+    assert!(matches!(&second.state,ChannelDirectoryStateV1::Current {
+        media_id, title, position_ms:42000, ..
+    } if media_id==&f.episode && title=="Connected episode"));
+    assert_eq!(domain_snapshot(&f).await?, before);
+    let json = serde_json::to_string(&guide)?;
+    for forbidden in [
+        "device_id",
+        "viewing_id",
+        "ticket",
+        "forecast",
+        "canonical_media_key",
+        "session_id",
+    ] {
+        assert!(!json.contains(forbidden));
+    }
+    // A notice on another copy of this occurrence must redact the guide too.
+    sqlx::query(
+        "UPDATE channels SET document=jsonb_set(document,'{session,previous_item}',
+         jsonb_set(document#>'{session,current_turn,items,0}', '{notice}',
+            jsonb_build_object('code','withdrawn','message','Unavailable'))) WHERE id=$1"
+    ).bind(personal_id).execute(&f.pool).await?;
+    let withdrawn = repo.directory(f.owner).await?;
+    let row = withdrawn
+        .entries
+        .iter()
+        .find(|r| r.id == personal_id)
+        .unwrap();
+    assert_eq!(row.state, ChannelDirectoryStateV1::NeedsAttention);
+    // A stored title and progress are not displayable after a provider
+    // identity changes even when the original series remains authorized.
+    sqlx::query("UPDATE channels SET document=jsonb_set(document #- '{session,previous_item}', '{session,current_turn,items,0,canonical_media_key,series_id}','9999999') WHERE id=$1")
+        .bind(personal_id).execute(&f.pool).await?;
+    let changed = repo.directory(f.owner).await?;
+    let row = changed
+        .entries
+        .iter()
+        .find(|r| r.id == personal_id)
+        .unwrap();
+    assert_eq!(row.state, ChannelDirectoryStateV1::NeedsAttention);
     Ok(())
 }

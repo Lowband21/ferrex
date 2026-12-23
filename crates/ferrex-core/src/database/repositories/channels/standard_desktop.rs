@@ -85,25 +85,11 @@ impl PostgresChannelRepository {
                     if definition.archived {
                         continue;
                     }
-                    for entry in &definition.sources {
-                        match entry.source {
-                            PersonalChannelSource::Collection {
-                                collection_id,
-                            } => {
-                                collections.insert(collection_id.0);
-                            }
-                            PersonalChannelSource::Series {
-                                media_id: MediaID::Series(series_id),
-                            } => {
-                                series.insert(series_id.0);
-                            }
-                            PersonalChannelSource::Series { .. } => {
-                                return Err(invalid(
-                                    "channel_source_series_required",
-                                ));
-                            }
-                        }
-                    }
+                    collect_source_ids(
+                        &definition.sources,
+                        &mut series,
+                        &mut collections,
+                    )?;
                     (
                         HomeChannelKindV1::Personal,
                         definition.title,
@@ -169,17 +155,12 @@ impl PostgresChannelRepository {
         Ok(candidates
             .into_iter()
             .filter_map(|(slot, sources)| {
-                sources
-                    .iter()
-                    .all(|entry| match entry.source {
-                        PersonalChannelSource::Collection { collection_id } => {
-                            readable_collections.contains(&collection_id.0)
-                        }
-                        PersonalChannelSource::Series { media_id } => {
-                            readable_series.contains(media_id.as_uuid())
-                        }
-                    })
-                    .then_some(slot)
+                sources_visible(
+                    &sources,
+                    &readable_series,
+                    &readable_collections,
+                )
+                .then_some(slot)
             })
             .collect())
     }
@@ -295,7 +276,48 @@ impl PostgresChannelRepository {
     }
 }
 
-async fn readable_sources_on(
+/// Directory and Home disclose authored references according to the same
+/// current grant. Resolving future episodes belongs to the board and player.
+pub(super) fn collect_source_ids(
+    sources: &[SourceEntry],
+    series: &mut HashSet<Uuid>,
+    collections: &mut HashSet<Uuid>,
+) -> Result<()> {
+    for entry in sources {
+        match entry.source {
+            PersonalChannelSource::Collection { collection_id } => {
+                collections.insert(collection_id.0);
+            }
+            PersonalChannelSource::Series {
+                media_id: MediaID::Series(id),
+            } => {
+                series.insert(id.0);
+            }
+            PersonalChannelSource::Series { .. } => {
+                return Err(invalid("channel_source_series_required"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn sources_visible(
+    sources: &[SourceEntry],
+    series: &HashSet<Uuid>,
+    collections: &HashSet<Uuid>,
+) -> bool {
+    sources.iter().all(|entry| match entry.source {
+        PersonalChannelSource::Collection { collection_id } => {
+            collections.contains(&collection_id.0)
+        }
+        PersonalChannelSource::Series {
+            media_id: MediaID::Series(id),
+        } => series.contains(&id.0),
+        PersonalChannelSource::Series { .. } => false,
+    })
+}
+
+pub(super) async fn readable_sources_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
     series: HashSet<Uuid>,

@@ -1,10 +1,12 @@
 //! Versioned private channels: authoring has no playback side effects.
 pub mod collection_source;
+pub mod directory;
 pub mod personal;
 pub mod selection_activity;
 pub mod standard_desktop;
 use super::collections::{CollectionId, DynamicCollectionRule};
 pub use collection_source::*;
+pub use directory::*;
 pub use ferrex_model::channels::{
     ChannelPlaybackObservation, ChannelPlaybackTicket,
 };
@@ -297,6 +299,8 @@ pub struct ChannelCapabilities {
     pub item_navigation_version: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_resume_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_version: Option<u16>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -313,6 +317,7 @@ impl Default for ChannelCapabilities {
             receipt_only_version: None,
             item_navigation_version: None,
             retained_resume_version: None,
+            directory_version: None,
         }
     }
 }

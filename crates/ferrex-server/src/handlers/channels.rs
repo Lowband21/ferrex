@@ -29,6 +29,7 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
         receipt_only_version: Some(1),
         item_navigation_version: Some(1),
         retained_resume_version: Some(1),
+        directory_version: Some(CHANNEL_DIRECTORY_VERSION),
         proposal_authoring: true,
         collection_source: Some(CollectionSourceCapability::default()),
         // Server implementation support; account readiness is checked by writes.
@@ -183,6 +184,25 @@ fn channel_error_code(message: &str, status: u16) -> &str {
             _ => "channel_request_uncertain",
         },
     }
+}
+
+pub(crate) async fn directory(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(query): Query<ChannelDirectoryQueryV1>,
+) -> Result<Json<ApiResponse<ChannelDirectoryV1>>, ChannelTransportError> {
+    if query.version != CHANNEL_DIRECTORY_VERSION {
+        return Err(
+            AppError::conflict("channel_directory_upgrade_required").into()
+        );
+    }
+    validate_negotiation(ChannelNegotiation {
+        personal_channels_version: Some(query.personal_channels_version),
+        collection_source_version: Some(query.collection_source_version),
+    })?;
+    Ok(Json(ApiResponse::success(
+        repo(&state).directory(user.id).await?,
+    )))
 }
 
 pub async fn list(

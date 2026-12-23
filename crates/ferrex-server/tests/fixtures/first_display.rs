@@ -351,3 +351,144 @@ async fn directory_matches_the_authorized_member_page_including_artwork(
     }
     Ok(())
 }
+
+async fn seed_guide(
+    pool: &PgPool,
+    owner: Uuid,
+    start: usize,
+    count: usize,
+) -> Result<Vec<Uuid>> {
+    use ferrex_core::api::types::channels::*;
+    use ferrex_model::{MediaID, SeriesID};
+    let ids = management_retained_channels(pool, owner, count).await?;
+    for (n, id) in ids.iter().enumerate() {
+        let sources = (1..=4)
+            .map(|k| SourceEntry {
+                source_id: Uuid::now_v7(),
+                source: PersonalChannelSource::Series {
+                    media_id: MediaID::Series(SeriesID(home_fixture::id(
+                        ((start + n) * 4 + k) as u128,
+                    ))),
+                },
+                collection_processing: CollectionProcessing::AfterEpisode,
+                progress_policy: ChannelProgressPolicy::Ordinary,
+                independent_start: None,
+                caught_up: CaughtUpBehavior::Wait,
+            })
+            .collect::<Vec<_>>();
+        sqlx::query("UPDATE channels SET document=jsonb_set(jsonb_set(document,'{definition,sources}',$3),'{definition,title}',to_jsonb($4::text)) WHERE owner_id=$1 AND id=$2")
+            .bind(owner).bind(id).bind(json!(sources)).bind(format!("Guide {}",start+n)).execute(pool).await?;
+    }
+    Ok(ids)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "explicit timing of the populated personal Channels directory"]
+async fn populated_channels_directory_profile(pool: PgPool) -> Result<()> {
+    use ferrex_core::{
+        api::types::channels::{ChannelDocument, ChannelNegotiation},
+        database::repositories::channels::PostgresChannelRepository,
+    };
+    statement_probe::install();
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "guide-timing").await?;
+    let bearer = format!("Bearer {token}");
+    let libraries = home_fixture::Libraries::new();
+    home_fixture::seed(&pool, libraries, 20, 500, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)")
+        .bind(owner).bind(libraries.series).execute(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let negotiation = ChannelNegotiation {
+        personal_channels_version: Some(1),
+        collection_source_version: Some(1),
+    };
+    for (start, count) in [(0, 1), (1, 19)] {
+        let n = start + count;
+        seed_guide(&pool, owner, start, count).await?;
+        let read_guide = || async {
+            let start = Instant::now();
+            let response = server.get("/api/v1/channels/directory?version=1&personal_channels_version=1&collection_source_version=1")
+                .add_header("authorization", &bearer).await;
+            (response, ms(start))
+        };
+        // Alternate the two HTTP paths so each sees the same fixture both
+        // before and after the other has had a chance to warm database pages.
+        for run in 0..6 {
+            let first = if run % 2 == 0 {
+                Some(read_guide().await)
+            } else {
+                None
+            };
+            let start = Instant::now();
+            let (list, mode) = tokio::join!(
+                async {
+                    server.get("/api/v1/channels?personal_channels_version=1&collection_source_version=1").add_header("authorization", &bearer).await
+                },
+                async {
+                    server.get("/api/v1/channel-mode?personal_channels_version=1&collection_source_version=1").add_header("authorization", &bearer).await
+                }
+            );
+            let http = ms(start);
+            list.assert_status_ok();
+            mode.assert_status_ok();
+            let bytes = list.as_bytes().len() + mode.as_bytes().len();
+            let start = Instant::now();
+            let (definitions, reads) = statement_probe::count(
+                repo.list_negotiated(owner, negotiation),
+            )
+            .await;
+            let defs = ms(start);
+            let start = Instant::now();
+            let (sessions, mode_reads) = statement_probe::count(
+                repo.mode_negotiated(owner, negotiation),
+            )
+            .await;
+            let positions = ms(start);
+            let definitions = definitions?;
+            assert_eq!(definitions.len(), n);
+            assert_eq!(sessions?.sessions.len(), n);
+            let (response, directory_http) = match first {
+                Some(pair) => pair,
+                None => read_guide().await,
+            };
+            response.assert_status_ok();
+            let directory_bytes = response.as_bytes().len();
+            let start = Instant::now();
+            let (projected, directory_queries) =
+                statement_probe::count(repo.directory(owner)).await;
+            let directory_ms = ms(start);
+            let projected = projected?;
+            assert_eq!(projected.entries.len(), n);
+            let served: ferrex_core::api::types::channels::ChannelDirectoryV1 =
+                serde_json::from_value(
+                    response.json::<serde_json::Value>()["data"].clone(),
+                )?;
+            assert_eq!(served, projected);
+            for (entry, definition) in projected.entries.iter().zip(definitions)
+            {
+                let ChannelDocument::Personal(d) = definition else {
+                    panic!("expected personal channel")
+                };
+                assert_eq!(entry.id, d.id);
+                assert_eq!(entry.revision, d.revision);
+                assert_eq!(entry.title, d.title);
+                assert_eq!(entry.count, d.sources.len());
+            }
+            println!(
+                "FIRST_DISPLAY directory_{n} run={run} http_ms={directory_http:.2} bytes={directory_bytes} directory_ms={directory_ms:.2} queries={directory_queries}"
+            );
+
+            println!(
+                "FIRST_DISPLAY guide_{n} run={run} http_ms={http:.2} bytes={bytes} list_ms={defs:.2} list_queries={reads} mode_ms={positions:.2} mode_queries={mode_reads}"
+            );
+        }
+    }
+    Ok(())
+}

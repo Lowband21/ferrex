@@ -159,6 +159,11 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
         .get("/api/v1/channel-mode")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
+    let directory = "/api/v1/channels/directory?version=1&personal_channels_version=1&collection_source_version=1";
+    server
+        .get(directory)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
     let account = authenticated_account(&pool, &state, "channel_owner").await?;
     let other_account =
         authenticated_account(&pool, &state, "channel_other").await?;
@@ -211,6 +216,47 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
         .await;
     retry.assert_status_ok();
     assert_eq!(retry.json::<serde_json::Value>(), body);
+    let caps: serde_json::Value = server
+        .get("/api/v1/channels/capabilities")
+        .add_header("authorization", bearer(token))
+        .await
+        .json();
+    assert_eq!(caps["data"]["directory_version"], 1);
+    for invalid in [
+        directory.replacen("version=1", "version=2", 1),
+        directory.replace(
+            "personal_channels_version=1",
+            "personal_channels_version=2",
+        ),
+        directory.replace(
+            "collection_source_version=1",
+            "collection_source_version=2",
+        ),
+    ] {
+        server
+            .get(&invalid)
+            .add_header("authorization", bearer(token))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    for (account, count) in [(token, 1), (other, 0)] {
+        let response = server
+            .get(directory)
+            .add_header("authorization", bearer(account))
+            .await;
+        response.assert_status_ok();
+        let guide: ChannelDirectoryV1 = serde_json::from_value(
+            response.json::<serde_json::Value>()["data"].clone(),
+        )?;
+        assert_eq!(guide.version, 1);
+        assert_eq!(guide.entries.len(), count);
+        if let Some(row) = guide.entries.first() {
+            assert_eq!(row.id, definition.id);
+            assert_eq!(row.count, definition.preview.entries.len());
+            assert_eq!(row.kind, ChannelDirectoryKindV1::Finite);
+            assert!(!row.selected);
+        }
+    }
     server
         .get(&format!("/api/v1/channels/{}", definition.id))
         .add_header("authorization", bearer(other))

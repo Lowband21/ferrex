@@ -4,6 +4,7 @@ mod collection_source;
 #[cfg(test)]
 mod connected_hook_tests;
 pub(crate) mod continuation;
+mod directory;
 mod independent_selection;
 mod personal;
 mod personal_source;
