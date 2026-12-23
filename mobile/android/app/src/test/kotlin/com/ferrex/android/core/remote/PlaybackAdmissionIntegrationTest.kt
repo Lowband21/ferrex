@@ -127,21 +127,22 @@ class PlaybackAdmissionIntegrationTest {
         }
     }
 
-    @Test fun rejectedTerminalAcknowledgementShowsRecoveryWithoutStartingOrRepeatingTheWrite() = runTest(dispatcher) {
+    @Test fun rejectedTerminalAcknowledgementRetiresPlaybackWithoutStartingOrRepeatingTheWrite() = runTest(dispatcher) {
         val f = Fixture(backgroundScope, BrowseMediaType.Episode).also(fixtures::add)
         val queue = f.installQueue()
         f.adapter.command(f.load(From.Start, Role.LEADER, Start.PLAYING))
         settle(f) { f.prepared != null }; queue.refresh()
         f.progressStatus = 500
         f.events.ended()
-        settle(f) { f.host.controlProblem.value != null }
+        settle(f) { f.host.activeRoute == null && f.progressWrites == 1 }
+        assertFalse(f.host.dispatchControl(PlaybackControl.Next))
         assertEquals(1, f.progressWrites)
         assertEquals(0, f.progressAcks)
         assertEquals(0, f.queueStartAttempts)
         f.events.ended(); runCurrent()
         assertEquals(1, f.progressWrites)
-        assertNotNull(f.host.activeRoute)
-        f.host.stopImmediately(); assertNull(f.host.activeRoute)
+        assertEquals(0, f.queueStartAttempts)
+        assertNull(f.host.activeRoute)
     }
 
     @Test fun receivedFollowerEofNeverStartsAnotherSourceOrCancelsItsTransfer() = runTest(dispatcher) {

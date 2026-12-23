@@ -150,7 +150,7 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { Dispatchers.resetMain() }
     }
 
-    @Test fun identifiedEofRefusedNextCanRecoverThroughSameRetainedPlayerWithFreshBeginOnly() = runTest {
+    @Test fun refusedSuccessorRetiresEndedPlayerAndOnlyFreshSelectionCanStartIt() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f = Fixture(backgroundScope,false,episode=true)
         try {
@@ -170,18 +170,28 @@ class AndroidOrdinaryPlaybackRootTest {
             val retained=requireNotNull(f.host.screenPlayer)
             f.nextBeginFailures=1
             f.events.ended()
-            settle { f.begins.size==2 && f.host.controlProblem.value!=null }
-            assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
-            assertEquals(f.route,f.host.activeRoute)
+            settle { f.begins.size == 2 && f.host.activeRoute == null }
+            assertEquals(OrdinaryJournalPhase.Closed, f.records[issued.operationId]!!.phase)
             retained.seekToNextMediaItem()
-            settle { f.host.activeRoute?.logicalMediaId==next.logicalMediaId }
-            assertEquals(3,f.begins.size)
+            runCurrent()
+            assertNull(f.host.activeRoute)
+            assertEquals(2, f.begins.size)
+
+            val fresh = CompletableDeferred<OrdinaryLaunchResult>()
+            assertTrue(f.root.request(next, callerCurrent = { true }) { fresh.complete(it) })
+            assertEquals(OrdinaryLaunchResult.Started, fresh.await())
+            settle { f.prepared.size == 2 }
+            assertEquals(next, f.host.activeRoute)
+            val starts = f.begins.map { connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(it) }
+            assertEquals(3, starts.size)
+            assertEquals(3, starts.map { it.commandId }.distinct().size)
+            assertEquals(starts[1].mediaId, starts[2].mediaId)
             assertEquals(1,f.observations.map { connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it) }.count { it.terminal==OrdinaryTerminal.Eof })
             retained.seekToNextMediaItem();runCurrent();assertEquals(3,f.begins.size)
         } finally { f.host.close();f.server.shutdown();Dispatchers.resetMain() }
     }
 
-    @Test fun rejectedIdentifiedEofShowsRecoveryAndKeepsBackUsableWithoutRepeatingTerminal() = runTest {
+    @Test fun rejectedIdentifiedEofRetiresOutputAndNeverRepeatsTheTerminal() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f=Fixture(backgroundScope,false,episode=true)
         try {
@@ -190,14 +200,19 @@ class AndroidOrdinaryPlaybackRootTest {
             val issued=(owner.begin(f.route) as OrdinaryStartResult.Issued).playback
             assertTrue(owner.launch(issued));settle { f.host.state.value is PlaybackPlayerState.Ready }
             f.observationStatus=400;f.events.ended()
-            settle { f.host.controlProblem.value!=null }
-            assertNotNull(f.host.activeRoute)
-            f.events.ended();runCurrent();assertEquals(1,f.observations.size)
-            f.host.stopImmediately();assertNull(f.host.activeRoute)
+            settle { f.host.activeRoute == null && f.records[issued.operationId]?.phase == OrdinaryJournalPhase.Rejected }
+            val rejected = f.records.getValue(issued.operationId)
+            assertEquals(OrdinaryTerminal.Eof, rejected.terminalIntent?.terminal)
+            assertEquals(f.observations.single(), rejected.pending?.body)
+            f.events.ended()
+            runCurrent()
+            assertEquals(1, f.observations.size)
+            assertEquals(1, f.begins.size)
+            assertNull(f.host.activeRoute)
         } finally { f.host.close();f.server.shutdown();Dispatchers.resetMain() }
     }
 
-    @Test fun uncertainIdentifiedEofRetriesOnlyTheOriginalBodyThenAdvancesOnce() = runTest {
+    @Test fun uncertainIdentifiedEofRetriesOnlyTheOriginalBodyWithoutAdvancingRetiredOutput() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val f=Fixture(backgroundScope,false,episode=true)
         try {
@@ -209,18 +224,26 @@ class AndroidOrdinaryPlaybackRootTest {
             assertTrue(owner.launch(issued));settle {f.host.state.value is PlaybackPlayerState.Ready};f.queue!!.refresh()
             val retained=requireNotNull(f.host.screenPlayer)
             f.observationStatus=503
-            f.events.ended();settle {owner.state.value?.pending?.uncertain==true && f.host.controlProblem.value!=null}
-            val original=requireNotNull(owner.state.value!!.pending).body
-            f.events.ended();runCurrent()
-            assertEquals(1,f.begins.size);assertTrue(f.observations.all {it==original})
-            f.observationStatus=200
+            f.events.ended()
+            settle { f.records[issued.operationId]?.pending?.uncertain == true && f.host.activeRoute == null }
+            val original = requireNotNull(f.records.getValue(issued.operationId).pending).body
+            val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(original)
+            assertEquals(OrdinaryTerminal.Eof, request.terminal)
+            f.events.ended()
+            runCurrent()
+            assertEquals(listOf(original), f.observations)
+            f.observationStatus = 200
             assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
-            settle {f.prepared.size==2}
-            assertTrue(f.observations.size>=2);assertTrue(f.observations.all {it==original})
-            assertEquals(OrdinaryTerminal.Eof,connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(original).terminal)
-            assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
-            assertEquals(2,f.begins.size);assertEquals(next,f.host.activeRoute)
-            retained.seekToNextMediaItem();runCurrent();assertEquals(2,f.begins.size)
+            retained.seekToNextMediaItem()
+            runCurrent()
+            assertEquals(listOf(original, original), f.observations)
+            val closed = f.records.getValue(issued.operationId)
+            assertEquals(OrdinaryJournalPhase.Closed, closed.phase)
+            assertNull(closed.pending)
+            assertEquals(request.commandId, closed.lastReceipt?.commandId)
+            assertEquals(1, f.begins.size)
+            assertEquals(1, f.prepared.size)
+            assertNull(f.host.activeRoute)
         } finally {f.host.close();f.server.shutdown();Dispatchers.resetMain()}
     }
 
@@ -229,7 +252,7 @@ class AndroidOrdinaryPlaybackRootTest {
         fail("Identified queue transition did not settle")
     }
 
-    @Test fun acceptedRemoteHumanSeekAndPauseInvalidateHeldIdentifiedEofAndSuccessorBegin() = runTest {
+    @Test fun remoteSeekAndPauseCannotReplayEndedOutputDuringEofOrItsSuccessorAdmission() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             for(phase in listOf("ack","begin")) for(seek in listOf(true,false)) {
@@ -247,7 +270,9 @@ class AndroidOrdinaryPlaybackRootTest {
                     if(phase=="begin") { f.release.countDown();f.blockBegin=true }
                     f.events.ended()
                     settle { if(phase=="ack") f.observations.size==1 else f.beginEntered.count==0L }
-                    val before=f.host.localMutationSequence
+                    val before = f.host.localMutationSequence
+                    val originalSeeks = f.seeks.toList()
+                    val originalPlaying = f.playingRequests.toList()
                     val remote=rxId(150).value
                     val action=if(seek) com.ferrex.remote.core.Action.Seek(session.item.id,25_000_000u)
                         else com.ferrex.remote.core.Action.Pause
@@ -256,14 +281,15 @@ class AndroidOrdinaryPlaybackRootTest {
                     assertEquals("rejected wrong-session control",before,f.host.localMutationSequence)
                     adapter.command(com.ferrex.remote.core.Command(rxId(152).value,null,
                         com.ferrex.remote.core.CommandBody.Control(session.id,action)))
-                    assertEquals("accepted human input",before+1,f.host.localMutationSequence)
-                    if(seek) assertEquals(25_000L,f.seeks.last()) else assertFalse(f.playingRequests.last())
-                    f.release.countDown();f.beginRelease.countDown()
-                    settle { f.records[issued.operationId]?.phase==OrdinaryJournalPhase.Closed && f.queue!!.canSubmit(PlaybackControl.Next) }
-                    assertEquals(f.route,f.host.activeRoute)
-                    assertEquals(if(phase=="ack") 1 else 2,f.begins.size)
-                    assertEquals(1,f.prepared.size)
-                    assertNull("old auto-next failure cannot overwrite accepted input",f.host.controlProblem.value)
+                    assertEquals("ended viewing cannot accept a new command during $phase", before, f.host.localMutationSequence)
+                    assertEquals(originalSeeks, f.seeks)
+                    assertEquals(originalPlaying, f.playingRequests)
+                    f.release.countDown()
+                    f.beginRelease.countDown()
+                    settle { f.records[issued.operationId]?.phase == OrdinaryJournalPhase.Closed && f.prepared.size == 2 }
+                    assertEquals(next, f.host.activeRoute)
+                    assertEquals(2, f.begins.size)
+                    assertNull(f.host.controlProblem.value)
                     assertEquals(1,f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.count {it.terminal==OrdinaryTerminal.Eof})
                 } finally { f.release.countDown();f.beginRelease.countDown();f.host.close();f.server.shutdown() }
             }
@@ -312,7 +338,7 @@ class AndroidOrdinaryPlaybackRootTest {
         } finally { Dispatchers.resetMain() }
     }
 
-    @Test fun stagedEofStorageFailureIsVisibleAndRecoveryKeepsOneOriginalTerminalBody() = runTest {
+    @Test fun stagedEofStorageFailureRetiresOnceAndRecoveryKeepsTheOriginalCommand() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             for(back in listOf(false,true)) {
@@ -329,27 +355,29 @@ class AndroidOrdinaryPlaybackRootTest {
                     f.failedTerminalWrites=2
                     f.events.ended();runCurrent()
                     val original=requireNotNull(owner.state.value!!.terminalIntent).commandId
-                    assertNotNull(f.host.controlProblem.value)
-                    assertEquals(1,notified);assertEquals(0,f.observations.size)
-                    assertTrue(f.queue!!.canSubmit(PlaybackControl.Next))
-                    if(back) {
-                        f.host.stopImmediately();assertNull(f.host.activeRoute)
-                        f.failedTerminalWrites=0
-                        owner.retryObservation(issued.operationId);runCurrent()
-                        val eof=f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}
-                        assertEquals(1,eof.size);assertEquals(original,eof.single().commandId)
-                        assertEquals(OrdinaryTerminal.Eof,eof.single().terminal)
-                        assertEquals(1,f.begins.size);assertNull(f.host.activeRoute)
+                    assertNull(f.host.activeRoute)
+                    assertEquals(1, notified)
+                    assertTrue(f.observations.isEmpty())
+                    assertFalse(f.host.dispatchControl(PlaybackControl.Next))
+                    if (back) {
+                        f.host.stopImmediately()
+                        f.failedTerminalWrites = 0
                     } else {
                         assertFalse(owner.retryObservation(issued.operationId) is ApiResult.Success)
-                        assertEquals(2,notified);assertEquals(0,f.observations.size)
-                        assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
-                        settle {f.prepared.size==2}
-                        val eof=f.observations.map {connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it)}.filter {it.terminal==OrdinaryTerminal.Eof}
-                        assertEquals(1,eof.size);assertEquals(original,eof.single().commandId)
-                        assertEquals(2,f.begins.size)
-                        assertEquals(OrdinaryJournalPhase.Closed,f.records[issued.operationId]!!.phase)
+                        assertEquals(original, owner.state.value!!.terminalIntent?.commandId)
+                        assertTrue(f.observations.isEmpty())
                     }
+                    assertTrue(owner.retryObservation(issued.operationId) is ApiResult.Success)
+                    runCurrent()
+                    val eof = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(f.observations.single())
+                    assertEquals(original, eof.commandId)
+                    assertEquals(OrdinaryTerminal.Eof, eof.terminal)
+                    assertEquals(1, notified)
+                    assertEquals(1, f.begins.size)
+                    assertNull(f.host.activeRoute)
+                    val closed = f.records.getValue(issued.operationId)
+                    assertEquals(OrdinaryJournalPhase.Closed, closed.phase)
+                    assertEquals(original, closed.lastReceipt?.commandId)
                 } finally {f.host.close();f.server.shutdown()}
             }
         } finally {Dispatchers.resetMain()}
