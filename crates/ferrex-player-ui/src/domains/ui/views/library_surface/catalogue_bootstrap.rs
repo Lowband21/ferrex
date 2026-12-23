@@ -15,6 +15,27 @@ pub(crate) fn loading(
     use iced::widget::{button, column, text};
     let error =
         error(state).or_else(|| card_summaries::capability_error(state));
+    if !state.interface_mode.is_tenfoot() && error.is_some() {
+        use crate::domains::ui::{
+            messages::UiMessage,
+            views::components::primitives::{recovery_action, status_panel},
+        };
+        let sizes = &state.domains.ui.state.size_provider;
+        let retry = UiMessage::from(LibraryUiMessage::CatalogueBootstrap(
+            Message::Retry,
+        ));
+        return status_panel(
+            sizes,
+            "Couldn’t load title details",
+            "Check the connection to your server and try again.",
+            Some(recovery_action(
+                sizes,
+                "Retry loading titles",
+                retry,
+                "library-retry-details",
+            )),
+        );
+    }
     if let Some(error) = error {
         column![
             text(error),

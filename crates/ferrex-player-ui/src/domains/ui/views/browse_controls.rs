@@ -138,20 +138,28 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     }
 }
 pub(super) fn result_count(state: &State) -> String {
+    if super::library::no_libraries(state) {
+        return "No libraries".into();
+    }
     match state.domains.ui.state.scope {
         Scope::BrowseAll => {
             use crate::domains::ui::library_ui::all_libraries;
             if let Some(index) = all_libraries::applied(state) {
                 let counts = &index.counts;
+                let noun = if counts.movies.total == 1 {
+                    "Movie"
+                } else {
+                    "Movies"
+                };
                 let mut value = format!(
-                    "{} Movies · {} Series",
+                    "{} {noun} · {} Series",
                     counts.movies.matched, counts.series.matched
                 );
                 if counts.movies.matched != counts.movies.total
                     || counts.series.matched != counts.series.total
                 {
                     value = format!(
-                        "{} of {} Movies · {} of {} Series",
+                        "{} of {} {noun} · {} of {} Series",
                         counts.movies.matched,
                         counts.movies.total,
                         counts.series.matched,
@@ -162,10 +170,12 @@ pub(super) fn result_count(state: &State) -> String {
                     value.push_str(" · Loading…");
                 }
                 value
-            } else if all_libraries::pending_request(state).is_some() {
-                "Loading…".into()
+            } else if all_libraries::pending_request(state).is_none()
+                && all_libraries::retained(state).error.is_some()
+            {
+                "Unavailable".into()
             } else {
-                "— Movies · — Series".into()
+                "Loading…".into()
             }
         }
         Scope::Library(id)
@@ -186,10 +196,25 @@ pub(super) fn result_count(state: &State) -> String {
             } else {
                 &index.counts.series
             };
+            let noun = if count.total == 1 { "title" } else { "titles" };
             if count.total == count.matched {
-                format!("{} titles", count.matched)
+                format!("{} {noun}", count.matched)
             } else {
-                format!("{} of {} titles", count.matched, count.total)
+                format!("{} of {} {noun}", count.matched, count.total)
+            }
+        }
+        Scope::Library(_)
+            if super::library_surface::card_summaries::indexed_browse(
+                state,
+            ) =>
+        {
+            if let crate::domains::ui::tabs::TabState::Library(tab) =
+                state.tab_manager.active_tab()
+                && tab.query.error.is_some()
+            {
+                "Unavailable".into()
+            } else {
+                "Loading…".into()
             }
         }
         Scope::Library(id) => state
@@ -473,17 +498,20 @@ pub(super) fn count_label(
     let count = result_count(state);
     let full = count.clone();
     let scale = state.domains.ui.state.size_provider.scale;
+    let desktop = !state.interface_mode.is_tenfoot();
     let value = iced::widget::responsive(move |bounds| {
+        let available = (bounds.width - 32.0 * scale).max(0.0);
+        // Leave a flexible gap when only an ellipsis would fit. The
+        // tooltip still carries the count without crowding the layout switch.
+        if desktop && available < 3.0 * font_size {
+            return Space::new().width(Length::Fill).into();
+        }
         container(
-            text(header::picker_elide(
-                &count,
-                (bounds.width - 32.0 * scale).max(0.0),
-                font_size,
-            ))
-            .font(iced::Font::with_name("Inter"))
-            .size(font_size)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .color(FerrexTheme::SubduedText.text_color()),
+            text(header::picker_elide(&count, available, font_size))
+                .font(iced::Font::with_name("Inter"))
+                .size(font_size)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(FerrexTheme::SubduedText.text_color()),
         )
         .padding([0.0, 16.0 * scale])
         .center_y(Length::Fill)
@@ -510,12 +538,17 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
             Scope::BrowseAll => "All libraries",
             _ => "Choose library",
         });
+    let display = if compact && matches!(scope, Scope::BrowseAll) {
+        "All"
+    } else {
+        label
+    };
     let cap = if compact { 100.0 } else { 240.0 } * scale;
     let chrome = 32.0 + 20.0 * scale;
-    let width = (header::picker_text_width(label, 14.0 * scale) + chrome)
+    let width = (header::picker_text_width(display, 14.0 * scale) + chrome)
         .min(cap)
         .max(48.0 * scale);
-    let shortened = header::picker_elide(label, width - chrome, 14.0 * scale);
+    let shortened = header::picker_elide(display, width - chrome, 14.0 * scale);
     let picker = action(
         row![
             text(shortened)

@@ -369,6 +369,8 @@ pub fn update(
                                     | ViewState::SeriesDetail { .. }
                                     | ViewState::SeasonDetail { .. }
                                     | ViewState::EpisodeDetail { .. }
+                                    | ViewState::LoadingVideo { .. }
+                                    | ViewState::VideoError { .. }
                                     | ViewState::UserSettings
                                     | ViewState::CollectionDetail { .. }
                             ) || channels::finite_review_tab_active(state))

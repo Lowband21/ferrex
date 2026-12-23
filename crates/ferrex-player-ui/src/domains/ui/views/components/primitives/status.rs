@@ -13,7 +13,7 @@ pub(crate) fn status_panel<'a, Message: 'a>(
     explanation: impl Into<String>,
     actions: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut body = column![
+    let body = column![
         text(heading.into())
             .size(sizes.font.title)
             .font(iced::Font {
@@ -32,19 +32,46 @@ pub(crate) fn status_panel<'a, Message: 'a>(
     ]
     .align_x(Alignment::Center)
     .spacing(sizes.spacing.md)
-    .max_width(460. * sizes.scale);
-    if let Some(actions) = actions {
-        body = body.push(actions);
-    }
-    container(container(body).padding(sizes.spacing.lg).style(|_| {
-        container::Style {
+    .width(Length::Fill);
+    // Reserve the recovery command before laying out long explanations.
+    let body = iced::widget::scrollable(body)
+        .direction(super::form_scrollbar(sizes))
+        .height(Length::Shrink);
+    let panel: Element<'a, Message> = if let Some(actions) = actions {
+        super::PinnedPanel::new(body, container(actions).center_x(Length::Fill))
+            .spacing(sizes.spacing.md)
+            .into()
+    } else {
+        body.into()
+    };
+    let radius = sizes.scale(10.);
+    let card = container(panel)
+        .max_width(sizes.scale(504.))
+        .padding(sizes.spacing.lg)
+        .style(move |_| container::Style {
             background: Some(iced::Color::from_rgba8(14, 27, 34, 0.97).into()),
-            border: iced::Border::default().rounded(10),
+            border: iced::Border::default().rounded(radius),
             ..Default::default()
-        }
-    }))
-    .padding(sizes.spacing.md)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .into()
+        });
+    container(card)
+        .padding(sizes.spacing.md)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
+
+/// A recovery command on a desktop status panel or missing card.
+pub(crate) fn recovery_action<Message: Clone + 'static>(
+    sizes: &SizeProvider,
+    label: &'static str,
+    message: Message,
+    id: impl Into<iced::widget::Id>,
+) -> Element<'static, Message> {
+    super::text_action(
+        sizes,
+        label,
+        id,
+        Some(message),
+        super::ControlRole::Secondary,
+    )
 }

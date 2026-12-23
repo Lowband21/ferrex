@@ -3,7 +3,7 @@
 pub(crate) mod control;
 mod panel;
 mod status;
-pub(crate) use status::status_panel;
+pub(crate) use status::{recovery_action, status_panel};
 
 pub use control::{ControlRole, ControlState, ControlStyle};
 pub use panel::PinnedPanel;

@@ -9,6 +9,50 @@ use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::Element;
 use std::sync::Arc;
 
+/// Hold the same slot through loading, retry and success. The virtual
+/// grid already reserves the row. Match its inner size before art arrives.
+fn unavailable_card(
+    state: &State,
+    media: MediaKey,
+    geometry: SurfaceGeometry,
+    label: &'static str,
+    retry: Option<crate::domains::ui::library_ui::LibraryUiMessage>,
+) -> Element<'static, UiMessage> {
+    use crate::domains::ui::{
+        theme::MediaServerTheme, views::components::primitives::recovery_action,
+    };
+    use iced::widget::{column, container, text};
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut body = column![
+        text(label)
+            .size(sizes.font.small)
+            .color(MediaServerTheme::TEXT_SECONDARY)
+            .center()
+    ]
+    .align_x(iced::Alignment::Center)
+    .spacing(sizes.spacing.sm);
+    if let Some(message) = retry {
+        body = body.push(recovery_action(
+            sizes,
+            "Retry",
+            UiMessage::from(message),
+            format!("retry-title:{}:{:?}", media.library_id, media.media_id),
+        ));
+    }
+    let radius = sizes.scale(8.);
+    container(body)
+        .padding(sizes.spacing.sm)
+        .center_x(geometry.card_width)
+        .center_y(geometry.card_height)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(iced::Color::from_rgba8(22, 36, 43, 0.94).into()),
+            border: iced::Border::default().rounded(radius),
+            ..Default::default()
+        })
+        .into()
+}
+
 pub fn visible_card<'a>(
     state: &'a State,
     grant: &ContentAccessReceipt,
@@ -17,6 +61,9 @@ pub fn visible_card<'a>(
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
 ) -> Element<'a, UiMessage> {
+    use crate::domains::ui::library_ui::LibraryUiMessage;
+    let missing =
+        || unavailable_card(state, media, geometry, "Title unavailable", None);
     if mode == ViewMode::Wide || super::card_summaries::indexed_browse(state) {
         if let Some(card) = super::card_summaries::lookup(
             state,
@@ -27,7 +74,7 @@ pub fn visible_card<'a>(
                 .summary
                 .filter(|_| card.library_id == Some(media.library_id))
             else {
-                return iced::widget::text("Title unavailable").into();
+                return missing();
             };
             if mode == ViewMode::Posters {
                 return super::super::grid::summary_poster(
@@ -58,8 +105,16 @@ pub fn visible_card<'a>(
         }
         let error = super::card_summaries::capability_error(state)
             .or_else(|| super::card_summaries::error(state));
-        return if let Some(error) = error {
-            iced::widget::column![iced::widget::text(error), iced::widget::button("Retry loading titles").on_press(crate::domains::ui::library_ui::LibraryUiMessage::CardSummaries(super::card_summaries::Message::Retry).into())].spacing(8).into()
+        return if error.is_some() {
+            unavailable_card(
+                state,
+                media,
+                geometry,
+                "Couldn’t load title",
+                Some(LibraryUiMessage::CardSummaries(
+                    super::card_summaries::Message::Retry,
+                )),
+            )
         } else {
             super::super::placeholders::card(state, mode, geometry)
         };
@@ -77,9 +132,18 @@ pub fn visible_card<'a>(
         .ok()
         .and_then(|mut lookup| lookup.records.pop().flatten());
     let Some(record) = record else {
-        return if crate::domains::ui::library_ui::all_libraries::hydration::failed(state,media) {
-            iced::widget::column![iced::widget::text("Title details unavailable"),iced::widget::button("Retry details").on_press(crate::domains::ui::library_ui::LibraryUiMessage::RetryAllLibraryReference(media).into())].spacing(8).into()
-        }else{super::super::placeholders::card(state,mode,geometry)};
+        use crate::domains::ui::library_ui::all_libraries::hydration;
+        return if hydration::failed(state, media) {
+            unavailable_card(
+                state,
+                media,
+                geometry,
+                "Couldn’t load details",
+                Some(LibraryUiMessage::RetryAllLibraryReference(media)),
+            )
+        } else {
+            super::super::placeholders::card(state, mode, geometry)
+        };
     };
     // Detail/play/flip adapters still resolve a typed ID. Preserve the existing
     // fail-closed owner check when the legacy API cannot express a collision.
@@ -95,7 +159,7 @@ pub fn visible_card<'a>(
         _ => None,
     };
     if legacy_owner != Some(media.library_id.0) {
-        return iced::widget::text("Title unavailable").into();
+        return missing();
     }
     let mut card = LibraryCard {
         key: BrowseIndex::key(media),
@@ -151,7 +215,7 @@ pub fn visible_card<'a>(
                 cache.insert(media.media_id.to_uuid(), Arc::new(yoke));
             }
         }
-        _ => return iced::widget::text("Title unavailable").into(),
+        _ => return missing(),
     }
     super::super::library::card_with_priority(
         state, card, geometry, mode, priority,

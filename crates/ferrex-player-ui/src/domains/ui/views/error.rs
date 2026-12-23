@@ -59,3 +59,26 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
         .style(theme::Container::Default.style())
         .into()
 }
+
+pub(crate) fn desktop_video_error(
+    sizes: &crate::infra::design_tokens::SizeProvider,
+    message: &str,
+) -> Element<'static, UiMessage> {
+    use super::components::primitives::{recovery_action, status_panel};
+    let explanation = if message.trim().is_empty() || message.contains("://") {
+        "Return to the title to try again."
+    } else {
+        message
+    };
+    status_panel(
+        sizes,
+        "Couldn’t play this title",
+        explanation,
+        Some(recovery_action(
+            sizes,
+            "Back",
+            UiMessage::from(UiShellMessage::NavigateBack),
+            "playback-error-back",
+        )),
+    )
+}

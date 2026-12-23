@@ -48,6 +48,25 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         else {
             return crate::domains::ui::views::placeholders::library(state);
         };
+        if !state.interface_mode.is_tenfoot() {
+            use crate::domains::ui::views::components::primitives::{
+                recovery_action, status_panel,
+            };
+            let sizes = &state.domains.ui.state.size_provider;
+            return status_panel(
+                sizes,
+                "Couldn’t load Home",
+                "Check your connection to the server and try again.",
+                Some(recovery_action(
+                    sizes,
+                    "Retry",
+                    UiMessage::from(LibraryUiMessage::HomeRows(
+                        Message::RetryLayout,
+                    )),
+                    "home-retry",
+                )),
+            );
+        }
         return container(
             column![
                 text(error),

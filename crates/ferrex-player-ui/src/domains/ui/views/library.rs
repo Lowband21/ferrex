@@ -1,3 +1,4 @@
+use super::components::primitives::{recovery_action, status_panel};
 use super::library_filter_panel::library_filter_panel;
 use crate::{
     domains::ui::{
@@ -20,6 +21,99 @@ use iced::{
     Element, Length,
     widget::{Space, button, column, container, row},
 };
+
+/// A verified empty response differs from a missing index or an account
+/// that is still connecting. Keep any current, populated results on screen.
+pub(super) fn no_libraries(state: &State) -> bool {
+    use crate::domains::{
+        library::LibrariesLoadState, ui::library_ui::all_libraries,
+    };
+    let libraries = &state.domains.library.state;
+    if state.interface_mode.is_tenfoot()
+        || state.loading
+        || state.domains.ui.state.scope != Scope::BrowseAll
+        || !libraries.libraries.is_empty()
+    {
+        return false;
+    }
+    let LibrariesLoadState::Succeeded {
+        user_id: Some(user),
+        server_url,
+    } = &libraries.load_state
+    else {
+        return false;
+    };
+    server_url == &state.server_url
+        && state
+            .content_access
+            .as_ref()
+            .is_some_and(|grant| grant.account_id == *user)
+        && all_libraries::applied(state).is_none_or(|applied| {
+            applied.index.movies.is_empty() && applied.index.series.is_empty()
+        })
+        && all_libraries::retained(state).error.is_none()
+}
+
+// Keep the existing catalog entry on empty All libraries pages. A
+// filtered query or a single library has its own recovery path.
+fn catalog_action(state: &State) -> Option<Element<'static, UiMessage>> {
+    if state.domains.ui.state.scope != Scope::BrowseAll {
+        return None;
+    }
+    let open = crate::domains::ui::catalog::entry(state)?;
+    let sizes = &state.domains.ui.state.size_provider;
+    Some(recovery_action(
+        sizes,
+        if state.window_size.width < sizes.scale(504.) {
+            "Catalog"
+        } else {
+            "Personal Videos and catalog"
+        },
+        open,
+        "empty-browse-catalog",
+    ))
+}
+
+fn empty_catalogue(state: &State) -> Element<'static, UiMessage> {
+    use crate::domains::{
+        auth::permissions::StatePermissionExt,
+        ui::settings_ui::SettingsUiMessage,
+    };
+    use ferrex_core::domain::users::rbac::permissions;
+    let sizes = &state.domains.ui.state.size_provider;
+    if state
+        .permission_checker()
+        .has_permission(permissions::LIBRARIES_CREATE)
+    {
+        let manage = recovery_action(
+            sizes,
+            "Library management",
+            UiMessage::from(SettingsUiMessage::ShowLibraryManagement),
+            "library-management-empty",
+        );
+        let actions = if let Some(catalog) = catalog_action(state) {
+            row![manage, catalog]
+                .spacing(sizes.spacing.sm)
+                .wrap()
+                .into()
+        } else {
+            manage
+        };
+        status_panel(
+            sizes,
+            "No libraries yet",
+            "Add a library to start browsing movies and series.",
+            Some(actions),
+        )
+    } else {
+        status_panel(
+            sizes,
+            "No libraries available",
+            "Ask your server administrator for access to a library.",
+            catalog_action(state),
+        )
+    }
+}
 
 fn waiting_for_library(state: &State) -> bool {
     use crate::domains::ui::library_ui::{all_libraries, scoped_indices};
@@ -49,12 +143,15 @@ fn waiting_for_library(state: &State) -> bool {
     profiling::function
 )]
 pub fn view_library(state: &State) -> Element<'_, UiMessage> {
-    if waiting_for_library(state) {
+    let empty = no_libraries(state);
+    if !empty && waiting_for_library(state) {
         library_surface::catalogue_bootstrap::loading(state)
     } else {
-        // LEGACY: Error message if any
-        let error_section: Element<UiMessage> =
-            if let Some(error) = &state.domains.ui.state.error_message {
+        // Keep the error dismissible by keyboard while browsing.
+        let error_section: Element<UiMessage> = if let Some(error) =
+            &state.domains.ui.state.error_message
+        {
+            if state.interface_mode.is_tenfoot() {
                 container(
                     row![
                         text(error).color(theme::MediaServerTheme::ERROR),
@@ -69,10 +166,36 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                 .style(theme::Container::Card.style())
                 .into()
             } else {
-                container(Space::new().height(0)).into()
-            };
+                use super::components::primitives::{ControlRole, text_action};
+                let sizes = &state.domains.ui.state.size_provider;
+                container(
+                    row![
+                        text(error)
+                            .width(Length::Fill)
+                            .size(sizes.font.body)
+                            .color(theme::MediaServerTheme::TEXT_PRIMARY)
+                            .shaping(iced::widget::text::Shaping::Advanced),
+                        text_action(
+                            sizes,
+                            "Dismiss",
+                            "library-dismiss-error",
+                            Some(UiMessage::from(FeedbackMessage::ClearError)),
+                            ControlRole::Quiet
+                        ),
+                    ]
+                    .spacing(sizes.spacing.md)
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding(sizes.spacing.sm)
+                .style(theme::Container::Card.style())
+                .into()
+            }
+        } else {
+            container(Space::new().height(0)).into()
+        };
 
         let library_content = match state.domains.ui.state.scope {
+            Scope::BrowseAll if empty => empty_catalogue(state),
             Scope::BrowseAll => browse_all(state),
             Scope::Home => view_home_content(state),
             Scope::Collections => view_collections(state),
@@ -406,6 +529,20 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
     let indexed = library_surface::card_summaries::indexed_browse(state);
     if indexed && scoped.is_none() {
         // A previous query's cached UUIDs have no current server stamp.
+        if !state.interface_mode.is_tenfoot() && tab.query.error.is_some() {
+            let sizes = &state.domains.ui.state.size_provider;
+            return status_panel(
+                sizes,
+                "Couldn’t load this library",
+                "Check the connection to your server and try again.",
+                Some(recovery_action(
+                    sizes,
+                    "Retry",
+                    UiMessage::from(LibraryUiMessage::RequestFilteredPositions),
+                    "browse-retry-library",
+                )),
+            );
+        }
         return if let Some(error) = &tab.query.error {
             container(
                 column![
@@ -546,47 +683,25 @@ fn empty_browse_results<'a>(
         || filters.year_range.is_some()
         || filters.resolution_range.is_some()
         || filters.watch_status.is_some();
-    let mut body = column![
-        text(if filtered {
-            "No matching titles"
-        } else {
-            "No titles available"
-        })
-        .size(sizes.font.title),
-        text(if filtered {
-            "Try fewer filters to see more of your library."
-        } else {
-            "Titles will appear here when they are available in your library."
-        })
-        .size(sizes.font.body)
-        .color(theme::MediaServerTheme::TEXT_SECONDARY),
-    ]
-    .spacing(sizes.spacing.sm);
     if filtered {
-        body = body.push(
-            button(text("Clear filters").size(sizes.font.body))
-                .on_press(LibraryUiMessage::ClearFilters.into())
-                .padding([sizes.spacing.sm, sizes.spacing.md])
-                .style(theme::Button::Primary.style()),
+        return status_panel(
+            sizes,
+            "No matching titles",
+            "Try fewer filters to see more of your library.",
+            Some(recovery_action(
+                sizes,
+                "Clear filters",
+                UiMessage::from(LibraryUiMessage::ClearFilters),
+                "browse-clear-empty",
+            )),
         );
-    } else if matches!(state.domains.ui.state.scope, Scope::BrowseAll)
-        && let Some(open) = crate::domains::ui::catalog::entry(state)
-    {
-        use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
-        body = body.push(keyboard_action_with_id(
-            button(text("Personal Videos and catalog").size(sizes.font.body))
-                .on_press(open.clone())
-                .padding([sizes.spacing.sm, sizes.spacing.md])
-                .style(theme::Button::Primary.style()),
-            open,
-            sizes.scale,
-            "empty-browse-catalog",
-        ));
     }
-    container(body)
-        .padding([sizes.spacing.lg, desktop_content_inset(state)])
-        .width(Length::Fill)
-        .into()
+    status_panel(
+        sizes,
+        "No titles available",
+        "Titles will appear here when they’re added to your library.",
+        catalog_action(state),
+    )
 }
 
 fn desktop_content_inset(state: &State) -> f32 {
@@ -624,6 +739,20 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
         use crate::domains::ui::library_ui::all_libraries;
         let Some(applied) = all_libraries::applied(state) else {
             let all = all_libraries::retained(state);
+            if !state.interface_mode.is_tenfoot() && all.error.is_some() {
+                let sizes = &state.domains.ui.state.size_provider;
+                return status_panel(
+                    sizes,
+                    "Couldn’t load all libraries",
+                    "Try again, or choose a single library from the menu.",
+                    Some(recovery_action(
+                        sizes,
+                        "Retry",
+                        UiMessage::from(LibraryUiMessage::RetryAllLibraries),
+                        "browse-retry-all",
+                    )),
+                );
+            }
             return if let Some(error) = &all.error {
                 container(
                     column![
@@ -703,6 +832,28 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
         );
         if let Some(error) = &all_libraries::retained(state).error {
+            if !state.interface_mode.is_tenfoot() {
+                let sizes = &state.domains.ui.state.size_provider;
+                let retry = recovery_action(
+                    sizes,
+                    "Retry",
+                    UiMessage::from(LibraryUiMessage::RetryAllLibraries),
+                    "browse-retry-refresh",
+                );
+                let notice = container(
+                    row![
+                        text("Couldn’t refresh all libraries.")
+                            .size(sizes.font.body)
+                            .width(Length::Fill),
+                        retry,
+                    ]
+                    .align_y(iced::Alignment::Center)
+                    .spacing(sizes.spacing.md),
+                )
+                .padding(sizes.spacing.sm)
+                .style(theme::Container::Card.style());
+                return column![notice, grid].height(Length::Fill).into();
+            }
             column![
                 row![
                     text(error),

@@ -258,7 +258,15 @@ fn view_content(
                 }
             }
             ViewState::VideoError { message } => {
-                view_video_error(message).map(DomainMessage::from)
+                if state.interface_mode.is_tenfoot() {
+                    view_video_error(message).map(DomainMessage::from)
+                } else {
+                    crate::domains::ui::views::error::desktop_video_error(
+                        &state.domains.ui.state.size_provider,
+                        message,
+                    )
+                    .map(DomainMessage::from)
+                }
             }
             ViewState::MovieDetail { movie_id, .. } => {
                 view_movie_detail(state, *movie_id).map(DomainMessage::from)

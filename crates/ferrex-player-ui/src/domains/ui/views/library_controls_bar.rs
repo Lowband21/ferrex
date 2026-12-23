@@ -116,12 +116,12 @@ pub fn library_item_count(
                     }
                     _ => None,
                 })
-                .unwrap_or(0)
-                .to_string();
-            let mut ret = String::with_capacity(12);
-            ret.push_str(&movie_num.to_string());
-            ret.push_str(" Movies");
-            ret
+                .unwrap_or(0);
+            if movie_num == 1 {
+                "1 Movie".into()
+            } else {
+                format!("{movie_num} Movies")
+            }
         }
         LibraryType::Series => {
             let series_num = state
@@ -141,12 +141,12 @@ pub fn library_item_count(
                 .repo_accessor
                 .episode_len(&lib_id)
                 .ok()?;
-            let mut ret = String::with_capacity(24);
-            ret.push_str(&series_num.to_string());
-            ret.push_str(" Series ");
-            ret.push_str(&episode_num.to_string());
-            ret.push_str(" Episodes");
-            ret
+            let noun = if episode_num == 1 {
+                "Episode"
+            } else {
+                "Episodes"
+            };
+            format!("{series_num} Series · {episode_num} {noun}")
         }
     })
 }
