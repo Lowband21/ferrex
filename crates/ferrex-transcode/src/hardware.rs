@@ -550,10 +550,9 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 /// Bits per second an encoder aims at and may reach for a moment.
 fn rate(target: &VideoTarget) -> impl Iterator<Item = String> {
-    let (average, peak) = (target.bit_rate, target.peak_rate());
     ["-b:v", "-maxrate", "-bufsize"]
         .into_iter()
-        .zip([average, peak, peak * 2])
+        .zip([target.bit_rate, target.peak_rate(), target.buffer()])
         .flat_map(|(name, bits)| [name.to_owned(), bits.to_string()])
 }
 
@@ -627,6 +626,25 @@ mod tests {
             frame_rate: None,
             bit_rate: 12_000_000,
             burn: None,
+        }
+    }
+
+    #[test]
+    fn no_decoder_has_to_hold_more_than_its_level_promises() {
+        // From the tables of both standards, for High profile and Main tier.
+        for (codec, width, bit_rate, level, holds) in [
+            (VideoCodec::H264, 1920, 10_000_000, 40, 31_250_000),
+            (VideoCodec::Hevc, 1280, 5_000_000, 93, 10_000_000),
+            (VideoCodec::Hevc, 1920, 10_000_000, 123, 20_000_000),
+            (VideoCodec::Hevc, 3840, 25_000_000, 153, 40_000_000),
+        ] {
+            let target = VideoTarget {
+                bit_rate,
+                ..target(codec, width, Transfer::Sdr)
+            };
+            assert_eq!(target.level(), level, "{target:?}");
+            let room = target.peak_rate()..=holds;
+            assert!(room.contains(&target.buffer()), "{target:?}");
         }
     }
 

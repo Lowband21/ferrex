@@ -363,22 +363,30 @@ fn release(version: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// The end of what a program printed. FFmpeg names the cause first and then
-/// what it could not do because of it.
+/// How FFmpeg goes on after it has named a cause.
+const CONSEQUENCES: [&str; 6] = [
+    "Error sending frames to consumers",
+    "Could not open encoder before EOF",
+    "Task finished with error code",
+    "Terminating thread with return code",
+    "Nothing was written into output file",
+    "Conversion failed!",
+];
+
+/// The end of what a program printed, as far as it names a cause.
 pub(crate) fn complaint(message: &[u8]) -> String {
     let message = String::from_utf8_lossy(message);
-    let mut lines = message
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>();
-    lines.reverse();
-    if lines.is_empty() {
+    let lines = message.lines().map(str::trim);
+    let lines = lines.filter(|line| !line.is_empty()).collect::<Vec<_>>();
+    let causes = lines.iter().copied().filter(|line| {
+        !CONSEQUENCES.iter().any(|follows| line.contains(follows))
+    });
+    let causes = causes.collect::<Vec<_>>();
+    let said = if causes.is_empty() { lines } else { causes };
+    if said.is_empty() {
         return "no message".into();
     }
-    lines.join("; ")
+    said[said.len().saturating_sub(3)..].join("; ")
 }
 
 fn passed_on(name: &OsStr) -> bool {
@@ -493,6 +501,24 @@ mod tests {
         assert!(features.version.starts_with(|c: char| c.is_alphanumeric()));
         assert!(features.has("libx264") && features.has("scale"));
         assert!(!features.has("Filters:") && !features.has("libx263"));
+    }
+
+    #[test]
+    fn a_failure_is_told_by_its_cause() {
+        let printed = "\
+            [hevc_nvenc @ 0x1] InitializeEncoder failed: invalid param (8)\n\
+            [vost#0:0/hevc_nvenc @ 0x2] Error while opening encoder\n\
+            [vf#0:0 @ 0x3] Task finished with error code: -22\n\
+            [vost#0:0/hevc_nvenc @ 0x2] Could not open encoder before EOF\n\
+            [vost#0:0/hevc_nvenc @ 0x2] Terminating thread with return code\n\
+            [out#0/mp4 @ 0x4] Nothing was written into output file\n";
+        assert_eq!(
+            complaint(printed.as_bytes()),
+            "[hevc_nvenc @ 0x1] InitializeEncoder failed: invalid param (8); \
+             [vost#0:0/hevc_nvenc @ 0x2] Error while opening encoder"
+        );
+        assert_eq!(complaint(b"Conversion failed!\n"), "Conversion failed!");
+        assert_eq!(complaint(b" \n"), "no message");
     }
 
     #[test]

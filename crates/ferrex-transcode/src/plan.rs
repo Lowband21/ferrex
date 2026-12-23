@@ -184,6 +184,13 @@ impl VideoTarget {
         (self.bit_rate / 2 * 3).min(self.limits().bit_rate)
     }
 
+    /// The most bits a decoder has to hold. No level promises less than one
+    /// second at its highest rate, and NVIDIA's encoder refuses more than the
+    /// level promises.
+    pub fn buffer(&self) -> u64 {
+        (self.peak_rate() * 2).min(self.limits().bit_rate)
+    }
+
     fn limits(&self) -> &'static Level {
         let rate = self.frame_rate.map_or(30.0, |rate| rate.value().ceil());
         let (width, height) = (f64::from(self.width), f64::from(self.height));
