@@ -330,20 +330,30 @@ pub fn update(
                 }
                 FocusMessage::Traverse { backwards } => {
                     if !state.focus.allow_traversal() {
-                        if crate::domains::ui::views::browse_controls::active(
-                            state,
-                        ) {
-                            crate::domains::ui::views::browse_controls::traverse_task(state, backwards)
-                        } else if !state.interface_mode.is_tenfoot()
-                            && !state.domains.search.state.presentation.is_open()
+                        use crate::domains::ui::{
+                            channels, types::ViewState, views::browse_controls,
+                        };
+                        // Native desktop targets share the current input scope.
+                        // Keep managed fields and overlay traversal with their owners.
+                        if !state.interface_mode.is_tenfoot()
+                            && !state
+                                .domains
+                                .search
+                                .state
+                                .presentation
+                                .is_open()
+                            && !state.domains.ui.state.collection_save.visible
                             && (matches!(
                                 state.domains.ui.state.view,
-                                crate::domains::ui::types::ViewState::CollectionDetail { .. }
-                            ) || crate::domains::ui::channels::finite_review_tab_active(state))
+                                ViewState::Library
+                                    | ViewState::MovieDetail { .. }
+                                    | ViewState::SeriesDetail { .. }
+                                    | ViewState::SeasonDetail { .. }
+                                    | ViewState::EpisodeDetail { .. }
+                                    | ViewState::CollectionDetail { .. }
+                            ) || channels::finite_review_tab_active(state))
                         {
-                            // These pages expose the same native focus targets;
-                            // keep ordinary Tab in the current window/scene.
-                            crate::domains::ui::views::browse_controls::traverse_task(state, backwards)
+                            browse_controls::traverse_task(state, backwards)
                         } else {
                             Task::none()
                         }

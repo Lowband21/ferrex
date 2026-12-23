@@ -7,7 +7,7 @@ pub fn keyboard_action<'a, Message: Clone + 'a + 'static>(
     message: Message,
     scale: f32,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, None, None)
+    keyboard_action_inner(content, message, scale, None, None, None)
 }
 
 /// The existing action/focus paint with a stable native focus target.
@@ -17,7 +17,7 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, Some(id.into()), None)
+    keyboard_action_inner(content, message, scale, Some(id.into()), None, None)
 }
 
 /// Opt-in inset focus ring for a filled primary action whose fill already uses
@@ -32,20 +32,53 @@ pub fn keyboard_action_with_id_and_focus_ring<
     id: impl Into<iced::advanced::widget::Id>,
     color: iced::Color,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, Some(id.into()), Some(color))
+    keyboard_action_inner(
+        content,
+        message,
+        scale,
+        Some(id.into()),
+        Some(color),
+        None,
+    )
 }
+/// Remember which desktop media command opened the next screen. The
+/// existing button or poster is still the only source of pointer actions.
+pub(crate) fn media_action<'a>(
+    content: impl Into<iced::Element<'a, crate::domains::ui::messages::UiMessage>>,
+    message: crate::domains::ui::messages::UiMessage,
+    scale: f32,
+    id: impl Into<iced::advanced::widget::Id>,
+    ring: Option<iced::Color>,
+) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
+    keyboard_action_inner(
+        content,
+        message,
+        scale,
+        Some(id.into()),
+        ring,
+        Some(|id| {
+            crate::domains::ui::interaction_ui::InteractionMessage::MediaFocus(
+                id,
+            )
+            .into()
+        }),
+    )
+}
+
 fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
     id: Option<iced::advanced::widget::Id>,
     focus_ring: Option<iced::Color>,
+    remember: Option<fn(iced::advanced::widget::Id) -> Message>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
         id,
         content: content.into(),
         message,
         focus_ring,
+        remember,
         scale: if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -59,6 +92,7 @@ struct KeyboardAction<'a, Message> {
     message: Message,
     scale: f32,
     focus_ring: Option<iced::Color>,
+    remember: Option<fn(iced::advanced::widget::Id) -> Message>,
 }
 /// Read-only admission snapshot for the existing measured native dispatcher.
 /// The widget retains the actual enabled action supplied by its owner.
@@ -163,6 +197,12 @@ impl<Message: Clone + 'static>
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
+        let remember = |shell: &mut iced::advanced::Shell<'_, Message>| {
+            if let (Some(target), Some(id)) = (self.remember, self.id.as_ref())
+            {
+                shell.publish(target(id.clone()));
+            }
+        };
         if matches!(
             event,
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
@@ -184,6 +224,9 @@ impl<Message: Clone + 'static>
                     layout.bounds().contains(position)
                         && viewport.contains(position)
                 });
+            if focused {
+                remember(shell);
+            }
             let state = tree.state.downcast_mut::<ActionFocus>();
             if state.focused != focused {
                 state.focused = focused;
@@ -205,6 +248,7 @@ impl<Message: Clone + 'static>
                 }) if modifiers.is_empty()
             )
         {
+            remember(shell);
             shell.publish(self.message.clone());
             shell.capture_event();
             return;
@@ -247,6 +291,17 @@ impl<Message: Clone + 'static>
                         // The owner button retains fixed native padding even
                         // when its label scales. Keep the inset off the text.
                         layout.bounds().shrink(1.0)
+                    } else if self.remember.is_some() {
+                        // Media captions sit flush with their artwork. Paint
+                        // in the gutter without moving either hit target.
+                        let bounds = layout.bounds();
+                        let gap = 4. * self.scale;
+                        iced::Rectangle {
+                            x: bounds.x - gap,
+                            y: bounds.y - gap,
+                            width: bounds.width + 2. * gap,
+                            height: bounds.height + 2. * gap,
+                        }
                     } else {
                         layout.bounds()
                     },

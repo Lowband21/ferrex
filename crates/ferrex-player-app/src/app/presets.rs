@@ -745,12 +745,16 @@ fn desktop_library_home_state(config: &AppConfig) -> State {
     let mut state = authenticated_base_state(config, false);
     let seed = seed_library_state(&mut state);
     home_rows::install(&mut state, &seed);
+    set_home_scope(&mut state);
+    state.loading = false;
+    state
+}
+
+fn set_home_scope(state: &mut State) {
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     state.domains.ui.state.current_library_id = None;
     state.tab_manager.set_active_tab(TabId::Home);
-    state.loading = false;
-    state
 }
 
 fn desktop_collections_create_form_state(config: &AppConfig) -> State {
@@ -2099,9 +2103,9 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
 }
 
 /// Bind a single account, grant and service before loading the catalogue and
-/// opening the detail route. Changing accounts later invalidates that route.
+/// opening the library or detail route. Changing accounts later invalidates that route.
 #[cfg(test)]
-pub(crate) fn save_detail_fixture(
+pub(crate) fn save_fixture(
     config: &AppConfig,
     api: Arc<crate::infra::preset_stubs::TestApiService>,
     scenario: PlayerScenario,
@@ -2109,8 +2113,8 @@ pub(crate) fn save_detail_fixture(
     use crate::infra::services::api::ApiService;
     use iced_test::futures::futures::executor;
     let current = executor::block_on(api.fetch_current_user()).unwrap();
-    let mut state = authenticated_fixture(config, false, api, current);
-    seed_library_state(&mut state);
+    let mut state = authenticated_fixture(config, false, api.clone(), current);
+    let seed = seed_library_state(&mut state);
     match scenario {
         PlayerScenario::DesktopMovieDetail => {
             drop(handle_view_movie_details(&mut state, seed_movie_id(0)))
@@ -2118,7 +2122,11 @@ pub(crate) fn save_detail_fixture(
         PlayerScenario::DesktopSeriesDetail => {
             drop(handle_view_series(&mut state, seed_series_id(0)))
         }
-        _ => panic!("expected a movie or series detail"),
+        PlayerScenario::DesktopLibraryHome => {
+            home_rows::install_with_api(&mut state, &seed, api);
+            set_home_scope(&mut state);
+        }
+        _ => panic!("expected Home or a movie or series detail"),
     }
     state.loading = false;
     state

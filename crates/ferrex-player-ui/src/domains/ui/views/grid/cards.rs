@@ -13,10 +13,7 @@ use crate::{
         views::{
             grid::macros::parse_hex_color, virtual_carousel::types::CarouselKey,
         },
-        widgets::{
-            image_for, image_for::ImageFor,
-            keyboard_action::keyboard_action_with_id,
-        },
+        widgets::{image_for, image_for::ImageFor},
     },
     infra::{
         repository::MaybeYoked,
@@ -34,7 +31,7 @@ use ferrex_core::player_prelude::{
 
 use iced::{
     Element,
-    widget::{column, container, mouse_area},
+    widget::{container, mouse_area},
 };
 
 /// Layout-only caller adaptation. Poster rendering, hover/menu identity and
@@ -724,8 +721,8 @@ pub fn season_reference_card_with_state<'a, Season: MaybeYoked>(
 // NOTE: Removed stale episode card builder that used an outdated image_for API
 */
 
-/// The virtual grid owns a fixed stride. The hit region and keyboard focus
-/// stay on the artwork, including while a requested texture is still missing.
+/// The virtual grid owns a fixed stride. The native caption remains
+/// actionable even while the poster image is still loading.
 fn poster_card<'a>(
     state: &'a State,
     layout: PosterCardLayout,
@@ -750,17 +747,14 @@ fn poster_card<'a>(
         return image_with_hover(image.title(title).meta(metadata)).into();
     }
     let grid = layout.geometry;
-    let art = keyboard_action_with_id(
+    let art =
         image_with_hover(image.tight_bounds().reduce_motion(
             state.domains.settings.display.reduce_poster_motion,
-        )),
-        open,
-        grid.scale,
-        format!(
-            "poster-details-{}-{:?}",
-            instance.media_id, instance.carousel_key
-        ),
-    );
+        ));
+    let target = iced::widget::Id::from(format!(
+        "poster-details-{}-{:?}",
+        instance.media_id, instance.carousel_key
+    ));
     let caption_space = (card_text::CAPTION_HEIGHT + 8.) * grid.scale;
     let top = grid
         .v_animation_padding
@@ -771,11 +765,13 @@ fn poster_card<'a>(
         metadata,
         grid.scale,
     );
-    container(
-        column![art, label]
-            .width(grid.poster_width)
-            .spacing(8. * grid.scale),
-    )
+    container(card_text::poster(
+        art,
+        label,
+        grid.poster_width,
+        grid.scale,
+        Some((target, open)),
+    ))
     .padding(iced::Padding::ZERO.top(top))
     .center_x(grid.container_width)
     .height(grid.row_height)

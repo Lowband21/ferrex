@@ -24,9 +24,7 @@ pub(crate) fn wide_action<'a>(
 ) -> Element<'a, UiMessage> {
     use crate::domains::ui::{
         views::components::primitives::{ControlRole, ControlStyle},
-        widgets::keyboard_action::{
-            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
-        },
+        widgets::keyboard_action::media_action,
     };
     let sizes = &state.domains.ui.state.size_provider;
     let role = if primary {
@@ -46,17 +44,13 @@ pub(crate) fn wide_action<'a>(
             .contextual()
             .button(role, Default::default()),
     );
-    if primary {
-        keyboard_action_with_id_and_focus_ring(
-            control,
-            message,
-            sizes.scale,
-            id,
-            iced::Color::from_rgb8(10, 17, 23),
-        )
-    } else {
-        keyboard_action_with_id(control, message, sizes.scale, id)
-    }
+    media_action(
+        control,
+        message,
+        sizes.scale,
+        id,
+        primary.then(|| iced::Color::from_rgb8(10, 17, 23)),
+    )
 }
 
 pub(crate) fn wide_art_height(geometry: SurfaceGeometry, scale: f32) -> f32 {

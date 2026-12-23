@@ -850,6 +850,8 @@ fn dismiss(state: &mut State) -> DomainUpdateResult {
     {
         let tab = state.tab_manager.active_tab_id();
         let restore = restore_origin(state, &origin, tab, None);
+        let restore =
+            super::shell_ui::navigation::restore_media_focus(state, restore);
         return join(result, DomainUpdateResult::task(restore));
     }
     // A late dismissal must never navigate from a different caller.

@@ -95,7 +95,16 @@ fn native_library_surface_entry_detail_collection_return() {
     );
     state = stage(
         state,
-        &[Step::Input("click \"Browse\"")],
+        &[Step::Input("click (96,32)")],
+        &output.join("01b-browse-library.png"),
+        Size::new(1440.0, 900.0),
+    );
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(library));
+    // The header opens the last library. Enter All explicitly before
+    // checking its combined navigation stack and view preference.
+    state = stage(
+        state,
+        &[shell(UiShellMessage::SelectScope(Scope::BrowseAll))],
         &output.join("02-browse-all-posters.png"),
         Size::new(1440.0, 900.0),
     );
@@ -195,7 +204,7 @@ fn native_library_surface_entry_detail_collection_return() {
     state = stage(
         state,
         &[
-            shell(UiShellMessage::SelectDestination(Destination::BrowseAll)),
+            shell(UiShellMessage::SelectScope(Scope::BrowseAll)),
             shell(UiShellMessage::ViewCollection(collection)),
             shell(UiShellMessage::NavigateBack),
         ],

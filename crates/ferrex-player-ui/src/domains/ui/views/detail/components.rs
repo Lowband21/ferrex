@@ -11,7 +11,7 @@ use crate::{
             VirtualCarouselState,
         },
         widgets::image_for::{ImageFor, image_for},
-        widgets::keyboard_action::keyboard_action_with_id,
+        widgets::keyboard_action::{keyboard_action_with_id, media_action},
     },
     infra::design_tokens::SizeProvider,
 };
@@ -2548,16 +2548,13 @@ fn view_action_button(
         button = button.on_press(message.clone());
         if plan.composition != DetailComposition::TenFoot {
             let id = format!("detail-action-{}", action.id);
-            if action.role == DetailActionRole::Primary {
-                return crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring(
-                    button,message.clone(),plan.scale,id,Color::from_rgb8(10,17,23)
-                );
-            }
-            return keyboard_action_with_id(
+            return media_action(
                 button,
                 message.clone(),
                 plan.scale,
                 id,
+                (action.role == DetailActionRole::Primary)
+                    .then(|| Color::from_rgb8(10, 17, 23)),
             );
         }
     }
@@ -2995,11 +2992,12 @@ fn view_media_rail_item(
             if plan.composition == DetailComposition::TenFoot {
                 return target.into();
             }
-            return keyboard_action_with_id(
+            return media_action(
                 target,
                 message.clone(),
                 plan.scale,
                 format!("rail-{}-{}", rail.stable_key, item.stable_id),
+                None,
             );
         }
     }

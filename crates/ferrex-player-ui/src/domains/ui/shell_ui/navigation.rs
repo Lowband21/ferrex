@@ -63,6 +63,7 @@ pub(crate) struct FrameVisual {
     pub(crate) origin: Option<OriginContext>,
     /// The search session a search frame showed.
     pub(crate) search: Option<u64>,
+    media_focus: Option<Id>,
 }
 
 /// The most frames whose visuals are kept; the controller keeps 64 frames.
@@ -100,6 +101,8 @@ pub struct NavigationHost {
     /// The layer is being stopped by Back.
     backing: bool,
     bound: Option<Authority>,
+    /// The action on the current frame. Captured with its scroll anchor.
+    media_focus: Option<Id>,
     permitted: Option<Vec<LibraryKey>>,
 }
 
@@ -130,6 +133,7 @@ impl Default for NavigationHost {
             quiet: false,
             backing: false,
             bound: None,
+            media_focus: None,
             permitted: None,
         }
     }
@@ -154,6 +158,10 @@ impl NavigationHost {
     /// A playback layer is open.
     pub fn playing(&self) -> bool {
         self.view.playback.is_some()
+    }
+
+    pub(crate) fn remember_media_focus(&mut self, id: Id) {
+        self.media_focus = Some(id);
     }
 
     fn remember(&mut self, frame: FrameId, visual: FrameVisual) {
@@ -415,6 +423,7 @@ fn leave(state: &State) -> (FrameVisual, Option<ViewportAnchor>) {
         tenfoot_detail,
         origin: kept.and_then(|kept| kept.origin.clone()),
         search: kept.and_then(|kept| kept.search),
+        media_focus: ui.navigation.media_focus.clone(),
     };
     (visual, scroll.map(|(_, y)| anchor_at(y)))
 }
@@ -438,6 +447,9 @@ fn step(state: &mut State, event: NavEvent) -> Task<DomainMessage> {
     let previous = host.view.clone();
     let step = host.controller.step(event, now);
     if let Some(view) = step.view {
+        if view.top.id != previous.top.id {
+            host.media_focus = None;
+        }
         host.view = view;
     }
     let mut tasks = Vec::new();
@@ -610,20 +622,22 @@ fn restore(
     };
     let ui = &mut state.domains.ui.state;
     ui.view = visual.view.clone();
+    ui.navigation.media_focus.clone_from(&visual.media_focus);
     ui.scope = visual.scope;
     ui.current_library_id = visual.current_library;
     if let Some(origin) = playback {
         state.tab_manager.set_active_tab(visual.tab);
-        return crate::domains::ui::playback_ui::origin::apply(
-            state, origin, y,
-        );
+        let task =
+            crate::domains::ui::playback_ui::origin::apply(state, origin, y);
+        return restore_media_focus(state, task);
     }
     if let Some(origin) = &visual.origin {
         let directory = match previous.top.surface {
             Surface::CollectionMembers { collection } => Some(collection),
             _ => None,
         };
-        return restore_origin(state, &visual, origin, y, directory);
+        let task = restore_origin(state, &visual, origin, y, directory);
+        return restore_media_focus(state, task);
     }
     // Leaving a search overlay reveals the frame drawn under it.
     if previous.top.surface == Surface::Search
@@ -634,6 +648,21 @@ fn restore(
     }
     let task = redraw(state, &visual, y);
     crate::domains::ui::update_handlers::navigation_updates::prepare_series_selection(state, &top);
+    restore_media_focus(state, task)
+}
+
+/// Restore the native target after its viewport. The window-scoped focus
+/// operation first locates it, so a removed or disabled target cannot blur
+/// the fallback action or a text input.
+pub(crate) fn restore_media_focus(
+    state: &State,
+    task: Task<DomainMessage>,
+) -> Task<DomainMessage> {
+    if !state.interface_mode.is_tenfoot()
+        && let Some(id) = &state.domains.ui.state.navigation.media_focus
+    {
+        return task.chain(crate::common::input_focus::main(id.clone()));
+    }
     task
 }
 

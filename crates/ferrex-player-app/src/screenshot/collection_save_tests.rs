@@ -1,6 +1,6 @@
 //! Native gate for the production collection-save path, with an isolated API.
 use super::*;
-use crate::app::presets::save_detail_fixture;
+use crate::app::presets::save_fixture;
 use crate::{
     domains::ui::{
         collection_save::{
@@ -267,11 +267,8 @@ fn native_collection_save_journey_and_uncertain_readback() {
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    let mut state = save_detail_fixture(
-        &config,
-        api.clone(),
-        PlayerScenario::DesktopMovieDetail,
-    );
+    let mut state =
+        save_fixture(&config, api.clone(), PlayerScenario::DesktopMovieDetail);
     let origin = state.domains.ui.state.view.clone();
     let origin_history =
         (state.domains.ui.state.navigation.depth() as usize - 1);
@@ -414,7 +411,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     let uncertain_api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     uncertain_api.lose_next_collection_add_response();
     // Keep an earlier service's Added receipt out of this new session.
-    let mut state = save_detail_fixture(
+    let mut state = save_fixture(
         &config,
         uncertain_api.clone(),
         PlayerScenario::DesktopMovieDetail,
@@ -531,7 +528,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     mixed.summary.media_scope =
         ferrex_core::api::types::collections::CollectionMediaScope::All;
     series_api.upsert_collection(mixed, vec![]);
-    let mut series_state = save_detail_fixture(
+    let mut series_state = save_fixture(
         &config,
         series_api.clone(),
         PlayerScenario::DesktopSeriesDetail,

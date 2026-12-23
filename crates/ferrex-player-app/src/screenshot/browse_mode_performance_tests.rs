@@ -587,3 +587,182 @@ fn browse_title_index_refresh_profile() {
     }
     write_profile("browse_title_index_refresh", json!(results));
 }
+
+/// These activations have to go through a single retained native widget tree.
+/// A route string or a cached focus id alone cannot cause the final Enter.
+#[test]
+#[ignore = "requires the native WGPU renderer and isolated XDG directories"]
+fn native_media_keyboard_return_and_save_focus() {
+    use super::collection_save_tests::{Step, stage_live};
+    use crate::domains::ui::{
+        shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
+    };
+    use ferrex_player_ui::common::{
+        focus::FocusMessage,
+        input_focus::{Action, Placement},
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_path_buf());
+    std::fs::create_dir_all(&output).unwrap();
+    let (mut state, id, _) = setup(100, "All");
+    let first = ordered_ids(&state, id)[0];
+    let size = state.window_size;
+    // iced_test emits widget keys but does not broadcast the window Tab
+    // subscription. Send its real traversal message to the retained tree.
+    let tab = || {
+        Step::Message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: false,
+        }))
+    };
+    let focus = |id: String| {
+        Step::Message(DomainMessage::Focus(FocusMessage::Request {
+            window: WindowKind::Main,
+            action: Action::Focus {
+                target: iced::widget::Id::from(id),
+                placement: Placement::Preserve,
+            },
+        }))
+    };
+    state
+        .domains
+        .ui
+        .state
+        .library_surfaces
+        .preferences
+        .set(id, ViewMode::Posters);
+    let state = stage_live(
+        state,
+        &[
+            // Begin at the end of the toolbar. Tab must reach the first
+            // movie as a single stop including both caption and artwork.
+            focus("browse-filter-open".into()),
+            tab(),
+            Step::Input("type enter"),
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            )),
+            Step::Input("type enter"),
+        ],
+        &output.join("keyboard-reopened-detail.png"),
+        size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail{movie_id} if movie_id.to_uuid()==first)
+    );
+    let state = stage_live(
+        state,
+        &[
+            focus("detail-action-play".into()),
+            tab(),
+            Step::Input("type enter"),
+            Step::Input("type escape"),
+            // Stale focus targets must not blur a valid, restored action.
+            focus("removed-action".into()),
+            Step::Input("type enter"),
+        ],
+        &output.join("keyboard-reopened-save.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.collection_save.visible);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .media_id()
+            .unwrap()
+            .to_uuid(),
+        first
+    );
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::MovieDetail{movie_id} if movie_id.to_uuid()==first)
+    );
+}
+
+/// Take a real scrollbar jump, click a visible poster or its caption,
+/// then activate the restored action without another click or Tab press.
+#[test]
+#[ignore = "requires the native WGPU renderer and isolated XDG directories"]
+fn native_media_pointer_return_at_depth() {
+    use super::collection_save_tests::{Step, stage_live};
+    use crate::domains::ui::{shell_ui::UiShellMessage, types::ViewState};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_path_buf());
+    std::fs::create_dir_all(&output).unwrap();
+    let mut expected = None;
+    for (source, click) in
+        [("art", "click (159,265)"), ("caption", "click (150,415)")]
+    {
+        let (mut state, id, _) = setup(200, "All");
+        let size = state.window_size;
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .preferences
+            .set(id, ViewMode::Posters);
+        let state = stage_live(
+            state,
+            &[Step::Input("click (1435,400)"), Step::Input(click)],
+            &output.join(format!("pointer-{source}-detail.png")),
+            size,
+        );
+        let y = state.domains.ui.state.library_surfaces.surfaces[&id].scroll_y;
+        assert!(
+            y > size.height,
+            "jump did not reach the middle of the library: {y}"
+        );
+        let ViewState::MovieDetail { movie_id: opened } =
+            state.domains.ui.state.view
+        else {
+            panic!(
+                "expected a visible movie at offset {y}, got {:?}",
+                state.domains.ui.state.view
+            );
+        };
+        let state = stage_live(
+            state,
+            &[
+                Step::Message(DomainMessage::Ui(
+                    UiShellMessage::NavigateBack.into(),
+                )),
+                Step::Input("type enter"),
+            ],
+            &output.join(format!("pointer-{source}-reopened.png")),
+            size,
+        );
+        assert!(
+            matches!(state.domains.ui.state.view,ViewState::MovieDetail{movie_id} if movie_id==opened)
+        );
+        let state = stage_live(
+            state,
+            &[Step::Message(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            ))],
+            &output.join(format!("pointer-{source}-origin.png")),
+            size,
+        );
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        let restored =
+            state.domains.ui.state.library_surfaces.surfaces[&id].scroll_y;
+        assert!(
+            (restored - y).abs() <= 1.,
+            "initial offset {y}, restored {restored}"
+        );
+        assert_eq!(
+            *expected.get_or_insert(opened),
+            opened,
+            "poster and title must open the same movie"
+        );
+    }
+}

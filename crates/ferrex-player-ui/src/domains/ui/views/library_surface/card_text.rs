@@ -1,6 +1,9 @@
 //! Width-aware native captions. The retained Iced tree keeps the shaped
 //! paragraph when a poster changes texture, hover or watch progress.
-use crate::domains::ui::theme::MediaServerTheme;
+use crate::domains::ui::{
+    messages::UiMessage, theme::MediaServerTheme,
+    widgets::keyboard_action::media_action,
+};
 use iced::{
     Color, Element, Font, Length, Rectangle, Size,
     advanced::{
@@ -110,6 +113,44 @@ pub(crate) fn cache(state: &State) -> &Cache {
 }
 
 pub(crate) const CAPTION_HEIGHT: f32 = 15. * 2. * 1.2 + 2. + 13. * 1.2;
+
+/// A poster and its caption form one keyboard stop. The image retains
+/// its own pointer routes for Play and the flip menu. Only the adjacent
+/// caption button forwards clicks to Details.
+pub(crate) fn poster<'a>(
+    image: impl Into<Element<'a, UiMessage>>,
+    caption: Element<'a, UiMessage>,
+    width: f32,
+    scale: f32,
+    details: Option<(iced::widget::Id, UiMessage)>,
+) -> Element<'a, UiMessage> {
+    use iced::widget::button;
+    let image: Element<'a, UiMessage> = image.into();
+    let card = |caption: Element<'a, UiMessage>| {
+        column![image, caption].width(width).spacing(8. * scale)
+    };
+    let Some((id, open)) = details else {
+        return card(caption).into();
+    };
+    let caption = button(caption)
+        .width(Length::Fill)
+        .padding(0)
+        .on_press(open.clone())
+        .style(move |_, status| button::Style {
+            background: match status {
+                button::Status::Hovered => {
+                    Some(Color::WHITE.scale_alpha(0.065).into())
+                }
+                button::Status::Pressed => {
+                    Some(Color::WHITE.scale_alpha(0.12).into())
+                }
+                _ => None,
+            },
+            border: iced::border::rounded(4. * scale),
+            ..Default::default()
+        });
+    media_action(card(caption.into()), open, scale, id, None)
+}
 
 /// Visible lines never exceed the caller's budget. The outer card reserves
 /// its full stride, including the metadata slot, before the image arrives.

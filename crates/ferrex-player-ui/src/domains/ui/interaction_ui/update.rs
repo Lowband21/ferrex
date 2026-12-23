@@ -55,6 +55,12 @@ pub fn update_interaction_ui(
             state.domains.ui.state.carousel_focus.record_mouse_move(now);
             DomainUpdateResult::task(Task::none())
         }
+        InteractionMessage::MediaFocus(id) => {
+            if !state.interface_mode.is_tenfoot() {
+                state.domains.ui.state.navigation.remember_media_focus(id);
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         InteractionMessage::MediaHovered(instance_key) => {
             state.domains.ui.state.hovered_media_id = Some(instance_key);
             DomainUpdateResult::task(Task::none())

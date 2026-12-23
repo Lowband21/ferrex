@@ -18,7 +18,8 @@ use crate::{
             virtual_carousel,
         },
         widgets::{
-            image_for, keyboard_action::keyboard_action_with_id,
+            image_for,
+            keyboard_action::{keyboard_action_with_id, media_action},
             min_thumb_scrollable,
         },
     },
@@ -403,6 +404,12 @@ fn source_media_card<'a>(
     } else {
         (PosterFace::Front, None)
     };
+    let target = || {
+        Id::from(format!(
+            "desktop-home-details:{}",
+            occurrence.presentation_id()
+        ))
+    };
     let portrait = |width, height| {
         let mut image = image_for(*item.media_id.as_uuid())
             .iid(item.poster_iid)
@@ -458,23 +465,13 @@ fn source_media_card<'a>(
             .on_enter(InteractionMessage::MediaHovered(poster.clone()).into())
             .on_exit(InteractionMessage::MediaUnhovered(poster.clone()).into())
             .into();
-        if let Some(message) = &details {
-            keyboard_action_with_id(
-                card,
-                message.clone(),
-                layout.scale,
-                Id::from(format!(
-                    "desktop-home-details:{}",
-                    occurrence.presentation_id()
-                )),
-            )
+        if wide && let Some(message) = &details {
+            media_action(card, message.clone(), layout.scale, target(), None)
         } else {
             card
         }
     };
     if !wide {
-        // Focus belongs to the artwork. Native captions stay outside that
-        // action's bounds, just as in the TV presentation.
         let sizes = &state.domains.ui.state.size_provider;
         let metadata = item.subtitle.clone().unwrap_or_else(|| {
             item.release_year
@@ -486,14 +483,13 @@ fn source_media_card<'a>(
             metadata,
             layout.scale,
         );
-        return container(
-            column![
-                portrait(layout.poster_width, layout.poster_height),
-                caption
-            ]
-            .width(layout.poster_width)
-            .spacing(sizes.scale(8.)),
-        )
+        return container(library_surface::card_text::poster(
+            portrait(layout.poster_width, layout.poster_height),
+            caption,
+            layout.poster_width,
+            layout.scale,
+            details.clone().map(|message| (target(), message)),
+        ))
         .padding(sizes.scale(4.))
         .center_x(geometry.card_width)
         .height(geometry.card_height)

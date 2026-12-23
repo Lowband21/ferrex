@@ -4,8 +4,11 @@ use super::*;
 use crate::{
     domains::ui::{
         collection_save::{LayerState, SavePhase},
+        library_ui::LibraryUiMessage,
+        shell_ui::Scope,
         tabs::TabId,
         types::ViewState,
+        views::library_surface::{SurfaceId, ViewMode},
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
@@ -25,18 +28,41 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    let mut state = PlayerScenario::DesktopLibraryHome.build(&config);
-    state.api_service = api.clone();
-    let history_depth =
-        (state.domains.ui.state.navigation.depth() as usize - 1);
+    let mut state = crate::app::presets::save_fixture(
+        &config,
+        api.clone(),
+        PlayerScenario::DesktopLibraryHome,
+    );
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I};
 
-    // Bounds inspected in the production DesktopLibraryHome capture: first
-    // poster x29..227, y141..439. Its GPU text is not an iced_test text target.
+    // Home's preview rows are presentation-only. Use the primary Browse
+    // destination to reach a qualified action on the same movie.
     state = stage(
         state,
-        &[I("move (128,280)"), I("click right"), W(64)],
+        &[I("click (96,32)")],
+        &evidence.join("00-library.png"),
+        size,
+    );
+    let Scope::Library(library) = state.domains.ui.state.scope else {
+        panic!("Browse should open a concrete library")
+    };
+    let history_depth = state.domains.ui.state.navigation.depth();
+    // Keep real pointer input for the shader menu, including hover.
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Ui(
+                LibraryUiMessage::SetViewMode(
+                    SurfaceId::Library(library),
+                    ViewMode::Posters,
+                )
+                .into(),
+            )),
+            I("move (128,260)"),
+            I("click right"),
+            W(64),
+        ],
         &evidence.join("01-poster-menu.png"),
         size,
     );
@@ -56,7 +82,7 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     );
     state = stage(
         state,
-        &[I("click (128,350)")],
+        &[I("move (128,354)"), I("click (128,354)")],
         &evidence.join("02-chooser.png"),
         size,
     );
@@ -87,21 +113,19 @@ fn native_poster_save_preserves_browse_and_collection_return() {
     );
     assert!(!state.domains.ui.state.collection_save.visible);
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-    assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!(
-        (state.domains.ui.state.navigation.depth() as usize - 1),
-        history_depth
-    );
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(library));
+    assert_eq!(state.domains.ui.state.navigation.depth(), history_depth);
     assert_eq!(api.collection_add_attempts(), 0);
     assert!(state.domains.ui.state.poster_menu_open.is_none());
 
     state = stage(
         state,
         &[
-            I("move (128,280)"),
+            I("move (128,260)"),
             I("click right"),
             W(64),
-            I("click (128,350)"),
+            I("click (128,354)"),
             I("type enter"),
             I("type tab"),
             I("type enter"),
@@ -146,19 +170,17 @@ fn native_poster_save_preserves_browse_and_collection_return() {
         size,
     );
     assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-    assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!(
-        (state.domains.ui.state.navigation.depth() as usize - 1),
-        history_depth
-    );
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(library));
+    assert_eq!(state.domains.ui.state.navigation.depth(), history_depth);
     assert!(state.domains.ui.state.poster_menu_open.is_none());
     assert!(state.domains.player.state.current_media.is_none());
     assert!(state.domains.player.state.current_media_id.is_none());
     assert!(!state.loading);
     fs::write(evidence.join("proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "services":"isolated in-memory API; production poster, views, updates and effects",
-        "entry":"Home first movie → pointer right-click flip → Save",
-        "verified":["pointer menu entry", "Save resolves original movie", "Cancel preserves browse route without writes", "accepted save adds exactly once with Undo available", "View collection then Back restores Home without reopening flip"],
+        "entry":"Home → Browse first movie → pointer right-click flip → Save",
+        "verified":["pointer menu entry", "Save resolves original movie", "Cancel preserves browse route without writes", "accepted save adds exactly once with Undo available", "View collection then Back restores the same library without reopening flip"],
         "inputs":"move then right-click (pinned parser silently drops spaced right-click coordinates), GPU menu position, chooser keyboard activation, pointer Close/View; Back uses production NavigateBack message",
         "animation":"harness delivers 64 production FrameTick messages per flip, each separated by at least 16ms task draining; wall time depends on headless work and is not a one-second timing proof; no angle/face injection",
         "continuous_reopen":"second right-click, all frame updates, visible Save click, destination selection and Save activation execute in one renderer stage",

@@ -767,7 +767,7 @@ fn production_save_fixture(short: bool) {
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    let mut state = crate::app::presets::save_detail_fixture(
+    let mut state = crate::app::presets::save_fixture(
         &config,
         api.clone(),
         PlayerScenario::DesktopMovieDetail,
