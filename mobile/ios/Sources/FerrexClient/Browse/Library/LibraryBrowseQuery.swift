@@ -43,13 +43,14 @@ public enum BrowseSortField: String, Hashable, Sendable, Codable, CaseIterable {
         case .lastWatched: "Last Watched"
         case .popularity: "Popularity"
         case .bitrate: "Bitrate"
-        case .contentRating: "Content Rating"
+        case .contentRating: "Parental Rating"
         }
     }
 
     public func directionLabel(_ direction: BrowseSortDirection) -> String {
         let labels: (String, String) = switch self {
-        case .title, .contentRating: ("A–Z", "Z–A")
+        case .title: ("A–Z", "Z–A")
+        case .contentRating: ("Least restrictive first", "Most restrictive first")
         case .dateAdded: ("Least recently added", "Most recently added")
         case .createdAt: ("Oldest files first", "Newest files first")
         case .releaseDate: ("Oldest first", "Newest first")
@@ -88,11 +89,13 @@ public enum BrowseFilterField: String, Hashable, Sendable, CaseIterable {
     case resolution = "resolution_range"
     case watchStatus = "watch_status"
     case search = "title_overview_search"
+    case contentRatings = "content_ratings_any"
 
     var title: String {
         switch self {
         case .mediaType: "Media type"
         case .genres: "Genres"
+        case .contentRatings: "Parental rating"
         case .year: "Year"
         case .rating: "Rating"
         case .resolution: "Resolution"
@@ -157,6 +160,14 @@ public struct LibraryBrowseQuery: Hashable, Sendable, Codable {
     /// Lower-cased genre names. A set: the wire's canonical order belongs to
     /// the data layer (U17), and equality here never depends on order.
     public var genres: Set<String>
+    public static let parentalRatingChoices = ["TV-Y", "G", "TV-G", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG",
+                                                "PG-13", "TV-14", "R", "TV-MA", "NC-17", "OTHER", "UNRATED"]
+    // Older persisted queries have no classification selection.
+    private var selectedContentRatings: Set<String>?
+    public var contentRatings: Set<String> {
+        get { selectedContentRatings ?? [] }
+        set { selectedContentRatings = newValue.isEmpty ? nil : newValue }
+    }
     public var yearRange: BrowseScalarRange?
     public var ratingRange: BrowseScalarRange?
     public var resolutionRange: BrowseScalarRange?
@@ -164,12 +175,13 @@ public struct LibraryBrowseQuery: Hashable, Sendable, Codable {
     public var search: String?
 
     public init(sort: BrowseSortField = .title, direction: BrowseSortDirection = .ascending,
-                genres: Set<String> = [], yearRange: BrowseScalarRange? = nil,
+                genres: Set<String> = [], contentRatings: Set<String> = [], yearRange: BrowseScalarRange? = nil,
                 ratingRange: BrowseScalarRange? = nil, resolutionRange: BrowseScalarRange? = nil,
                 watchStatus: BrowseWatchStatus? = nil, search: String? = nil) {
         self.sort = sort
         self.direction = direction
         self.genres = genres
+        self.selectedContentRatings = contentRatings.isEmpty ? nil : contentRatings
         self.yearRange = yearRange
         self.ratingRange = ratingRange
         self.resolutionRange = resolutionRange
@@ -189,6 +201,8 @@ public struct LibraryBrowseQuery: Hashable, Sendable, Codable {
     /// The normalized query, or nil when a bound is out of range.
     public func canonical() -> LibraryBrowseQuery? {
         var value = self
+        value.contentRatings = Set(contentRatings.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() })
+        guard value.contentRatings.isSubset(of: Self.parentalRatingChoices) else { return nil }
         value.genres = Set(genres.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
         let trimmed = search?.trimmingCharacters(in: .whitespacesAndNewlines)
         value.search = (trimmed?.isEmpty ?? true) ? nil : trimmed
@@ -207,6 +221,7 @@ public struct LibraryBrowseQuery: Hashable, Sendable, Codable {
     /// The filter capabilities the server must advertise to answer this query.
     public var requiredFilterModes: Set<String> {
         var modes: Set<String> = [BrowseFilterField.mediaType.rawValue]
+        if !contentRatings.isEmpty { modes.insert(BrowseFilterField.contentRatings.rawValue) }
         if !genres.isEmpty { modes.insert(BrowseFilterField.genres.rawValue) }
         if yearRange != nil { modes.insert(BrowseFilterField.year.rawValue) }
         if ratingRange != nil { modes.insert(BrowseFilterField.rating.rawValue) }
@@ -234,10 +249,11 @@ public struct LibraryBrowseQuery: Hashable, Sendable, Codable {
         case .completed: "completed"
         case .recentlyWatched(let days): "recent:\(days)"
         }
-        let text = [
+        var text = [
             query.sort.rawValue, query.direction.rawValue, query.genres.sorted().joined(separator: "\u{1F}"),
             range(query.yearRange), range(query.ratingRange), range(query.resolutionRange), watch, query.search ?? "",
         ].joined(separator: "\u{1E}")
+        if !query.contentRatings.isEmpty { text = query.contentRatings.sorted().joined(separator: ",") + "\u{1E}" + text }
         let digits = Array("0123456789abcdef")
         return SHA256.hash(data: Data(text.utf8)).map { byte in
             String([digits[Int(byte >> 4)], digits[Int(byte & 0x0F)]])

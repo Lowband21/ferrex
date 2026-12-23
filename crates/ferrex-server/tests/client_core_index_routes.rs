@@ -75,6 +75,7 @@ fn query(sort: CatalogSort, order: CatalogSortOrder) -> CatalogIndexQuery {
     CatalogIndexQuery {
         sort,
         order,
+        content_ratings: Vec::new(),
         genres: Vec::new(),
         year_range: None,
         rating_range: None,
@@ -145,6 +146,7 @@ async fn client_core_requests_and_checks_every_index_read(
         .collect();
     queries.push(query(CatalogSort::Title, CatalogSortOrder::Ascending));
     queries.push(CatalogIndexQuery {
+        content_ratings: vec![" pg ".into(), "PG".into()],
         genres: vec![" Action".into(), "ACTION".into(), "drama".into()],
         year_range: Some(CatalogRange {
             min: 2005,

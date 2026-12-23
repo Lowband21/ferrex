@@ -157,8 +157,8 @@ WITH permitted AS (
 /// `$1` permitted libraries and `$2` kind. Library rows add the normalized
 /// filters as nullable binds: `$3` genres, `$4`/`$5` year, `$6`/`$7` rating,
 /// `$8`/`$9` resolution, `$10` search pattern with `$11` title and `$12`
-/// overview fields. Ordered Library members bind `$13` sort key, `$14`
-/// descending, `$15` limit and `$16` offset. A watch filter joins the
+/// overview fields, $13 selected ratings and $14 rating order. Ordered Library members bind `$15` sort key, `$16`
+/// descending, `$17` limit and `$18` offset. A watch filter joins the
 /// per-entry watch facts and takes its owner, mode and recent-window seconds
 /// from the placeholders it is given, numbered after the others.
 ///
@@ -166,7 +166,7 @@ WITH permitted AS (
 /// database locale. Unicode titles were previously rejected; their
 /// normalization now comes from the maintained catalog key, with the same
 /// UTF-8 byte comparison profile. Each sort key has one term per direction
-/// that is NULL unless `$13`/`$14` select it, so the selected term orders
+/// that is NULL unless `$15`/`$16` select it, so the selected term orders
 /// exactly as the former `<key> <direction>,<title> ASC,e.media_id ASC`.
 macro_rules! projection {
     (count, $($rest:tt)*) => {
@@ -176,29 +176,30 @@ macro_rules! projection {
         projection!(@select r#"e.kind AS "kind!",e.media_id AS "media_id!",e.library_id AS "library_id!",NULL::uuid AS "target_id?",NULL::boolean AS "resume?",NULL::real AS "position?",NULL::real AS "duration?",NULL::bigint AS "last_watched?""#, $($rest)*)
     };
     (ordered_members, library $(watch($owner:tt, $mode:tt, $seconds:tt))?, $mac:ident $([$record:ident])? !( $($arg:expr),* $(,)?)) => {
-        projection!(members, library $(watch($owner, $mode, $seconds))?, $mac $([$record])? !(r#" ORDER BY (CASE WHEN $13::text='title' AND NOT $14::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" ASC NULLS LAST,
-(CASE WHEN $13::text='title' AND $14::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" DESC NULLS FIRST,
-CASE WHEN $13::text='date_added' AND NOT $14::bool THEN e.discovered_at END ASC NULLS LAST,
-CASE WHEN $13::text='date_added' AND $14::bool THEN e.discovered_at END DESC NULLS FIRST,
-CASE WHEN $13::text='created_at' AND NOT $14::bool THEN coalesce(e.created_at,e.discovered_at) END ASC NULLS LAST,
-CASE WHEN $13::text='created_at' AND $14::bool THEN coalesce(e.created_at,e.discovered_at) END DESC NULLS FIRST,
-CASE WHEN $13::text='release_date' AND NOT $14::bool THEN e.home_release_date END ASC NULLS LAST,
-CASE WHEN $13::text='release_date' AND $14::bool THEN e.home_release_date END DESC NULLS FIRST,
-CASE WHEN $13::text='rating' AND NOT $14::bool THEN e.rating::real END ASC NULLS LAST,
-CASE WHEN $13::text='rating' AND $14::bool THEN e.rating::real END DESC NULLS FIRST,
-CASE WHEN $13::text='popularity' AND NOT $14::bool THEN e.popularity::real END ASC NULLS LAST,
-CASE WHEN $13::text='popularity' AND $14::bool THEN e.popularity::real END DESC NULLS FIRST,
-CASE WHEN $13::text='runtime' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END ASC NULLS LAST,
-CASE WHEN $13::text='runtime' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END DESC NULLS FIRST,
-CASE WHEN $13::text='bitrate' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END ASC NULLS LAST,
-CASE WHEN $13::text='bitrate' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END DESC NULLS FIRST,
-CASE WHEN $13::text='file_size' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END ASC NULLS LAST,
-CASE WHEN $13::text='file_size' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END DESC NULLS FIRST,
-(CASE WHEN $13::text='content_rating' AND NOT $14::bool THEN nullif(btrim(e.content_rating,E' \t\n\r\013\014'),'') END) COLLATE "C" ASC NULLS LAST,
-(CASE WHEN $13::text='content_rating' AND $14::bool THEN nullif(btrim(e.content_rating,E' \t\n\r\013\014'),'') END) COLLATE "C" DESC NULLS FIRST,
-CASE WHEN $13::text='resolution' AND NOT $14::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END ASC NULLS LAST,
-CASE WHEN $13::text='resolution' AND $14::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END DESC NULLS FIRST,
-(CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" ASC,e.media_id ASC LIMIT $15 OFFSET $16"# $(, $arg)*))
+        projection!(members, library $(watch($owner, $mode, $seconds))?, $mac $([$record])? !(r#" ORDER BY (CASE WHEN $15::text='title' AND NOT $16::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" ASC NULLS LAST,
+(CASE WHEN $15::text='title' AND $16::bool THEN (CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" END) COLLATE "C" DESC NULLS FIRST,
+CASE WHEN $15::text='date_added' AND NOT $16::bool THEN e.discovered_at END ASC NULLS LAST,
+CASE WHEN $15::text='date_added' AND $16::bool THEN e.discovered_at END DESC NULLS FIRST,
+CASE WHEN $15::text='created_at' AND NOT $16::bool THEN coalesce(e.created_at,e.discovered_at) END ASC NULLS LAST,
+CASE WHEN $15::text='created_at' AND $16::bool THEN coalesce(e.created_at,e.discovered_at) END DESC NULLS FIRST,
+CASE WHEN $15::text='release_date' AND NOT $16::bool THEN e.home_release_date END ASC NULLS LAST,
+CASE WHEN $15::text='release_date' AND $16::bool THEN e.home_release_date END DESC NULLS FIRST,
+CASE WHEN $15::text='rating' AND NOT $16::bool THEN e.rating::real END ASC NULLS LAST,
+CASE WHEN $15::text='rating' AND $16::bool THEN e.rating::real END DESC NULLS FIRST,
+CASE WHEN $15::text='popularity' AND NOT $16::bool THEN e.popularity::real END ASC NULLS LAST,
+CASE WHEN $15::text='popularity' AND $16::bool THEN e.popularity::real END DESC NULLS FIRST,
+CASE WHEN $15::text='runtime' AND NOT $16::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END ASC NULLS LAST,
+CASE WHEN $15::text='runtime' AND $16::bool THEN CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END END DESC NULLS FIRST,
+CASE WHEN $15::text='bitrate' AND NOT $16::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END ASC NULLS LAST,
+CASE WHEN $15::text='bitrate' AND $16::bool THEN CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END END DESC NULLS FIRST,
+CASE WHEN $15::text='file_size' AND NOT $16::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END ASC NULLS LAST,
+CASE WHEN $15::text='file_size' AND $16::bool THEN CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END END DESC NULLS FIRST,
+CASE WHEN $15::text='content_rating' THEN CASE parental.label WHEN 'UNRATED' THEN 2 WHEN 'OTHER' THEN 1 ELSE 0 END END ASC,
+CASE WHEN $15::text='content_rating' AND NOT $16::bool THEN array_position($14, parental.label) END ASC NULLS LAST,
+CASE WHEN $15::text='content_rating' AND $16::bool THEN array_position($14, parental.label) END DESC NULLS LAST,
+CASE WHEN $15::text='resolution' AND NOT $16::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END ASC NULLS LAST,
+CASE WHEN $15::text='resolution' AND $16::bool THEN CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END END DESC NULLS FIRST,
+(CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE "C") ELSE e.title_key END) COLLATE "C" ASC,e.media_id ASC LIMIT $17 OFFSET $18"# $(, $arg)*))
     };
     (@select $select:tt, recent, $mac:ident $([$record:ident])? !( $tail:tt $(, $arg:expr)* $(,)?)) => {
         sqlx::$mac!($($record,)? "SELECT " + $select + " FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) AND e.kind=$2" + $tail $(, $arg)*)
@@ -239,7 +240,17 @@ CASE WHEN $13::text='resolution' AND $14::bool THEN CASE WHEN e.kind='movie' AND
     ) g ON true
 ) w ON true
 "# )?
-                + r#" WHERE e.library_id=ANY($1) AND e.kind=$2 AND ($3::text[] IS NULL OR e.genres && $3) AND ($4::int4 IS NULL OR e.release_year BETWEEN $4 AND $5) AND ($6::real IS NULL OR e.rating::real BETWEEN $6 AND $7) AND ($8::int4 IS NULL OR e.resolution BETWEEN $8 AND $9) AND ($10::text IS NULL OR ($11::bool AND lower(e.title COLLATE "C") LIKE $10 ESCAPE E'\\') OR ($12::bool AND lower(e.overview COLLATE "C") LIKE $10 ESCAPE E'\\'))"#
+                + r#" CROSS JOIN LATERAL (
+    SELECT upper(btrim(coalesce(e.content_rating, ''), E' \t\n\r\013\014') COLLATE "C") AS label
+) rating
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN rating.label IN ('', 'NR', 'NOT RATED', 'UNRATED') THEN 'UNRATED'
+        WHEN rating.label = ANY($14::text[]) THEN rating.label
+        ELSE 'OTHER'
+    END AS label
+) parental
+ WHERE e.library_id=ANY($1) AND e.kind=$2 AND (cardinality($13::text[])=0 OR parental.label=ANY($13)) AND ($3::text[] IS NULL OR e.genres && $3) AND ($4::int4 IS NULL OR e.release_year BETWEEN $4 AND $5) AND ($6::real IS NULL OR e.rating::real BETWEEN $6 AND $7) AND ($8::int4 IS NULL OR e.resolution BETWEEN $8 AND $9) AND ($10::text IS NULL OR ($11::bool AND lower(e.title COLLATE "C") LIKE $10 ESCAPE E'\\') OR ($12::bool AND lower(e.overview COLLATE "C") LIKE $10 ESCAPE E'\\'))"#
                 $( + " AND CASE " + $mode + "::text WHEN 'recent' THEN w.last_watched/1000>=extract(epoch FROM now())::bigint-" + $seconds + "::bigint WHEN 'completed' THEN w.completed WHEN 'in_progress' THEN w.in_progress WHEN 'unwatched' THEN w.unwatched END" )?
                 + $tail
             $(, $arg)*
@@ -339,6 +350,13 @@ fn normalize(
                 {
                     return Err(invalid("home_rows_invalid_filter_bounds"));
                 }
+                f.content_ratings =
+                    crate::api::types::filters::canonical_content_ratings(
+                        &f.content_ratings,
+                    )
+                    .ok_or_else(|| {
+                        invalid("home_rows_invalid_filter_bounds")
+                    })?;
                 for genre in &mut f.genres {
                     *genre = genre.trim().to_lowercase();
                 }
@@ -463,6 +481,8 @@ fn recent_kind(key: HomeRowKey) -> Option<&'static str> {
 /// [`projection!`].
 struct LibraryFilters {
     genres: Option<Vec<String>>,
+    content_ratings: Vec<String>,
+    labels: Vec<String>,
     year: (Option<i32>, Option<i32>),
     rating: (Option<f32>, Option<f32>),
     resolution: (Option<i32>, Option<i32>),
@@ -493,6 +513,11 @@ impl LibraryFilters {
             _ => (None, false, false),
         };
         Self {
+            content_ratings: f.content_ratings.clone(),
+            labels: crate::api::types::filters::PARENTAL_RATINGS
+                .iter()
+                .map(|label| label.to_string())
+                .collect(),
             genres: (!f.genres.is_empty()).then(|| f.genres.clone()),
             year: f.year_range.map_or((None, None), |v| {
                 (Some(i32::from(v.min)), Some(i32::from(v.max)))
@@ -732,6 +757,8 @@ async fn count_and_window(
                         f.pattern.as_deref(),
                         f.title,
                         f.overview,
+                        &f.content_ratings,
+                        &f.labels,
                     )
                 )
                 .fetch_one(&mut **connection)
@@ -740,7 +767,7 @@ async fn count_and_window(
             Some((mode, seconds)) => {
                 projection!(
                     count,
-                    library watch("$13", "$14", "$15"),
+                    library watch("$15", "$16", "$17"),
                     query_scalar!(
                         "",
                         scope,
@@ -755,6 +782,8 @@ async fn count_and_window(
                         f.pattern.as_deref(),
                         f.title,
                         f.overview,
+                        &f.content_ratings,
+                        &f.labels,
                         account,
                         mode,
                         seconds,
@@ -800,6 +829,8 @@ async fn count_and_window(
                         f.pattern.as_deref(),
                         f.title,
                         f.overview,
+                        &f.content_ratings,
+                        &f.labels,
                         sort,
                         descending,
                         limit,
@@ -810,7 +841,7 @@ async fn count_and_window(
                 .await?,
                 Some((mode, seconds)) => projection!(
                     ordered_members,
-                    library watch("$17", "$18", "$19"),
+                    library watch("$19", "$20", "$21"),
                     query_as[MemberRow]!(
                         scope,
                         kind,
@@ -824,6 +855,8 @@ async fn count_and_window(
                         f.pattern.as_deref(),
                         f.title,
                         f.overview,
+                        &f.content_ratings,
+                        &f.labels,
                         sort,
                         descending,
                         limit,

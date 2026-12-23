@@ -33,6 +33,7 @@ use std::hash::{Hash, Hasher};
 pub struct FilterRequestParams<'a> {
     pub media_type: Option<MediaTypeFilter>,
     pub genres: &'a [String],
+    pub content_ratings: &'a [String],
     pub decade: Option<UiDecade>,
     pub explicit_year_range: Option<ScalarRange<u16>>,
     pub rating: Option<ScalarRange<RatingValue>>,
@@ -61,6 +62,7 @@ impl<'a> FilterRequestParams<'a> {
 
         FilterIndicesRequest {
             media_type: self.media_type,
+            content_ratings: self.content_ratings.to_vec(),
             genres,
             year_range: self
                 .explicit_year_range
@@ -126,6 +128,10 @@ pub fn hash_filter_spec(spec: &FilterIndicesRequest) -> u64 {
     genres.sort();
     genres.dedup();
     genres.hash(&mut hasher);
+    crate::api::types::filters::canonical_content_ratings(
+        &spec.content_ratings,
+    )
+    .hash(&mut hasher);
 
     spec.year_range.hash(&mut hasher);
     spec.rating_range.hash(&mut hasher);

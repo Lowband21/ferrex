@@ -65,6 +65,24 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
     let genre_groups = genre_groups.wrap();
 
+    let mut ratings = row![].spacing(gap).align_y(Alignment::Center);
+    for label in ferrex_core::api::types::filters::PARENTAL_RATINGS
+        .iter()
+        .copied()
+        .chain(["OTHER", "UNRATED"])
+    {
+        let selected =
+            ui_state.selected_content_ratings.iter().any(|r| r == label);
+        ratings = ratings.push(
+            button(text(label).size(fonts.caption))
+                .padding([sizes.scale(6.0), sizes.spacing.sm])
+                .style(filter_chip_style(selected))
+                .on_press(
+                    LibraryUiMessage::ToggleFilterContentRating(label).into(),
+                ),
+        );
+    }
+
     // Decade dropdown
     let decades = UiDecade::all();
     let selected_decade = ui_state.selected_decade;
@@ -151,6 +169,13 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .size(fonts.small)
                 .color(MediaServerTheme::TEXT_SECONDARY),
             genre_groups,
+        ]
+        .spacing(gap),
+        column![
+            text("Parental rating")
+                .size(fonts.small)
+                .color(MediaServerTheme::TEXT_SECONDARY),
+            ratings.wrap(),
         ]
         .spacing(gap),
         selects,

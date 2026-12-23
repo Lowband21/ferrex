@@ -26,6 +26,9 @@ pub struct MediaFilters {
     pub media_type: Option<MediaTypeFilter>,
     pub watch_status: Option<WatchStatusFilter>,
     pub genres: Vec<String>,
+    /// Match any of these primary parental ratings. Empty includes every title.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_ratings: Vec<String>,
     pub year_range: Option<ScalarRange<u16>>,
     pub rating_range: Option<ScalarRange<RatingValue>>,
     pub resolution_range: Option<ScalarRange<u16>>,

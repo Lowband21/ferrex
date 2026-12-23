@@ -199,13 +199,20 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         json!({"media_type":"movie"}),
         json!({"media_type":"series"}),
         json!({"genres":["Action"]}),
+        json!({"content_ratings":[]}),
+        json!({"content_ratings":[" pg ", "PG"]}),
+        json!({"content_ratings":["R", "PG"]}),
+        json!({"content_ratings":["PG"], "genres":["Drama"]}),
+        json!({"content_ratings":["R"], "media_type":"series"}),
         json!({"year_range":{"min":2001,"max":2001}}),
         json!({"rating_range":{"min":80,"max":90}}),
         json!({"resolution_range":{"min":2160,"max":2160}}),
         json!({"search":"space voyage"}),
         json!({"search":"%"}),
     ];
-    let expected = [2796, 414, 1605, 161, 642, 1605, 3210, 0];
+    let expected = [
+        2796, 414, 1605, 3210, 1605, 3210, 0, 207, 161, 642, 1605, 3210, 0,
+    ];
     for (filter, expected) in filters.into_iter().zip(expected) {
         let mut q = request();
         for (key, value) in filter.as_object().unwrap() {
@@ -463,6 +470,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     // Unsupported/bad shapes fail explicitly and never appear complete.
     for bad in [
         json!({"sort":"watch_progress"}),
+        json!({"content_ratings":[""]}),
         json!({"media_type":"episode"}),
         json!({"rating_range":{"min":101,"max":102}}),
     ] {
@@ -607,6 +615,8 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .bind(None::<String>)
         .bind(false)
         .bind(false)
+        .bind(Vec::<String>::new())
+        .bind(ferrex_core::api::types::filters::PARENTAL_RATINGS)
         .fetch_one(&pool)
         .await?
         .get::<Value, _>(0);

@@ -70,6 +70,12 @@ impl MediaQueryBuilder {
         self
     }
 
+    /// Match any selected primary parental rating in the catalog.
+    pub fn content_ratings(mut self, labels: Vec<String>) -> Self {
+        self.query.filters.content_ratings = labels;
+        self
+    }
+
     /// Filter by multiple genres
     pub fn genres(mut self, genres: Vec<String>) -> Self {
         self.query.filters.genres = genres;

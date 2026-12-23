@@ -2996,9 +2996,9 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `catalog_index_capabilities/current.json`: The index capabilities this server sends: every sort and filter mode, both reads. (689 bytes)
+    /// `catalog_index_capabilities/current.json`: The index capabilities this server sends: every sort and filter mode, both reads. (718 bytes)
     static let catalogIndexCapabilitiesCurrent = Answer(path: "catalog_index_capabilities/current.json", status: 200, retryAfter: nil,
-        sha256: "e6f23bf9dc72b61c4fee837ccd63b9d815a95ad0ed98c9cfcee4e20d015a3079", text: #"""
+        sha256: "c10c13b300743f7ebc0e1b4c6bf5b4f0854f75f3f692830c76be1053252d3bdf", text: #"""
         {
           "data": {
             "all_libraries_v1": true,
@@ -3014,7 +3014,8 @@ enum ClientCoreCorpus {
               "rating_range",
               "resolution_range",
               "watch_status",
-              "title_overview_search"
+              "title_overview_search",
+              "content_ratings_any"
             ],
             "supported_sorts": [
               "title",
@@ -3035,9 +3036,9 @@ enum ClientCoreCorpus {
         }
         """#)
 
-    /// `catalog_index_capabilities/all_libraries_only.json`: Index capabilities of a server from before library-scoped indices: the all-libraries read only. (586 bytes)
+    /// `catalog_index_capabilities/all_libraries_only.json`: Index capabilities of a server from before library-scoped indices: the all-libraries read only. (615 bytes)
     static let catalogIndexCapabilitiesAllLibrariesOnly = Answer(path: "catalog_index_capabilities/all_libraries_only.json", status: 200, retryAfter: nil,
-        sha256: "42a88aa5c9e4b8fd95917a2d32dbb2b2c3bca72afdcf7951b08408e9ac9a81df", text: #"""
+        sha256: "b6aa4c89c8422f3b67598b00358cde699416fa18a29f7e244b47dae4d866d703", text: #"""
         {
           "data": {
             "all_libraries_v1": true,
@@ -3050,7 +3051,8 @@ enum ClientCoreCorpus {
               "rating_range",
               "resolution_range",
               "watch_status",
-              "title_overview_search"
+              "title_overview_search",
+              "content_ratings_any"
             ],
             "supported_sorts": [
               "title",

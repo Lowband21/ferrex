@@ -130,7 +130,7 @@ final class CatalogIndexHandleTests: XCTestCase {
         let capabilities = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil, body: Data((
             #"{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,"#
             + #""supported_sorts":["title"],"supported_filter_modes":["media_type"],"max_members":100000}}"#).utf8))
-        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], yearRange: nil, ratingRange: nil,
+        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], contentRatings: [], yearRange: nil, ratingRange: nil,
                                       resolutionRange: nil, watchStatus: nil, search: nil)
         let request = try CatalogIndexRequest(requestId: id(0xbeef), scope: .library(libraryId: id(0xa1), kind: .movie),
                                               query: query, capabilities: capabilities, expected: nil)
@@ -163,7 +163,7 @@ final class CatalogIndexHandleTests: XCTestCase {
             guard case .Forbidden = error else { return XCTFail("A 403 is Forbidden, not \(error)") }
         }
         // A query the capabilities do not offer is never sent.
-        let genres = CatalogIndexQuery(sort: .title, order: .ascending, genres: ["drama"], yearRange: nil, ratingRange: nil,
+        let genres = CatalogIndexQuery(sort: .title, order: .ascending, genres: ["drama"], contentRatings: [], yearRange: nil, ratingRange: nil,
                                        resolutionRange: nil, watchStatus: nil, search: nil)
         do {
             _ = try CatalogIndexRequest(requestId: id(0xbeef), scope: .library(libraryId: id(0xa1), kind: .movie),

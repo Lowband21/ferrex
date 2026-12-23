@@ -46,6 +46,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 internal enum class TvBrowseQueryPage(val overviewKey: String, val filter: BrowseFilterField? = null) {
     Overview("sort"), Sort("sort"), Direction("direction"),
+    ContentRatings("parental", BrowseFilterField.ContentRatings),
     Genres("genres", BrowseFilterField.Genres), Year("year", BrowseFilterField.Year),
     Rating("rating", BrowseFilterField.Rating), Resolution("resolution", BrowseFilterField.Resolution),
     Watch("watch", BrowseFilterField.WatchStatus), Days("watch", BrowseFilterField.WatchStatus),
@@ -56,6 +57,7 @@ internal fun TvBrowseQueryPage.title(kind: LibraryKind?) = when (this) {
     TvBrowseQueryPage.Overview -> "Sort & filter"
     TvBrowseQueryPage.Sort -> "Sort by"
     TvBrowseQueryPage.Direction -> "Order"
+    TvBrowseQueryPage.ContentRatings -> "Parental rating"
     TvBrowseQueryPage.Genres -> "Genres"
     TvBrowseQueryPage.Year -> if (kind == LibraryKind.Series) "First-air year" else "Year"
     TvBrowseQueryPage.Rating -> "Rating"
@@ -82,7 +84,7 @@ internal fun BrowseSortField.tvLabel(kind: LibraryKind?) = when (this) {
     BrowseSortField.LastWatched -> "Last watched"
     BrowseSortField.Popularity -> "Popularity"
     BrowseSortField.Bitrate -> "Bitrate"
-    BrowseSortField.ContentRating -> "Content rating"
+    BrowseSortField.ContentRating -> "Parental rating"
 }
 
 internal fun BrowseWatchChoice.tvLabel() = when (this) {
@@ -100,6 +102,7 @@ internal fun TvBrowseQueryPage.summary(state: LibraryBrowseControlsState): Strin
     return when (this) {
         TvBrowseQueryPage.Sort -> state.draft.sort.tvLabel(state.library?.kind)
         TvBrowseQueryPage.Direction -> state.draft.sort.directionSummary(state.draft.direction)
+        TvBrowseQueryPage.ContentRatings -> state.draft.contentRatings.joinToString(" · ").ifBlank { "Any" }
         TvBrowseQueryPage.Genres -> state.draft.genres.joinToString(" · ") { name ->
             state.genreChoices.firstOrNull { it.queryName == name }?.apiName ?: name
         }.ifBlank { "Any" }

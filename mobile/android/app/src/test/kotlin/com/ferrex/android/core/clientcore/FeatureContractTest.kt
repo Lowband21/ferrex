@@ -214,7 +214,7 @@ class FeatureContractTest {
     @Test fun savingACatalogQueryMatchesTheAndroidJournal() {
         fun fixture(family: String, name: String) = ClientCoreCorpus.fixture(family, name).bytes
         val caps = decodeCatalogIndexCapabilities(200u, null, fixture("catalog_index_capabilities", "current"))
-        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), null, null, null, null, null)
+        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), emptyList(), null, null, null, null, null)
         val library = CatalogIndexScope.Library(id(0xa1), CatalogMediaKind.MOVIE)
         val capture = CatalogIndexRequest(id(0xbef1), library, query, caps, null).use { request ->
             CatalogIndexHandle.decodeAnswer(request, 200u, null, fixture("catalog_index_library", "movies")).use {

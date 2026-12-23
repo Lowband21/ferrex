@@ -64,11 +64,7 @@ pub fn compare_media(
             ));
         }
         SortBy::ContentRating => {
-            return Some(compare_optional_ordered(
-                get_content_rating(a),
-                get_content_rating(b),
-                sort_order,
-            ));
+            return Some(compare_parental_ratings(a, b, sort_order));
         }
         SortBy::Resolution => {
             return Some(compare_optional_ordered(
@@ -205,24 +201,47 @@ fn get_resolution(media: &Media) -> Option<u32> {
     }
 }
 
-fn get_content_rating(media: &Media) -> Option<String> {
-    match media {
-        Media::Movie(m) => m
-            .details
-            .content_rating
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string()),
-        Media::Series(s) => s
-            .details
-            .content_rating
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string()),
-        _ => None,
+fn parental_key(label: Option<&str>, order: SortOrder) -> (u8, usize) {
+    use crate::api::types::filters::PARENTAL_RATINGS;
+    let label = label.unwrap_or_default().trim();
+    if let Some(rank) = PARENTAL_RATINGS
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case(label))
+    {
+        return (
+            0,
+            match order {
+                SortOrder::Ascending => rank,
+                SortOrder::Descending => PARENTAL_RATINGS.len() - rank,
+            },
+        );
     }
+    if ["", "NR", "NOT RATED", "UNRATED"]
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(label))
+    {
+        (2, 0)
+    } else {
+        (1, 0)
+    }
+}
+
+pub(crate) fn compare_parental_ratings(
+    a: &Media,
+    b: &Media,
+    order: SortOrder,
+) -> Ordering {
+    let key = |media: &Media| {
+        parental_key(
+            match media {
+                Media::Movie(m) => m.details.content_rating.as_deref(),
+                Media::Series(s) => s.details.content_rating.as_deref(),
+                _ => None,
+            },
+            order,
+        )
+    };
+    key(a).cmp(&key(b))
 }
 
 /// Reverse known values only: missing metadata stays last in either direction.
@@ -266,5 +285,46 @@ mod tests {
             values.sort_by(|a, b| compare_optional_ordered(*a, *b, order));
             assert_eq!(values, expected);
         }
+    }
+
+    #[test]
+    fn parental_order_reverses_known_classifications_only() {
+        let mut ratings = [
+            None,
+            Some("TV-MA"),
+            Some("12A"),
+            Some("NC-17"),
+            Some(" pg "),
+            Some("TV-14"),
+        ];
+        ratings.sort_by_key(|label| parental_key(*label, SortOrder::Ascending));
+        assert_eq!(
+            ratings,
+            [
+                Some(" pg "),
+                Some("TV-14"),
+                Some("TV-MA"),
+                Some("NC-17"),
+                Some("12A"),
+                None
+            ]
+        );
+        ratings
+            .sort_by_key(|label| parental_key(*label, SortOrder::Descending));
+        assert_eq!(
+            ratings,
+            [
+                Some("NC-17"),
+                Some("TV-MA"),
+                Some("TV-14"),
+                Some(" pg "),
+                Some("12A"),
+                None
+            ]
+        );
+        assert_eq!(
+            parental_key(Some("NR"), SortOrder::Ascending),
+            parental_key(None, SortOrder::Ascending)
+        );
     }
 }

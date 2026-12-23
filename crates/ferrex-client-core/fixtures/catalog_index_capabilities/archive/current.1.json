@@ -1,0 +1,34 @@
+{
+  "data": {
+    "all_libraries_v1": true,
+    "card_summaries_v1": true,
+    "home_row_windows_v1": true,
+    "library_scoped_indices_v1": true,
+    "max_members": 100000,
+    "schema_version": 1,
+    "supported_filter_modes": [
+      "media_type",
+      "genres_any",
+      "year_range",
+      "rating_range",
+      "resolution_range",
+      "watch_status",
+      "title_overview_search"
+    ],
+    "supported_sorts": [
+      "title",
+      "date_added",
+      "created_at",
+      "release_date",
+      "last_watched",
+      "rating",
+      "runtime",
+      "popularity",
+      "bitrate",
+      "file_size",
+      "content_rating",
+      "resolution"
+    ]
+  },
+  "status": "success"
+}

@@ -13,7 +13,8 @@
       "rating_range",
       "resolution_range",
       "watch_status",
-      "title_overview_search"
+      "title_overview_search",
+      "content_ratings_any"
     ],
     "supported_sorts": [
       "title",

@@ -14,7 +14,16 @@ struct LibraryQueryEditor: View {
         NavigationStack {
             List {
                 sortSection(controls)
-                filterSection(.genres, controls) { genreGrid(controls) }
+                filterSection(.contentRatings, controls, note: "Match any selected parental rating") {
+                    choiceGrid(LibraryBrowseQuery.parentalRatingChoices, selected: controls.draft.contentRatings,
+                               toggle: model.toggleContentRating)
+                }
+                filterSection(.genres, controls) {
+                    choiceGrid(controls.genreChoices.map(\.rawValue),
+                               selected: Set(controls.genreChoices.filter { controls.draft.genres.contains($0.queryName) }.map(\.rawValue))) {
+                        if let genre = BrowseGenre(rawValue: $0) { model.toggleGenre(genre) }
+                    }
+                }
                 filterSection(.year, controls) {
                     rangeRow(.yearMin, .yearMax, keyboard: .numberPad)
                 }
@@ -140,15 +149,15 @@ struct LibraryQueryEditor: View {
         }
     }
 
-    private func genreGrid(_ controls: LibraryBrowseControlsState) -> some View {
+    private func choiceGrid(_ choices: [String], selected: Set<String>, toggle: @escaping (String) -> Void) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8, alignment: .leading)],
                   alignment: .leading, spacing: 4) {
-            ForEach(controls.genreChoices, id: \.self) { genre in
-                let on = controls.draft.genres.contains(genre.queryName)
-                Button { model.toggleGenre(genre) } label: {
+            ForEach(choices, id: \.self) { label in
+                let on = selected.contains(label)
+                Button { toggle(label) } label: {
                     HStack(spacing: 6) {
                         Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                        Text(genre.rawValue).lineLimit(1)
+                        Text(label).lineLimit(1)
                     }
                     .font(.subheadline)
                     .foregroundStyle(on ? BrowsePalette.accent : BrowsePalette.text)
@@ -157,7 +166,7 @@ struct LibraryQueryEditor: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(genre.rawValue)
+                .accessibilityLabel(label)
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
         }

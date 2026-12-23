@@ -71,6 +71,9 @@ internal data class LibraryIndexCapabilities(
     val year_range: ScalarRange? = null, val rating_range: ScalarRange? = null,
     val resolution_range: ScalarRange? = null, val watch_status: BrowseWatchStatus? = null, val search: String? = null,
     val sort: String, val order: String,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val content_ratings: List<String> = emptyList(),
 )
 @Serializable internal data class ScalarRange(val min: Int, val max: Int)
 @Serializable internal data class LibraryIndexStamp(

@@ -158,6 +158,7 @@ private fun TvBrowseQueryDialogContent(
         TvBrowseQueryPage.Sort -> "sort-${state.draft.sort.name}"
         TvBrowseQueryPage.Direction -> "direction-${state.draft.direction.name}"
         TvBrowseQueryPage.Watch -> "watch-${state.inputs.watch.name}"
+        TvBrowseQueryPage.ContentRatings -> "parental-" + state.ratingChoices.first()
         TvBrowseQueryPage.Genres -> state.genreChoices.firstOrNull()?.let { "genre-${it.name}" } ?: "disclosure-back"
         else -> next.inputFields().firstOrNull()?.let { "input-${it.name}" } ?: "sort"
     }) { page = next; focus.page(target) }
@@ -165,7 +166,7 @@ private fun TvBrowseQueryDialogContent(
         if (page == TvBrowseQueryPage.Overview) callbacks.onCancel()
         else show(TvBrowseQueryPage.Overview, page.overviewKey)
     }
-    val overviewPages = listOf(TvBrowseQueryPage.Sort, TvBrowseQueryPage.Direction, TvBrowseQueryPage.Genres,
+    val overviewPages = listOf(TvBrowseQueryPage.Sort, TvBrowseQueryPage.Direction, TvBrowseQueryPage.ContentRatings, TvBrowseQueryPage.Genres,
         TvBrowseQueryPage.Year, TvBrowseQueryPage.Rating, TvBrowseQueryPage.Resolution, TvBrowseQueryPage.Watch, TvBrowseQueryPage.Search)
     val pageEnabled = page.filter?.let { it in state.allowedFilterFields } ?: true
     val rows = buildList {
@@ -188,6 +189,10 @@ private fun TvBrowseQueryDialogContent(
                     enabled = state.allowedSortFields.isNotEmpty(), onSelect = {
                         callbacks.onDraftChange(state.draft.copy(direction = direction)); show(TvBrowseQueryPage.Overview, "direction")
                     }))
+            }
+            TvBrowseQueryPage.ContentRatings -> state.ratingChoices.forEach { label ->
+                action(QueryAction("parental-" + label, label, selected = label in state.draft.contentRatings, checkbox = true,
+                    enabled = pageEnabled, onSelect = { callbacks.onDraftChange(state.draft.toggleContentRating(label)) }))
             }
             TvBrowseQueryPage.Genres -> state.genreChoices.forEach { genre ->
                 val selected = genre.queryName in state.draft.genres
@@ -227,7 +232,7 @@ private fun TvBrowseQueryDialogContent(
             back()
         }))
         add(QueryAction("back", "Back", onSelect = ::back))
-        if (page == TvBrowseQueryPage.Genres || page.inputFields().isNotEmpty()) add(QueryAction("done", "Done",
+        if (page == TvBrowseQueryPage.ContentRatings || page == TvBrowseQueryPage.Genres || page.inputFields().isNotEmpty()) add(QueryAction("done", "Done",
             enabled = page.inputFields().none { it in state.inputErrors }, onSelect = ::back))
     }
     val headerKeys = if (page == TvBrowseQueryPage.Overview) emptyList() else listOf("disclosure-back")
@@ -312,6 +317,7 @@ private fun TvBrowseQueryDialogContent(
                                 TvCompactText(when (page) {
                                     TvBrowseQueryPage.Overview -> "${if (kind == LibraryKind.Series) "Series" else "Movies"} · Changes apply together"
                                     TvBrowseQueryPage.Sort -> "${if (kind == LibraryKind.Series) "Series" else "Movies"} · ${sortFields.size} choices"
+                                    TvBrowseQueryPage.ContentRatings -> "Match any selected parental rating"
                                     TvBrowseQueryPage.Genres -> "Match any selected genre"
                                     else -> "Changes apply together"
                                 }, modifier = Modifier.padding(top = 2.dp), maxLines = 2)

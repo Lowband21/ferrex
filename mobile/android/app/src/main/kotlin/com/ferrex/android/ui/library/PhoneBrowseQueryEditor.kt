@@ -86,6 +86,7 @@ private fun editorScopeKey(state: LibraryBrowseControlsState) = state.collection
     "collection:${it.collectionId}:${it.mediaType?.routeValue ?: "catalog"}"
 } ?: state.library?.id
 private enum class FilterGroup(val title: String, val field: BrowseFilterField) {
+    ContentRatings("Parental rating", BrowseFilterField.ContentRatings),
     Genres("Genres", BrowseFilterField.Genres), Year("Year", BrowseFilterField.Year),
     Rating("Rating", BrowseFilterField.Rating), Resolution("Resolution", BrowseFilterField.Resolution),
     Watch("Watch status", BrowseFilterField.WatchStatus), Search("Title or overview", BrowseFilterField.Search),
@@ -284,6 +285,12 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
 private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks,
     enabled: Boolean, inputFocus: EditorInputFocus) {
     when (group) {
+        FilterGroup.ContentRatings -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            state.ratingChoices.forEach { label ->
+                EditorButton(label, { callbacks.onDraftChange(state.draft.toggleContentRating(label)) },
+                    enabled = enabled, selected = label in state.draft.contentRatings)
+            }
+        }
         FilterGroup.Genres -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             state.genreChoices.forEach { genre ->
                 val selected = genre.queryName in state.draft.genres
@@ -424,6 +431,7 @@ private fun FilterGroup.summary(state: LibraryBrowseControlsState): String {
         else -> "${input.value(from)}–${input.value(to)}"
     }
     return when (this) {
+        FilterGroup.ContentRatings -> state.draft.contentRatings.joinToString(" · ").ifBlank { "Any" }
         FilterGroup.Genres -> if (state.draft.genres.isEmpty()) "Any" else "${state.draft.genres.size} selected"
         FilterGroup.Year -> range(BrowseInputField.YearMin, BrowseInputField.YearMax)
         FilterGroup.Rating -> range(BrowseInputField.RatingMin, BrowseInputField.RatingMax)

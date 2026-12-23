@@ -70,6 +70,7 @@ impl CostEstimator {
         let has_filters = !context.query.filters.library_ids.is_empty()
             || context.query.filters.media_type.is_some()
             || !context.query.filters.genres.is_empty()
+            || !context.query.filters.content_ratings.is_empty()
             || context.query.filters.year_range.is_some()
             || context.query.filters.rating_range.is_some()
             || context.query.filters.watch_status.is_some();

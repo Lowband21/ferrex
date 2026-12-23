@@ -149,6 +149,7 @@ pub struct UIDomainState {
 
     // Filter panel state (enum-based)
     pub show_filter_panel: bool,
+    pub selected_content_ratings: Vec<String>,
     pub selected_genres: Vec<UiGenre>,
     pub selected_decade: Option<UiDecade>,
     pub selected_resolution: UiResolution,

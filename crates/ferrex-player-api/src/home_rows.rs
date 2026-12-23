@@ -262,6 +262,11 @@ fn normalized_query(
         .iter()
         .map(|g| g.trim().to_lowercase())
         .collect();
+    query.filters.content_ratings =
+        ferrex_core::api::types::filters::canonical_content_ratings(
+            &query.filters.content_ratings,
+        )
+        .ok_or_else(invalid)?;
     query.filters.genres.sort();
     query.filters.genres.dedup();
     query.search = query.search.and_then(|mut search| {

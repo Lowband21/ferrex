@@ -45,6 +45,7 @@ pub fn capabilities() -> CatalogIndicesCapabilities {
             "resolution_range",
             "watch_status",
             "title_overview_search",
+            "content_ratings_any",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -89,7 +90,9 @@ pub fn validate(query: &CollectionBrowseQuery) -> Result<()> {
         column(sort)?;
     }
     let f = &query.filters;
-    if f.genres.len() > 100
+    if crate::api::types::filters::canonical_content_ratings(&f.content_ratings)
+        .is_none()
+        || f.genres.len() > 100
         || f.genres
             .iter()
             .any(|v| v.trim().is_empty() || v.len() > 200)
@@ -137,6 +140,11 @@ pub fn normalize(
         filters: MediaFilters {
             media_type: spec.media_type,
             watch_status: spec.watch_status.clone(),
+            content_ratings:
+                crate::api::types::filters::canonical_content_ratings(
+                    &spec.content_ratings,
+                )
+                .ok_or_else(|| invalid("invalid parental rating"))?,
             genres,
             year_range: spec.year_range,
             rating_range: spec.rating_range,
@@ -235,6 +243,7 @@ fn matches_whole_scope(query: &CollectionBrowseQuery) -> bool {
     let f = &query.filters;
     f.media_type.is_none()
         && f.genres.is_empty()
+        && f.content_ratings.is_empty()
         && f.year_range.is_none()
         && f.rating_range.is_none()
         && f.resolution_range.is_none()
@@ -312,6 +321,15 @@ pub async fn entries_on(
         .search
         .as_ref()
         .is_some_and(|v| v.fields.contains(&SearchField::Overview));
+    let content_ratings =
+        crate::api::types::filters::canonical_content_ratings(
+            &f.content_ratings,
+        )
+        .ok_or_else(|| invalid("invalid parental rating"))?;
+    let labels = crate::api::types::filters::PARENTAL_RATINGS
+        .iter()
+        .map(|label| label.to_string())
+        .collect::<Vec<_>>();
     let primary = column(query.sort.primary)?;
     let secondary = query.sort.secondary.map(column).transpose()?;
     let descending = query.sort.order == SortOrder::Descending;
@@ -337,7 +355,9 @@ pub async fn entries_on(
         primary,
         secondary,
         descending,
-        needs_watch
+        needs_watch,
+        &content_ratings,
+        &labels
     )
     .fetch_all(connection)
     .await?;

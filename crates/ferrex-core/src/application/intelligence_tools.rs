@@ -1791,6 +1791,7 @@ fn watch_media_query(
         filters: MediaFilters {
             media_type: None,
             watch_status: None,
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             year_range: None,
             rating_range: None,

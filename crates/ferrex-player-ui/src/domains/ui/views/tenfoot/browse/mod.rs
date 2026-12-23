@@ -974,6 +974,21 @@ fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
             )
         })
         .collect();
+    let ratings = ferrex_core::api::types::filters::PARENTAL_RATINGS
+        .iter()
+        .copied()
+        .chain(["OTHER", "UNRATED"])
+        .map(|label| {
+            control(
+                "browse-filter-parental",
+                label,
+                label,
+                LibraryUiMessage::ToggleFilterContentRating(label).into(),
+                ui.selected_content_ratings.iter().any(|r| r == label),
+                scale,
+            )
+        })
+        .collect();
     let apply = vec![
         control(
             "browse-filter-apply",
@@ -999,6 +1014,7 @@ fn filter_groups(state: &State) -> Vec<(&'static str, Vec<Control>)> {
         ("Decade", decade),
         ("Resolution", resolution),
         ("Genres", genres),
+        ("Parental rating", ratings),
         ("", apply),
     ]
 }

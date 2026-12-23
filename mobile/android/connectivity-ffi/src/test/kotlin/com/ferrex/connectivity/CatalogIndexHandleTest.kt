@@ -69,7 +69,7 @@ class CatalogIndexHandleTest {
         val capabilities = decodeCatalogIndexCapabilities(200.toUShort(), null,
             ("""{"status":"success","data":{"schema_version":1,"all_libraries_v1":true,"library_scoped_indices_v1":true,""" +
                 """"supported_sorts":["title"],"supported_filter_modes":["media_type"],"max_members":100000}}""").toByteArray())
-        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), null, null, null, null, null)
+        val query = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), emptyList(), null, null, null, null, null)
         val scope = CatalogIndexScope.Library(id(0xa1), CatalogMediaKind.MOVIE)
         fun answer(sort: String) = ("""{"status":"success","data":{"schema_version":1,"request_id":"${id(0xbeef)}",""" +
             """"stamp":{"account_id":"${id(0xacc)}","server_id":"${id(0x5e)}","policy_revision":1,"corpus_revision":2,""" +

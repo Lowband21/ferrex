@@ -68,7 +68,7 @@ mod sort_option {
             },
             SortOption {
                 value: SortBy::ContentRating,
-                label: "Content Rating",
+                label: "Parental Rating",
             },
         ];
     }

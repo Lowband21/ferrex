@@ -680,6 +680,7 @@ fn empty_browse_results<'a>(
     use crate::domains::ui::library_ui::LibraryUiMessage;
     let sizes = &state.domains.ui.state.size_provider;
     let filtered = !filters.genres.is_empty()
+        || !filters.content_ratings.is_empty()
         || filters.year_range.is_some()
         || filters.resolution_range.is_some()
         || filters.watch_status.is_some();

@@ -509,6 +509,7 @@ fn seed(
     };
     let filters = FilterIndicesRequest {
         media_type,
+        content_ratings: Vec::new(),
         genres: Vec::new(),
         year_range: None,
         rating_range: None,

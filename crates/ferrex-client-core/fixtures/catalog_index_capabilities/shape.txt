@@ -9,7 +9,7 @@ $.data.library_scoped_indices_v1  bool  optional  null:fails
 $.data.max_members  integer  required  null:fails
 $.data.schema_version  integer  required  null:fails
 $.data.supported_filter_modes  array  required  null:fails
-$.data.supported_filter_modes[]  string  enum CatalogFilterMode(unit): media_type genres_any year_range rating_range resolution_range watch_status title_overview_search  unknown-variant:changes
+$.data.supported_filter_modes[]  string  enum CatalogFilterMode(unit): media_type genres_any year_range rating_range resolution_range watch_status title_overview_search content_ratings_any  unknown-variant:changes
 $.data.supported_sorts  array  required  null:fails
 $.data.supported_sorts[]  string  enum SortBy(unit): title date_added created_at release_date last_watched watch_progress rating runtime popularity bitrate file_size content_rating resolution  unknown-variant:changes
 $.status  string  checked  required  null:fails

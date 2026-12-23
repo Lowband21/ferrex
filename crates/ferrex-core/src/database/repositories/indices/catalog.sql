@@ -1,6 +1,16 @@
 SELECT e.kind AS "kind!", e.media_id AS "media_id!", e.library_id AS "library_id!"
 FROM catalog_index_entries e
 JOIN catalog_index_ready ready ON ready.library_id=e.library_id AND ready.storage_generation=e.generation
+CROSS JOIN LATERAL (
+    SELECT upper(btrim(coalesce(e.content_rating, ''), E' \t\n\r\013\014') COLLATE "C") AS label
+) rating
+CROSS JOIN LATERAL (
+    SELECT CASE
+        WHEN rating.label IN ('', 'NR', 'NOT RATED', 'UNRATED') THEN 'UNRATED'
+        WHEN rating.label = ANY($21::text[]) THEN rating.label
+        ELSE 'OTHER'
+    END AS label
+) parental
 LEFT JOIN LATERAL (
     SELECT CASE WHEN ctx.global_watch_ready THEN coalesce(g.watched,false)
                 ELSE direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids) END completed,
@@ -35,6 +45,7 @@ LEFT JOIN LATERAL (
 WHERE e.library_id=ANY($1)
   AND ($3::text IS NULL OR e.kind=$3)
   AND (cardinality($4::text[])=0 OR e.genres && $4)
+  AND (cardinality($20::text[])=0 OR parental.label=ANY($20))
   AND ($5::integer IS NULL OR e.release_year BETWEEN $5 AND $6)
   AND ($7::double precision IS NULL OR e.rating::real BETWEEN $7::real AND $8::real)
   AND ($9::integer IS NULL OR e.resolution BETWEEN $9 AND $10)
@@ -61,8 +72,10 @@ CASE WHEN $16::text='e.bitrate' AND NOT $18::boolean THEN e.bitrate END ASC NULL
 CASE WHEN $16::text='e.bitrate' AND $18::boolean THEN e.bitrate END DESC NULLS LAST,
 CASE WHEN $16::text='e.file_size' AND NOT $18::boolean THEN e.file_size END ASC NULLS LAST,
 CASE WHEN $16::text='e.file_size' AND $18::boolean THEN e.file_size END DESC NULLS LAST,
-CASE WHEN $16::text='e.content_rating' AND NOT $18::boolean THEN e.content_rating END ASC NULLS LAST,
-CASE WHEN $16::text='e.content_rating' AND $18::boolean THEN e.content_rating END DESC NULLS LAST,
+CASE WHEN $16::text='e.content_rating' THEN
+    CASE parental.label WHEN 'UNRATED' THEN 2 WHEN 'OTHER' THEN 1 ELSE 0 END END ASC,
+CASE WHEN $16::text='e.content_rating' AND NOT $18::boolean THEN array_position($21, parental.label) END ASC NULLS LAST,
+CASE WHEN $16::text='e.content_rating' AND $18::boolean THEN array_position($21, parental.label) END DESC NULLS LAST,
 CASE WHEN $16::text='e.resolution' AND NOT $18::boolean THEN e.resolution END ASC NULLS LAST,
 CASE WHEN $16::text='e.resolution' AND $18::boolean THEN e.resolution END DESC NULLS LAST,
 CASE WHEN $17::text='e.title_key' AND NOT $18::boolean THEN e.title_key END ASC NULLS LAST,
@@ -85,8 +98,10 @@ CASE WHEN $17::text='e.bitrate' AND NOT $18::boolean THEN e.bitrate END ASC NULL
 CASE WHEN $17::text='e.bitrate' AND $18::boolean THEN e.bitrate END DESC NULLS LAST,
 CASE WHEN $17::text='e.file_size' AND NOT $18::boolean THEN e.file_size END ASC NULLS LAST,
 CASE WHEN $17::text='e.file_size' AND $18::boolean THEN e.file_size END DESC NULLS LAST,
-CASE WHEN $17::text='e.content_rating' AND NOT $18::boolean THEN e.content_rating END ASC NULLS LAST,
-CASE WHEN $17::text='e.content_rating' AND $18::boolean THEN e.content_rating END DESC NULLS LAST,
+CASE WHEN $17::text='e.content_rating' THEN
+    CASE parental.label WHEN 'UNRATED' THEN 2 WHEN 'OTHER' THEN 1 ELSE 0 END END ASC,
+CASE WHEN $17::text='e.content_rating' AND NOT $18::boolean THEN array_position($21, parental.label) END ASC NULLS LAST,
+CASE WHEN $17::text='e.content_rating' AND $18::boolean THEN array_position($21, parental.label) END DESC NULLS LAST,
 CASE WHEN $17::text='e.resolution' AND NOT $18::boolean THEN e.resolution END ASC NULLS LAST,
 CASE WHEN $17::text='e.resolution' AND $18::boolean THEN e.resolution END DESC NULLS LAST,
 e.kind,e.media_id,e.library_id

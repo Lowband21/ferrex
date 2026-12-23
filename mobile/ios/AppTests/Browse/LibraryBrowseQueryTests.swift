@@ -4,6 +4,19 @@ import XCTest
 /// The sort and filter draft rules (LIB-04, LIB-06): partial input never
 /// becomes a query, bounds are refused, and capability gating is exact.
 final class LibraryBrowseQueryTests: XCTestCase {
+    func testParentalClassificationIsIndependentOfScoreAndRequiresSupport() throws {
+        let base = LibraryBrowseQuery(ratingRange: BrowseScalarRange(min: 70, max: 100))
+        var query = base
+        query.contentRatings = [" pg ", "PG", "TV-14"]
+        let canonical = try XCTUnwrap(query.canonical())
+        XCTAssertEqual(canonical.contentRatings, ["PG", "TV-14"])
+        XCTAssertEqual(canonical.activeFilterCount, 2)
+        XCTAssertNotEqual(canonical.identityKey, base.identityKey)
+        XCTAssertFalse(LibraryIndexCapabilities(sorts: [.title], filters: [.mediaType, .rating]).supports(canonical))
+        let data = try JSONEncoder().encode(canonical)
+        XCTAssertEqual(try JSONDecoder().decode(LibraryBrowseQuery.self, from: data), canonical)
+    }
+
     func testIncompleteYearRangeNeverBecomesAQuery() {
         let base = LibraryBrowseQuery()
         var inputs = LibraryBrowseDraftInputs().editing(.yearMin, "1990")

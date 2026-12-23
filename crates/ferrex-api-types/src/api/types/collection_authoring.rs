@@ -206,12 +206,26 @@ fn preserves_keys(
         _ => true,
     }
 }
+// Empty selections are omitted on the wire to preserve existing query
+// hashes. Only normalize the typed filter object, never expression keys.
+fn omit_empty_ratings(filters: &mut serde_json::Value) {
+    if let Some(fields) = filters.as_object_mut()
+        && fields
+            .get("content_ratings")
+            .and_then(|v| v.as_array())
+            .is_some_and(Vec::is_empty)
+    {
+        fields.remove("content_ratings");
+    }
+}
+
 pub(crate) fn strict_fields<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Serialize,
 {
-    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut value = serde_json::Value::deserialize(deserializer)?;
+    omit_empty_ratings(&mut value);
     let parsed: T = serde_json::from_value(value.clone())
         .map_err(serde::de::Error::custom)?;
     let output =
@@ -225,7 +239,10 @@ where
 }
 impl TryFrom<serde_json::Value> for CollectionBrowseQuery {
     type Error = String;
-    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+    fn try_from(mut value: serde_json::Value) -> Result<Self, Self::Error> {
+        if let Some(filters) = value.get_mut("filters") {
+            omit_empty_ratings(filters);
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Fields {

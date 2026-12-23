@@ -28,6 +28,11 @@ pub fn library_expression(
             value: QueryValue::Text(kind.into()),
         }));
     }
+    if !query.filters.content_ratings.is_empty() {
+        return Err(invalid(
+            "Primary parental ratings require a catalog index query",
+        ));
+    }
     if !query.filters.genres.is_empty() {
         expressions.push(pred(QueryPredicate::In {
             field: QueryField::Genre,
@@ -132,6 +137,7 @@ pub fn filter_indices_query(
         filters: MediaFilters {
             media_type: Some(kind),
             watch_status: spec.watch_status.clone(),
+            content_ratings: spec.content_ratings.clone(),
             genres: spec.genres.clone(),
             year_range: spec.year_range,
             rating_range: spec.rating_range,

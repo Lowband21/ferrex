@@ -324,6 +324,14 @@ public final class LibraryBrowseModel {
         stageSort(field, field == draft.sort ? draft.direction : field.defaultDirection)
     }
 
+    public func toggleContentRating(_ label: String) {
+        guard controls.library != nil, LibraryBrowseQuery.parentalRatingChoices.contains(label) else { return }
+        var draft = controls.draft
+        if !draft.contentRatings.insert(label).inserted { draft.contentRatings.remove(label) }
+        controls.selection.draft = draft
+        retain()
+    }
+
     public func toggleGenre(_ genre: BrowseGenre) {
         guard controls.library != nil, controls.genreChoices.contains(genre) else { return }
         var draft = controls.draft
@@ -345,6 +353,7 @@ public final class LibraryBrowseModel {
         guard controls.library != nil else { return }
         var cleared = controls.draft
         cleared.genres = []
+        cleared.contentRatings = []
         cleared.yearRange = nil
         cleared.ratingRange = nil
         cleared.resolutionRange = nil

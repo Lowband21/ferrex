@@ -335,6 +335,7 @@ fn browse_scope_summary(
     let (
         media,
         genres,
+        parental,
         years,
         ratings,
         resolution,
@@ -347,6 +348,7 @@ fn browse_scope_summary(
         BrowseCollectionInput::LibraryControls { filters, .. } => (
             filters.media_type,
             &filters.genres,
+            &filters.content_ratings,
             filters.year_range,
             filters.rating_range,
             filters.resolution_range,
@@ -359,6 +361,7 @@ fn browse_scope_summary(
         BrowseCollectionInput::Expression { query } => (
             query.filters.media_type,
             &query.filters.genres,
+            &query.filters.content_ratings,
             query.filters.year_range,
             query.filters.rating_range,
             query.filters.resolution_range,
@@ -380,6 +383,9 @@ fn browse_scope_summary(
         .to_owned(),
     ];
     parts.extend(genres.iter().cloned());
+    if !parental.is_empty() {
+        parts.push(format!("Parental rating {}", parental.join(" / ")));
+    }
     if let Some(v) = years {
         parts.push(format!("{}–{}", v.min, v.max));
     }
@@ -419,7 +425,7 @@ fn browse_scope_summary(
         SortBy::Popularity => "Popularity",
         SortBy::Bitrate => "Bitrate",
         SortBy::FileSize => "File size",
-        SortBy::ContentRating => "Content rating",
+        SortBy::ContentRating => "Parental rating",
         SortBy::Resolution => "Resolution",
     };
     parts.push(format!(

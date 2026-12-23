@@ -388,6 +388,7 @@ impl State {
             library_menu_target: None,
             is_fullscreen: false,
             show_filter_panel: false,
+            selected_content_ratings: Vec::new(),
             selected_genres: Vec::new(),
             selected_decade: None,
             selected_resolution: UiResolution::Any,

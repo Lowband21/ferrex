@@ -134,6 +134,7 @@ fn default_query() -> CatalogIndexQuery {
     CatalogIndexQuery {
         sort: CatalogSort::Title,
         order: CatalogSortOrder::Ascending,
+        content_ratings: Vec::new(),
         genres: Vec::new(),
         year_range: None,
         rating_range: None,
@@ -465,6 +466,7 @@ fn current() -> CatalogIndicesCapabilities {
             "resolution_range",
             "watch_status",
             "title_overview_search",
+            "content_ratings_any",
         ]
         .into_iter()
         .map(str::to_owned)

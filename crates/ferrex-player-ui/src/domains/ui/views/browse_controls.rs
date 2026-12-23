@@ -326,6 +326,7 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     };
     let n = applied_filters.map_or(0, |filters| {
         filters.genres.len()
+            + filters.content_ratings.len()
             + usize::from(filters.year_range.is_some())
             + usize::from(filters.resolution_range.is_some())
             + usize::from(filters.watch_status.is_some())

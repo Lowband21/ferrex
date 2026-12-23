@@ -22,7 +22,7 @@ final class IndexCapabilitiesReadTests: XCTestCase {
         let every: [CatalogSort] = [.title, .dateAdded, .createdAt, .releaseDate, .lastWatched, .rating, .runtime,
                                     .popularity, .bitrate, .fileSize, .contentRating, .resolution]
         let modes: [CatalogFilterMode] = [.mediaType, .genresAny, .yearRange, .ratingRange, .resolutionRange, .watchStatus,
-                                          .titleOverviewSearch]
+                                          .titleOverviewSearch, .contentRatingsAny]
         XCTAssertEqual(try decoded(Corpus.catalogIndexCapabilitiesCurrent),
                        CatalogIndexCapabilities(libraryReads: true, allLibraryReads: true, sorts: every, filterModes: modes,
                                                 maxMembers: 100_000))
@@ -47,7 +47,7 @@ final class IndexCapabilitiesReadTests: XCTestCase {
     private static let sorts = ["title", "date_added", "created_at", "release_date", "last_watched", "rating", "runtime",
                                 "popularity", "bitrate", "file_size", "content_rating", "resolution"]
     private static let modes = ["media_type", "genres_any", "year_range", "rating_range", "resolution_range", "watch_status",
-                                "title_overview_search"]
+                                "title_overview_search", "content_ratings_any"]
 
     /// A capabilities answer in the handler's shape (`catalog::capabilities()`),
     /// with the lists and limit as sent.
@@ -105,8 +105,8 @@ final class IndexCapabilitiesReadTests: XCTestCase {
              Offer(sorts: [], modes: Self.modes, maxMembers: 100_000, sendsDefault: false)),
             ("32 sorts as sent", answer(sorts: Self.sorts + unknown(20)), every),
             ("33 sorts as sent", answer(sorts: Self.sorts + unknown(21)), nothing),
-            ("32 filter modes as sent", answer(modes: Self.modes + unknown(25)), every),
-            ("33 filter modes as sent", answer(modes: Self.modes + unknown(26)), nothing),
+            ("32 filter modes as sent", answer(modes: Self.modes + unknown(32 - Self.modes.count)), every),
+            ("33 filter modes as sent", answer(modes: Self.modes + unknown(33 - Self.modes.count)), nothing),
             ("max_members 0", answer(maxMembers: 0), nothing),
             ("max_members 1", answer(maxMembers: 1),
              Offer(sorts: Self.sorts, modes: Self.modes, maxMembers: 1, sendsDefault: true)),

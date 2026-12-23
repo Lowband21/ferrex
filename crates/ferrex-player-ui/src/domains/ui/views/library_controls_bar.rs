@@ -39,6 +39,7 @@ pub fn view_library_controls_bar<'a>(
     let item_count = library_item_count(state, lib_id, lib_type)?;
 
     let active_filter_count = ui_state.selected_genres.len()
+        + ui_state.selected_content_ratings.len()
         + ui_state.selected_decade.iter().count()
         + if ui_state.selected_resolution != UiResolution::Any {
             1

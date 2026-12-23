@@ -152,6 +152,7 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
         .unwrap();
     let spec = FilterIndicesRequest {
         media_type: Some(MediaTypeFilter::Movie),
+        content_ratings: Vec::new(),
         genres: vec![],
         year_range: Some(ScalarRange::new(1980, 1989)),
         rating_range: None,

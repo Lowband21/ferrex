@@ -459,6 +459,16 @@ pub fn update_library_ui(
                 !state.domains.ui.state.show_filter_panel;
             DomainUpdateResult::task(Task::none())
         }
+        LibraryUiMessage::ToggleFilterContentRating(label) => {
+            let ratings = &mut state.domains.ui.state.selected_content_ratings;
+            if let Some(index) = ratings.iter().position(|r| r == label) {
+                ratings.remove(index);
+            } else {
+                ratings.push(label.to_owned());
+                ratings.sort_unstable();
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         LibraryUiMessage::ToggleFilterGenre(g) => {
             if let Some(pos) = state
                 .domains
@@ -498,6 +508,7 @@ pub fn update_library_ui(
         LibraryUiMessage::ClearFilters => {
             bump_keep_alive(state);
             state.domains.ui.state.selected_genres.clear();
+            state.domains.ui.state.selected_content_ratings.clear();
             state.domains.ui.state.selected_decade = None;
             state.domains.ui.state.selected_resolution = UiResolution::Any;
             state.domains.ui.state.selected_watch_status = UiWatchStatus::Any;

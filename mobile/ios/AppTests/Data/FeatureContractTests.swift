@@ -159,7 +159,7 @@ final class FeatureContractTests: XCTestCase {
     func testSavingRequiresAnAdmittedLibraryAndTheWholeOrderedPreview() throws {
         let caps = try decodeCatalogIndexCapabilities(status: 200, retryAfter: nil,
                                                       body: ClientCoreCorpus.catalogIndexCapabilitiesCurrent.body)
-        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], yearRange: nil,
+        let query = CatalogIndexQuery(sort: .title, order: .ascending, genres: [], contentRatings: [], yearRange: nil,
                                       ratingRange: nil, resolutionRange: nil, watchStatus: nil, search: nil)
         let request = try CatalogIndexRequest(requestId: id(0xbef1), scope: .library(libraryId: id(0xa1), kind: .movie),
                                               query: query, capabilities: caps, expected: nil)

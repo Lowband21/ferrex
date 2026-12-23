@@ -466,6 +466,7 @@ mod tests {
                 media_type: Some(
                     ferrex_core::player_prelude::MediaTypeFilter::Movie,
                 ),
+                content_ratings: Vec::new(),
                 genres: vec!["Drama".into()],
                 year_range: None,
                 rating_range: None,

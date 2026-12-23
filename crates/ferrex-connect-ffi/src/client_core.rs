@@ -113,6 +113,8 @@ pub enum CatalogFilterMode {
     ResolutionRange,
     WatchStatus,
     TitleOverviewSearch,
+    /// Match any selected primary parental rating.
+    ContentRatingsAny,
 }
 
 /// What the server's index service offers this client.
@@ -350,6 +352,8 @@ pub struct CatalogIndexQuery {
     /// Any of these genres; at most 100, each non-empty and at most 200
     /// bytes once trimmed.
     pub genres: Vec<String>,
+    /// Primary parental ratings, including OTHER and UNRATED.
+    pub content_ratings: Vec<String>,
     /// Release years, at most 9999.
     pub year_range: Option<CatalogRange>,
     /// Ratings in tenths of a point, at most 100.
@@ -1207,6 +1211,7 @@ mod tests {
         let query = CatalogIndexQuery {
             sort: CatalogSort::Title,
             order: CatalogSortOrder::Ascending,
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             year_range: None,
             rating_range: None,

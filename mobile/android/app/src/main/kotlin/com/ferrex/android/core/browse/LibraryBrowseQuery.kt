@@ -31,7 +31,8 @@ internal enum class BrowseSortField(val wire: String) {
 
     fun directionLabel(direction: BrowseSortDirection): String {
         val labels = when (this) {
-            Title, ContentRating -> "A–Z" to "Z–A"
+            Title -> "A–Z" to "Z–A"
+            ContentRating -> "Least restrictive first" to "Most restrictive first"
             DateAdded -> "Least recently added" to "Most recently added"
             CreatedAt -> "Oldest files first" to "Newest files first"
             ReleaseDate -> "Oldest first" to "Newest first"
@@ -66,6 +67,7 @@ internal enum class BrowseSortDirection(val wire: String) {
 internal enum class BrowseFilterField(val capability: String) {
     MediaType("media_type"), Genres("genres_any"), Year("year_range"), Rating("rating_range"),
     Resolution("resolution_range"), WatchStatus("watch_status"), Search("title_overview_search"),
+    ContentRatings("content_ratings_any"),
 }
 
 /** The server uses Rust's externally tagged enum, including a structured recent-days variant. */
@@ -124,6 +126,9 @@ internal data class LibraryBrowseQuery(
     val resolutionRange: ScalarRange? = null,
     val watchStatus: BrowseWatchStatus? = null,
     val search: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val contentRatings: List<String> = emptyList(),
 ) {
     /** Only an explicit change of field chooses a default; restoration keeps the stored pair. */
     fun withSelectedSort(field: BrowseSortField): LibraryBrowseQuery =
@@ -131,7 +136,9 @@ internal data class LibraryBrowseQuery(
 
     fun canonical(): LibraryBrowseQuery {
         val value = copy(genres = genres.map { it.trim().lowercase(Locale.ROOT) }.distinct().sortedWith { a, b -> compareGenreKeys(a, b) },
+            contentRatings = contentRatings.map { it.trim().uppercase(Locale.ROOT) }.distinct().sorted(),
             search = search?.trim()?.takeIf { it.isNotEmpty() })
+        require(contentRatings.size <= 100 && value.contentRatings.all { it in parentalRatingChoices })
         require(value.genres.size <= 100 && value.genres.all { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= 200 })
         fun range(range: ScalarRange?, maximum: Int) { range?.let { require(it.min >= 0 && it.min <= it.max && it.max <= maximum) } }
         range(yearRange, 9999); range(ratingRange, 100); range(resolutionRange, 65535)
@@ -143,6 +150,7 @@ internal data class LibraryBrowseQuery(
     val requiredFilterModes: Set<String> get() = buildSet {
         add("media_type")
         if (genres.isNotEmpty()) add("genres_any")
+        if (contentRatings.isNotEmpty()) add("content_ratings_any")
         if (yearRange != null) add("year_range")
         if (ratingRange != null) add("rating_range")
         if (resolutionRange != null) add("resolution_range")
@@ -164,7 +172,7 @@ internal data class LibraryBrowseQuery(
         require(kind == BrowseMediaType.Movie || kind == BrowseMediaType.Series)
         val q = canonical()
         return MovieFilterIndicesRequest(kind.routeValue, q.genres, q.yearRange, q.ratingRange, q.resolutionRange,
-            q.watchStatus, q.search, q.sort.wire, q.direction.wire)
+            q.watchStatus, q.search, q.sort.wire, q.direction.wire, q.contentRatings)
     }
 
     fun normalizedQuery(libraryId: String, kind: BrowseMediaType): JsonObject = normalizedForLibraries(listOf(libraryId), kind)
@@ -180,6 +188,7 @@ internal data class LibraryBrowseQuery(
                 put("media_type", kind?.routeValue?.let(::JsonPrimitive) ?: JsonNull)
                 putJsonArray("library_ids") { libraries.forEach { add(it) } }
                 put("genres", JsonArray(q.genres.map(::JsonPrimitive)))
+                if (q.contentRatings.isNotEmpty()) put("content_ratings", JsonArray(q.contentRatings.map(::JsonPrimitive)))
                 put("year_range", q.yearRange.wireRange()); put("rating_range", q.ratingRange.wireRange())
                 put("resolution_range", q.resolutionRange.wireRange()); put("watch_status", q.watchStatus?.wireValue() ?: JsonNull)
             }
@@ -187,7 +196,13 @@ internal data class LibraryBrowseQuery(
         }
     }
 
+    fun toggleContentRating(label: String) = copy(contentRatings =
+        if (label in contentRatings) contentRatings - label else contentRatings + label)
+
     companion object {
+        val parentalRatingChoices = listOf("TV-Y", "G", "TV-G", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG",
+            "PG-13", "TV-14", "R", "TV-MA", "NC-17", "OTHER", "UNRATED")
+
         fun from(sort: MovieSortMode, filter: MovieFilterMode) = LibraryBrowseQuery(
             sort = BrowseSortField.entries.first { it.wire == sort.endpointSort },
             direction = if (sort.endpointOrder == "desc") BrowseSortDirection.Descending else BrowseSortDirection.Ascending,

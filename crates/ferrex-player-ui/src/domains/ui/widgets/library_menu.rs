@@ -232,7 +232,10 @@ pub(crate) fn opposite_order(order: SortOrder) -> SortOrder {
 
 pub(crate) fn direction_label(field: SortBy, order: SortOrder) -> &'static str {
     let (ascending, descending) = match field {
-        SortBy::Title | SortBy::ContentRating => ("A–Z", "Z–A"),
+        SortBy::Title => ("A–Z", "Z–A"),
+        SortBy::ContentRating => {
+            ("Least restrictive first", "Most restrictive first")
+        }
         SortBy::DateAdded => ("Least recently added", "Most recently added"),
         SortBy::CreatedAt => ("Oldest files first", "Newest files first"),
         SortBy::ReleaseDate => ("Oldest first", "Newest first"),

@@ -185,7 +185,7 @@ private fun LibraryBrowseQuery.catalogQuery(): CatalogIndexQuery {
     return CatalogIndexQuery(sort.catalog(), when (direction) {
         BrowseSortDirection.Ascending -> CatalogSortOrder.ASCENDING
         BrowseSortDirection.Descending -> CatalogSortOrder.DESCENDING
-    }, genres, yearRange.range(), ratingRange.range(), resolutionRange.range(), when (val status = watchStatus) {
+    }, genres, contentRatings, yearRange.range(), ratingRange.range(), resolutionRange.range(), when (val status = watchStatus) {
         null -> null
         BrowseWatchStatus.Unwatched -> CatalogWatchStatus.Unwatched
         BrowseWatchStatus.InProgress -> CatalogWatchStatus.InProgress
@@ -226,6 +226,7 @@ private fun CatalogSort.browse(): BrowseSortField = when (this) {
 
 private fun BrowseFilterField.catalog(): CatalogFilterMode = when (this) {
     BrowseFilterField.MediaType -> CatalogFilterMode.MEDIA_TYPE
+    BrowseFilterField.ContentRatings -> CatalogFilterMode.CONTENT_RATINGS_ANY
     BrowseFilterField.Genres -> CatalogFilterMode.GENRES_ANY
     BrowseFilterField.Year -> CatalogFilterMode.YEAR_RANGE
     BrowseFilterField.Rating -> CatalogFilterMode.RATING_RANGE
@@ -236,6 +237,7 @@ private fun BrowseFilterField.catalog(): CatalogFilterMode = when (this) {
 
 private fun CatalogFilterMode.browse(): BrowseFilterField = when (this) {
     CatalogFilterMode.MEDIA_TYPE -> BrowseFilterField.MediaType
+    CatalogFilterMode.CONTENT_RATINGS_ANY -> BrowseFilterField.ContentRatings
     CatalogFilterMode.GENRES_ANY -> BrowseFilterField.Genres
     CatalogFilterMode.YEAR_RANGE -> BrowseFilterField.Year
     CatalogFilterMode.RATING_RANGE -> BrowseFilterField.Rating

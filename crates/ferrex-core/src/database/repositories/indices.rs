@@ -504,6 +504,52 @@ impl IndicesRepository for PostgresIndicesRepository {
                 "Library filtering supports movies and series".into(),
             ));
         }
+        let base=sqlx::query!(r#"
+          SELECT id AS "id!",kind AS "kind!",(ROW_NUMBER() OVER (PARTITION BY kind ORDER BY LOWER(title),id)-1)::bigint AS "position!" FROM (
+            SELECT mr.id,'movie'::text kind,mr.title FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id WHERE mr.library_id=$1 AND mf.is_available
+            UNION ALL
+            SELECT s.id,'series',s.title FROM series s WHERE s.library_id=$1
+          ) canonical
+        "#,library_id.0).fetch_all(&self.pool).await?;
+        let kind_name = if kind == MediaTypeFilter::Movie {
+            "movie"
+        } else {
+            "series"
+        };
+        let positions: std::collections::HashMap<_, _> = base
+            .into_iter()
+            .filter(|row| row.kind == kind_name)
+            .map(|row| (row.id, row.position as u32))
+            .collect();
+        // The catalog owns primary classification semantics for both media
+        // kinds. Translate its ordered IDs to the legacy archive positions.
+        if !spec.content_ratings.is_empty()
+            || spec.sort == Some(SortBy::ContentRating)
+        {
+            if spec.media_type.is_some_and(|requested| requested != kind) {
+                return Err(MediaError::InvalidMedia(
+                    "Requested media type does not match this library".into(),
+                ));
+            }
+            let mut query = catalog::normalize(spec, corpus, Some(library_id))?;
+            query.filters.media_type = Some(kind);
+            let (mut tx, stamp) = admit_catalog_read(
+                &self.pool,
+                corpus,
+                &query.filters.library_ids,
+                tokio::time::Instant::now()
+                    + std::time::Duration::from_millis(500),
+                "catalog_index_timeout",
+            )
+            .await?;
+            let entries = catalog::entries_on(&mut tx, corpus, &query).await?;
+            catalog::verify_stamp_on(&mut tx, corpus, &stamp).await?;
+            tx.finish(Finish::Commit).await?;
+            return Ok(entries
+                .iter()
+                .filter_map(|e| positions.get(e.media_id.as_uuid()).copied())
+                .collect());
+        }
         let mut query = filter_indices_query(spec, library_id, kind)
             .map_err(|e| MediaError::InvalidMedia(e.to_string()))?;
         // Movie ordering continues to use its complete existing sort surface.
@@ -525,23 +571,6 @@ impl IndicesRepository for PostgresIndicesRepository {
         let matches = PostgresQueryRepository::new(self.pool.clone())
             .query_expression_authorized(&query, corpus)
             .await?;
-        let base=sqlx::query!(r#"
-          SELECT id AS "id!",kind AS "kind!",(ROW_NUMBER() OVER (PARTITION BY kind ORDER BY LOWER(title),id)-1)::bigint AS "position!" FROM (
-            SELECT mr.id,'movie'::text kind,mr.title FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id WHERE mr.library_id=$1 AND mf.is_available
-            UNION ALL
-            SELECT s.id,'series',s.title FROM series s WHERE s.library_id=$1
-          ) canonical
-        "#,library_id.0).fetch_all(&self.pool).await?;
-        let kind_name = if kind == MediaTypeFilter::Movie {
-            "movie"
-        } else {
-            "series"
-        };
-        let positions: std::collections::HashMap<_, _> = base
-            .into_iter()
-            .filter(|row| row.kind == kind_name)
-            .map(|row| (row.id, row.position as u32))
-            .collect();
         let matched: Vec<_> = matches
             .iter()
             .filter_map(|m| positions.get(m.id.as_uuid()).copied())
@@ -551,6 +580,7 @@ impl IndicesRepository for PostgresIndicesRepository {
         }
         let clear = FilterIndicesRequest {
             media_type: Some(MediaTypeFilter::Movie),
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             year_range: None,
             rating_range: None,

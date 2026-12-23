@@ -346,9 +346,16 @@ async fn canonical_genres_and_blank_search_accept_server_normalization_but_not_c
         let mut filters = FilterDraft::default()
             .all_spec(SortBy::Title, SortOrder::Ascending);
         filters.genres = vec!["  Action ".into(), "ACTION".into()];
+        filters.content_ratings = vec!["PG".into(), "TV-14".into()];
         filters.search = Some("   ".into());
         drop(start(&mut state, authority.clone(), filters));
         let mut response = response(&state);
+        response
+            .normalized_query
+            .as_mut()
+            .unwrap()
+            .filters
+            .content_ratings = vec!["PG".into(), "TV-14".into()];
         response.normalized_query.as_mut().unwrap().filters.genres =
             vec![if changed { "comedy" } else { "action" }.into()];
         response.observation.as_mut().unwrap().query_hash =

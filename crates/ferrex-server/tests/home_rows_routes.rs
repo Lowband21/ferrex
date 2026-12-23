@@ -200,6 +200,75 @@ fn ids(row: &HomeRowWindowResponse) -> Vec<MediaID> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn parental_rating_order_and_membership_match_home_and_browse(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse;
+    let (server, state, _temp, owner, auth) =
+        app(&pool, "parental_browse").await?;
+    let libs = Libraries::new();
+    fixture::seed(&pool, libs, 5, 5, false).await?;
+    permit(&state, owner, libs).await?;
+    // Keep the fixture's padded PG at 2 and blank rating at 4.
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=jsonb_set(payload,'{content_rating}',to_jsonb(CASE WHEN media_id=$1 THEN 'NC-17' ELSE '12A' END)) WHERE media_id IN ($1,$2)")
+        .bind(id(1)).bind(id(3)).execute(&pool).await?;
+    fixture::refresh(&pool).await?;
+    for (lib, kind, media) in [
+        (
+            libs.movies,
+            HomeLibraryMediaKind::Movie,
+            movie as fn(u128) -> MediaID,
+        ),
+        (libs.series, HomeLibraryMediaKind::Series, series),
+    ] {
+        for (order, expected) in [
+            (SortOrder::Ascending, [2, 1, 3, 4]),
+            (SortOrder::Descending, [1, 2, 3, 4]),
+        ] {
+            let mut q = query(SortBy::ContentRating, order);
+            q.filters.content_ratings =
+                [" pg ", "PG", "NC-17", "OTHER", "UNRATED"]
+                    .map(String::from)
+                    .to_vec();
+            let mut w = library(lib, kind, 5);
+            let body = json!({
+                "schema_version": 1, "library_id": lib, "request_id": Uuid::now_v7(),
+                "filters": {"sort": "content_rating", "order": order,
+                            "content_ratings": q.filters.content_ratings}
+            });
+            w.query = Some(q);
+            let home = read(&server, &auth, &request(vec![w])).await;
+            let expected = expected.map(media);
+            assert_eq!(home.windows[0].total, Some(4));
+            assert_eq!(ids(&home.windows[0]), expected);
+
+            let response = server
+                .post(v1::libraries::ALL_INDICES)
+                .add_header("authorization", &auth)
+                .json(&body)
+                .await;
+            response.assert_status_ok();
+            let data: Value = response.json();
+            let index: AllLibraryIndicesResponse =
+                serde_json::from_value(data["data"].clone())?;
+            assert_eq!(
+                index
+                    .items
+                    .iter()
+                    .map(|item| item.media_id)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                index.counts.movies.total + index.counts.series.total,
+                5
+            );
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_rows_enforce_scope_counts_readiness_and_request_contract_after_048(
     pool: PgPool,
 ) -> Result<()> {
@@ -496,6 +565,7 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
     let mut filtered = library(libs.movies, HomeLibraryMediaKind::Movie, 20);
     let mut q = query(SortBy::Title, SortOrder::Ascending);
     q.filters.genres = vec![" Action ".into(), "action".into()];
+    q.filters.content_ratings = vec![" r ".into(), "R".into()];
     q.filters.year_range = Some(ScalarRange::new(2024, 2024));
     q.filters.rating_range = Some(ScalarRange::new(70, 90));
     q.filters.resolution_range = Some(ScalarRange::new(1000, 1200));
@@ -510,6 +580,7 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
     assert_eq!(retained.windows[0].total, Some(1));
     let retained_query = retained.windows[0].normalized_query.as_ref().unwrap();
     assert_eq!(retained_query.filters.genres, vec!["action"]);
+    assert_eq!(retained_query.filters.content_ratings, vec!["R"]);
     assert_eq!(
         retained_query.search.as_ref().unwrap().fields,
         vec![SearchField::Overview]

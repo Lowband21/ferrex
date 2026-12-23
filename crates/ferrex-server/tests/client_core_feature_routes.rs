@@ -569,6 +569,7 @@ async fn a_saved_library_survives_receipt_recovery_and_feeds_a_channel(
         CatalogIndexQuery {
             sort: CatalogSort::Title,
             order: CatalogSortOrder::Ascending,
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             year_range: None,
             rating_range: None,

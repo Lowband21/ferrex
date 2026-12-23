@@ -172,13 +172,7 @@ impl IndexManager {
                     );
                 }
                 SortBy::ContentRating => {
-                    let a_rating = Self::get_content_rating(a.1);
-                    let b_rating = Self::get_content_rating(b.1);
-                    return compare_optional_ordered(
-                        a_rating.as_deref(),
-                        b_rating.as_deref(),
-                        sort_order,
-                    );
+                    return crate::query::sorting::simple::compare_parental_ratings(a.1, b.1, sort_order);
                 }
                 SortBy::Resolution => {
                     let a_res = Self::get_resolution(a.1);
@@ -326,28 +320,6 @@ impl IndexManager {
                 .media_file_metadata
                 .as_ref()
                 .and_then(|meta| meta.height),
-            _ => None,
-        }
-    }
-
-    fn get_content_rating(media: &Media) -> Option<String> {
-        match media {
-            Media::Movie(m) => m
-                .details
-                .content_rating
-                .as_ref()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string()),
-
-            Media::Series(s) => s
-                .details
-                .content_rating
-                .as_ref()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string()),
-
             _ => None,
         }
     }

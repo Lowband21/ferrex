@@ -31,6 +31,7 @@ internal fun CollectionAuthoringDefinitionState.libraryView(binding: CollectionA
     val query = LibraryBrowseQuery(
         sort = BrowseSortField.entries.single { it.wire == sort.getValue("primary").jsonPrimitive.content },
         direction = BrowseSortDirection.entries.single { it.wire == sort.getValue("order").jsonPrimitive.content },
+        contentRatings = filters["content_ratings"]?.jsonArray.orEmpty().map { it.jsonPrimitive.content },
         genres = filters.getValue("genres").jsonArray.map { it.jsonPrimitive.content },
         yearRange = range("year_range"), ratingRange = range("rating_range"), resolutionRange = range("resolution_range"),
         watchStatus = filters["watch_status"]?.takeUnless { it == JsonNull }?.let { collectionAuthoringJson.decodeFromJsonElement<BrowseWatchStatus>(it) },

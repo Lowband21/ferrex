@@ -46,6 +46,7 @@ internal data class LibraryBrowseControlsState(
     val draft get() = selection.draft
     val applied get() = selection.applied
     val inputs get() = selection.inputs ?: LibraryBrowseDraftInputs.from(draft)
+    val ratingChoices get() = LibraryBrowseQuery.parentalRatingChoices
     val genreChoices get() = collection?.genres ?: BrowseGenre.forKind(library?.kind)
     val draftDiffers get() = draft != applied || draftError != null
     val allowedSortFields get() = (if (collection != null) capabilities?.availableCollectionSortFields else capabilities?.availableSortFields)
@@ -194,7 +195,7 @@ internal class LibraryBrowseControls(
         retainSelection(); return true
     }
 
-    fun clearFilters() = replaceDraft(state.value.draft.copy(genres = emptyList(), yearRange = null, ratingRange = null,
+    fun clearFilters() = replaceDraft(state.value.draft.copy(genres = emptyList(), contentRatings = emptyList(), yearRange = null, ratingRange = null,
         resolutionRange = null, watchStatus = null, search = null), preserveInputs = false)
 
     /** Foundation launches this intent; an absent applied result gets exactly one owner-controlled refresh. */

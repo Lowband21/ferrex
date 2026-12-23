@@ -23,6 +23,7 @@ CatalogIndexCapabilities {
         ResolutionRange,
         WatchStatus,
         TitleOverviewSearch,
+        ContentRatingsAny,
     ],
     max_members: 100000,
 }

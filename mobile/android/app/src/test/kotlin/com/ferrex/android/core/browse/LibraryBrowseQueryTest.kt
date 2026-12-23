@@ -13,13 +13,23 @@ import org.junit.Test
 class LibraryBrowseQueryTest {
     private val sorts = listOf("title", "date_added", "created_at", "release_date", "last_watched", "rating",
         "runtime", "popularity", "bitrate", "file_size", "content_rating", "resolution")
-    private val modes = listOf("media_type", "genres_any", "year_range", "rating_range", "resolution_range", "watch_status", "title_overview_search")
+    private val modes = listOf("media_type", "genres_any", "year_range", "rating_range", "resolution_range", "watch_status", "title_overview_search", "content_ratings_any")
     private fun capabilities(modes: List<String> = this.modes) =
         indexCapabilities(LibraryIndexCapabilitiesWire(supported_sorts = sorts, supported_filter_modes = modes))
     private fun rich() = LibraryBrowseQuery(BrowseSortField.FileSize, BrowseSortDirection.Descending,
         listOf(" Drama ", "SCI-FI", "drama"), ScalarRange(1990, 2020), ScalarRange(35, 85),
-        ScalarRange(720, 2160), BrowseWatchStatus.RecentlyWatched(14), " moon ")
-    private val canonical = """{"expression":null,"search":{"text":"moon","fields":["title","overview"],"fuzzy":false},"filters":{"media_type":"movie","library_ids":["$INDEX039_LIBRARY"],"genres":["drama","sci-fi"],"year_range":{"min":1990,"max":2020},"rating_range":{"min":35,"max":85},"resolution_range":{"min":720,"max":2160},"watch_status":{"RecentlyWatched":{"days":14}}},"sort":{"primary":"file_size","order":"descending","secondary":null}}"""
+        ScalarRange(720, 2160), BrowseWatchStatus.RecentlyWatched(14), " moon ", listOf(" pg ", "PG", "R"))
+    private val canonical = """{"expression":null,"search":{"text":"moon","fields":["title","overview"],"fuzzy":false},"filters":{"media_type":"movie","library_ids":["$INDEX039_LIBRARY"],"genres":["drama","sci-fi"],"content_ratings":["PG","R"],"year_range":{"min":1990,"max":2020},"rating_range":{"min":35,"max":85},"resolution_range":{"min":720,"max":2160},"watch_status":{"RecentlyWatched":{"days":14}}},"sort":{"primary":"file_size","order":"descending","secondary":null}}"""
+
+    @Test fun parentalRatingsHaveTheirOwnCapabilityAndQueryIdentity() {
+        val base = LibraryBrowseQuery(ratingRange = ScalarRange(70, 100))
+        val query = base.copy(contentRatings = listOf(" pg ", "PG", "TV-14")).canonical()
+        assertEquals(listOf("PG", "TV-14"), query.contentRatings)
+        assertNotEquals(base.identityKey, query.identityKey)
+        assertEquals(setOf("media_type", "rating_range", "content_ratings_any"), query.requiredFilterModes)
+        assertEquals(query.contentRatings, query.requestFilters(BrowseMediaType.Series).content_ratings)
+        assertEquals(base, query.toggleContentRating("PG").toggleContentRating("TV-14"))
+    }
 
     @Test fun selectingFieldDefaultsWithoutRewritingExplicitOrRestoredDirections() {
         val resolution = LibraryBrowseQuery().withSelectedSort(BrowseSortField.Resolution)
@@ -66,6 +76,7 @@ class LibraryBrowseQueryTest {
         assertTrue(controls.state.value.canApply); assertTrue(controls.admitted(controls.state.value.order!!))
         assertEquals(controls.state.value.selection, retained.last())
         controls.clearFilters(); assertNull(controls.state.value.draft.search)
+        assertTrue(controls.state.value.draft.contentRatings.isEmpty())
         assertEquals(BrowseSortField.FileSize, controls.state.value.draft.sort)
         controls.cancelDraft(); assertEquals(controls.state.value.applied, controls.state.value.draft)
         assertEquals(2, transport.requests.size)
@@ -287,7 +298,8 @@ class LibraryBrowseQueryTest {
         val filters = body.getValue("filters").jsonObject
         assertEquals(indexJson.parseToJsonElement("""{"RecentlyWatched":{"days":14}}"""), filters["watch_status"])
         assertEquals(JsonPrimitive("moon"), filters["search"])
-        val changed = listOf(canonical.replace("\"drama\",\"sci-fi\"", "\"drama\""),
+        assertEquals(indexJson.parseToJsonElement("""["PG","R"]"""), filters["content_ratings"])
+        val changed = listOf(canonical.replace("\"PG\",\"R\"", "\"PG\""), canonical.replace("\"drama\",\"sci-fi\"", "\"drama\""),
             canonical.replace("\"max\":2020", "\"max\":2019"), canonical.replace("\"min\":35", "\"min\":70"),
             canonical.replace("\"min\":720", "\"min\":480"), canonical.replace("\"days\":14", "\"days\":7"),
             canonical.replace("\"moon\"", "\"sun\""), canonical.replace("\"fuzzy\":false", "\"fuzzy\":true"),

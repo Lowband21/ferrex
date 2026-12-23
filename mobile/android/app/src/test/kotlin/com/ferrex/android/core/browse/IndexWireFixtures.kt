@@ -63,7 +63,7 @@ internal val LibraryCatalogRequest.library_id: String? get() = libraryId
 
 /** The query a request body asks for, canonical. */
 internal fun MovieFilterIndicesRequest.query() = LibraryBrowseQuery(BrowseSortField.entries.first { it.wire == sort },
-    BrowseSortDirection.entries.first { it.wire == order }, genres, year_range, rating_range, resolution_range, watch_status, search).canonical()
+    BrowseSortDirection.entries.first { it.wire == order }, genres, year_range, rating_range, resolution_range, watch_status, search, content_ratings).canonical()
 
 /**
  * The server's answer to the scoped request body [wire]: movies [ids] of its library, with the normalized query a

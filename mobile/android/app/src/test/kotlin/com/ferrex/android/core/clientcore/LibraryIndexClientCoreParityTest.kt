@@ -148,7 +148,7 @@ class LibraryIndexClientCoreParityTest {
 
         companion object {
             /** client-core's spelling of LibraryBrowseQuery(): title, ascending, no filter. */
-            val DEFAULT_QUERY = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), null, null, null, null, null)
+            val DEFAULT_QUERY = CatalogIndexQuery(CatalogSort.TITLE, CatalogSortOrder.ASCENDING, emptyList(), emptyList(), null, null, null, null, null)
 
             /**
              * The session and read [fixture] answers, read from it as rendered: one library's read for the

@@ -180,6 +180,11 @@ impl ApiClient {
                 || (request.library_id.is_some()
                     && !caps.library_scoped_indices_v1)
                 || caps.max_members == 0
+                || (!request.filters.content_ratings.is_empty()
+                    && !caps
+                        .supported_filter_modes
+                        .iter()
+                        .any(|mode| mode == "content_ratings_any"))
                 || request
                     .filters
                     .sort
@@ -256,6 +261,7 @@ mod tests {
                 sort: Some(SortBy::Title),
                 order: None,
                 media_type: None,
+                content_ratings: Vec::new(),
                 genres: vec![],
                 year_range: None,
                 rating_range: None,

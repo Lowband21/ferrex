@@ -94,6 +94,7 @@ pub(crate) fn capture(state: &mut State) {
     }
     let ui = &state.domains.ui.state;
     let draft = FilterDraft {
+        content_ratings: ui.selected_content_ratings.clone(),
         genres: ui.selected_genres.clone(),
         decade: ui.selected_decade,
         resolution: ui.selected_resolution,
@@ -108,6 +109,7 @@ pub(crate) fn project(state: &mut State) {
     ui.sort_by = sort;
     ui.sort_order = order;
     ui.selected_genres = draft.genres;
+    ui.selected_content_ratings = draft.content_ratings;
     ui.selected_decade = draft.decade;
     ui.selected_resolution = draft.resolution;
     ui.selected_watch_status = draft.watch_status;
@@ -494,6 +496,8 @@ fn canonical_query(mut query: CollectionBrowseQuery) -> CollectionBrowseQuery {
         .iter()
         .map(|g| g.trim().to_lowercase())
         .collect();
+    query.filters.content_ratings.sort_unstable();
+    query.filters.content_ratings.dedup();
     query.filters.genres.sort();
     query.filters.genres.dedup();
     query.filters.library_ids.sort();
@@ -515,6 +519,7 @@ pub(crate) fn expected_query(
         filters: MediaFilters {
             media_type: filters.media_type,
             watch_status: filters.watch_status.clone(),
+            content_ratings: filters.content_ratings.clone(),
             genres: filters.genres.clone(),
             year_range: filters.year_range,
             rating_range: filters.rating_range,

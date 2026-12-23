@@ -620,6 +620,48 @@ impl QueryRepository for PostgresQueryRepository {
         if query.filters.library_ids.is_empty() {
             return Ok(Vec::new());
         }
+        if !query.filters.content_ratings.is_empty()
+            || query.sort.primary == SortBy::ContentRating
+            || query.sort.secondary == Some(SortBy::ContentRating)
+        {
+            use super::indices::catalog;
+            use crate::api::types::collection_authoring::CollectionBrowseQuery;
+            let browse = CollectionBrowseQuery {
+                filters: query.filters,
+                sort: query.sort,
+                expression: None,
+                search: query.search,
+            };
+            let mut tx = self.pool.begin().await?;
+            let stamp = catalog::prepare_on(
+                &mut tx,
+                corpus,
+                &browse.filters.library_ids,
+            )
+            .await?;
+            let entries = catalog::entries_on(&mut tx, corpus, &browse).await?;
+            catalog::verify_stamp_on(&mut tx, corpus, &stamp).await?;
+            tx.commit().await?;
+            let mut results = Vec::new();
+            for entry in entries
+                .into_iter()
+                .skip(query.pagination.offset)
+                .take(query.pagination.limit)
+            {
+                let watch_status = match entry.media_id {
+                    MediaID::Movie(id) => {
+                        self.get_movie_watch_status(corpus.account_id(), &id)
+                            .await?
+                    }
+                    _ => None,
+                };
+                results.push(MediaWithStatus {
+                    id: entry.media_id,
+                    watch_status,
+                });
+            }
+            return Ok(results);
+        }
         self.query_media(&query).await
     }
     async fn query_metadata_for_ids(
@@ -656,6 +698,11 @@ impl QueryRepository for PostgresQueryRepository {
         if query.expression.is_some() {
             return Err(MediaError::InvalidMedia(
                 "Expression queries require a server-authorized corpus".into(),
+            ));
+        }
+        if !query.filters.content_ratings.is_empty() {
+            return Err(MediaError::InvalidMedia(
+                "Primary parental ratings require a catalog index query".into(),
             ));
         }
         // Handle watch status filter separately if provided

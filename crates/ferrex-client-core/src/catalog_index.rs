@@ -159,11 +159,13 @@ pub enum CatalogFilterMode {
     WatchStatus,
     /// `title_overview_search`.
     TitleOverviewSearch,
+    /// Match any selected primary parental rating.
+    ContentRatingsAny,
 }
 
 impl CatalogFilterMode {
     /// Every filter mode, in the order hosts offer them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MediaType,
         Self::GenresAny,
         Self::YearRange,
@@ -171,6 +173,7 @@ impl CatalogFilterMode {
         Self::ResolutionRange,
         Self::WatchStatus,
         Self::TitleOverviewSearch,
+        Self::ContentRatingsAny,
     ];
 
     /// Its name in `supported_filter_modes`.
@@ -183,6 +186,7 @@ impl CatalogFilterMode {
             Self::ResolutionRange => "resolution_range",
             Self::WatchStatus => "watch_status",
             Self::TitleOverviewSearch => "title_overview_search",
+            Self::ContentRatingsAny => "content_ratings_any",
         }
     }
 }
@@ -434,6 +438,8 @@ pub struct CatalogIndexQuery {
     /// Genre names, any of which matches; at most 100, each non-empty and at
     /// most 200 bytes once trimmed.
     pub genres: Vec<String>,
+    /// Primary parental ratings, including OTHER and UNRATED.
+    pub content_ratings: Vec<String>,
     /// Release years, at most 9999.
     pub year_range: Option<CatalogRange>,
     /// Ratings in tenths of a point, at most 100.
@@ -450,6 +456,10 @@ impl CatalogIndexQuery {
     /// The query as Android's `canonical()` makes it, or None outside the
     /// bounds the server accepts (ferrex-core indices/catalog.rs `validate`).
     fn canonical(&self) -> Option<Self> {
+        let content_ratings =
+            ferrex_api_types::api::types::filters::canonical_content_ratings(
+                &self.content_ratings,
+            )?;
         let mut genres: Vec<String> = self
             .genres
             .iter()
@@ -480,6 +490,7 @@ impl CatalogIndexQuery {
                     if !(1..=36_500).contains(&days)
             );
         valid.then(|| Self {
+            content_ratings,
             genres,
             search,
             ..self.clone()
@@ -503,6 +514,10 @@ impl CatalogIndexQuery {
             ),
             (CatalogFilterMode::WatchStatus, self.watch_status.is_some()),
             (CatalogFilterMode::TitleOverviewSearch, search),
+            (
+                CatalogFilterMode::ContentRatingsAny,
+                !self.content_ratings.is_empty(),
+            ),
         ]
         .into_iter()
         .filter_map(|(mode, required)| required.then_some(mode))
@@ -683,6 +698,7 @@ impl CatalogIndexRequest {
                 filters: MediaFilters {
                     media_type,
                     watch_status: watch_status.clone(),
+                    content_ratings: query.content_ratings.clone(),
                     genres: query.genres.clone(),
                     year_range: range(query.year_range),
                     rating_range: range(query.rating_range),
@@ -709,6 +725,7 @@ impl CatalogIndexRequest {
                 library_id: library.map(LibraryId),
                 filters: FilterIndicesRequest {
                     media_type,
+                    content_ratings: query.content_ratings.clone(),
                     genres: query.genres.clone(),
                     year_range: range(query.year_range),
                     rating_range: range(query.rating_range),
@@ -1453,6 +1470,7 @@ mod tests {
         CatalogIndexQuery {
             sort: CatalogSort::Title,
             order: CatalogSortOrder::Ascending,
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             year_range: None,
             rating_range: None,
@@ -1625,6 +1643,7 @@ mod tests {
         let narrowing = CatalogIndexQuery {
             sort: CatalogSort::Rating,
             order: CatalogSortOrder::Descending,
+            content_ratings: vec![" pg ".into(), "PG".into(), "R".into()],
             genres: vec![
                 " Science Fiction".into(),
                 "drama".into(),
@@ -1654,7 +1673,7 @@ mod tests {
         assert_eq!(
             body["filters"],
             serde_json::json!({
-                "media_type": "movie", "genres": ["drama", "science fiction"],
+                "media_type": "movie", "genres": ["drama", "science fiction"], "content_ratings": ["PG", "R"],
                 "year_range": {"min": 2010, "max": 2020},
                 "rating_range": {"min": 70, "max": 100},
                 "resolution_range": {"min": 720, "max": 2160},
@@ -1670,7 +1689,7 @@ mod tests {
                 "filters": {
                     "media_type": "movie",
                     "watch_status": {"RecentlyWatched": {"days": 30}},
-                    "genres": ["drama", "science fiction"],
+                    "genres": ["drama", "science fiction"], "content_ratings": ["PG", "R"],
                     "year_range": {"min": 2010, "max": 2020},
                     "rating_range": {"min": 70, "max": 100},
                     "resolution_range": {"min": 720, "max": 2160},

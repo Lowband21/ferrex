@@ -32,7 +32,7 @@ final class LiveLibraryIndexTests: XCTestCase {
     private static let sorts = ["title", "date_added", "created_at", "release_date", "last_watched", "rating", "runtime",
                                 "popularity", "bitrate", "file_size", "content_rating", "resolution"]
     private static let filterModes = ["media_type", "genres_any", "year_range", "rating_range", "resolution_range",
-                                      "watch_status", "title_overview_search"]
+                                      "watch_status", "title_overview_search", "content_ratings_any"]
 
     /// `catalog::capabilities()` as the capabilities handler serialises it.
     private func capabilities(schema: Int = 1, sorts: [String] = LiveLibraryIndexTests.sorts, maxMembers: Int = 100_000) -> NativeResponse {

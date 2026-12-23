@@ -55,6 +55,7 @@ async fn movie(pool: &PgPool, n: i32) -> Result<MediaID> {
 fn filters(sort: SortBy) -> FilterIndicesRequest {
     FilterIndicesRequest {
         media_type: Some(MediaTypeFilter::Movie),
+        content_ratings: Vec::new(),
         genres: vec![],
         year_range: None,
         rating_range: None,

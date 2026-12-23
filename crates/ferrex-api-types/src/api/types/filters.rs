@@ -20,6 +20,33 @@ pub struct LibraryFilters {
     pub library_id: Option<String>,
 }
 
+/// Primary US movie and television labels in browse order. Other regions
+/// have no universal age equivalence and are grouped separately.
+pub const PARENTAL_RATINGS: &[&str] = &[
+    "TV-Y", "G", "TV-G", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG", "PG-13", "TV-14",
+    "R", "TV-MA", "NC-17",
+];
+
+/// A stable set for request identities, response echoes and collection saves.
+pub fn canonical_content_ratings(values: &[String]) -> Option<Vec<String>> {
+    if values.len() > 100 {
+        return None;
+    }
+    let mut result = Vec::new();
+    for value in values {
+        let label = value.trim().to_ascii_uppercase();
+        match label.as_str() {
+            "NR" | "NOT RATED" | "UNRATED" => result.push("UNRATED".into()),
+            "OTHER" => result.push(label),
+            s if PARENTAL_RATINGS.contains(&s) => result.push(label),
+            _ => return None,
+        }
+    }
+    result.sort_unstable();
+    result.dedup();
+    Some(result)
+}
+
 /// Request payload for index-based filtering
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterIndicesRequest {
@@ -28,6 +55,9 @@ pub struct FilterIndicesRequest {
     /// Filter by genre names
     #[serde(default)]
     pub genres: Vec<String>,
+    /// Match any of these primary parental ratings. Empty includes every title.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_ratings: Vec<String>,
     /// Filter by inclusive year range (release year)
     pub year_range: Option<ScalarRange<u16>>,
     /// Filter by inclusive rating range in tenths of a point (0-100 => 0.0-10.0)

@@ -253,6 +253,7 @@ extension BrowseFilterField {
         self = switch mode {
         case .mediaType: .mediaType
         case .genresAny: .genres
+        case .contentRatingsAny: .contentRatings
         case .yearRange: .year
         case .ratingRange: .rating
         case .resolutionRange: .resolution
@@ -288,7 +289,7 @@ extension LibraryBrowseQuery {
             if let days = UInt32(exactly: days) { watch = .recentlyWatched(days: days) } else { fits = false }
         }
         let query = CatalogIndexQuery(sort: sort.catalogSort, order: direction == .ascending ? .ascending : .descending,
-                                      genres: genres.sorted(), yearRange: range(yearRange), ratingRange: range(ratingRange),
+                                      genres: genres.sorted(), contentRatings: contentRatings.sorted(), yearRange: range(yearRange), ratingRange: range(ratingRange),
                                       resolutionRange: range(resolutionRange), watchStatus: watch, search: search)
         return fits ? query : nil
     }

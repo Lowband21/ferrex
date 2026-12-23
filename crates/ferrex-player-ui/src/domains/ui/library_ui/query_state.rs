@@ -20,6 +20,7 @@ use iced::Task;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FilterDraft {
+    pub content_ratings: Vec<String>,
     pub genres: Vec<UiGenre>,
     pub decade: Option<UiDecade>,
     pub resolution: UiResolution,
@@ -28,6 +29,7 @@ pub(crate) struct FilterDraft {
 impl Default for FilterDraft {
     fn default() -> Self {
         Self {
+            content_ratings: Vec::new(),
             genres: Vec::new(),
             decade: None,
             resolution: UiResolution::Any,
@@ -68,6 +70,7 @@ impl FilterDraft {
                 LibraryType::Series => MediaTypeFilter::Series,
             }),
             genres: &genres,
+            content_ratings: &self.content_ratings,
             decade: self.decade,
             explicit_year_range: None,
             rating: None,
@@ -181,6 +184,7 @@ pub(crate) fn capture(state: &mut State) {
     }
     let ui = &state.domains.ui.state;
     let draft = FilterDraft {
+        content_ratings: ui.selected_content_ratings.clone(),
         genres: ui.selected_genres.clone(),
         decade: ui.selected_decade,
         resolution: ui.selected_resolution,
@@ -207,6 +211,7 @@ pub(crate) fn project(state: &mut State) {
     if let TabState::Library(tab) = state.tab_manager.active_tab() {
         (ui.sort_by, ui.sort_order) = tab.sort();
         ui.selected_genres = tab.query.draft.genres.clone();
+        ui.selected_content_ratings = tab.query.draft.content_ratings.clone();
         ui.selected_decade = tab.query.draft.decade;
         ui.selected_resolution = tab.query.draft.resolution;
         ui.selected_watch_status = tab.query.draft.watch_status;

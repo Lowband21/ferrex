@@ -129,6 +129,7 @@ impl QueryComplexityGuard {
             score += 1;
         }
 
+        score += query.filters.content_ratings.len() as u32 * 2;
         if !query.filters.genres.is_empty() {
             score += query.filters.genres.len() as u32 * 2;
         }
@@ -291,6 +292,7 @@ mod tests {
         let query = MediaQuery {
             expression: None,
             filters: MediaFilters {
+                content_ratings: Vec::new(),
                 genres: vec![
                     "Action".to_string(),
                     "Drama".to_string(),

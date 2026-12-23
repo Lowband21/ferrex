@@ -75,7 +75,8 @@ pub enum LibraryUiMessage {
     ApplyFilteredPositions(LibraryId, u64, uuid::Uuid, Vec<u32>), // Apply filtered indices with cache key (Phase 1)
     RequestFilteredPositions, // Trigger fetching filtered positions for active library
     // Filter panel interactions
-    ToggleFilterPanel,          // Open/close the filter panel
+    ToggleFilterPanel, // Open/close the filter panel
+    ToggleFilterContentRating(&'static str),
     ToggleFilterGenre(UiGenre), // Toggle a genre chip
     SetFilterDecade(UiDecade),  // Set a decade
     ClearFilterDecade,          // Clear decade selection
@@ -125,6 +126,9 @@ impl LibraryUiMessage {
             }
             Self::RequestFilteredPositions => "UI::RequestFilteredPositions",
             Self::ToggleFilterPanel => "UI::ToggleFilterPanel",
+            Self::ToggleFilterContentRating(_) => {
+                "UI::ToggleFilterContentRating"
+            }
             Self::ToggleFilterGenre(_) => "UI::ToggleFilterGenre",
             Self::SetFilterDecade(_) => "UI::SetFilterDecade",
             Self::ClearFilterDecade => "UI::ClearFilterDecade",
@@ -183,6 +187,9 @@ impl std::fmt::Debug for LibraryUiMessage {
                 write!(f, "UI::RequestFilteredPositions")
             }
             Self::ToggleFilterPanel => write!(f, "UI::ToggleFilterPanel"),
+            Self::ToggleFilterContentRating(_) => {
+                write!(f, "UI::ToggleFilterContentRating")
+            }
             Self::ToggleFilterGenre(_) => write!(f, "UI::ToggleFilterGenre"),
             Self::SetFilterDecade(_) => write!(f, "UI::SetFilterDecade"),
             Self::ClearFilterDecade => write!(f, "UI::ClearFilterDecade"),

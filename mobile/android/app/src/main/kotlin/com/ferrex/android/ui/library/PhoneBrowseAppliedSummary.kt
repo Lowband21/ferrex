@@ -98,7 +98,7 @@ internal fun BrowseSortField.phoneLabel(): String = when (this) {
     BrowseSortField.LastWatched -> "Last Watched"
     BrowseSortField.Popularity -> "Popularity"
     BrowseSortField.Bitrate -> "Bitrate"
-    BrowseSortField.ContentRating -> "Content Rating"
+    BrowseSortField.ContentRating -> "Parental Rating"
 }
 
 /** Matches the visible desktop parity order; the shared kind/capability gate selects from it. */

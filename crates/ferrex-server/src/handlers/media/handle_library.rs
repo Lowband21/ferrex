@@ -699,6 +699,45 @@ pub async fn get_library_sorted_indices_handler(
         return Err(StatusCode::BAD_REQUEST);
     }
 
+    // Use the same classification order as filtered and combined reads.
+    if sort_field == SortBy::ContentRating {
+        use ferrex_core::query::types::MediaTypeFilter;
+        let kind = match library_ref.library_type {
+            LibraryType::Movies => MediaTypeFilter::Movie,
+            LibraryType::Series => MediaTypeFilter::Series,
+        };
+        let spec = FilterIndicesRequest {
+            media_type: Some(kind),
+            genres: vec![],
+            content_ratings: vec![],
+            year_range: None,
+            rating_range: None,
+            resolution_range: None,
+            watch_status: None,
+            search: None,
+            sort: Some(sort_field),
+            order: Some(sort_order),
+        };
+        let positions = state
+            .unit_of_work()
+            .indices
+            .fetch_filtered_indices_authorized(
+                &corpus,
+                library_ref.id,
+                kind,
+                &spec,
+            )
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        return respond_with_indices(
+            positions
+                .into_iter()
+                .skip(params.offset.unwrap_or(0))
+                .take(params.limit.unwrap_or(usize::MAX))
+                .collect(),
+        );
+    }
+
     // Only support Movie libraries initially; return 501 for others
     let lib_type = library_ref.library_type;
     if lib_type != LibraryType::Movies {

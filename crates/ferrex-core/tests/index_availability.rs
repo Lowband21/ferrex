@@ -214,6 +214,7 @@ async fn seed_movie(
 fn filter_by_file_size_desc() -> FilterIndicesRequest {
     FilterIndicesRequest {
         media_type: None,
+        content_ratings: Vec::new(),
         genres: Vec::new(),
         year_range: None,
         rating_range: None,
