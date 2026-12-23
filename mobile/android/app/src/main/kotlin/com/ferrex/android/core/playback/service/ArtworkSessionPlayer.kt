@@ -51,17 +51,26 @@ internal class ArtworkSessionPlayer(
 
     override fun addListener(listener: Player.Listener) {
         if (listener in listeners) return
-        val decorated = object : Player.Listener by listener {
+        // Not `Player.Listener by listener`: Kotlin leaves out Java's default methods, which are all it has.
+        val corrected = object : Player.Listener {
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
                 listener.onMediaMetadataChanged(this@ArtworkSessionPlayer.mediaMetadata)
             }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                listener.onAvailableCommandsChanged(this@ArtworkSessionPlayer.availableCommands)
+            }
         }
-        listeners[listener] = decorated
-        super.addListener(decorated)
+        listeners[listener] = corrected
+        super.addListener(listener)
+        // Second, because what the session hears last is what it shows.
+        super.addListener(corrected)
     }
 
     override fun removeListener(listener: Player.Listener) {
-        listeners.remove(listener)?.let { super.removeListener(it) }
+        val corrected = listeners.remove(listener) ?: return
+        super.removeListener(listener)
+        super.removeListener(corrected)
     }
 
     fun refreshMetadata() {
@@ -79,8 +88,7 @@ internal class ArtworkSessionPlayer(
     }
 
     fun close() {
-        listeners.values.forEach { super.removeListener(it) }
-        listeners.clear()
+        listeners.keys.toList().forEach(::removeListener)
         publishedArtwork = null
         publishedDisplay = null
     }

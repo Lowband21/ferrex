@@ -7,6 +7,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.MediaMetadata as PlatformMetadata
+import android.media.session.PlaybackState as PlatformState
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -164,13 +165,52 @@ class PlaybackArtworkTest {
             source.release()
         }
     }
+
+    @Test
+    @Config(shadows = [RecordingMediaSession::class])
+    fun thePlatformSessionFollowsWhatPlays() {
+        val app = RuntimeEnvironment.getApplication()
+        RecordingMediaSession.playback = null
+        val source = ExoPlayer.Builder(app).build()
+        source.setMediaItem(MediaItem.fromUri("https://example.test/unused"))
+        val player = ArtworkSessionPlayer(source, { null }, {
+            com.ferrex.android.core.companion.CompanionDisplay("Episode title", null)
+        })
+        val session = MediaSession.Builder(app, player).build()
+        fun played() = ShadowLooper.idleMainLooper().let { RecordingMediaSession.playback?.state }
+        try {
+            assertEquals(PlatformState.STATE_NONE, played())
+            source.playWhenReady = true
+            source.prepare()
+            assertEquals(PlatformState.STATE_BUFFERING, played())
+            source.pause()
+            assertEquals(PlatformState.STATE_PAUSED, played())
+            source.seekTo(34_000)
+            assertEquals(PlatformState.STATE_PAUSED, played())
+            assertEquals(34_000L, RecordingMediaSession.playback?.position)
+            source.setMediaItem(MediaItem.Builder().setUri("https://example.test/next")
+                .setMediaMetadata(MediaMetadata.Builder().setTitle("File name").build()).build())
+            ShadowLooper.idleMainLooper()
+            assertEquals("Episode title", RecordingMediaSession.metadata?.getString(PlatformMetadata.METADATA_KEY_TITLE))
+        } finally {
+            session.release()
+            player.close()
+            source.release()
+        }
+    }
 }
 
 /** Robolectric's MediaController does not read its session; observe the real framework boundary. */
 @Implements(android.media.session.MediaSession::class)
 class RecordingMediaSession : ShadowMediaSession() {
-    companion object { var metadata: PlatformMetadata? = null }
+    companion object {
+        var metadata: PlatformMetadata? = null
+        var playback: PlatformState? = null
+    }
 
     @Implementation
     protected fun setMetadata(value: PlatformMetadata?) { metadata = value }
+
+    @Implementation
+    protected fun setPlaybackState(value: PlatformState?) { playback = value }
 }
