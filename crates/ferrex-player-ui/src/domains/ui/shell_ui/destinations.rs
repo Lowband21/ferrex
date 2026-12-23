@@ -400,23 +400,22 @@ fn select_destination(
             // scrollable IDs. Restore the one the selected layout draws.
             use crate::domains::ui::views::library_surface::{self, SurfaceId};
             let id = SurfaceId::Library(lib_id);
-            let surface = library_surface::retained_mut(state).surface_mut(id);
-            let y = surface.scroll_y;
             let indexed =
                 library_surface::card_summaries::indexed_browse(state)
                     || library_surface::retained(state).preferences.mode(id)
                         == library_surface::ViewMode::Wide;
-            tasks.push(if indexed {
-                library_surface::restore_scroll(state)
-            } else {
-                restore_library_tab_scroll(state, lib_id)
-            });
 
-            // Sync background offsets immediately, since programmatic `scroll_to` restores
-            // do not necessarily emit `on_scroll` viewport callbacks.
+            // Only create a surface for the layout that actually uses it.
+            // A new, empty surface would shadow the grid’s scroll position
+            // when navigation captures the return point.
             let restored_y = if indexed {
+                let y = library_surface::retained_mut(state)
+                    .surface_mut(id)
+                    .scroll_y;
+                tasks.push(library_surface::restore_scroll(state));
                 y
             } else {
+                tasks.push(restore_library_tab_scroll(state, lib_id));
                 state
                     .domains
                     .ui
@@ -425,6 +424,7 @@ fn select_destination(
                     .get_tab_scroll(&TabId::Library(lib_id))
                     .map_or(0.0, |s| s.position)
             };
+            // A programmatic scroll does not always emit an on_scroll event.
             state
                 .domains
                 .ui

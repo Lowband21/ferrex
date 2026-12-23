@@ -288,7 +288,7 @@ fn at(y: f32) -> AbsoluteOffset<Option<f32>> {
     }
 }
 
-/// S10 through the desktop production path, standard and ten-foot: from a
+/// S10 through the production path, Posters, Wide and ten-foot. From a
 /// scrolled library grid, open a season and its episode (UiShellMessage),
 /// play (admission opens the layer), stop (the player's terminal message),
 /// then Back twice. Stop returns to the episode with its viewport; each Back
@@ -296,16 +296,29 @@ fn at(y: f32) -> AbsoluteOffset<Option<f32>> {
 /// returns to the grid at the viewport it was left at.
 #[tokio::test]
 async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
+    use crate::domains::ui::views::library_surface::{SurfaceId, ViewMode};
     use crate::state::InterfaceMode;
     const GRID_Y: f32 = 2_412.0;
     const SEASON_Y: f32 = 377.0;
-    for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+    for (mode, view) in [
+        (InterfaceMode::Desktop, ViewMode::Posters),
+        (InterfaceMode::Desktop, ViewMode::Wide),
+        (InterfaceMode::TenFoot, ViewMode::Posters),
+    ] {
         let tenfoot = mode.is_tenfoot();
         let mut state = fixture().await;
         state.interface_mode = mode;
         // Start over at the grid root (the fixture's stack is replaced).
         drop(update_shell_ui(&mut state, UiShellMessage::NavigateHome));
         let tab = TabId::Library(LIBRARY);
+        let id = SurfaceId::Library(LIBRARY);
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .preferences
+            .set(id, view);
         drop(update_shell_ui(
             &mut state,
             UiShellMessage::SelectScope(Scope::Library(LIBRARY)),
@@ -316,10 +329,26 @@ async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
             .get_tab_mut(tab)
             .and_then(|tab| tab.grid_state_mut())
             .map(|grid| {
-                grid.scroll_position = GRID_Y;
+                grid.scroll_position =
+                    if view == ViewMode::Wide { 0.0 } else { GRID_Y };
                 grid.scrollable_id.clone()
             })
             .expect("the library tab has a grid");
+        let mut ids = vec![grid_id];
+        if view == ViewMode::Wide {
+            // Wide owns a separate viewport. Scroll it independently of the
+            // inactive grid and check that Back restores the visible layout.
+            let visible = state
+                .domains
+                .ui
+                .state
+                .library_surfaces
+                .surfaces
+                .get_mut(&id)
+                .expect("selecting Wide prepares its scrollable");
+            visible.scroll_y = GRID_Y;
+            ids.push(visible.scroll_id.clone());
+        }
         // Each ten-foot detail visit draws its own scrollable.
         let detail_id = |state: &State| {
             if tenfoot {
@@ -431,9 +460,9 @@ async fn s10_browse_detail_play_stop_back_returns_to_grid_item_and_viewport() {
         assert_eq!(ui.scope, Scope::Library(LIBRARY));
         assert_eq!(state.tab_manager.active_tab_id(), tab);
         assert_eq!(
-            scrolls_by_id(back.task, &[grid_id]).await,
-            [vec![at(GRID_Y)]],
-            "{mode:?}: Back restores the grid at its viewport"
+            scrolls_by_id(back.task, &ids).await,
+            vec![vec![at(GRID_Y)]; ids.len()],
+            "{mode:?} {view:?}: Back restores the grid at its viewport"
         );
     }
 }
