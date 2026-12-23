@@ -1915,6 +1915,68 @@ impl PersonalChannelApi {
         Ok(())
     }
 
+    /// The optional guide never starts a session. A route removed between
+    /// negotiation and GET can use the original directory reads instead.
+    pub async fn directory(
+        &self,
+    ) -> PersonalResult<Option<ChannelDirectoryV1>> {
+        use ferrex_model::MediaID;
+        let page: ChannelDirectoryV1 = match self
+            .read_query(
+                ferrex_core::api::routes::v1::channels::DIRECTORY,
+                &[
+                    ("version", CHANNEL_DIRECTORY_VERSION.to_string()),
+                    (
+                        "personal_channels_version",
+                        PERSONAL_CHANNELS_VERSION.to_string(),
+                    ),
+                    (
+                        "collection_source_version",
+                        COLLECTION_SOURCE_VERSION.to_string(),
+                    ),
+                ],
+            )
+            .await
+        {
+            Ok(page) => page,
+            Err(error) if error.status == Some(404) => {
+                self.check_current()?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        self.check_current()?;
+        let mut seen = std::collections::HashSet::new();
+        if page.version != CHANNEL_DIRECTORY_VERSION
+            || page.entries.iter().filter(|row| row.selected).count() > 1
+            || page.entries.iter().any(|row| {
+                row.id.is_nil()
+                    || !seen.insert(row.id)
+                    || match row.state {
+                        ChannelDirectoryStateV1::Current {
+                            media_id, ..
+                        } => !matches!(
+                            media_id,
+                            MediaID::Movie(_) | MediaID::Episode(_)
+                        ),
+                        ChannelDirectoryStateV1::CollectionUnavailable
+                        | ChannelDirectoryStateV1::Exhausted => {
+                            row.kind != ChannelDirectoryKindV1::Finite
+                        }
+                        ChannelDirectoryStateV1::Waiting => {
+                            row.kind == ChannelDirectoryKindV1::Finite
+                        }
+                        _ => false,
+                    }
+            })
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        Ok(Some(page))
+    }
+
     pub async fn list(&self) -> PersonalResult<Vec<ChannelDocument>> {
         self.read("/api/v1/channels", true).await
     }

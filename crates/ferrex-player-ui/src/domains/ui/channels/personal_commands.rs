@@ -342,6 +342,98 @@ pub fn draft_request(
         },
     })
 }
+/// Read the guide in one projection when negotiated. The board still gets
+/// full session state and future programming only when the user opens it.
+async fn personal_directory(
+    api: &PersonalChannelApi,
+    capabilities: &wire::ChannelCapabilities,
+    facts: &mut super::guide::GuideFacts,
+) -> PersonalResult<(Vec<ChannelRow>, Option<Uuid>)> {
+    let mut following_channel = None;
+    if capabilities.schema_version == wire::CHANNEL_SCHEMA_VERSION
+        && capabilities.directory_version
+            == Some(wire::CHANNEL_DIRECTORY_VERSION)
+        && let Some(page) = api.directory().await?
+    {
+        let mut rows = Vec::with_capacity(page.entries.len());
+        for entry in page.entries {
+            if !entry.archived
+                && entry.kind == wire::ChannelDirectoryKindV1::Following
+                && following_channel.replace(entry.id).is_some()
+            {
+                return Err(protocol(false));
+            }
+            facts.insert(entry.id, super::guide::Facts::from_directory(&entry));
+            rows.push(ChannelRow {
+                id: entry.id,
+                title: entry.title,
+                personal: entry.kind != wire::ChannelDirectoryKindV1::Finite,
+                archived: entry.archived,
+            });
+        }
+        return Ok((rows, following_channel));
+    }
+
+    // Legacy positions are optional. A failed mode read must still allow
+    // viewing and editing definitions.
+    let mut ambiguous_following = false;
+    let (definitions, mode) = futures::join!(api.list(), api.mode());
+    let rows = definitions?
+        .into_iter()
+        .map(|d| match d {
+            wire::ChannelDocument::Finite(d) => {
+                facts.insert(d.id, super::guide::Facts::from_lineup(&d));
+                ChannelRow {
+                    id: d.id,
+                    title: d.preview.request.title,
+                    personal: false,
+                    archived: d.archived,
+                }
+            }
+            wire::ChannelDocument::Personal(d) => {
+                if !d.archived
+                    && d.follow_role
+                        == Some(wire::ChannelFollowRole::NormalPersonal)
+                {
+                    ambiguous_following |=
+                        following_channel.replace(d.id).is_some();
+                }
+                facts.insert(
+                    d.id,
+                    super::guide::Facts::new(d.revision, d.sources.len()),
+                );
+                ChannelRow {
+                    id: d.id,
+                    title: d.title,
+                    personal: true,
+                    archived: d.archived,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    if let Ok(response) = mode {
+        let active = response.mode.active_channel_id;
+        for session in response.sessions {
+            match session {
+                wire::ChannelSessionDocument::Finite(s) => {
+                    if let Some(entry) = facts.get_mut(&s.channel_id) {
+                        entry.finite(&s, active == Some(s.channel_id));
+                    }
+                }
+                wire::ChannelSessionDocument::Personal(s) => {
+                    if let Some(entry) = facts.get_mut(&s.channel_id) {
+                        entry.personal(&s, active == Some(s.channel_id));
+                    }
+                }
+            }
+        }
+    }
+    if ambiguous_following {
+        return Err(protocol(false));
+    }
+    Ok((rows, following_channel))
+}
+
 async fn read(
     api: PersonalChannelApi,
     service: Arc<dyn ApiService>,
@@ -362,86 +454,14 @@ async fn read(
             let ready =
                 capabilities.personal_channels.as_ref().and_then(limits);
             let mut following_channel = None;
-            let mut ambiguous_following = false;
-            // A failure to read optional play positions must not prevent
-            // finding or editing a definition. The board re-reads on open.
             let mut facts = super::guide::GuideFacts::new();
             let (channels, standard) = if ready.is_some() {
-                // These reads all use the same negotiated personal API. Optional
-                // editor features and play positions have independent fallbacks.
-                let (definitions, mode, standard) = futures::join!(
-                    api.list(),
-                    api.mode(),
+                let (directory, standard) = futures::join!(
+                    personal_directory(&api, &capabilities, &mut facts),
                     api.standard_desktop_capabilities()
                 );
-                let rows = definitions?
-                    .into_iter()
-                    .map(|d| match d {
-                        wire::ChannelDocument::Finite(d) => {
-                            facts.insert(
-                                d.id,
-                                super::guide::Facts::from_lineup(&d),
-                            );
-                            ChannelRow {
-                                id: d.id,
-                                title: d.preview.request.title,
-                                personal: false,
-                                archived: d.archived,
-                            }
-                        }
-                        wire::ChannelDocument::Personal(d) => {
-                            if !d.archived
-                                && d.follow_role
-                                    == Some(
-                                        wire::ChannelFollowRole::NormalPersonal,
-                                    )
-                            {
-                                ambiguous_following |=
-                                    following_channel.replace(d.id).is_some();
-                            }
-                            facts.insert(
-                                d.id,
-                                super::guide::Facts::new(
-                                    d.revision,
-                                    d.sources.len(),
-                                ),
-                            );
-                            ChannelRow {
-                                id: d.id,
-                                title: d.title,
-                                personal: true,
-                                archived: d.archived,
-                            }
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                if let Ok(response) = mode {
-                    let active = response.mode.active_channel_id;
-                    for session in response.sessions {
-                        match session {
-                            wire::ChannelSessionDocument::Finite(s) => {
-                                if let Some(entry) =
-                                    facts.get_mut(&s.channel_id)
-                                {
-                                    entry.finite(
-                                        &s,
-                                        active == Some(s.channel_id),
-                                    );
-                                }
-                            }
-                            wire::ChannelSessionDocument::Personal(s) => {
-                                if let Some(entry) =
-                                    facts.get_mut(&s.channel_id)
-                                {
-                                    entry.personal(
-                                        &s,
-                                        active == Some(s.channel_id),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+                let (rows, following) = directory?;
+                following_channel = following;
                 (rows, standard.unwrap_or(None))
             } else {
                 let (definitions, mode) = futures::join!(
@@ -476,9 +496,6 @@ async fn read(
                 }
                 (rows, None)
             };
-            if ambiguous_following {
-                return Err(protocol(false));
-            }
             api.check_current()?;
             Ok(ReadResponse::DirectoryStandard {
                 collection_lineups: capabilities.schema_version
@@ -1344,6 +1361,150 @@ mod directory_tests {
     };
     use std::time::{Duration, Instant};
 
+    fn guide_entry(id: u128) -> wire::ChannelDirectoryEntryV1 {
+        wire::ChannelDirectoryEntryV1 {
+            id: Uuid::from_u128(id),
+            revision: 5,
+            title: format!("Channel {id}"),
+            kind: wire::ChannelDirectoryKindV1::Personal,
+            count: 3,
+            archived: false,
+            selected: false,
+            state: wire::ChannelDirectoryStateV1::Ready,
+        }
+    }
+
+    fn advertised(reply: impl Fn() -> Reply + Send + Sync + 'static) -> Http {
+        Http::new(move |request| {
+            match request.target.split('?').next().unwrap() {
+                "/api/v1/channels/capabilities" => {
+                    Reply::data(wire::ChannelCapabilities {
+                        directory_version: Some(1),
+                        ..directory_capabilities()
+                    })
+                }
+                "/api/v1/channels/directory" => reply(),
+                _ => directory_reply(&request.target),
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn guide_projects_only_current_facts_without_reading_playback_mode() {
+        let episode =
+            MediaID::Episode(ferrex_model::EpisodeID(Uuid::from_u128(77)));
+        let http = advertised(move || {
+            Reply::data(wire::ChannelDirectoryV1 {
+                version: 1,
+                entries: vec![
+                    wire::ChannelDirectoryEntryV1 {
+                        kind: wire::ChannelDirectoryKindV1::Finite,
+                        state:
+                            wire::ChannelDirectoryStateV1::CollectionUnavailable,
+                        archived: true,
+                        ..guide_entry(1)
+                    },
+                    wire::ChannelDirectoryEntryV1 {
+                        kind: wire::ChannelDirectoryKindV1::Following,
+                        state: wire::ChannelDirectoryStateV1::Current {
+                            media_id: episode,
+                            title: "Current programme".into(),
+                            position_ms: 12000,
+                            duration_ms: Some(93000),
+                        },
+                        selected: true,
+                        ..guide_entry(2)
+                    },
+                ],
+            })
+        });
+        let ReadResponse::DirectoryStandard {
+            channels,
+            facts,
+            following_channel,
+            ..
+        } = directory(client(&http).await).await.unwrap()
+        else {
+            panic!("negotiated guide")
+        };
+        assert_eq!(channels.len(), 2);
+        assert!(!channels[0].personal && channels[0].archived);
+        assert!(facts[&channels[0].id].collection_unavailable);
+        assert!(channels[1].personal);
+        assert_eq!(following_channel, Some(channels[1].id));
+        let current = &facts[&channels[1].id];
+        assert_eq!(current.episode, Some(episode));
+        assert_eq!(current.title.as_deref(), Some("Current programme"));
+        assert_eq!((current.position, current.duration), (12000, Some(93000)));
+        assert_eq!(
+            (current.revision, current.count, current.selected),
+            (5, 3, true)
+        );
+        let requests = http.seen();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|r| r.method == "GET"));
+        let request = requests
+            .iter()
+            .find(|r| r.target.starts_with("/api/v1/channels/directory?"))
+            .unwrap();
+        assert!(
+            request.target.contains("personal_channels_version=1")
+                && request.target.contains("collection_source_version=1")
+        );
+    }
+
+    #[tokio::test]
+    async fn guide_allows_missing_route_fallback_but_rejects_denial_and_duplicate_entries()
+     {
+        let missing = advertised(|| Reply::error(404, "unsupported"));
+        assert!(matches!(directory(client(&missing).await).await.unwrap(),
+            ReadResponse::DirectoryStandard{channels,..} if channels.len()==20));
+        assert_eq!(
+            missing
+                .seen()
+                .iter()
+                .filter(|r| r.target.starts_with("/api/v1/channel-mode?"))
+                .count(),
+            1
+        );
+
+        for http in [
+            advertised(|| Reply::error(403, "denied")),
+            advertised(|| {
+                Reply::data(wire::ChannelDirectoryV1 {
+                    version: 2,
+                    entries: vec![guide_entry(1)],
+                })
+            }),
+            advertised(|| {
+                Reply::data(wire::ChannelDirectoryV1 {
+                    version: 1,
+                    entries: (1..=2)
+                        .map(|id| wire::ChannelDirectoryEntryV1 {
+                            kind: wire::ChannelDirectoryKindV1::Following,
+                            ..guide_entry(id)
+                        })
+                        .collect(),
+                })
+            }),
+            advertised(|| {
+                Reply::data(wire::ChannelDirectoryV1 {
+                    version: 1,
+                    entries: vec![guide_entry(1), guide_entry(1)],
+                })
+            }),
+        ] {
+            assert!(directory(client(&http).await).await.is_err());
+            assert!(
+                !http
+                    .seen()
+                    .iter()
+                    .any(|r| r.target.starts_with("/api/v1/channels?")
+                        || r.target.starts_with("/api/v1/channel-mode?"))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn directory_reads_start_before_optional_features_are_known() {
         let (release, held) = std::sync::mpsc::channel();
@@ -1389,40 +1550,44 @@ mod directory_tests {
         } if channels.len() == 20));
     }
 
+    fn directory_capabilities() -> wire::ChannelCapabilities {
+        wire::ChannelCapabilities {
+            personal_channels: Some(wire::PersonalChannelsCapability {
+                version: 1,
+                definition_schema_version: 2,
+                session_schema_version: 2,
+                source_orders: vec![wire::SourceOrder::Ordered],
+                turn_lengths: vec!["one_item".into()],
+                collection_processing: vec![
+                    wire::CollectionProcessing::AfterEpisode,
+                ],
+                progress_policies: vec![
+                    ChannelProgressPolicy::Ordinary,
+                    ChannelProgressPolicy::Independent,
+                ],
+                independent_start: vec![
+                    wire::IndependentStart::Beginning,
+                    wire::IndependentStart::FromOrdinary,
+                ],
+                caught_up: vec![wire::CaughtUpBehavior::Wait],
+                follow: true,
+                identified_ordinary_viewings: true,
+                manual_watch_commands: true,
+                bulk_watch_commands: true,
+                undo: true,
+                max_sources: 50,
+                max_turn_items: 50,
+                max_forecast_items: 50,
+                refresh_after_ms: 30000,
+            }),
+            ..Default::default()
+        }
+    }
+
     fn directory_reply(path: &str) -> Reply {
         match path.split('?').next().unwrap() {
             "/api/v1/channels/capabilities" => {
-                Reply::data(wire::ChannelCapabilities {
-                    personal_channels: Some(wire::PersonalChannelsCapability {
-                        version: 1,
-                        definition_schema_version: 2,
-                        session_schema_version: 2,
-                        source_orders: vec![wire::SourceOrder::Ordered],
-                        turn_lengths: vec!["one_item".into()],
-                        collection_processing: vec![
-                            wire::CollectionProcessing::AfterEpisode,
-                        ],
-                        progress_policies: vec![
-                            ChannelProgressPolicy::Ordinary,
-                            ChannelProgressPolicy::Independent,
-                        ],
-                        independent_start: vec![
-                            wire::IndependentStart::Beginning,
-                            wire::IndependentStart::FromOrdinary,
-                        ],
-                        caught_up: vec![wire::CaughtUpBehavior::Wait],
-                        follow: true,
-                        identified_ordinary_viewings: true,
-                        manual_watch_commands: true,
-                        bulk_watch_commands: true,
-                        undo: true,
-                        max_sources: 50,
-                        max_turn_items: 50,
-                        max_forecast_items: 50,
-                        refresh_after_ms: 30000,
-                    }),
-                    ..Default::default()
-                })
+                Reply::data(directory_capabilities())
             }
             "/api/v1/channels/standard-desktop/capabilities" => {
                 Reply::error(404, "unsupported")
@@ -1483,23 +1648,95 @@ mod directory_tests {
     }
 
     #[tokio::test]
+    async fn a_late_guide_cannot_restore_content_after_sign_out() {
+        let (release, held) = std::sync::mpsc::channel();
+        let held = std::sync::Mutex::new(Some(held));
+        let ready = Arc::new(tokio::sync::Notify::new());
+        let signal = ready.clone();
+        let http = advertised(move || {
+            let mut reply = Reply::data(wire::ChannelDirectoryV1 {
+                version: 1,
+                entries: vec![guide_entry(1)],
+            });
+            reply.body_gate =
+                Some((signal.clone(), held.lock().unwrap().take().unwrap()));
+            reply
+        });
+        let client = client(&http).await;
+        let logout = async {
+            tokio::time::timeout(Duration::from_secs(3), ready.notified())
+                .await
+                .unwrap();
+            client.set_token(None).await;
+            let _ = release.send(());
+        };
+        let (result, ()) = tokio::join!(directory(client.clone()), logout);
+        assert!(result.is_err());
+        assert_eq!(
+            http.seen()
+                .iter()
+                .filter(|r| r.target.starts_with("/api/v1/channels/directory?"))
+                .count(),
+            1
+        );
+        assert!(
+            !http
+                .seen()
+                .iter()
+                .any(|r| r.target.starts_with("/api/v1/channels?")
+                    || r.target.starts_with("/api/v1/channel-mode?"))
+        );
+    }
+
+    #[tokio::test]
     #[ignore = "explicit desktop channel negotiation and directory profile"]
     async fn first_display_profile_channels() {
-        for delay_ms in [0, 60] {
-            let http = Http::new(move |request| {
-                std::thread::sleep(Duration::from_millis(delay_ms));
-                directory_reply(&request.target)
-            });
-            for run in 0..5 {
-                let client = client(&http).await;
-                let start = Instant::now();
-                let result = directory(client).await.unwrap();
-                let elapsed = start.elapsed().as_secs_f64() * 1000.;
-                assert!(
-                    matches!(result,ReadResponse::DirectoryStandard{channels,limits:Some(_),..} if channels.len()==20)
-                );
-                println!(
-                    "FIRST_DISPLAY channels delay_ms={delay_ms} run={run} data_ms={elapsed:.2}"
+        for negotiated in [false, true] {
+            let name = if negotiated {
+                "channels_directory"
+            } else {
+                "channels"
+            };
+            for delay_ms in [0, 60] {
+                let http = Http::new(move |request| {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                    match request.target.split('?').next().unwrap() {
+                        "/api/v1/channels/capabilities" if negotiated => {
+                            Reply::data(wire::ChannelCapabilities {
+                                directory_version: Some(1),
+                                ..directory_capabilities()
+                            })
+                        }
+                        "/api/v1/channels/directory" if negotiated => {
+                            Reply::data(wire::ChannelDirectoryV1 {
+                                version: 1,
+                                entries: (1..=20)
+                                    .map(|i| wire::ChannelDirectoryEntryV1 {
+                                        revision: 1,
+                                        count: 0,
+                                        ..guide_entry(i)
+                                    })
+                                    .collect(),
+                            })
+                        }
+                        path => directory_reply(path),
+                    }
+                });
+                for run in 0..5 {
+                    let client = client(&http).await;
+                    let start = Instant::now();
+                    let result = directory(client).await.unwrap();
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                    assert!(
+                        matches!(result,ReadResponse::DirectoryStandard{channels,limits:Some(_),..} if channels.len()==20)
+                    );
+                    println!(
+                        "FIRST_DISPLAY {name} delay_ms={delay_ms} run={run} data_ms={elapsed:.2}"
+                    );
+                }
+                assert_eq!(
+                    http.seen().len(),
+                    5 * if negotiated { 3 } else { 4 }
                 );
             }
         }

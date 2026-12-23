@@ -64,6 +64,39 @@ impl Facts {
             ..Default::default()
         }
     }
+    pub(super) fn from_directory(
+        entry: &wire::ChannelDirectoryEntryV1,
+    ) -> Self {
+        use wire::ChannelDirectoryStateV1::*;
+        let mut facts = Self::new(entry.revision, entry.count);
+        facts.selected = entry.selected;
+        facts.note = match &entry.state {
+            Waiting => Some("Waiting for new episodes"),
+            Exhausted => Some("Lineup finished"),
+            NeedsAttention => Some("Needs attention"),
+            CollectionUnavailable => {
+                facts.collection_unavailable = true;
+                Some("Collection unavailable")
+            }
+            Ready | Current { .. } if entry.selected => Some("Selected"),
+            _ => None,
+        };
+        if let Current {
+            media_id,
+            title,
+            position_ms,
+            duration_ms,
+        } = &entry.state
+        {
+            facts.title = Some(title.clone());
+            facts.episode =
+                matches!(media_id, MediaID::Episode(_)).then_some(*media_id);
+            facts.position = *position_ms;
+            facts.duration = *duration_ms;
+        }
+        facts
+    }
+
     pub fn from_lineup(d: &wire::ChannelDefinition) -> Self {
         let mut facts = Self::new(d.revision, d.preview.entries.len());
         facts.collection_unavailable = d.collection_source_state
