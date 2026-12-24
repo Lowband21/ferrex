@@ -1281,6 +1281,48 @@ async fn home_refresh_left_mid_read_is_read_again_on_return() {
 }
 
 #[tokio::test]
+async fn login_progress_does_not_repeat_home_in_either_completion_order() {
+    use crate::domains::auth::update_handlers::handle_watch_status_loaded;
+    use ferrex_core::player_prelude::UserWatchState;
+
+    let mut state = fixture().await;
+    let response = snapshot(&state).unwrap().response.clone().unwrap();
+    for watch_first in [true, false] {
+        revoke(&mut state);
+        state.domains.media.state.user_watch_state = None;
+        let (read, _) = begin(&mut state).unwrap();
+        if !watch_first {
+            install(&mut state, read.clone(), Ok(response.clone()));
+        }
+        let mut progress = UserWatchState::new();
+        let id = Uuid::new_v4();
+        progress.completed.insert(id);
+        drop(handle_watch_status_loaded(&mut state, Ok(progress)));
+        assert!(
+            state
+                .domains
+                .media
+                .state
+                .user_watch_state
+                .as_ref()
+                .unwrap()
+                .completed
+                .contains(&id)
+        );
+        if watch_first {
+            install(&mut state, read, Ok(response.clone()));
+        }
+        assert!(snapshot(&state).is_some());
+        assert!(begin(&mut state).is_none(), "one Home read per login");
+        invalidate(&mut state);
+        assert!(
+            begin(&mut state).is_some(),
+            "later server changes still refresh"
+        );
+    }
+}
+
+#[tokio::test]
 async fn home_invalidations_during_a_read_coalesce_into_one_follow_up() {
     let mut state = fixture().await;
     invalidate(&mut state);

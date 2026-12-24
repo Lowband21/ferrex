@@ -159,7 +159,7 @@ pub fn update_auth(
         auth::AuthMessage::WatchStatusLoaded(result) => {
             // Watch-state improves the UX, but should not control overall auth completion.
             // Auth completion is centralized in the LoginSuccess path only.
-            let task = handle_watch_status_loaded(state, result.clone());
+            let task = handle_watch_status_loaded(state, result);
             DomainUpdateResult::task(task.map(DomainMessage::Auth))
         }
 

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crate::domains::auth::AuthenticationFlow;
 use crate::domains::auth::messages::AuthMessage;
 use crate::domains::auth::types::PinEntryTarget;
-use crate::domains::ui::update_handlers::home_tab;
 use crate::{
     domains::auth::security::secure_credential::SecureCredential,
     infra::services::auth::AuthService, state::State,
@@ -321,26 +320,14 @@ pub fn handle_login_success(
     // BatchMetadataFetcher initialization moved to handle_auth_flow_completed
     // to ensure it's only initialized once after full auth flow completes
 
-    // After successful login, fetch watch status and then trigger library loading
-    // We'll chain the watch status loading with a completion message
+    // Watch badges use a separate progress read. Home already includes
+    // watch progress from the server, in either completion order.
     let api_service = state.domains.auth.state.api_service.clone();
-    //let user_clone = user.clone();
-    //let permissions_clone = permissions.clone();
 
     Task::perform(
         async move { api_service.get_watch_state().await },
-        move |result| {
-            // First handle the watch status result
-            match result {
-                Ok(watch_state) => {
-                    // Store watch state and signal authentication complete
-                    AuthMessage::WatchStatusLoaded(Ok(watch_state))
-                }
-                Err(e) => {
-                    // Even on error, we're still authenticated
-                    AuthMessage::WatchStatusLoaded(Err(e.to_string()))
-                }
-            }
+        |result| {
+            AuthMessage::WatchStatusLoaded(result.map_err(|e| e.to_string()))
         },
     )
 }
@@ -464,11 +451,10 @@ pub fn handle_watch_status_loaded(
                 watch_state.in_progress.len(),
                 watch_state.completed.len()
             );
+            // Login reads the same server ledger as the first Home request.
+            // Only a subsequent change needs to refresh that projection.
             state.domains.media.state.user_watch_state = Some(watch_state);
             state.domains.ui.state.watch_status_unavailable = false;
-            // Update curated carousels now that we have watch state
-            home_tab::invalidate_home_rows(state);
-            home_tab::emit_initial_all_tab_snapshots_combined(state);
         }
         Err(e) => {
             log::error!("Failed to load watch status: {}", e);
