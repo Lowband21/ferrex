@@ -63,6 +63,8 @@ private val Beyond = Color(0xFF8D9A9D)
 
 /** What the line leaves for Auto in front of it. */
 private val AutoWidth = 72.dp
+/** Around the word itself, which begins where the time does below it. */
+private val AutoMargin = 11.dp
 private val ScaleHeight = 74.dp
 /** Of what the connection carries, in words. */
 private val LabelWidth = 100.dp
@@ -99,7 +101,8 @@ internal fun QualityScale(film: FilmScale, onChoose: (FilmQuality) -> Unit, modi
                 if (reach != null) Bar(AutoWidth, place(reach) - AutoWidth, 3.dp, ModernBrowseTheme.Teal)
 
                 val automatic = film.chosen == FilmQuality.AUTO
-                Box(Modifier.width(AutoWidth * .75f).choice(FilmQuality.AUTO, "Automatic quality"), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.offset(x = -AutoMargin).width(AutoWidth * .75f).choice(FilmQuality.AUTO, "Automatic quality"),
+                    contentAlignment = Alignment.Center) {
                     ScaleText("Auto", if (automatic) ModernBrowseTheme.Teal else ModernBrowseTheme.Text, 14, automatic)
                 }
                 for (step in film.steps) {

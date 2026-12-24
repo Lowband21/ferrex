@@ -1218,6 +1218,8 @@ private fun TvPlayerOverlay(
     // Focus moves to Play/Pause during the OK press that shows the controls.
     // Consume the rest of that press so the newly focused button stays idle.
     val consumedActivationKey = remember(player) { arrayOfNulls<Key>(1) }
+    // Whether Back went down here, and not in something that has closed since.
+    val backIsDown = remember(player) { booleanArrayOf(false) }
 
     val audioOptions = remember(currentTracks, trackSelectionParameters) {
         buildMedia3TrackOptions(currentTracks, C.TRACK_TYPE_AUDIO, trackSelectionParameters)
@@ -1331,6 +1333,13 @@ private fun TvPlayerOverlay(
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
             .onPreviewKeyEvent { event ->
+                if (event.key == Key.Back && (overlayState.picker != null || backIsDown[0])) {
+                    // Compose would spend the first press on taking the focus out of what is open.
+                    val pressed = event.type == KeyEventType.KeyDown
+                    if (!pressed && backIsDown[0]) dispatch(TvPlaybackOverlayEvent.Back)
+                    backIsDown[0] = pressed
+                    return@onPreviewKeyEvent true
+                }
                 if (event.type == KeyEventType.KeyUp && event.key.isTvActivationKey()) {
                     if (consumedActivationKey[0] != event.key) return@onPreviewKeyEvent false
                     consumedActivationKey[0] = null
@@ -1406,8 +1415,10 @@ private fun TvPlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
-            if (tvControlsContent != null) Column(if (filmPanel == null) Modifier else Modifier.background(Brush.verticalGradient(
-                listOf(Color.Transparent, T.Canvas.copy(alpha = .72f))))) {
+            // Dark enough for words over a bright picture before the first of them.
+            val shade = T.Canvas.copy(alpha = .72f)
+            if (tvControlsContent != null) Column(if (filmPanel == null) Modifier else Modifier
+                .background(Brush.verticalGradient(0f to Color.Transparent, .25f to shade, 1f to shade)).padding(top = 48.dp)) {
                 if (filmPanel == FilmPanel.Quality) film?.scale?.let { scale ->
                     RemoteQualityScale(scale, { quality ->
                         if (attached()) session.chooseQuality(quality)
