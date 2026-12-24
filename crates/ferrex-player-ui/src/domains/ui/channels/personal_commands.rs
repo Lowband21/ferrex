@@ -1395,6 +1395,7 @@ mod directory_tests {
             archived: false,
             selected: false,
             state: wire::ChannelDirectoryStateV1::Ready,
+            artwork: None,
         }
     }
 

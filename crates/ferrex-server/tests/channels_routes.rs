@@ -239,6 +239,31 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
             .await
             .assert_status(StatusCode::CONFLICT);
     }
+    // A selected crop on an allowed image and an unknown override. Even
+    // the directory's fast path must rederive sources and screen all IIDs.
+    let selected = Uuid::now_v7();
+    let unknown = Uuid::now_v7();
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster','/fixture/guide.jpg',$2,'movie',100,150,0,0)")
+        .bind(selected).bind(movie).execute(&pool).await?;
+    let variant = |iid| json!({"iid":iid,"origin":"selected","crop":{"x":100,"y":50,"width":9800,"height":9900},"image_source":{"kind":"attached_blob"}});
+    sqlx::query("UPDATE channels SET artwork=$1 WHERE id=$2 AND owner_id=$3")
+        .bind(json!({"revision":3,"poster":variant(selected),"backdrop":variant(unknown)})).bind(definition.id).bind(owner).execute(&pool).await?;
+    let response = server
+        .get(&format!("/api/v1/artwork/channel/{}", definition.id))
+        .add_header("authorization", bearer(token))
+        .await;
+    response.assert_status_ok();
+    let standalone: ferrex_core::api::types::artwork::ArtworkPresentation =
+        serde_json::from_value(
+            response.json::<serde_json::Value>()["data"].clone(),
+        )?;
+    let poster = standalone.poster.as_ref().unwrap();
+    assert_eq!((poster.iid, poster.crop.x), (selected, 100));
+    assert_eq!(
+        serde_json::to_value(poster.image_source)?["kind"],
+        "catalog"
+    );
+    assert!(standalone.backdrop.is_none());
     for (account, count) in [(token, 1), (other, 0)] {
         let response = server
             .get(directory)
@@ -255,6 +280,11 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
             assert_eq!(row.count, definition.preview.entries.len());
             assert_eq!(row.kind, ChannelDirectoryKindV1::Finite);
             assert!(!row.selected);
+            // Cover inclusion is best effort. Any supplied answer must
+            // exactly match an independent, fully authorized read.
+            if let Some(cover) = &row.artwork {
+                assert_eq!(cover, &standalone);
+            }
         }
     }
     server

@@ -594,3 +594,48 @@ async fn directory_preserves_active_progress_and_archived_lineups_without_starti
     assert_eq!(row.state, ChannelDirectoryStateV1::NeedsAttention);
     Ok(())
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn automatic_covers_skip_denied_images_without_mixing_rows(
+    pool: PgPool,
+) -> Result<()> {
+    use crate::database::repositories::artwork::PostgresArtworkRepository;
+    let f = fixture(&pool).await?;
+    let second = fixture(&pool).await?;
+    let third = fixture(&pool).await?;
+    let mut ids = [
+        *f.series.as_uuid(),
+        *second.series.as_uuid(),
+        *third.series.as_uuid(),
+    ];
+    ids.sort_unstable();
+    let [hidden, middle, last] = ids;
+    let posters = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+    for (i, (series, iid)) in ids.into_iter().zip(posters).enumerate() {
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'series',100,150,0,0)")
+            .bind(iid).bind(format!("/directory-{i}.jpg")).bind(series).execute(&f.pool).await?;
+        sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,$2,'Cover fixture',$3)")
+            .bind(series).bind(700051+i as i64).bind(iid).execute(&f.pool).await?;
+    }
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1")
+        .bind(f.owner).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) SELECT $1,library_id FROM series WHERE id<>$2")
+        .bind(f.owner).bind(hidden).execute(&f.pool).await?;
+    let corpus = corpus_on(&mut *f.pool.acquire().await?, f.owner).await?;
+    // One fallback is not preferred by any other row. Another has
+    // already been checked for a different row. One has no allowed art.
+    let mut page = [
+        (Default::default(), vec![last, middle, hidden]),
+        (Default::default(), vec![last]),
+        (Default::default(), vec![hidden]),
+        (Default::default(), vec![hidden, last]),
+    ];
+    PostgresArtworkRepository::new(f.pool.clone())
+        .project_many_from_media(&corpus, &mut page)
+        .await?;
+    assert_eq!(
+        page.map(|(art, _)| art.poster.map(|p| p.iid)),
+        [Some(posters[1]), Some(posters[2]), None, Some(posters[2])]
+    );
+    Ok(())
+}

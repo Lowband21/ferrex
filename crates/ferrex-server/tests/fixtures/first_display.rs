@@ -409,9 +409,27 @@ async fn populated_channels_directory_profile(pool: PgPool) -> Result<()> {
         personal_channels_version: Some(1),
         collection_source_version: Some(1),
     };
-    for (start, count) in [(0, 1), (1, 19)] {
+    // Measure the same twenty rows with and without eligible series
+    // images. The first authorized series in each group owns its poster.
+    let mut expected = std::collections::HashMap::new();
+    for (start, count, posters) in
+        [(0, 1, false), (1, 19, false), (20, 0, true)]
+    {
         let n = start + count;
-        seed_guide(&pool, owner, start, count).await?;
+        for (i, id) in seed_guide(&pool, owner, start, count)
+            .await?
+            .into_iter()
+            .enumerate()
+        {
+            expected.insert(
+                id,
+                home_fixture::id(600_001 + ((start + i) * 4) as u128),
+            );
+        }
+        if posters {
+            sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) SELECT lpad(to_hex(600000+n),32,'0')::uuid,'poster','/guide-series-'||n,lpad(to_hex(n),32,'0')::uuid,'series',100,150,0,0 FROM generate_series(1,80) n").execute(&pool).await?;
+            sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) SELECT id,tmdb_id,title,lpad(to_hex(600000+tmdb_id-1000000),32,'0')::uuid FROM series WHERE library_id=$1 AND tmdb_id BETWEEN 1000001 AND 1000080").bind(libraries.series).execute(&pool).await?;
+        }
         let read_guide = || async {
             let start = Instant::now();
             let response = server.get("/api/v1/channels/directory?version=1&personal_channels_version=1&collection_source_version=1")
@@ -464,12 +482,42 @@ async fn populated_channels_directory_profile(pool: PgPool) -> Result<()> {
             let (projected, directory_queries) =
                 statement_probe::count(repo.directory(owner)).await;
             let directory_ms = ms(start);
-            let projected = projected?;
+            let mut projected = projected?;
             assert_eq!(projected.entries.len(), n);
-            let served: ferrex_core::api::types::channels::ChannelDirectoryV1 =
+            let mut served: ferrex_core::api::types::channels::ChannelDirectoryV1 =
                 serde_json::from_value(
                     response.json::<serde_json::Value>()["data"].clone(),
                 )?;
+            // Optional projection can time out independently on either
+            // path. Check every explicit answer, then compare all guide data.
+            let covers = served
+                .entries
+                .iter()
+                .filter(|e| e.artwork.is_some())
+                .count();
+            for entry in served.entries.iter_mut().chain(&mut projected.entries)
+            {
+                if let Some(cover) = entry.artwork.take() {
+                    if posters {
+                        use ferrex_core::api::types::artwork::{
+                            ArtworkImageCategory, ArtworkImageSource,
+                            ArtworkOrigin,
+                        };
+                        let poster =
+                            cover.poster.expect("a visible source poster");
+                        assert_eq!(poster.iid, expected[&entry.id]);
+                        assert_eq!(poster.origin, ArtworkOrigin::Automatic);
+                        assert_eq!(
+                            poster.image_source,
+                            Some(ArtworkImageSource::Catalog {
+                                category: ArtworkImageCategory::Poster
+                            })
+                        );
+                    } else {
+                        assert_eq!(cover, Default::default());
+                    }
+                }
+            }
             assert_eq!(served, projected);
             for (entry, definition) in projected.entries.iter().zip(definitions)
             {
@@ -482,11 +530,11 @@ async fn populated_channels_directory_profile(pool: PgPool) -> Result<()> {
                 assert_eq!(entry.count, d.sources.len());
             }
             println!(
-                "FIRST_DISPLAY directory_{n} run={run} http_ms={directory_http:.2} bytes={directory_bytes} directory_ms={directory_ms:.2} queries={directory_queries}"
+                "FIRST_DISPLAY directory_{n} run={run} http_ms={directory_http:.2} bytes={directory_bytes} directory_ms={directory_ms:.2} queries={directory_queries} covers={covers} posters={posters}"
             );
 
             println!(
-                "FIRST_DISPLAY guide_{n} run={run} http_ms={http:.2} bytes={bytes} list_ms={defs:.2} list_queries={reads} mode_ms={positions:.2} mode_queries={mode_reads}"
+                "FIRST_DISPLAY guide_{n} run={run} http_ms={http:.2} bytes={bytes} list_ms={defs:.2} list_queries={reads} mode_ms={positions:.2} mode_queries={mode_reads} posters={posters}"
             );
         }
     }

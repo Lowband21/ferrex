@@ -60,6 +60,12 @@ impl PostgresArtworkRepository {
                 value,
             )?));
         }
+        Self::channel_presentation(value)
+    }
+
+    pub(super) fn channel_presentation(
+        value: Value,
+    ) -> Result<ArtworkPresentation> {
         if value == json!({}) {
             Ok(ArtworkPresentation::default())
         } else {
@@ -214,7 +220,9 @@ impl PostgresArtworkRepository {
         if !media.is_empty() {
             // Use canonical metadata, including parent series art. A shared
             // provider path need not name the member as its original owner.
-            // Check each distinct candidate IID once before selecting a winner.
+            // Check each distinct first choice once. Read permissions
+            // for runners-up only where the preferred image was denied.
+            // The final ordering is identical for both paths.
             let images=sqlx::query!(
                 r#"
                 WITH requested AS MATERIALIZED (
@@ -241,10 +249,22 @@ impl PostgresArtworkRepository {
                     UNION ALL
                     SELECT c.*,e.primary_thumbnail_image_id FROM candidates c
                         JOIN episode_metadata e ON e.episode_id=c.id WHERE c.variant='thumbnail'
-                ), unique_iids AS MATERIALIZED (
-                    SELECT DISTINCT iid FROM images WHERE iid IS NOT NULL
+                ), preferred AS MATERIALIZED (
+                    SELECT DISTINCT ON (shelf,variant) shelf,variant,iid
+                    FROM images WHERE iid IS NOT NULL
+                    ORDER BY shelf,variant,direct DESC,id,iid
+                ), decisions AS MATERIALIZED (
+                    SELECT iid,content_account_can_read_catalog_image($4,iid) AS allowed
+                    FROM (SELECT DISTINCT iid FROM preferred) first_choices
+                ), remaining AS MATERIALIZED (
+                    SELECT i.iid FROM preferred p JOIN decisions d USING(iid)
+                    JOIN images i USING(shelf,variant)
+                    WHERE d.allowed IS NOT TRUE AND i.iid IS NOT NULL
+                    EXCEPT SELECT iid FROM decisions
                 ), admitted AS MATERIALIZED (
-                    SELECT iid FROM unique_iids WHERE content_account_can_read_catalog_image($4,iid)
+                    SELECT iid FROM decisions WHERE allowed
+                    UNION ALL
+                    SELECT iid FROM remaining WHERE content_account_can_read_catalog_image($4,iid)
                 )
                 SELECT DISTINCT ON (shelf,variant) shelf AS "shelf!", variant AS "variant!", iid AS "iid!"
                     FROM images JOIN admitted USING(iid)

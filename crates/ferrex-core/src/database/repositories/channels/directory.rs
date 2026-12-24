@@ -7,26 +7,95 @@ use super::{
     *,
 };
 use crate::database::repositories::{
-    collections::channel_source::corpus_on,
+    artwork::PostgresArtworkRepository, collections::channel_source::corpus_on,
     watch_status::programme_identities_on,
+};
+use crate::{
+    api::types::artwork::ArtworkPresentation,
+    domain::content_access::AuthorizedCorpus,
 };
 use ChannelDirectoryKindV1 as Kind;
 use ChannelDirectoryStateV1 as DisplayState;
 
+// Optional artwork never holds the source snapshot open and cannot fail
+// the guide. Only a short prefix with bounded direct sources is eligible.
+// Collection members need a separate rule evaluation on the artwork route.
+const MAX_COVERS: usize = 24;
+const MAX_MEDIA: usize = 64;
+const COVER_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
+
+#[derive(Default)]
+struct Covers {
+    positions: Vec<usize>,
+    requests: Vec<(ArtworkPresentation, Vec<Uuid>)>,
+}
+
+impl Covers {
+    fn push(
+        &mut self,
+        index: usize,
+        stored: Value,
+        media: impl Iterator<Item = MediaID>,
+    ) {
+        if index >= MAX_COVERS {
+            return;
+        }
+        let mut ids = media
+            .take(MAX_MEDIA + 1)
+            .map(|m| *m.as_uuid())
+            .collect::<Vec<_>>();
+        if ids.len() > MAX_MEDIA {
+            return;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        if let Ok(art) = PostgresArtworkRepository::channel_presentation(stored)
+        {
+            self.positions.push(index);
+            self.requests.push((art, ids));
+        }
+    }
+
+    async fn fill(
+        mut self,
+        pool: &PgPool,
+        corpus: &AuthorizedCorpus,
+        entries: &mut [ChannelDirectoryEntryV1],
+    ) {
+        if self.requests.is_empty() {
+            return;
+        }
+        let repo = PostgresArtworkRepository::new(pool.clone());
+        // This is the same access, variant and automatic-cover projection
+        // used by a standalone read. Never send unprojected stored slots,
+        // even if only the last of the permission or source lookups fails.
+        let project = repo.project_many_from_media(corpus, &mut self.requests);
+        if let Ok(Ok(())) = tokio::time::timeout(COVER_BUDGET, project).await {
+            for (pos, (art, _)) in self.positions.into_iter().zip(self.requests)
+            {
+                entries[pos].artwork = Some(art);
+            }
+        }
+    }
+}
+
 impl PostgresChannelRepository {
     pub async fn directory(&self, owner: Uuid) -> Result<ChannelDirectoryV1> {
         let mut tx = self.source_transaction().await?;
-        let result =
+        let (mut directory, corpus, covers) =
             collection_source::bounded(directory_on(&mut tx, owner)).await?;
         tx.commit().await?;
-        Ok(result)
+        covers
+            .fill(&self.pool, &corpus, &mut directory.entries)
+            .await;
+        Ok(directory)
     }
 }
 
 async fn directory_on(
     tx: &mut Transaction<'_, Postgres>,
     owner: Uuid,
-) -> Result<ChannelDirectoryV1> {
+) -> Result<(ChannelDirectoryV1, AuthorizedCorpus, Covers)> {
     let corpus = corpus_on(&mut **tx, owner).await?;
     let mode: ChannelMode = sqlx::query_scalar!(
         r#"SELECT document AS "document!" FROM channel_modes WHERE owner_id=$1"#,
@@ -44,7 +113,7 @@ async fn directory_on(
     let records = sqlx::query!(
         r#"SELECT id, document->>'kind' AS "kind?",
                document->'definition' AS "definition!",
-               document->'session' AS "session!"
+               document->'session' AS "session!", artwork AS "artwork!"
            FROM channels WHERE owner_id=$1 AND CASE
                WHEN document->>'kind'='personal' THEN true
                ELSE COALESCE(document->>'kind','finite')='finite'
@@ -55,6 +124,7 @@ async fn directory_on(
         owner,
     ).fetch_all(&mut **tx).await?;
     let mut entries = Vec::with_capacity(records.len());
+    let mut covers = Covers::default();
     let mut finite = Vec::new();
     let mut personal = Vec::new();
     let mut series = HashSet::new();
@@ -73,7 +143,7 @@ async fn directory_on(
                 &mut series,
                 &mut collections,
             )?;
-            personal.push((definition, session));
+            personal.push((definition, session, record.artwork));
         } else {
             let definition: ChannelDefinition =
                 serde_json::from_value(record.definition)?;
@@ -89,7 +159,7 @@ async fn directory_on(
             if let Some(id) = source {
                 collections.insert(id.0);
             }
-            finite.push((definition, session, source));
+            finite.push((definition, session, source, record.artwork));
         }
     }
     let (series, collections) =
@@ -97,7 +167,18 @@ async fn directory_on(
 
     // Preserve the existing list order: finite first, then personal, each in
     // creation order. A removed collection disables its retained finite lineup.
-    for (definition, session, source) in finite {
+    for (definition, session, source, artwork) in finite {
+        if source.is_none() {
+            covers.push(
+                entries.len(),
+                artwork,
+                definition
+                    .preview
+                    .entries
+                    .iter()
+                    .flat_map(|e| [e.media_id, e.source_media_id]),
+            );
+        }
         let state = if source.is_some_and(|id| !collections.contains(&id.0)) {
             DisplayState::CollectionUnavailable
         } else {
@@ -112,13 +193,14 @@ async fn directory_on(
             archived: definition.archived,
             selected: mode.active_channel_id == Some(definition.id),
             state,
+            artwork: None,
         });
     }
     personal
-        .retain(|(d, _)| sources_visible(&d.sources, &series, &collections));
+        .retain(|(d, _, _)| sources_visible(&d.sources, &series, &collections));
     let media = personal
         .iter()
-        .filter_map(|(_, s)| current(s))
+        .filter_map(|(_, s, _)| current(s))
         .map(|item| item.media_id)
         .filter(|media| {
             matches!(media, MediaID::Movie(_) | MediaID::Episode(_))
@@ -127,7 +209,23 @@ async fn directory_on(
         .into_iter()
         .collect::<Vec<_>>();
     let programmes = programme_identities_on(tx, &corpus, &media).await?;
-    for (definition, s) in personal {
+    for (definition, s, artwork) in personal {
+        if entries.len() < MAX_COVERS
+            && definition.sources.iter().all(|entry| {
+                matches!(entry.source, PersonalChannelSource::Series { .. })
+            })
+        {
+            covers.push(
+                entries.len(),
+                artwork,
+                definition.sources.iter().filter_map(|s| match s.source {
+                    PersonalChannelSource::Series { media_id } => {
+                        Some(media_id)
+                    }
+                    PersonalChannelSource::Collection { .. } => None,
+                }),
+            );
+        }
         let state = match s.status {
             PersonalSessionStatus::Waiting => DisplayState::Waiting,
             PersonalSessionStatus::NeedsAttention => {
@@ -171,12 +269,17 @@ async fn directory_on(
             archived: definition.archived,
             selected: mode.active_channel_id == Some(definition.id),
             state,
+            artwork: None,
         });
     }
-    Ok(ChannelDirectoryV1 {
-        version: CHANNEL_DIRECTORY_VERSION,
-        entries,
-    })
+    Ok((
+        ChannelDirectoryV1 {
+            version: CHANNEL_DIRECTORY_VERSION,
+            entries,
+        },
+        corpus,
+        covers,
+    ))
 }
 
 fn current(session: &PersonalChannelSessionV2) -> Option<&CommittedTurnItem> {

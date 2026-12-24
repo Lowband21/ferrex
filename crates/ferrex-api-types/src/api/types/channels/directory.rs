@@ -1,9 +1,28 @@
 //! Read-only snapshots for the channel directory. An entry carries no
 //! programming inputs, delivery tickets, forecasts or session authority.
 use super::{MediaID, Uuid};
+use crate::api::types::artwork::ArtworkPresentation;
 use serde::{Deserialize, Serialize};
 
 pub const CHANNEL_DIRECTORY_VERSION: u16 = 1;
+
+// As on Home, a future image source or a malformed optional cover must
+// not prevent the directory from opening. Keep missing answers distinct
+// from a successfully projected set of empty slots.
+fn directory_artwork<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ArtworkPresentation>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let cover = serde_json::from_value::<ArtworkPresentation>(value).ok();
+    Ok(cover.filter(|art| {
+        [&art.poster, &art.backdrop, &art.thumbnail]
+            .into_iter()
+            .flatten()
+            .all(|v| {
+                !v.iid.is_nil() && v.crop.is_valid() && v.image_source.is_some()
+            })
+    }))
+}
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +49,14 @@ pub struct ChannelDirectoryEntryV1 {
     pub archived: bool,
     pub selected: bool,
     pub state: ChannelDirectoryStateV1,
+    /// A complete, authorized presentation, even if every slot is empty.
+    /// If absent, fall back to the independent artwork endpoint.
+    #[serde(
+        default,
+        deserialize_with = "directory_artwork",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub artwork: Option<ArtworkPresentation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
