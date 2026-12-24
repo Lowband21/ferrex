@@ -766,7 +766,7 @@ pub(crate) fn summary_poster<'a>(
             key.item_identity.clone().expect("qualified Browse poster"),
         )
         .iid(summary.poster_iid)
-        .skip_request(summary.poster_iid.is_none())
+        .browse_poster()
         .request_size(ImageSize::Poster(
             state.domains.settings.display.library_poster_quality,
         ))

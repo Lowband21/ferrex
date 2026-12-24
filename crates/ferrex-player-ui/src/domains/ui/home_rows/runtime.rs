@@ -429,9 +429,9 @@ pub fn prefetch(state: &mut State) {
     }) {
         return;
     }
-    for request in layout::image_demands(state) {
-        state.image_service.request_image(request);
-    }
+    state
+        .image_service
+        .request_images(layout::image_demands(state));
     controller_mut(state).image_at = Some(now);
 }
 

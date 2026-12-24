@@ -87,6 +87,14 @@ enum CapabilityState {
     Ready(CardCapabilities),
     Failed(String),
 }
+#[derive(Debug, PartialEq, Eq)]
+struct PosterWindow {
+    order: Uuid,
+    first: MediaID,
+    last: MediaID,
+    quality: ferrex_core::player_prelude::PosterSize,
+}
+
 #[derive(Debug, Default)]
 pub struct Cache {
     login: Option<SessionScope>,
@@ -98,6 +106,7 @@ pub struct Cache {
     bytes: usize,
     tick: Cell<u64>,
     flight: Option<Flight>,
+    poster_window: Option<PosterWindow>,
     // Suppress reads against the rejected projection while its replacement
     // loads. Preserve this guard across stamp changes until a read succeeds.
     rejected_index: Option<(SurfaceId, Uuid)>,
@@ -828,9 +837,10 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
     #[cfg(test)]
     ENSURE_BROWSE_CALLS.with(|calls| calls.set(calls.get() + 1));
     let Some((geometry, surface)) = browse_viewport(state) else {
+        set_poster_window(state, None);
         return Task::none();
     };
-    let ids = match state.domains.ui.state.scope {
+    let ids: Vec<MediaID> = match state.domains.ui.state.scope {
         Scope::BrowseAll => all_libraries::applied(state)
             .map(|a| {
                 a.index
@@ -878,8 +888,40 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         }
         _ => vec![],
     };
+    let window = ids.first().zip(ids.last()).and_then(|(&first, &last)| {
+        let surface = super::current_surface(state)?;
+        if state.interface_mode.is_tenfoot()
+            || super::retained(state).preferences.mode(surface)
+                != super::ViewMode::Posters
+        {
+            return None;
+        }
+        Some(PosterWindow {
+            order: active_index(state)?.request,
+            first,
+            last,
+            quality: state.domains.settings.display.library_poster_quality,
+        })
+    });
+    set_poster_window(state, window);
     ensure(state, ids)
 }
+
+// React to a new range immediately, including a fully cached destination
+// or a jump whose summaries have not arrived. No queue work on other ticks.
+fn set_poster_window(state: &mut State, window: Option<PosterWindow>) {
+    if cache(state).poster_window == window {
+        return;
+    }
+    let active = window.is_some();
+    cache_mut(state).poster_window = window;
+    if active {
+        queue_posters(state);
+    } else {
+        state.image_service.replace_browse_posters(Vec::new());
+    }
+}
+
 fn store(state: &mut State, response: CardSummaryResponse) {
     let c = cache_mut(state);
     if c.stamp.as_ref().is_some_and(|s| s != &response.wire.stamp) {
@@ -907,6 +949,41 @@ fn store(state: &mut State, response: CardSummaryResponse) {
         );
     }
     c.trim();
+    queue_posters(state);
+}
+
+// Publish a window together before constructing individual widgets. A
+// reply can still own the order after a jump. Only the current window may
+// launch images, including when the reply contained the original prefix.
+fn queue_posters(state: &State) {
+    use ferrex_core::player_prelude::{ImageRequest, ImageSize};
+    if !indexed_browse(state) {
+        return;
+    }
+    let Some((_, keys)) =
+        super::wide_images::window(state, super::ViewMode::Posters)
+    else {
+        return;
+    };
+    let Some(current) = Cache::current(state) else {
+        state.image_service.replace_browse_posters(Vec::new());
+        return;
+    };
+    let size = ImageSize::Poster(
+        state.domains.settings.display.library_poster_quality,
+    );
+    let window = keys
+        .into_iter()
+        .filter_map(|(key, priority)| {
+            let card = current.touch(key.media_id)?;
+            if card.library_id != Some(key.library_id) {
+                return None;
+            }
+            let poster = card.summary.as_ref()?.poster_iid?;
+            Some(ImageRequest::new(poster, size).with_priority(priority))
+        })
+        .collect();
+    state.image_service.replace_browse_posters(window);
 }
 
 /// Recover once without losing the current order, scroll or filter draft.

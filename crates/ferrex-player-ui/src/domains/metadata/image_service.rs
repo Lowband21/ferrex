@@ -5,7 +5,7 @@ use ferrex_core::player_prelude::{
 use iced::widget::image::Handle;
 use log::{info, warn};
 use priority_queue::PriorityQueue;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 use std::sync::{
     Arc, Mutex,
@@ -57,6 +57,21 @@ struct ActiveDownload {
     ready: bool,
 }
 
+#[derive(Debug, Default)]
+struct PendingImages {
+    ordered: PriorityQueue<ImageRequest, u8>,
+    /// Only queued Browse posters which have no other consumer. Protected
+    /// by the admission lock, so a jump can never cancel an active download.
+    browse_only: HashSet<ImageRequest>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Demand {
+    Shared,
+    BrowseCard,
+    BrowseWindow,
+}
+
 #[derive(Debug, Clone)]
 pub struct UnifiedImageService {
     // Single cache for all images
@@ -64,7 +79,7 @@ pub struct UnifiedImageService {
     authority_epoch: Arc<AtomicU64>,
 
     // Priority queue for pending loads (using u8 priority, higher is better)
-    queue: Arc<Mutex<PriorityQueue<ImageRequest, u8>>>,
+    queue: Arc<Mutex<PendingImages>>,
 
     // Currently loading requests
     loading: Arc<DashMap<ImageRequest, ActiveDownload>>,
@@ -123,7 +138,7 @@ impl UnifiedImageService {
         let service = Self {
             cache: Arc::new(DashMap::new()),
             authority_epoch: Arc::new(AtomicU64::new(0)),
-            queue: Arc::new(Mutex::new(PriorityQueue::new())),
+            queue: Default::default(),
             loading: Arc::new(DashMap::new()),
             load_sender,
             max_concurrent: Arc::new(AtomicUsize::new(max_concurrent)),
@@ -164,7 +179,8 @@ impl UnifiedImageService {
         }
         self.cache.clear();
         self.loading.clear();
-        queue.clear();
+        queue.ordered.clear();
+        queue.browse_only.clear();
         drop(queue);
         if let Ok(mut analysis) = self.theater_plate_analysis_cache.lock() {
             *analysis = TheaterPlateAnalysisCache::default();
@@ -333,7 +349,75 @@ impl UnifiedImageService {
         ))]
         profiling::scope!("ImageService::request_image");
 
-        //log::info!("Requesting image with request: {:#?}", request);
+        self.request_group([request], Demand::Shared);
+    }
+
+    /// Make a window of requests available together. The loader can take
+    /// their common manifest immediately, without a timer on single loads.
+    pub(crate) fn request_images(&self, requests: Vec<ImageRequest>) {
+        if !requests.is_empty() {
+            self.request_group(requests, Demand::Shared);
+        }
+    }
+
+    /// A cache miss from a single widget may retry or upgrade a poster,
+    /// without replacing the rest of the window.
+    pub(crate) fn request_browse_poster(&self, request: ImageRequest) {
+        self.request_group([request], Demand::BrowseCard);
+    }
+
+    pub(crate) fn replace_browse_posters(&self, window: Vec<ImageRequest>) {
+        self.request_group(window, Demand::BrowseWindow);
+    }
+
+    fn request_group(
+        &self,
+        requests: impl IntoIterator<Item = ImageRequest>,
+        demand: Demand,
+    ) {
+        let epoch = self.authority_epoch();
+        let Ok(mut queue) = self.queue.lock() else {
+            return;
+        };
+        if epoch != self.authority_epoch() {
+            return;
+        }
+        let mut changed = false;
+        let mut keep = HashSet::new();
+        for request in requests {
+            if demand == Demand::BrowseWindow {
+                keep.insert(request.clone());
+            }
+            changed |= self.enqueue(&mut queue, request, demand);
+        }
+        if demand == Demand::BrowseWindow {
+            let PendingImages {
+                ordered,
+                browse_only,
+            } = &mut *queue;
+            browse_only.retain(|key| {
+                if keep.contains(key) {
+                    return true;
+                }
+                ordered.remove(key);
+                false
+            });
+        }
+        drop(queue);
+        if changed && let Err(error) = self.load_sender.send(()) {
+            log::error!("Failed to wake image loader: {error}");
+        }
+    }
+
+    fn enqueue(
+        &self,
+        pending: &mut PendingImages,
+        request: ImageRequest,
+        demand: Demand,
+    ) -> bool {
+        if self.loading.contains_key(&request) {
+            return false;
+        }
         // Check if already cached
         if let Some(mut entry) = self.cache.get_mut(&request) {
             let now = std::time::Instant::now();
@@ -341,7 +425,7 @@ impl UnifiedImageService {
             // Don't retry if already loaded
             if matches!(entry.state, LoadState::Loaded(_)) {
                 entry.last_accessed = now;
-                return;
+                return false;
             }
 
             let is_failed = matches!(entry.state, LoadState::Failed(_));
@@ -360,7 +444,7 @@ impl UnifiedImageService {
                     entry.retry_count,
                     IMAGE_MAX_RETRY_ATTEMPTS
                 );
-                return;
+                return false;
             }
 
             // Throttle repeated retries
@@ -383,7 +467,7 @@ impl UnifiedImageService {
                     };
                 if now.duration_since(last_failure) < throttle {
                     entry.last_accessed = now;
-                    return;
+                    return false;
                 }
             }
 
@@ -394,47 +478,28 @@ impl UnifiedImageService {
             entry.last_accessed = now;
         }
 
-        if let Ok(mut queue) = self.queue.lock() {
-            if self.loading.contains_key(&request) || self.is_loaded(&request) {
-                return;
+        let priority = request.priority.weight();
+        let PendingImages {
+            ordered: queue,
+            browse_only,
+        } = pending;
+        if let Some(&existing) = queue.get_priority(&request) {
+            // A shared demand in either order protects this exact IID
+            // and size, even if it doesn't increase the queue weight.
+            if demand == Demand::Shared {
+                browse_only.remove(&request);
             }
-            let requested_priority = request.priority.weight();
-            // let effective_priority: u8 = if is_failed_entry {
-            //     1
-            // } else {
-            //     requested_priority
-            // };
-
-            if let Some(&existing_priority) = queue.get_priority(&request) {
-                if requested_priority > existing_priority {
-                    queue.change_priority(&request, requested_priority);
-                    // Send wake-up signal to notify loader of priority change
-                    match self.load_sender.send(()) {
-                        Ok(_) => log::trace!(
-                            "Sent wake-up signal for priority upgrade"
-                        ),
-                        Err(e) => log::error!(
-                            "Failed to send wake-up signal: {:?}",
-                            e
-                        ),
-                    }
-                }
-            } else {
-                // New request - add to queue
-                queue.push(request.clone(), requested_priority);
-                // Send wake-up signal to notify loader of new request
-                match self.load_sender.send(()) {
-                    Ok(_) => log::trace!(
-                        "Sent wake-up signal for new request: {:?} (priority {})",
-                        request,
-                        requested_priority
-                    ),
-                    Err(e) => {
-                        log::error!("Failed to send wake-up signal: {:?}", e)
-                    }
-                }
+            if existing >= priority {
+                return false;
             }
+            queue.change_priority(&request, priority);
+        } else {
+            if demand != Demand::Shared {
+                browse_only.insert(request.clone());
+            }
+            queue.push(request, priority);
         }
+        true
     }
 
     pub fn mark_loading(&self, request: &ImageRequest) {
@@ -718,7 +783,13 @@ impl UnifiedImageService {
         self.dequeue(&mut queue)
     }
 
-    fn dequeue(
+    fn dequeue(&self, pending: &mut PendingImages) -> Option<ImageRequest> {
+        let request = self.take_next(&mut pending.ordered)?;
+        pending.browse_only.remove(&request);
+        Some(request)
+    }
+
+    fn take_next(
         &self,
         queue: &mut PriorityQueue<ImageRequest, u8>,
     ) -> Option<ImageRequest> {
@@ -964,7 +1035,7 @@ impl UnifiedImageService {
     /// Lock contention is reported as an empty queue so callers can keep rendering.
     pub fn queue_len(&self) -> usize {
         if let Ok(queue) = self.queue.lock() {
-            queue.len()
+            queue.ordered.len()
         } else {
             0
         }
@@ -1003,7 +1074,7 @@ impl UnifiedImageService {
         let mut queued = std::collections::HashSet::new();
         if let Ok(queue) = self.queue.lock() {
             // Iterate items; clone keys
-            for (k, _p) in queue.iter() {
+            for (k, _p) in queue.ordered.iter() {
                 queued.insert(k.clone());
             }
         }
@@ -1044,7 +1115,7 @@ impl UnifiedImageService {
     /// Helper: check if a request is queued.
     pub fn is_queued(&self, request: &ImageRequest) -> bool {
         if let Ok(queue) = self.queue.lock() {
-            queue.get_priority(request).is_some()
+            queue.ordered.get_priority(request).is_some()
         } else {
             false
         }
@@ -1157,7 +1228,8 @@ impl UnifiedImageService {
     /// Remove a request from the pending queue.
     pub fn remove_from_queue(&self, request: &ImageRequest) -> bool {
         if let Ok(mut queue) = self.queue.lock() {
-            queue.remove(request).is_some()
+            queue.browse_only.remove(request);
+            queue.ordered.remove(request).is_some()
         } else {
             false
         }
@@ -1248,6 +1320,96 @@ mod tests {
     use iced::widget::image::Handle;
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn replacing_browse_drops_only_unstarted_exclusive_demand() {
+        use ferrex_core::player_prelude::Priority;
+        let (service, _wake) = UnifiedImageService::new(1);
+        let poster = || {
+            ImageRequest::new(
+                Uuid::new_v4(),
+                ImageSize::Poster(PosterSize::W185),
+            )
+        };
+        let [kept, old, shared_before, shared_after, active] =
+            std::array::from_fn(|_| poster());
+        let larger =
+            ImageRequest::new(old.iid, ImageSize::Poster(PosterSize::W342));
+        service.replace_browse_posters(vec![active.clone()]);
+        let (admitted, mut token) =
+            service.start_download(service.authority_epoch()).unwrap();
+        assert_eq!(admitted, active);
+        service.request_images(vec![shared_before.clone(), larger.clone()]);
+        service.replace_browse_posters(vec![
+            shared_before.clone(),
+            shared_after.clone(),
+            old.clone(),
+            kept.clone(),
+        ]);
+        service.request_image(
+            shared_after.clone().with_priority(Priority::Background),
+        );
+        service.request_browse_poster(old.clone());
+        service.replace_browse_posters(vec![kept.clone()]);
+        assert!(!service.is_queued(&old));
+        assert!(service.is_queued(&kept));
+        for _ in 0..20 {
+            service.replace_browse_posters((0..25).map(|_| poster()).collect());
+            assert_eq!(service.queue_len(), 28);
+        }
+        service.replace_browse_posters(vec![]);
+        assert_eq!(
+            service.snapshot_state().queued,
+            std::collections::HashSet::from([
+                shared_before,
+                shared_after,
+                larger
+            ])
+        );
+        assert!(service.is_loading(&active));
+        assert!(matches!(
+            token.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        service.request_browse_poster(old.clone());
+        service.revoke_content_access();
+        service.request_image(old.clone());
+        service.replace_browse_posters(vec![]);
+        assert_eq!(service.get_next_request(), Some(old));
+    }
+
+    #[test]
+    fn one_wake_for_a_window_including_duplicates_and_upgrades() {
+        use ferrex_core::player_prelude::Priority;
+        let (service, mut wake) = UnifiedImageService::new(4);
+        let req = || {
+            ImageRequest::new(
+                Uuid::new_v4(),
+                ImageSize::Poster(PosterSize::W185),
+            )
+        };
+        let [front, back, pending, done, active] =
+            std::array::from_fn(|_| req());
+        service.mark_loaded(&done, rgba_handle(2, 2), 16);
+        service.mark_pending(&pending, 5000);
+        service.mark_loading(&active);
+        let window = vec![
+            back.clone().with_priority(Priority::Preload),
+            front.clone().with_priority(Priority::Preload),
+            front.clone().with_priority(Priority::Visible),
+            front.clone().with_priority(Priority::Preload),
+            pending,
+            done,
+            active,
+        ];
+        service.request_images(window.clone());
+        service.request_images(window);
+        assert!(wake.try_recv().is_ok());
+        assert!(wake.try_recv().is_err());
+        assert_eq!(service.queue_len(), 2);
+        assert_eq!(service.get_next_request(), Some(front));
+        assert_eq!(service.get_next_request(), Some(back));
+    }
 
     fn rgba_handle(width: u32, height: u32) -> Handle {
         let bytes = vec![0u8; (width * height * 4) as usize];

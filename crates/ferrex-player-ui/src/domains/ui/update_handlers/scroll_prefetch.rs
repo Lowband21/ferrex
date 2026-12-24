@@ -26,12 +26,20 @@ const MAX_YOKES_PER_PASS_WHEN_KINETIC: usize = 16;
     profiling::function
 )]
 pub fn maybe_run_grid_scroll_prefetch(state: &mut State, now: Instant) {
-    if crate::domains::ui::views::browse_controls::active(state)
-        && crate::domains::ui::views::library_surface::current_surface(state)
-            .is_some_and(|id|crate::domains::ui::views::library_surface::retained(state).preferences.mode(id)==crate::domains::ui::views::library_surface::ViewMode::Wide)
-    {
-        crate::domains::ui::views::library_surface::wide_images::prefetch(state, now);
-        return;
+    use crate::domains::ui::views::{browse_controls, library_surface};
+    if browse_controls::active(state) {
+        if library_surface::current_surface(state).is_some_and(|id| {
+            library_surface::retained(state).preferences.mode(id)
+                == library_surface::ViewMode::Wide
+        }) {
+            library_surface::wide_images::prefetch(state, now);
+            return;
+        }
+        // The legacy grid cannot resolve summary-only poster IDs. An empty
+        // snapshot from it could cancel the indexed surface's current work.
+        if library_surface::card_summaries::indexed_browse(state) {
+            return;
+        }
     }
     let debounce_ms = state.runtime_config.scroll_debounce_ms();
     let throttle_ms = (debounce_ms / 2).max(PREFETCH_THROTTLE_FLOOR_MS);

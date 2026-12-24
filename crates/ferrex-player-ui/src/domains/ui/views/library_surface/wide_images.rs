@@ -1,4 +1,4 @@
-//! Bounded Wide artwork demand through the ordinary image planner and cache.
+//! Bounded desktop artwork windows and Wide presentation demand.
 use super::{MediaKey, SurfaceGeometry, SurfaceState, ViewMode};
 use crate::{
     common::messages::ContentTaskAuthority,
@@ -87,13 +87,16 @@ pub fn row_priority(
     }
 }
 
-/// Current authorized IID demand only. No HTTP, model decode, or private cache.
-pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
+/// The same geometry, order and one-window bound for both card layouts.
+pub(super) fn window(
+    state: &State,
+    mode: ViewMode,
+) -> Option<(SurfaceGeometry, Vec<(MediaKey, Priority)>)> {
     if !super::super::browse_controls::active(state) {
         return None;
     }
     let id = super::current_surface(state)?;
-    if super::retained(state).preferences.mode(id) != ViewMode::Wide {
+    if super::retained(state).preferences.mode(id) != mode {
         return None;
     }
     let authority =
@@ -104,11 +107,8 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
         .surfaces
         .get(&id)
         .unwrap_or(&fallback);
-    let geometry = super::super::library::geometry(
-        state,
-        ViewMode::Wide,
-        state.window_size.width,
-    );
+    let geometry =
+        super::super::library::geometry(state, mode, state.window_size.width);
     let mut keys = Vec::new();
     match state.domains.ui.state.scope {
         Scope::BrowseAll => {
@@ -192,6 +192,12 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
     if keys.is_empty() {
         return None;
     }
+    Some((geometry, keys))
+}
+
+/// Current authorized IID demand only. No HTTP, model decode, or private cache.
+pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
+    let (geometry, keys) = window(state, ViewMode::Wide)?;
     let mut context = DemandContext::default();
     let mut visible_ids = Vec::new();
     let mut prefetch_ids = Vec::new();

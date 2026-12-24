@@ -99,6 +99,13 @@ impl PosterLayoutBounds {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestMode {
+    Normal,
+    BrowsePoster,
+    Skip,
+}
+
 /// A declarative image widget that integrates with UnifiedImageService
 #[derive(Debug, Clone)]
 pub struct ImageFor {
@@ -128,8 +135,7 @@ pub struct ImageFor {
     menu: MenuAppearance,
     // Optimization: Cache to avoid repeated lookups
     cached_data: Option<CachedImageData>,
-    // If true, do not enqueue a network request on cache miss.
-    skip_request: bool,
+    request_mode: RequestMode,
     // Text rendered below the poster by the shader
     title: Option<String>,
     meta: Option<String>,
@@ -237,7 +243,7 @@ impl ImageFor {
             face: None,
             menu: Default::default(),
             cached_data: None,
-            skip_request: false,
+            request_mode: RequestMode::Normal,
             title: None,
             meta: None,
             carousel_key: None,
@@ -472,7 +478,18 @@ impl ImageFor {
     /// If set, the image widget will not enqueue a fetch on cache miss and
     /// will render only a placeholder. Useful when metadata lacks a poster.
     pub fn skip_request(mut self, skip: bool) -> Self {
-        self.skip_request = skip;
+        self.request_mode = if skip {
+            RequestMode::Skip
+        } else {
+            RequestMode::Normal
+        };
+        self
+    }
+
+    /// A repeated draw of a summary card is still part of Browse's
+    /// replaceable poster window, including after a cache eviction.
+    pub(crate) fn browse_poster(mut self) -> Self {
+        self.request_mode = RequestMode::BrowsePoster;
         self
     }
 
@@ -940,7 +957,9 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     ))]
                     profiling::scope!("image_for::CacheMiss");
 
-                    if !image.skip_request {
+                    if image.request_mode == RequestMode::BrowsePoster {
+                        image_service.request_browse_poster(request.clone());
+                    } else if image.request_mode == RequestMode::Normal {
                         image_service.request_image(request.clone());
                     } else {
                         // Hardening: warn if no planner snapshot appears to cover this request shortly

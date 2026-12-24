@@ -328,6 +328,70 @@ async fn scroll_index(mode: super::super::ViewMode) {
 }
 
 #[tokio::test]
+async fn only_the_current_window_can_preload_after_a_distant_poster_jump() {
+    use super::super::ViewMode;
+    use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
+    let mut state = fixture(400).await;
+    capability(&mut state, true);
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    super::super::retained_mut(&mut state).preferences.browse =
+        ViewMode::Posters;
+    let geometry = super::super::super::library::geometry(
+        &state,
+        ViewMode::Posters,
+        state.window_size.width,
+    );
+    let surface = super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll);
+    surface.viewport_height = geometry.row_height * 2.;
+    drop(ensure_browse(&mut state));
+    let flight = cache(&state).flight.clone().unwrap();
+    let late = response(&flight);
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll)
+        .scroll_y = 20. * geometry.row_height
+        + super::super::SurfaceGeometry::SECTION_HEIGHT;
+    drop(update(&mut state, Message::Loaded(flight, Ok(late))));
+    assert_eq!(state.image_service.queue_len(), 0);
+    drop(ensure_browse(&mut state));
+    let fresh = cache(&state).flight.clone().unwrap();
+    let mut reply = response(&fresh);
+    let size = ImageSize::Poster(
+        state.domains.settings.display.library_poster_quality,
+    );
+    let mut expected = HashSet::new();
+    for card in &mut reply.wire.items {
+        let iid = Uuid::new_v4();
+        card.summary.as_mut().unwrap().poster_iid = Some(iid);
+        expected.insert(ImageRequest::new(iid, size));
+    }
+    drop(update(&mut state, Message::Loaded(fresh, Ok(reply))));
+    assert!(expected.len() > geometry.columns);
+    let next = state.image_service.get_next_request().unwrap();
+    assert_eq!(next.priority, Priority::Visible);
+    assert!(expected.remove(&next));
+    assert_eq!(state.image_service.snapshot_state().queued, expected);
+    // Jump to an empty window while every poster from the last one is
+    // still queued. A late title reply must leave the new window alone.
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll)
+        .scroll_y = 40. * geometry.row_height;
+    drop(ensure_browse(&mut state));
+    assert_eq!(state.image_service.queue_len(), 0);
+    // Back into the previous window needs no new summary admission.
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll)
+        .scroll_y = 20. * geometry.row_height
+        + super::super::SurfaceGeometry::SECTION_HEIGHT;
+    drop(ensure_browse(&mut state));
+    expected.insert(next);
+    assert_eq!(state.image_service.snapshot_state().queued, expected);
+    state.domains.ui.state.scope = Scope::Home;
+    drop(ensure_browse(&mut state));
+    assert_eq!(state.image_service.queue_len(), 0);
+}
+
+#[tokio::test]
 async fn disconnected_scrolling_stops_until_explicit_retry_and_bounds_failure_state()
  {
     let mut state = fixture(400).await;

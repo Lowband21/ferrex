@@ -164,13 +164,14 @@ fn apply_desired(
     let state = image_service.snapshot_state();
     let mut desired_requests: HashSet<ImageRequest> =
         HashSet::with_capacity(union_desired.len());
+    let mut window = Vec::new();
     for (req, prio) in union_desired.iter() {
         desired_requests.insert(req.clone());
-        if image_service.is_loaded(req) {
-            continue;
+        if !image_service.is_loaded(req) {
+            window.push(req.clone().with_priority(*prio));
         }
-        image_service.request_image(req.clone().with_priority(*prio));
     }
+    image_service.request_images(window);
 
     const CANCELLATION_GRACE_MS: u64 = 150;
     const MAX_CANCEL_PER_TICK: usize = 6;
