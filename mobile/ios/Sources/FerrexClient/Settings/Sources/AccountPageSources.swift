@@ -85,10 +85,12 @@ public struct AccountDevice: Identifiable, Equatable, Sendable {
 public protocol AccountDevicesSource: AnyObject {
     func devices() async throws -> [AccountDevice]
     func rename(device id: String, to name: String) async throws
-    /// Removes the account's access to the device and ends its sessions there.
+    /// Ends access, keeping the registration and its name.
     func removeAccess(device id: String) async throws
     /// Forgets the account's remembered trust on the device and ends its sessions there.
     func forgetTrust(device id: String) async throws
+    /// Removes the registration and releases its name, including when already revoked.
+    func removeDevice(device id: String) async throws
 }
 
 // MARK: Sessions (ACCT-04)

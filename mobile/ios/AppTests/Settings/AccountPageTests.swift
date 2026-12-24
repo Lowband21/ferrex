@@ -105,12 +105,12 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(page.rows[2].activityLabel, "Last seen")
         XCTAssertEqual(page.rows[2].status, "Revoked")
 
-        page.requestRemoval(of: page.rows[2], trustOnly: false)
-        XCTAssertNil(page.removal, "A revoked device has nothing to remove")
-        page.requestRemoval(of: this, trustOnly: true)
+        page.requestRemoval(of: page.rows[2], action: .revoke)
+        XCTAssertNil(page.removal, "A revoked device has no access to revoke")
+        page.requestRemoval(of: this, action: .forgetTrust)
         XCTAssertNil(page.removal, "Only a remembered device has trust to forget")
 
-        page.requestRemoval(of: page.rows[1], trustOnly: true)
+        page.requestRemoval(of: page.rows[1], action: .forgetTrust)
         let forget = try XCTUnwrap(page.removal)
         XCTAssertEqual(forget.title, "Forget trusted device?")
         XCTAssertEqual(forget.message, "Unnamed device\nAndroid · Device \(other)\n\n"
@@ -121,19 +121,47 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(page.notice, AccountPageNotice("Trust forgotten."))
         XCTAssertFalse(page.mustSignIn)
 
-        page.requestRemoval(of: page.rows[0], trustOnly: false)
-        let remove = try XCTUnwrap(page.removal)
-        XCTAssertEqual(remove.message, "Alice's iPhone\nThis device\n\(this.detail)\n\n"
-            + "Remove this account’s access to the device and end its sessions there.\n"
+        page.requestRemoval(of: page.rows[0], action: .revoke)
+        let revoke = try XCTUnwrap(page.removal)
+        XCTAssertEqual(revoke.message, "Alice's iPhone\nThis device\n\(this.detail)\n\n"
+            + "End this device’s sessions. It will stay on the list and keep its name.\n"
             + "Your current session will end. Sign in with your password to continue.")
-        await page.confirm(remove)
-        XCTAssertEqual(source.changes, ["trust:\(other)", "remove:\(current.uuidString.lowercased())"])
+        await page.confirm(revoke)
+        XCTAssertEqual(source.changes, ["trust:\(other)", "revoke:\(current.uuidString.lowercased())"])
         XCTAssertTrue(page.mustSignIn)
 
         let unknown = AccountDevicesPage(source: source, currentDeviceSessionID: nil)
         await unknown.reload()
-        unknown.requestRemoval(of: unknown.rows[0], trustOnly: false)
+        unknown.requestRemoval(of: unknown.rows[0], action: .revoke)
         XCTAssertTrue(try XCTUnwrap(unknown.removal).message.hasSuffix("\nIf you are using this device, you will be signed out."))
+    }
+
+    @MainActor
+    func testPermanentRemovalIsAvailableForRevokedDevicesAndSignsOutOnlyThisRegistration() async throws {
+        let current = UUID()
+        let id = current.uuidString.lowercased()
+        let source = SettingsFakeDevicesSource()
+        source.list = [AccountDevice(id: id, name: "Phone"), AccountDevice(id: "old", name: "Phone", revoked: true)]
+        let page = AccountDevicesPage(source: source, currentDeviceSessionID: current)
+        await page.loadIfNeeded()
+        page.requestRemoval(of: page.rows[1], action: .remove)
+        let remote = try XCTUnwrap(page.removal)
+        XCTAssertEqual(remote.title, "Remove device?")
+        XCTAssertTrue(remote.message.contains("free its name"))
+        XCTAssertFalse(remote.message.contains("Your current session will end"))
+        XCTAssertTrue(source.changes.isEmpty)
+        await page.confirm(remote)
+        XCTAssertEqual(page.rows.map(\.id), [id])
+        XCTAssertFalse(page.mustSignIn)
+        XCTAssertEqual(page.notice, AccountPageNotice("Device removed. Its name is available again."))
+        await page.confirm(remote)
+        XCTAssertEqual(source.changes, ["remove:old"])
+        page.requestRemoval(of: try XCTUnwrap(page.rows.first), action: .remove)
+        let local = try XCTUnwrap(page.removal)
+        XCTAssertTrue(local.message.contains("Your current session will end"))
+        await page.confirm(local)
+        XCTAssertTrue(page.mustSignIn)
+        XCTAssertEqual(source.changes, ["remove:old", "remove:\(id)"])
     }
 
     /// A rename is trimmed, sent only when it changes, and reloads the list.
@@ -205,7 +233,7 @@ final class AccountPageTests: XCTestCase {
         XCTAssertEqual(replacement.id, row.id)
         XCTAssertTrue(replacement.isCurrent)
         await page.rename(row, to: "Late edit")
-        page.requestRemoval(of: replacement, trustOnly: false)
+        page.requestRemoval(of: replacement, action: .revoke)
         let removal = try XCTUnwrap(page.removal)
         session.state = try settingsReadyState(view, account: "another", deviceSessionID: current)
         await page.rename(replacement, to: "Wrong login")
@@ -243,7 +271,7 @@ final class AccountPageTests: XCTestCase {
         await page.rename(row, to: "Desk")
         let saved = try XCTUnwrap(page.rows.first)
         XCTAssertEqual(saved.title, "Desk")
-        page.requestRemoval(of: saved, trustOnly: false)
+        page.requestRemoval(of: saved, action: .remove)
         let removal = try XCTUnwrap(page.removal)
         session.state = .signedOut(server: identity.server, reason: .signedOut)
         account.endAccount()

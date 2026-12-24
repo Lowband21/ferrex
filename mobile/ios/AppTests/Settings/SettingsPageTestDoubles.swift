@@ -29,8 +29,12 @@ final class SettingsFakeDevicesSource: AccountDevicesSource {
         if let index = list.firstIndex(where: { $0.id == id }) { list[index].name = allocatedName ?? name }
     }
 
-    func removeAccess(device id: String) async throws { changes.append("remove:\(id)") }
+    func removeAccess(device id: String) async throws { changes.append("revoke:\(id)") }
     func forgetTrust(device id: String) async throws { changes.append("trust:\(id)") }
+    func removeDevice(device id: String) async throws {
+        changes.append("remove:\(id)")
+        list.removeAll { $0.id == id }
+    }
 }
 
 @MainActor

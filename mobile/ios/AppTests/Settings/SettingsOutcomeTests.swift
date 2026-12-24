@@ -16,21 +16,26 @@ final class SettingsOutcomeTests: XCTestCase {
         let current = UUID()
         let source = SettingsUncertainDevicesSource()
         source.list = [AccountDevice(id: current.uuidString.lowercased(), name: "This iPhone", platform: "ios"),
-                       AccountDevice(id: "0195f1c2-7a00-7000-8000-00000000beef", name: "TV", platform: "android")]
+                       AccountDevice(id: "0195f1c2-7a00-7000-8000-00000000beef", name: "TV", platform: "android", revoked: true)]
         let page = AccountDevicesPage(source: source, currentDeviceSessionID: current)
         await page.loadIfNeeded()
 
         source.appliesWrites = false
-        await page.confirm(AccountDeviceRemoval(row: page.rows[1], trustOnly: false))
+        await page.confirm(AccountDeviceRemoval(row: page.rows[1], action: .remove))
         XCTAssertEqual(page.notice, AccountPageNotice("The result could not be confirmed. Refresh before trying again.",
                                                       isError: true))
         XCTAssertFalse(page.mustSignIn)
 
         source.appliesWrites = true
-        await page.confirm(AccountDeviceRemoval(row: page.rows[0], trustOnly: false))
+        await page.confirm(AccountDeviceRemoval(row: page.rows[1], action: .remove))
+        XCTAssertEqual(page.notice, AccountPageNotice("Device removed. Its name is available again."))
+        XCTAssertFalse(page.mustSignIn)
+        XCTAssertEqual(page.rows.map(\.id), [current.uuidString.lowercased()])
+
+        await page.confirm(AccountDeviceRemoval(row: page.rows[0], action: .revoke))
         XCTAssertTrue(page.mustSignIn, "The read-back shows this iPhone's access is gone")
         XCTAssertEqual(page.notice?.isError, false)
-        XCTAssertEqual(page.rows.count, 1)
+        XCTAssertTrue(page.rows.isEmpty)
     }
 
     @MainActor
@@ -94,7 +99,7 @@ final class SettingsOutcomeTests: XCTestCase {
             XCTAssertEqual(page.state, .failed)
             XCTAssertEqual(page.notice?.isError, true)
             await page.rename(row, to: "Stale edit")
-            page.requestRemoval(of: row, trustOnly: false)
+            page.requestRemoval(of: row, action: .revoke)
             XCTAssertNil(page.removal)
             XCTAssertEqual(source.list.first?.name, "Den")
 
@@ -275,6 +280,10 @@ final class SettingsUncertainDevicesSource: AccountDevicesSource {
     }
 
     func removeAccess(device id: String) async throws {
+        try await removeDevice(device: id)
+    }
+
+    func removeDevice(device id: String) async throws {
         if appliesWrites { list.removeAll { $0.id == id } }
         throw AccountPageError.uncertain
     }

@@ -145,7 +145,7 @@ struct AccountDevicesView: View {
         @Bindable var binding = page
         List {
             AccountPageNoticeRows(notice: page.notice, mustSignIn: page.mustSignIn) { model.signInAgain() }
-            if page.state == .loaded && page.rows.isEmpty {
+            if !page.mustSignIn && page.state == .loaded && page.rows.isEmpty {
                 SettingsNote("No registered devices.").settingsRow()
             } else if page.rows.isEmpty {
                 AccountPageLoadRow(state: page.state)
@@ -159,20 +159,25 @@ struct AccountDevicesView: View {
                     }
                     .settingsRow()
                     if !row.device.revoked {
-                        Button { page.requestRemoval(of: row, trustOnly: false) } label: {
-                            SettingsRowLabel(title: "Remove access", symbol: "xmark.circle",
-                                             tint: SettingsPalette.error, titleColor: SettingsPalette.error)
+                        Button { page.requestRemoval(of: row, action: .revoke) } label: {
+                            SettingsRowLabel(title: "Revoke access", symbol: "xmark.circle")
                         }
                         .disabled(page.state != .loaded || page.busy || page.mustSignIn)
                         .settingsRow()
                         if row.device.remembered {
-                            Button { page.requestRemoval(of: row, trustOnly: true) } label: {
+                            Button { page.requestRemoval(of: row, action: .forgetTrust) } label: {
                                 SettingsRowLabel(title: "Forget trust", symbol: "hand.raised.slash")
                             }
                             .disabled(page.state != .loaded || page.busy || page.mustSignIn)
                             .settingsRow()
                         }
                     }
+                    Button(role: .destructive) { page.requestRemoval(of: row, action: .remove) } label: {
+                        SettingsRowLabel(title: "Remove device", symbol: "trash",
+                                         tint: SettingsPalette.error, titleColor: SettingsPalette.error)
+                    }
+                    .disabled(page.state != .loaded || page.busy || page.mustSignIn)
+                    .settingsRow()
                 }
             }
         }
@@ -182,7 +187,9 @@ struct AccountDevicesView: View {
         .refreshable { await page.reload() }
         .settingsPage(SettingsRoute.devices.settingsTitle)
         .alert(page.removal?.title ?? "", isPresented: $binding.isConfirmingRemoval, presenting: page.removal) { removal in
-            Button("Confirm", role: .destructive) { Task { await page.confirm(removal) } }
+            Button(removal.action == .remove ? "Remove device" : "Confirm", role: .destructive) {
+                Task { await page.confirm(removal) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { removal in
             Text(removal.message)

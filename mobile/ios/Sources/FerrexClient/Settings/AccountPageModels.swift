@@ -163,23 +163,57 @@ public struct AccountDeviceRow: Identifiable, Equatable, Sendable {
     public var status: String { (device.revoked ? "Revoked" : "Active") + (device.pinConfigured ? " · PIN set" : "") }
 }
 
-/// A device removal waiting for confirmation.
+/// A change to a specific registration waiting for confirmation.
 public struct AccountDeviceRemoval: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        case revoke, forgetTrust, remove
+    }
+
     public let row: AccountDeviceRow
-    /// Forget remembered trust only, rather than remove access.
-    public let trustOnly: Bool
+    public let action: Action
 
-    public var title: String { trustOnly ? "Forget trusted device?" : "Remove device access?" }
+    var allowed: Bool {
+        switch action {
+        case .revoke: !row.device.revoked
+        case .forgetTrust: !row.device.revoked && row.device.remembered
+        case .remove: true
+        }
+    }
 
-    /// Android `accountDeviceRemovalBody`.
+    public var title: String {
+        switch action {
+        case .revoke: "Revoke access?"
+        case .forgetTrust: "Forget trusted device?"
+        case .remove: "Remove device?"
+        }
+    }
+
+    var notice: String {
+        switch action {
+        case .revoke: "Device access revoked."
+        case .forgetTrust: "Trust forgotten."
+        case .remove: "Device removed. Its name is available again."
+        }
+    }
+
+    func confirmed(by after: AccountDevice?) -> Bool {
+        switch action {
+        case .revoke: after?.revoked ?? true
+        case .forgetTrust: after.map { !$0.remembered || $0.revoked } ?? true
+        case .remove: after == nil
+        }
+    }
+
     public var message: String {
         let target = [row.title, row.isCurrent ? "This device" : nil, row.detail].compactMap { $0 }.joined(separator: "\n")
-        let action = trustOnly
-            ? "Forget this account’s remembered trust on the device and end its sessions there."
-            : "Remove this account’s access to the device and end its sessions there."
+        let consequence = switch action {
+        case .revoke: "End this device’s sessions. It will stay on the list and keep its name."
+        case .forgetTrust: "Forget this account’s remembered trust on the device and end its sessions there."
+        case .remove: "Remove this device from your account and free its name. Any active sessions on it will end."
+        }
         let effect = row.isCurrent ? "\nYour current session will end. Sign in with your password to continue."
             : row.currentKnown ? "" : "\nIf you are using this device, you will be signed out."
-        return target + "\n\n" + action + effect
+        return target + "\n\n" + consequence + effect
     }
 }
 
@@ -216,7 +250,7 @@ enum AccountDevicePresenter {
     private static func hex(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "") }
 }
 
-/// Android's "devices" route: list, rename, remove access, forget trust.
+/// The account's registered devices and their access.
 @MainActor
 @Observable
 public final class AccountDevicesPage {
@@ -287,31 +321,32 @@ public final class AccountDevicesPage {
         !Task.isCancelled && !busy && !mustSignIn && isCurrent() && state == .loaded && rows.contains(row)
     }
 
-    public func requestRemoval(of row: AccountDeviceRow, trustOnly: Bool) {
-        guard mayChange(row), !row.device.revoked, !trustOnly || row.device.remembered else { return }
-        removal = AccountDeviceRemoval(row: row, trustOnly: trustOnly)
+    public func requestRemoval(of row: AccountDeviceRow, action: AccountDeviceRemoval.Action) {
+        let change = AccountDeviceRemoval(row: row, action: action)
+        guard mayChange(row), change.allowed else { return }
+        removal = change
     }
 
     public func confirm(_ confirmed: AccountDeviceRemoval) async {
-        guard isCurrent() else { return }
-        if removal == confirmed { removal = nil }
-        guard mayChange(confirmed.row), !confirmed.row.device.revoked,
-              !confirmed.trustOnly || confirmed.row.device.remembered else { return }
+        guard isCurrent(), removal == nil || removal == confirmed else { return }
+        removal = nil
+        guard mayChange(confirmed.row), confirmed.allowed else { return }
         busy = true
         defer { busy = false }
         do {
-            if confirmed.trustOnly {
-                try await source.forgetTrust(device: confirmed.row.id)
-            } else {
-                try await source.removeAccess(device: confirmed.row.id)
+            switch confirmed.action {
+            case .revoke: try await source.removeAccess(device: confirmed.row.id)
+            case .forgetTrust: try await source.forgetTrust(device: confirmed.row.id)
+            case .remove: try await source.removeDevice(device: confirmed.row.id)
             }
             guard isCurrent() else { return }
             if confirmed.row.isCurrent {
+                rows = []
                 mustSignIn = true
                 notice = AccountPageNotice("Your session on this iPhone ended. Sign in with your password to continue.")
                 return
             }
-            notice = AccountPageNotice(confirmed.trustOnly ? "Trust forgotten." : "Device access removed.")
+            notice = AccountPageNotice(confirmed.notice)
         } catch is CancellationError {
             return
         } catch AccountPageError.refused {
@@ -327,8 +362,7 @@ public final class AccountDevicesPage {
                 return
             }
             let after = devices.first { $0.id == confirmed.row.id }
-            let done = confirmed.trustOnly ? after.map { !$0.remembered || $0.revoked } ?? true : after?.revoked ?? true
-            guard done else {
+            guard confirmed.confirmed(by: after) else {
                 notice = AccountPageNotice("The result could not be confirmed. Refresh before trying again.", isError: true)
                 return
             }
@@ -336,7 +370,7 @@ public final class AccountDevicesPage {
                 mustSignIn = true
                 notice = AccountPageNotice("Your session on this iPhone ended. Sign in with your password to continue.")
             } else {
-                notice = AccountPageNotice(confirmed.trustOnly ? "Trust forgotten." : "Device access removed.")
+                notice = AccountPageNotice(confirmed.notice)
             }
             return
         }
