@@ -73,7 +73,11 @@ internal class ReadOnlyChannelSources(
                                     if (!authorityCurrent(binding)) return@withLock readFailure("channel_authority_changed")
                                     val value = try {
                                         require(result.data.map { it.identity.id }.distinct().size == result.data.size)
-                                        result.data.map { collection ->
+                                        result.data.filter { row ->
+                                            row.owner.type == "user" && row.kind != "system" && row.timestamps?.archivedAt == null &&
+                                                (row.visibility in setOf("public", "shared") ||
+                                                    row.visibility == "private" && row.owner.userId == authority.userId)
+                                        }.map { collection ->
                                             channelUuid(collection.identity.id); require(collection.version.revision >= 0 && collection.title.isNotBlank())
                                             ChannelSourceOption("collection:${collection.identity.id}", PersonalSource.Collection(collection.identity.id), collection.title,
                                                 collectionRevision = collection.version.revision, collectionArtwork = collection.artwork)

@@ -759,7 +759,8 @@ internal class ChannelController(
     fun beginAuthoring(draft: ChannelAuthoringDraft, editingChannelId: String? = null): Boolean = synchronized(lock) {
         val s = admittedState(); if (s.binding == null || !s.recoveryRestored || s.capabilities == null || s.pending != null || s.sending || mutationJob?.isActive == true) return false
         if (!validDraft(draft, s.capabilities)) { fail("channel_capability_unavailable"); return false }
-        editingChannelId?.let { if (runCatching { channelUuid(it) }.isFailure || s.selected?.id != it) return false }
+        if (editingChannelId != null && (runCatching { channelUuid(editingChannelId) }.isFailure ||
+                s.selected?.id != editingChannelId || s.selected.access?.is_owner == false)) return false
         if (draft is ChannelAuthoringDraft.Personal && draft.request.channel_id != editingChannelId) return false
         readJob?.cancel(); pollJob?.cancel(); readSerial++; sceneSerial++
         change { it.copy(scene = ChannelScene(sceneSerial, ChannelSurface.Authoring, editingChannelId), draft = draft,
@@ -913,7 +914,7 @@ internal class ChannelController(
     private fun archive(s: ChannelFeatureState, document: ChannelDocument, archived: Boolean): Boolean {
         val binding = s.binding ?: return false
         val capabilities = s.capabilities ?: return false
-        if (retainedMode?.active_channel_id == document.id) return false
+        if (document.access?.is_owner == false || retainedMode?.active_channel_id == document.id) return false
         val target = if (document is ChannelDocument.Personal) ChannelArchiveTarget.Personal else ChannelArchiveTarget.Finite
         if (target == ChannelArchiveTarget.Personal && !capabilities.personalSupported) return false
         return submit(binding, ChannelMutation.archive(document.id, ChannelArchiveRequest(document.revision, archived), capabilities.negotiation(), target))

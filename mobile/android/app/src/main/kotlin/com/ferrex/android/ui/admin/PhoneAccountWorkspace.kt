@@ -248,8 +248,8 @@ internal fun PhoneAccountWorkspace(
                                             permission.description?.let { Text(it) }
                                             Field("Reason (optional)", draft.reason, { permissionRows.editReason(permission.name, it) }, id = "permission:${permission.name}:reason")
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Allow") }
-                                                OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Deny") }
+                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", overrideExplanation(permission.name, true)) { model.overridePermission(permission.name, true, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Allow") }
+                                                OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", overrideExplanation(permission.name, false)) { model.overridePermission(permission.name, false, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Deny") }
                                             }
                                             HorizontalDivider()
                                         }
@@ -483,7 +483,14 @@ private fun accountLibraryStatus(freshness: LibraryFreshness): String = when (fr
     is LibraryFreshness.ErrorRetryable -> "Library information could not be refreshed. Try again or open Diagnostics."
 }
 private fun accountTitle(route: String) = when (route.substringBefore(':')) { "account" -> "Account"; "profile" -> "Profile"; "settings" -> "App & connection"; "users" -> "Users"; "user" -> if (route.endsWith(":new")) "Create user" else "Edit account"; "content" -> "Library access"; "permissions" -> "Permission overrides"; "roles" -> "Roles & permissions"; "devices" -> "Devices"; "sessions" -> "Sessions"; "libraries" -> "Libraries & scans"; "library" -> if (route.endsWith(":new")) "Add library" else "Library settings"; "folders" -> "Choose folder"; "scans" -> "Scans"; "security" -> "Security"; else -> "Account" }
-private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+private fun overrideExplanation(name: String, allow: Boolean) = when {
+    name != "users:share_with" -> "This overrides the account's role settings."
+    allow -> "This account can see other active users’ names and choose who can access its collections and channels."
+    else -> "This hides the people picker. Existing selections stay in effect until the owner changes visibility."
+}
+
+private fun permissionLabel(name: String) = if (name == "users:share_with") "Share with specific users"
+    else name.replace(':', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
 
 @Composable private fun FormColumn(content: @Composable ColumnScope.() -> Unit) { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
 @Composable private fun SectionLabel(text: String) { Text(text, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp)) }

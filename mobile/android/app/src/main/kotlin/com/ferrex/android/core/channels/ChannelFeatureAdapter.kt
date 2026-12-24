@@ -160,6 +160,7 @@ internal class ChannelFeatureAdapter(
     }
 
     fun setArchived(fence: ChannelFeatureFence, item: ChannelDirectoryItem): Boolean = synchronized(lock) {
+        if (item.access?.is_owner == false) return false
         if (!accepts(fence) || form.value?.visible == true || saveCapture != null ||
             form.value?.editingChannelId == item.id) return false
         controller.archiveFromDirectory(fence, item)
@@ -181,7 +182,7 @@ internal class ChannelFeatureAdapter(
     }
     fun editSelected(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
         val state = controller.admittedState(); val selected = state.selected ?: return false
-        if (!accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
+        if (selected.access?.is_owner == false || !accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
         val existing = form.value
         if (existing?.key?.binding == fence.binding && existing.editingChannelId == selected.id) {
             form.value = existing.copy(visible = true, stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null); return true

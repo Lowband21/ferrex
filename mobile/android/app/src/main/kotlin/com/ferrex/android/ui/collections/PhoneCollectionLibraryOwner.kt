@@ -40,6 +40,7 @@ internal class PhoneCollectionLibraryBinding(
     val artwork: PhoneCollectionArtworkEntry? = null,
     val memberSelection: PhoneCollectionMemberSelection? = null,
     val collectionId: String? = null,
+    val ownedSummary: CollectionSummary? = null,
 )
 
 /** Retained authoring data is not an invitation to open artwork outside its originating inspection. */
@@ -89,6 +90,7 @@ internal fun rememberPhoneCollectionLibrary(
     onConfirmed: (String) -> Unit,
     allowMemberEditing: Boolean = false,
     authoringAvailable: Boolean = true,
+    ownedSummary: CollectionSummary? = null,
 ): PhoneCollectionLibraryBinding {
     val empty = remember { mutableStateOf(CollectionAuthoringState()) }
     val observed by controller?.state?.collectAsState() ?: empty
@@ -222,5 +224,6 @@ internal fun rememberPhoneCollectionLibrary(
             { authorityCurrent() && !saving }, viewCurrent),
         memberSelection = memberSelection,
         collectionId = collectionId,
+        ownedSummary = ownedSummary?.takeIf { it.identity.id == collectionId && authoringAvailable },
     )
 }

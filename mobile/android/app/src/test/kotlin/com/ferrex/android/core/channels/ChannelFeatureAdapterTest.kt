@@ -167,6 +167,36 @@ class ChannelFeatureAdapterTest {
         assertTrue(rig.transport.mutations.isEmpty())
     }
 
+    @Test fun sharingAllowsPlaybackAndFencesBothFormsOfProgrammeEditing() = runTest {
+        val access = ChannelAccess("shared", false)
+        val shared = ChannelDocument.Personal(personalDefinition().copy(access = access))
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelModeResponse(ChannelMode(3, null, null, 3), listOf(ChannelSessionDocument.Personal(
+                    personalSession(binding).copy(ticket = null, status = PersonalSessionStatus.Paused)))))
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(listOf(shared))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(shared)
+        } }
+        rig.bind(); runCurrent()
+        val item = rig.adapter.snapshot().directory!!.items.single()
+        assertEquals(access, item.access)
+        assertTrue(item.kindLabel.contains("View only"))
+        assertFalse(rig.adapter.setArchived(rig.fence(), item))
+        assertFalse(rig.controller.archiveFromDirectory(rig.fence(), item.copy(access = null)))
+        assertTrue(rig.adapter.open(rig.fence(), item.id)); runCurrent()
+        val board = rig.adapter.snapshot().board!!.board
+        assertEquals(access, board.access)
+        assertTrue(board.canPlay)
+        assertFalse(board.sourceEditable)
+        assertFalse(rig.controller.archiveSelected(true))
+        assertFalse(rig.adapter.editSelected(rig.fence()))
+        assertFalse(rig.controller.editSelected())
+        assertNull(rig.adapter.snapshot().authoring)
+        assertTrue(rig.transport.mutations.isEmpty())
+    }
+
     @Test fun onlyTheSameLocalSelectionWithoutAnEngineCanExitFromTheGuide() = runTest {
         val rig = FeatureRig(backgroundScope)
         rig.bind(); runCurrent()

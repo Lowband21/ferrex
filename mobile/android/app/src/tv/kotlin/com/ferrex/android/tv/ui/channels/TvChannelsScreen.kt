@@ -290,7 +290,7 @@ private fun Directory(
                     Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
                     TvCompactText(if (restore) "Restore" else "Guide  ›", TvCompactTextRole.Control)
                 }
-                if (!restore && manager != null && !definition.activeMode && !definition.unavailable && definition.id != retained?.editingChannelId)
+                if (!restore && manager != null && definition.access?.is_owner != false && !definition.activeMode && !definition.unavailable && definition.id != retained?.editingChannelId)
                     TvCompactButton("Archive", { panels.open(ChannelPanel.Archive(definition)) }, enabled = ready,
                         contentDescription = "Archive ${definition.title}", onFocused = { focus.record("channel-directory", definition.id) })
             }
@@ -308,7 +308,14 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
     val fence = p.model.fence ?: return
     val artwork = LocalArtworkUi.current?.controller
     val cover = artwork?.state?.collectAsState()?.value
+    val visibility = if (board.board.access?.is_owner != false) {
+        com.ferrex.android.tv.ui.tvVisibilityAction(
+            com.ferrex.android.core.collections.SharingTarget(
+                com.ferrex.android.core.collections.SharingKind.Channel, board.board.channelId),
+            board.board.title, board.board.access?.visibility, board.board.canEdit) { p.actions.reload() }
+    } else null
     val actions = buildList {
+        if (visibility != null) add(visibility)
         if (board is ChannelBoardReadModel.Personal)
             add(TvButtonAction("schedule", "Schedule", TvActionRole.Cache) { panels.open(ChannelPanel.Info(ProgrammeSection.Schedule)) })
         if (board is ChannelBoardReadModel.Finite && board.updated?.canResume == true)
@@ -330,7 +337,7 @@ private fun ChannelTools(p: TvChannelPresentation, manager: TvChannelManagement,
         }, TvActionRole.Cache, board.board.canEdit && (matches || held == null)) {
             panels.act(manager.edit())
         })
-        if (artwork != null && cover?.supported == true) {
+        if (board.board.access?.is_owner != false && artwork != null && cover?.supported == true) {
             add(TvButtonAction("artwork", if (cover.busy) "Opening artwork…" else "Edit artwork", TvActionRole.Cache,
                 board.board.canEdit && !cover.busy && cover.draft == null) {
                 manager.currentForArtwork()?.let { current ->

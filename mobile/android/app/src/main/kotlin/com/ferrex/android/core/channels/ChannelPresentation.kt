@@ -101,7 +101,9 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
             }
             ChannelBoardPresentation(document.id, document.title, current, future, emptyList(), false, false,
                 enabled && session != null, enabled && session?.ticket != null, enabled,
-                sourceEditable = document.definition.preview.request.source !is FiniteSource.Proposal || capabilities?.proposal_authoring == true)
+                sourceEditable = document.access?.is_owner != false &&
+                    (document.definition.preview.request.source !is FiniteSource.Proposal || capabilities?.proposal_authoring == true),
+                access = document.access)
         }
         is ChannelDocument.Personal -> {
             val session = (session as? ChannelSessionDocument.Personal)?.session
@@ -130,7 +132,8 @@ internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): 
                 }, turn.partial)
             }
             ChannelBoardPresentation(document.id, document.title, current, future, checked?.notices.orEmpty(), forecast == null,
-                forecast?.has_more ?: false, enabled && session != null, enabled && session?.ticket != null, enabled)
+                forecast?.has_more ?: false, enabled && session != null, enabled && session?.ticket != null, enabled,
+                sourceEditable = document.access?.is_owner != false, access = document.access)
         }
     }
 }

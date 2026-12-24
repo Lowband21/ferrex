@@ -56,12 +56,15 @@ internal fun ChannelDocument.guideItem(
     return ChannelDirectoryItem(id, revision, title, if (this is ChannelDocument.Personal) ChannelProgramKind.Personal else ChannelProgramKind.Finite,
         (this as? ChannelDocument.Finite)?.definition?.preview?.entries?.size,
         (this as? ChannelDocument.Personal)?.definition?.sources?.size, active, archived, unavailable,
-        active && mode?.device_id != device, place)
+        active && mode?.device_id != device, place, access)
 }
 
 internal val ChannelDirectoryItem.kindLabel: String get() = when (kind) {
     ChannelProgramKind.Personal -> "Personal · $sourceCount ${if (sourceCount == 1) "source" else "sources"}"
     ChannelProgramKind.Finite -> "Lineup · $savedItemCount ${if (savedItemCount == 1) "title" else "titles"}"
+} + when {
+    access == null || access.visibility == "private" -> ""
+    else -> " · " + access.visibility.replaceFirstChar { it.uppercase() } + if (access.is_owner) "" else " · View only"
 }
 
 internal val ChannelDirectoryItem.statusLabel: String? get() = when {

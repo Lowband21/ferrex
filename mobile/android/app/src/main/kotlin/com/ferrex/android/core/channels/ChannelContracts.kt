@@ -176,4 +176,5 @@ internal data class ChannelBoardPresentation(
     val notices: List<SourceNotice>, val forecastStale: Boolean, val hasMore: Boolean,
     val canPlay: Boolean, val canSkip: Boolean, val canEdit: Boolean,
     val sourceEditable: Boolean = true,
+    val access: ChannelAccess? = null,
 )

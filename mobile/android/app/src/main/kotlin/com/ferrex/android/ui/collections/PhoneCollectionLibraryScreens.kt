@@ -31,12 +31,21 @@ import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
 internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBinding) {
     val state = feature.authoring
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("phone-collection-context")) {
-        feature.artwork?.let { entry ->
-            val definition = entry.definition
-            com.ferrex.android.ui.artwork.EditArtworkButton(
-                com.ferrex.android.core.artwork.ArtworkEntity("collection", definition.collection_id), definition.title,
-                enabled = !state.busy && state.pending == null && !state.storageBlocked && !state.draftNeedsReload,
-                openIfCurrent = entry::open)
+        val entry = feature.artwork
+        val summary = feature.ownedSummary
+        val id = summary?.identity?.id ?: entry?.definition?.collection_id
+        val title = summary?.title ?: entry?.definition?.title
+        if (id != null && title != null) {
+            val enabled = !state.busy && state.pending == null && !state.storageBlocked && !state.draftNeedsReload
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.ferrex.android.ui.sharing.VisibilityButton(
+                    SharingTarget(SharingKind.Collection, id), title,
+                    enabled && !feature.queryChanged && !feature.membersEditing && !feature.savingQuery,
+                    summary?.visibility, feature.onReload)
+                if (entry != null) com.ferrex.android.ui.artwork.EditArtworkButton(
+                    com.ferrex.android.core.artwork.ArtworkEntity("collection", id), title,
+                    enabled = enabled, openIfCurrent = entry::open)
+            }
         }
         when {
             state.pending != null -> {

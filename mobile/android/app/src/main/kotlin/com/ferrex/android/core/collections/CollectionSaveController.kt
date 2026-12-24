@@ -212,6 +212,17 @@ class CollectionSaveController(
         opened?.copy(target = media?.let(targets::get)).also { opened = null }
     }
 
+    internal fun sharingSession(authority: CollectionAuthority) = SharingSession(
+        authority, transport,
+        current = { state.value.authority == authority && authorityStillCurrent(authority) },
+        refreshCollection = {
+            if (state.value.authority == authority && authorityStillCurrent(authority)) {
+                loadDirectory()
+                refreshInspection()
+            }
+        },
+    )
+
     fun loadDirectory() = synchronized(lock) {
         val authority = mutable.value.authority ?: return@synchronized
         val generation = mutable.value.directoryGeneration + 1

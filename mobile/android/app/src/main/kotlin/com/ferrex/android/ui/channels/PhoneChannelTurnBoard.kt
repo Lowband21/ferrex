@@ -40,6 +40,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     reads: ChannelProgrammeReads? = null, options: StandardDesktopChannelsCapabilityV1? = null,
     sourceLabel: (PersonalSource) -> String? = { null },
     seriesTitle: (com.ferrex.android.core.collections.CollectionMediaId) -> String? = { null },
+    onVisibilityChanged: () -> Unit = {},
     onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
     val personal = model as? ChannelBoardReadModel.Personal
@@ -52,7 +53,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     val tab = section
     if (tab != null && currentFence != null && reads != null) {
         key(currentFence, revision, tab) {
-            PhoneProgrammeSection(tab, model, currentFence, reads, options, sourceLabel, seriesTitle, { section = null }, onManage)
+            PhoneProgrammeSection(tab, model, currentFence, reads, options, sourceLabel, seriesTitle, { section = null }, onManage.takeIf { board.sourceEditable })
         }
         return
     }
@@ -96,7 +97,16 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                                 if (personal != null) TextButton({ section = ProgrammeSection.Schedule }) { Text("Schedule") }
                                 if (options?.recent_activity_version == 1) TextButton({ section = ProgrammeSection.Activity }) { Text("Recent activity") }
                             }
-                            if (board.canEdit) EditArtworkButton(ArtworkEntity("channel", board.channelId), board.title)
+                            if (board.access?.is_owner == false) {
+                                Text("${board.access.visibility.replaceFirstChar { it.uppercase() }} · View only",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            } else {
+                                com.ferrex.android.ui.sharing.VisibilityButton(
+                                    com.ferrex.android.core.collections.SharingTarget(
+                                        com.ferrex.android.core.collections.SharingKind.Channel, board.channelId),
+                                    board.title, board.canEdit, board.access?.visibility, onVisibilityChanged)
+                                if (board.canEdit) EditArtworkButton(ArtworkEntity("channel", board.channelId), board.title)
+                            }
                         }
                         recovery()
                     }

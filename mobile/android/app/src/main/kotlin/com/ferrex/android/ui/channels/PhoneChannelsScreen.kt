@@ -137,6 +137,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     },
                         { dispatch(onPlay) }, { dispatch(onNextTurn) }, { if (model.board is ChannelBoardReadModel.Personal) feature.controller.refreshForecast() else fence?.let(feature::reload) }, artwork, recovery,
                         currentFence = fence, reads = feature.controller.programmeReads, options = options,
+                        onVisibilityChanged = { fence?.let(feature::reload) },
                         onUpdated = onUpdated?.let { start -> { choice ->
                             if (!start(choice)) notice = "Couldn’t start this order. Check the selected player and refresh the guide."
                         } },

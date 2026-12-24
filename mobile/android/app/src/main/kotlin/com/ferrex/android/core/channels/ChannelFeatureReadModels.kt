@@ -58,7 +58,8 @@ internal fun channelFollowReadModel(state: ChannelFeatureState, following: Chann
 }
 internal data class ChannelDirectoryItem(val id: String, val revision: Long, val title: String, val kind: ChannelProgramKind,
     val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean, val archived: Boolean = false,
-    val unavailable: Boolean = false, val activeElsewhere: Boolean = false, val place: ChannelGuidePlace? = null)
+    val unavailable: Boolean = false, val activeElsewhere: Boolean = false, val place: ChannelGuidePlace? = null,
+    val access: ChannelAccess? = null)
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
     val failure: ChannelFailure?, val canCreateFinite: Boolean, val canCreatePersonal: Boolean,
     val archived: List<ChannelDirectoryItem> = emptyList())

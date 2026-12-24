@@ -629,7 +629,8 @@ internal fun PhoneHomeScreen(
         collectionViewCurrent, onConfirmed = { id ->
             if (collectionViewCurrent() && collectionSaveController?.state?.value?.inspection?.collectionId == id)
                 collectionSaveController.refreshInspection()
-        }, allowMemberEditing = collectionMemberEditingApproved, authoringAvailable = collectionAuthoringAvailable)
+        }, allowMemberEditing = collectionMemberEditingApproved, authoringAvailable = collectionAuthoringAvailable,
+        ownedSummary = inspectedCollectionSummary?.takeIf { it.owner.userId != null && collectionAuthoringAvailable })
     RememberBrowseMovieCacheEntry(libraryRepository, collectionAuthoringBinding?.index, collectionLibrary.library,
         visible = inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
         online = state.online,
@@ -1584,6 +1585,10 @@ internal fun PhoneHomeScreen(
         },
         stillCurrent={ com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted()!=false },
     ) {
+    val sharing = remember(collectionSaveController, collectionState.authority) {
+        collectionState.authority?.let { collectionSaveController?.sharingSession(it) }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(com.ferrex.android.ui.sharing.LocalSharingSession provides sharing) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     Surface(
         modifier = Modifier
@@ -2058,6 +2063,7 @@ internal fun PhoneHomeScreen(
 }
 }
 
+}
 }
 
 internal sealed interface MovieIndexUiState {

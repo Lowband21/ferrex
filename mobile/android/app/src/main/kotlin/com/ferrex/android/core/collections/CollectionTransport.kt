@@ -16,7 +16,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 
-interface CollectionTransport {
+interface CollectionTransport : SharingTransport {
     suspend fun destinations(authority: CollectionAuthority): ApiResult<List<CollectionSummary>>
     suspend fun directory(authority: CollectionAuthority): ApiResult<List<CollectionSummary>> = destinations(authority)
     suspend fun browseSnapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> = snapshot(authority, collectionId)
@@ -93,16 +93,29 @@ class OkHttpCollectionTransport(
     override suspend fun create(authority: CollectionAuthority, request: CollectionCreateRequest) =
         execute<CollectionCreateResponse>(authority, "/api/v1/collections/manual:create-once", json.encodeToString(request))
 
-    private suspend inline fun <reified T> execute(authority: CollectionAuthority, path: String, body: String? = null): ApiResult<T> = withContext(dispatcher) {
+    override suspend fun visibility(authority: CollectionAuthority, target: SharingTarget) =
+        execute<SharingSettings>(authority, target.path())
+
+    override suspend fun people(authority: CollectionAuthority) =
+        execute<List<SharingPerson>>(authority, "/api/v1/sharing/users")
+
+    override suspend fun saveVisibility(authority: CollectionAuthority, target: SharingTarget, change: SharingChange) =
+        execute<SharingSettings>(authority, target.path(), json.encodeToString(change), replace = true)
+
+    private suspend inline fun <reified T> execute(authority: CollectionAuthority, path: String, body: String? = null,
+                                                  replace: Boolean = false): ApiResult<T> = withContext(dispatcher) {
         val captured = credentials()?.takeIf { it.authority == authority }
             ?: return@withContext ApiResult.HttpError(401, "Session changed")
         val client = this@OkHttpCollectionTransport.client.fenceDirectRequests(authority.serverUrl) { credentials()?.let { it.authority == authority && it.accessToken == captured.accessToken } == true }
         try {
             val builder = Request.Builder().url(ServerConfig.transportUrl(authority.serverUrl) + path)
                 .header("Accept", "application/json").header("Authorization", "Bearer ${captured.accessToken}")
-            if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            builder.header("Cache-Control", "no-store")
+            if (body == null) builder.get()
+            else builder.method(if (replace) "PUT" else "POST", body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             client.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@withContext ApiResult.HttpError(response.code, "HTTP ${response.code}")
+                if (credentials()?.authority != authority) return@withContext ApiResult.HttpError(401, "Session changed")
                 val text = response.body?.string().orEmpty()
                 if (text.isBlank()) return@withContext ApiResult.EmptyBody
                 val envelope = json.decodeFromString<ApiEnvelope<T>>(text)

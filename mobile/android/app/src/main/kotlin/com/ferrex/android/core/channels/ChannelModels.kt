@@ -146,9 +146,11 @@ internal data class ChannelNegotiation(val personal: Boolean, val collection: Bo
     val source_evidence: List<SourceEvidence>, val initialization: List<CursorInitialization>, val forecast: ChannelForecast,
     val warnings: List<SourceNotice>,
 )
+@Serializable internal data class ChannelAccess(val visibility: String, val is_owner: Boolean)
 @Serializable internal data class PersonalChannelDefinition(
     val id: String, val schema_version: Int, val revision: Long, val title: String, val archived: Boolean,
     val source_order: SourceOrder, val turn_length: TurnLength, val sources: List<ChannelSourceEntry>, val follow_role: String? = null,
+    val access: ChannelAccess? = null,
 )
 /** Local immutable selection. Canonical identity comes from the authorized loaded Series, not a title. */
 @Serializable internal data class ChannelFollowTarget(val mediaId: CollectionMediaId, val canonicalSeriesKey: CanonicalSeriesKey) {
@@ -199,10 +201,11 @@ internal fun validFollowingResponse(response: FollowingResponse): Boolean = runC
     val request: FinitePreviewRequest, val entries: List<FiniteEntry>, val warnings: List<String>,
     val authoring_provenance: JsonElement? = null, val collection_source: CollectionSourceEvidence? = null,
 )
-@Serializable internal data class FiniteChannelDefinition(val id: String, val schema_version: Int, val revision: Long, val preview: FiniteChannelPreview, val archived: Boolean, val collection_source_state: String? = null)
+@Serializable internal data class FiniteChannelDefinition(val id: String, val schema_version: Int, val revision: Long, val preview: FiniteChannelPreview, val archived: Boolean, val collection_source_state: String? = null, val access: ChannelAccess? = null)
 @Serializable internal sealed class ChannelDocument {
     @Serializable @SerialName("finite") data class Finite(val definition: FiniteChannelDefinition) : ChannelDocument()
     @Serializable @SerialName("personal") data class Personal(val definition: PersonalChannelDefinition) : ChannelDocument()
+    val access get() = when (this) { is Finite -> definition.access; is Personal -> definition.access }
     val id get() = when (this) { is Finite -> definition.id; is Personal -> definition.id }
     val revision get() = when (this) { is Finite -> definition.revision; is Personal -> definition.revision }
     val title get() = when (this) { is Finite -> definition.preview.request.title; is Personal -> definition.title }

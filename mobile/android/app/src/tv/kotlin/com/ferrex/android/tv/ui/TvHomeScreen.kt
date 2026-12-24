@@ -1327,6 +1327,10 @@ internal fun TvHomeScreen(
     }
     // The signed-in app follows the rows choice (live while the preview adjusts it); Home stays at the
     // display density inside homeStage. The player is not scaled yet.
+    val sharing = remember(collectionSaveController, collectionState.authority) {
+        collectionState.authority?.let { collectionSaveController?.sharingSession(it) }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(com.ferrex.android.ui.sharing.LocalSharingSession provides sharing) {
     TvUiScaled(homeRowsAdjust?.shown ?: homeRows) {
     com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand, remote = true) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections ||
@@ -1611,6 +1615,7 @@ internal fun TvHomeScreen(
         saveNotice?.let { notice ->
             TvCollectionSaveNotice(notice, onSelect = { saveNotice = null; controller.reopen(notice.op) }, onDismiss = { saveNotice = null })
         }
+    }
     }
     }
     }

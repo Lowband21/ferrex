@@ -209,7 +209,14 @@ fun PhoneCollectionsScreen(
 
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(collection.title, style = MaterialTheme.typography.titleSmall, color = PhoneMediaColors.Primary)
-                                    Text(collection.kind.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                                    val details = buildList {
+                                        add(collection.kind.replaceFirstChar { it.uppercase() })
+                                        if (collection.owner.type == "user") {
+                                            add(collection.visibility.replaceFirstChar { it.uppercase() })
+                                            if (collection.owner.userId != state.authority?.userId) add("View only")
+                                        }
+                                    }
+                                    Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
                                 }
                                 Text("›", color = PhoneMediaColors.Secondary, modifier = Modifier.padding(start = 12.dp))
                             }

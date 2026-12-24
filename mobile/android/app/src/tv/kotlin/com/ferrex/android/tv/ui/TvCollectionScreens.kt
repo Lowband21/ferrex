@@ -219,12 +219,24 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            TvButtonRow(actions = listOf(
+            val summary = state.destinations.firstOrNull {
+                it.identity.id == shownCollectionId && it.owner.type == "user" && it.kind != "system"
+            }
+            val owned = summary?.takeIf { state.authority != null && it.owner.userId == state.authority.userId }
+            val visibility = owned?.let {
+                tvVisibilityAction(SharingTarget(SharingKind.Collection, it.identity.id), it.title, it.visibility,
+                    !loading && !state.directoryLoading)
+            }
+            TvButtonRow(actions = listOfNotNull(
                 TvButtonAction("wide", "Wide", TvActionRole.Cache, selected=showWide) { rememberedWide = true; onWideChanged(true) },
                 TvButtonAction("posters", "Posters", TvActionRole.Cache, selected=!showWide) { rememberedWide = false; onWideChanged(false) },
+                visibility,
             ), focusRestorer=restorer,surfaceKey="collection-view",autoFocus=lastSurface=="collection-view",compact=true,
                 entryFocusRequester=toolbarEntry,onMoveDown={runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)},onMoveUp=onFocusHeader)
             if (inspection == null && previewTitle != null) TvCompactText(previewTitle,TvCompactTextRole.Section,maxLines=1)
+            if (owned == null && summary != null && summary.visibility in setOf("shared", "public")) {
+                TvCompactText("${summary.visibility.replaceFirstChar { it.uppercase() }} · View only", TvCompactTextRole.Metadata)
+            }
             if (shownCollectionId == null) TvCompactText("Select a collection")
             if (loading) TvCompactText("Loading collection…")
             error?.let {

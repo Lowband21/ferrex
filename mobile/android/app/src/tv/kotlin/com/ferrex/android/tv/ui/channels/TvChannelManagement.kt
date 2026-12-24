@@ -39,7 +39,7 @@ internal class TvChannelManagement(
         val board = displayed.board ?: return null
         val selected = feature.controller.admittedState().selected ?: return null
         return board.board.takeIf {
-            fence.scene.surface == ChannelSurface.TurnBoard && it.canEdit &&
+            fence.scene.surface == ChannelSurface.TurnBoard && it.canEdit && it.access?.is_owner != false &&
                 selected.id == it.channelId && selected.revision == board.definitionRevision
         }
     }

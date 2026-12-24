@@ -184,7 +184,7 @@ private fun GuideRow(item: ChannelDirectoryItem, editable: Boolean, open: () -> 
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options for ${item.title}") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Open channel") }, enabled = !item.unavailable, onClick = { menu = false; open() })
-                    DropdownMenuItem(text = { Text(when {
+                    if (item.access?.is_owner != false) DropdownMenuItem(text = { Text(when {
                         item.activeMode -> "Exit the channel to archive"
                         !editable -> "Finish editing to archive"
                         else -> "Archive channel"
