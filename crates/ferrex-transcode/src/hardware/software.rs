@@ -144,8 +144,15 @@ pub(super) fn recolour(
              zscale=p=bt709:t=bt709:m=bt709:r=limited,format={last}"
         );
     }
+    // It maps to ever darker greys what is brighter than the 1000 cd/m² its
+    // curve is made for, where the filters of graphics devices stay at white.
+    let limit = if source.needs_dolby_vision() {
+        ""
+    } else {
+        "limiter=max=723:planes=1,"
+    };
     let curve = curve(target);
-    format!("format=yuv420p10le,tonemapx={curve}:format={last}")
+    format!("format=yuv420p10le,{limit}tonemapx={curve}:format={last}")
 }
 
 pub(super) fn planar(bit_depth: u8) -> &'static str {
