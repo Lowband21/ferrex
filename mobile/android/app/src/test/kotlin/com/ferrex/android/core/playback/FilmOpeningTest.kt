@@ -340,13 +340,20 @@ class FilmOpeningTest {
             assertEquals("Told that it does not come", said, refusals.removeAt(0))
         }
 
+        online = false
+        val asked = requests.size
+        controller.choose(FilmQuality.P480, refusals::add)
+        advanceUntilIdle()
+        assertEquals("No ticket, and so no question", asked to null, requests.size to refusals.removeAt(0))
+        online = true
+
         answers.clear(); answer(200, fixture("converted"))
         place = 95_000
-        controller.choose(FilmQuality.P720, refusals::add)
+        controller.choose(FilmQuality.P480, refusals::add)
         // These are in the original as well.
         controller.keepSubtitles()
         advanceUntilIdle()
-        assertEquals("720p", body(requests.size - 1).getValue("quality").jsonPrimitive.content)
+        assertEquals("480p", body(requests.size - 1).getValue("quality").jsonPrimitive.content)
         assertEquals(95_000L, controller.prepared.startPositionMs)
         assertTrue(controller.prepared.film!!.stream != null)
         assertEquals(emptyList<String?>(), refusals)
@@ -363,7 +370,7 @@ class FilmOpeningTest {
         controller.choose(FilmQuality.P720, refusals::add)
         advanceUntilIdle()
         assertEquals("The server has answered, but gave no ticket for it", 2, requests.size)
-        assertEquals(before to 1, controller.state.value to refusals.size)
+        assertEquals(before to listOf<String?>(null), controller.state.value to refusals)
 
         admitted = true
         controller.choose(FilmQuality.P720, refusals::add)

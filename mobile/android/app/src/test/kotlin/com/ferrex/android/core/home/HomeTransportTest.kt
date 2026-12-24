@@ -119,6 +119,17 @@ class HomeTransportTest {
             assertEquals(4, server.requestCount); assertEquals(0, other.requestCount)
         } finally { server.shutdown(); other.shutdown() }
     }
+    @Test fun aReadIsSentAgainWhenTheConnectionOfTheLastOneHasDied() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val transport = OkHttpHomeTransport({ HomeCredentials("token") { true } }); val b = homeBinding(server.url("/").toString())
+            repeat(3) {
+                server.enqueue(homeResponse(homeFixture()).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END))
+                assertEquals(ApiResult.Success(homeFixture()), transport.read(b, LEGACY_READ))
+                delay(50) // Until the end of the connection is here.
+            }
+        } finally { server.shutdown() }
+    }
     @Test fun obsoleteReadRecapturesCurrentCredentialWithoutChangingScope() = runBlocking {
         val server = MockWebServer(); server.start()
         val entered = CountDownLatch(1); val release = CountDownLatch(1)

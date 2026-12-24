@@ -114,7 +114,8 @@ class PlaybackController(
             // What plays already can be just what the viewer chose.
             val refuse = if (lacking) noSubtitles else noQuality.takeIf { result !is ApiResult.Success }
             noSubtitles = null; noQuality = null
-            refuse?.invoke((result as? ApiResult.HttpError)?.message?.takeIf { it.isNotBlank() })
+            // Only what the server says about the film is meant for the viewer.
+            refuse?.invoke((result as? ApiResult.HttpError)?.takeIf { it.code == 422 }?.message?.takeIf { it.isNotBlank() })
         }
     }
 

@@ -60,7 +60,8 @@ internal class OkHttpHomeTransport(
         return withContext(io) {
             try {
                 val origin = ServerConfig.transportUrl(binding.scope.origin).toHttpUrl()
-                val boundClient = client.newBuilder().addNetworkInterceptor { chain ->
+                // A connection kept from the last request may have died since. What only reads can be sent again.
+                val boundClient = client.newBuilder().retryOnConnectionFailure(command == null).addNetworkInterceptor { chain ->
                     val url = chain.request().url
                     if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
                         !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Home authority changed")

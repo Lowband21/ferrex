@@ -64,6 +64,26 @@ class AcknowledgedChannelStreamPreparationTest {
         }
     }
 
+    @Test fun aConnectionThatDiedSinceTheLastFilmDoesNotStopTheNext() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+                    .setBody("""{"status":"success","data":{"access_token":"stream-only","expires_in":3600}}""")
+            }
+            server.start()
+            val context = ChannelPlaybackContext.Personal(channelBinding(server.url("/ferrex/").toString()), 3, 2, personalTicket())
+            val file = "a0000000-0000-0000-0000-000000000001"
+            val route = PlaybackRouteContract(file, CH_MEDIA, BrowseMediaType.Episode, 0.0, false,
+                MediaRouteArgs(BrowseMediaType.Episode, CH_MEDIA, CH_CHANNEL, BrowseSourceSurface.LibraryGrid).toRouteString())
+            val preparation = AcknowledgedChannelStreamPreparation { ChannelStreamCredentials("captured-authority") { true } }
+            repeat(3) {
+                val prepared = preparation.prepare(context, route, 1234)
+                assertTrue("$prepared", prepared is ApiResult.Success)
+                delay(50) // Until the end of the connection is here.
+            }
+        }
+    }
+
     @Test fun aFilmIsAskedForWithTheCapturedAuthorityOnly() = runBlocking {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {

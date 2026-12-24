@@ -74,6 +74,19 @@ class LibraryScopedIndexTransportTest {
         } finally { server.shutdown(); other.shutdown() }
     }
 
+    @Test fun aReadIsSentAgainWhenTheConnectionOfTheLastOneHasDied() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = indexBinding(server.url("/").toString())
+            val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("captured") { true } }
+            repeat(3) {
+                server.enqueue(indexEnvelope(LibraryIndexCapabilitiesWire()).setSocketPolicy(SocketPolicy.DISCONNECT_AT_END))
+                assertTrue(transport.capabilities(binding) is LibraryIndexResult.Success)
+                delay(50) // Until the end of the connection is here.
+            }
+        } finally { server.shutdown() }
+    }
+
     @Test fun lateOldAccountCannotInstallAReadOrBorrowTheReplacementBearer() = runBlocking {
         val server = MockWebServer(); val other = MockWebServer(); server.start(); other.start()
         val entered = CountDownLatch(1); val release = CountDownLatch(1)

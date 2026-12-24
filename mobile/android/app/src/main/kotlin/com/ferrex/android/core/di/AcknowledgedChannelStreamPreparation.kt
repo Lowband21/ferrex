@@ -54,7 +54,9 @@ internal class CapturedPlaybackStreamPreparation {
         @SerialName("expires_in") val expiresIn: Long,
         @SerialName("playback_defaults") val playbackDefaults: com.ferrex.android.core.playback.PlaybackDefaults? = null)
     private val client = OkHttpClient.Builder().ferrexTransport().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
-        .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
+        // A connection kept from the last film may have died since. Everything asked here can be asked twice.
+        .retryOnConnectionFailure(true)
         .callTimeout(10, TimeUnit.SECONDS).build()
 
     suspend fun prepare(serverOrigin: String, route: PlaybackRouteContract, positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> {

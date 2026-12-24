@@ -510,12 +510,9 @@ impl FilmPlayback {
     /// The server did not do what was asked. A film that goes on all the same
     /// stays as it was chosen before.
     fn keep_quality(&mut self) {
-        if let Some(current) = &self.current
-            && !self.stopped
-            && self.quality == self.asked.quality
-        {
-            self.quality =
-                still_chosen(current.quality, current.limit, self.limit);
+        // The viewer can have chosen another one since.
+        if self.quality == self.asked.quality {
+            self.kept();
         }
     }
 
@@ -621,6 +618,17 @@ impl FilmPlayback {
     pub fn choose_quality(&mut self, quality: FilmQuality) -> bool {
         let old = std::mem::replace(&mut self.quality, quality);
         old != quality && self.current.is_some()
+    }
+
+    /// The app has given up on the last request, or could not even send it, and
+    /// the film goes on. What the viewer chose since is void.
+    pub fn kept(&mut self) {
+        if let Some(current) = &self.current
+            && !self.stopped
+        {
+            self.quality =
+                still_chosen(current.quality, current.limit, self.limit);
+        }
     }
 
     pub fn quality(&self) -> FilmQuality {

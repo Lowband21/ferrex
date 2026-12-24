@@ -800,6 +800,11 @@ fn a_quality_that_the_server_does_not_give_is_not_chosen() {
     assert_eq!(film.unanswered(), nothing);
     assert_eq!(film.quality(), FilmQuality::Auto);
 
+    // Nor is one that the app could not even ask for.
+    assert!(film.choose_quality(FilmQuality::P480));
+    film.kept();
+    assert_eq!(film.quality(), FilmQuality::Auto);
+
     // A film that stopped gets it once the server is back.
     assert!(film.choose_quality(FilmQuality::P480));
     film.stopped("media3", FilmTrouble::Network, 0);

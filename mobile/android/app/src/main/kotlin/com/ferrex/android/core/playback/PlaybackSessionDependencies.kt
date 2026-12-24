@@ -118,17 +118,19 @@ internal class PlaybackSessionDependencies(
                         .also { answered(credential, it.code) }
                 }.build()
         }
+        /** For what can be asked twice. A connection kept from the last film may have died since. */
+        fun askingClient() = dispatchClient()?.newBuilder()?.retryOnConnectionFailure(true)
         val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")
         val ticket = object : PlaybackTicketTransport {
             override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
-                val client = dispatchClient() ?: return rejected
+                val client = askingClient()?.build() ?: return rejected
                 val result = OkHttpPlaybackTicketTransport(client, config, ioDispatcher = ioDispatcher).fetchTicket(mediaId)
                 return if (current()) result else rejected
             }
         }
         val resume = object : PlaybackResumeProgressProvider {
             override suspend fun fetchResumeProgress(logicalMediaId: String): ApiResult<WatchMediaProgress?> {
-                val client = dispatchClient() ?: return rejected
+                val client = askingClient()?.build() ?: return rejected
                 val result = WatchStatePlaybackResumeProgressProvider(
                     OkHttpWatchStateTransport(client, config, ioDispatcher = ioDispatcher),
                 ).fetchResumeProgress(logicalMediaId)
@@ -194,7 +196,7 @@ internal class PlaybackSessionDependencies(
         lateinit var session: BoundPlaybackSession
         session = BoundPlaybackSession(
             // The server may have to read a file it has not seen before it can answer.
-            filmCalls = { request -> dispatchClient()?.newBuilder()?.callTimeout(10, TimeUnit.SECONDS)?.build()
+            filmCalls = { request -> askingClient()?.callTimeout(10, TimeUnit.SECONDS)?.build()
                 ?.newCall(request.toHttp(config.requireUrl().toHttpUrl())) },
             ticket = ticket,
             streamUrl = urlFactory,

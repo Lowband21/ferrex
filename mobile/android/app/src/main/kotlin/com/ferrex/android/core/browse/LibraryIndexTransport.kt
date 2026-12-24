@@ -96,6 +96,8 @@ internal class OkHttpLibraryIndexTransport(
             val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
             val dispatched = java.util.concurrent.atomic.AtomicBoolean()
             val bound = client.newBuilder().apply {
+                // A connection kept from the last request may have died since. What only reads can be sent again.
+                retryOnConnectionFailure(catalog?.request?.readOnly != false)
                 if (path == "/api/v1/catalog/manage" && catalog?.request?.readOnly == false) {
                     readTimeout(120, TimeUnit.SECONDS)
                 }

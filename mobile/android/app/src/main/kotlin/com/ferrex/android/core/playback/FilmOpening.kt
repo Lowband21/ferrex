@@ -206,6 +206,7 @@ class FilmOpening internal constructor(
         val lacking = shown != settled
         shown = settled
         film.chooseSubtitle(settled)
+        film.kept()
         return lacking
     }
 

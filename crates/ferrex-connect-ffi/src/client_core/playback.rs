@@ -375,6 +375,12 @@ impl FilmPlaybackHandle {
         self.film().choose_quality(quality)
     }
 
+    /// The app has given up on the last request, or could not even send it, and
+    /// the film goes on. What the viewer chose since is void.
+    pub fn kept(&self) {
+        self.film().kept();
+    }
+
     /// A few words about how the film plays: what the server did to it, or that
     /// the connection is too slow for anything. Nil for the original.
     pub fn note(&self) -> Option<String> {
