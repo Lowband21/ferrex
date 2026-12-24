@@ -102,7 +102,7 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
                 RemoteLink.Event.Open -> {
                     connecting=false; link.opened()
                     helloState=adapter.state
-                    link.send(ClientFrame.Hello(Hello(remoteProtocol(),2u,run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
+                    link.send(ClientFrame.Hello(Hello(remoteProtocol(),3u,run,listOf(LinkRole.CONTROLLER,LinkRole.OUTPUT),if(com.ferrex.android.BuildConfig.FLAVOR=="tv") "android-tv" else "android-phone",Caps(true,false),adapter.state)))
                 }
                 RemoteLink.Event.Lost -> lost()
                 is RemoteLink.Event.Update -> onUpdate(event.update,event.roster,event.receivedUs)

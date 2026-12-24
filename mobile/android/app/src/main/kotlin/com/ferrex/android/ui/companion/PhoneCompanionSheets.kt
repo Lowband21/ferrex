@@ -190,7 +190,7 @@ private fun CompanionTarget.labelFor(state: CompanionState) = if (key.deviceSess
 @Composable internal fun PhoneRemoteDestinationChooser(devices: List<RemoteDeviceUi>,
     onChoose: (RemoteDeviceUi) -> Unit, onDismiss: () -> Unit) {
     CompanionSheet("Play on…", onDismiss) {
-        RemoteDeviceList(devices, DeviceAction.Play, onChoose)
+        PlayDestinationList(devices, onChoose)
     }
 }
 

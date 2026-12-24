@@ -1128,14 +1128,22 @@ fn overlay(
                 scale,
             )
         },
-        command_button(
+        command_control(
             OUTPUTS_ID,
-            if crate::remote::party::active(state) {
-                "Party"
-            } else {
-                "Devices"
-            },
-            PlayerMessage::OpenOutputPicker,
+            container(
+                row![
+                    text(Icon::Cast.unicode())
+                        .font(lucide_font())
+                        .size(17. * scale),
+                    text("Devices").size(16. * scale),
+                ]
+                .align_y(iced::Alignment::Center)
+                .spacing(6. * scale)
+            )
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into(),
+            Some(PlayerMessage::OpenOutputPicker),
             &focused_id,
             scale
         ),
@@ -1469,6 +1477,7 @@ fn action_label(state: &State, focused_id: &str) -> String {
         FORWARD_ID => "Seek forward 30 seconds",
         PREVIOUS_ID => "Previous episode",
         QUEUE_ID => "Up next",
+        OUTPUTS_ID => "Playback devices",
         NEXT_ID => "Next episode",
         SUBTITLE_ID => "Choose subtitles",
         AUDIO_ID => "Choose audio track",

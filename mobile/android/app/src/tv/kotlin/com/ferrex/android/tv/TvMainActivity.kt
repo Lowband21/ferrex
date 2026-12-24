@@ -88,7 +88,7 @@ class TvMainActivity : ComponentActivity() {
                     tvAuthorization = dependencies.tvAuthorization,
                     channelFeature = channelFeature,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,
-                    watchParty = connectedPlayback.remote.party, catalogRemote = connectedPlayback.remote,
+                    connectedPlayback = connectedPlayback,
                     playbackSession = playbackSession,
                     playbackOpen = playbackOpen,
                     shellNavigation = shellNavigation,

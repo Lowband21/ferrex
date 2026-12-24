@@ -5,7 +5,9 @@ import com.ferrex.android.core.playback.*
 import com.ferrex.remote.core.*
 import java.util.UUID
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Resolve the exact playable file before opening an identified ordinary viewing.
@@ -33,8 +35,14 @@ internal class WatchParty(
     private val offered = MutableStateFlow<PartyResult?>(null)
     val selection = offered.asStateFlow()
     val state = mutable.asStateFlow()
+    // Only the open controller follows a completed action. Never restore an
+    // old selection upon sign-in or when a picker opens for another title.
+    private val routed = MutableSharedFlow<DeviceKey>(extraBufferCapacity = 1)
+    val routedDevice = routed.asSharedFlow()
     private val visible = MutableStateFlow(false)
     val panel = visible.asStateFlow()
+    private val devices = MutableStateFlow(false)
+    val showingDevices = devices.asStateFlow()
     private val preparing = MutableStateFlow(false)
     val openingTitle = preparing.asStateFlow()
     private val legacy = MutableStateFlow(false)
@@ -63,7 +71,7 @@ internal class WatchParty(
     val continuous get() = current?.programme != null
     val watching get() = active && !mutable.value.browsing
     private val returning get() = mutable.value.run { joining && browsing && !reconnecting }
-    val retained get() = active || mutable.value.joining || visible.value
+    val retained get() = active || mutable.value.joining || mutable.value.routing != null || visible.value
     private val current get() = mutable.value.current
 
     private fun target(): PartyTarget? {
@@ -81,14 +89,21 @@ internal class WatchParty(
     private fun matches(room: PartySnapshot) = launch == host.launchId && room.media != null && target() == room.media?.target() &&
         (generation == null || generation == host.nativeGeneration)
 
+    fun openDevices() {
+        devices.value = true
+        visible.value = true
+        notification.value = null
+    }
+
     fun open() {
+        devices.value = false
         visible.value = true
         notification.value = null
         if (!active && mutable.value.available && !mutable.value.joining) discover()
     }
 
     fun dismiss() {
-        if (mutable.value.joining && !active || preparing.value || returning) browse()
+        if (!devices.value && (mutable.value.joining && !active || preparing.value || returning)) browse()
         offered.value = null
         visible.value = false
     }
@@ -199,7 +214,23 @@ internal class WatchParty(
         if (visible.value && !active && !mutable.value.joining && mutable.value.available) discover()
     }
 
-    fun receive(event: PartyEvent) = reduce(PartyInput.Received(event))
+    fun route(route: DeviceRoute) = request(PartyRequest.Route(route))
+
+    fun receive(event: PartyEvent) {
+        if (event !is PartyEvent.PrepareDevice) {
+            reduce(PartyInput.Received(event))
+            return
+        }
+        val prompt = event.prompt
+        val output = adapter.state
+        val scene = scene()?.takeIf { prompt.hosting && it == readyToHost && nowUs() - observedAt in 0L..1_000_000L }
+        val start = scene?.let { DeviceStart(it.media, position, output.session?.rendering == Rendering.PLAYING) }
+        if (scene != null && !active && !mutable.value.joining) starting = scene
+        // A native replacement can precede the next roster publication.
+        // Reject a prompt for the previous player even if it is still advertised.
+        val session = output.session?.takeIf { it.item.id == host.activeRoute?.logicalMediaId }
+        reduce(PartyInput.Prepare(prompt, output.acceptsRemoteStart, host.activeRoute != null, session, start))
+    }
 
     fun disconnect() {
         legacy.value = false
@@ -259,6 +290,7 @@ internal class WatchParty(
         client.close()
         client = PartyClientHandle(UUID.randomUUID().toString())
         mutable.value = empty
+        devices.value = false
         offered.value = null
         finished = false
         notification.value = null
@@ -314,12 +346,15 @@ internal class WatchParty(
         val step = client.step(input, nowUs().toULongUs())
         val next = step.view
         mutable.value = next
+        step.selectedDevice?.let { routed.tryEmit(it) }
         if (previous.choosing && !next.choosing && next.problem == null) offered.value = null
         step.outgoing.forEach { send(it) }
         val room = next.current
         if (room == null) {
             if (old != null) {
+                val stop = step.effect == PartyEffect.Stop && ownsOutput()
                 release(step.effect == PartyEffect.Pause)
+                if (stop) host.finish(priorityStop = true)
                 offered.value = null
                 clearTransition()
                 finished = false
@@ -478,7 +513,7 @@ internal class WatchParty(
 
     fun tick() {
         val now = nowUs()
-        if ((mutable.value.joining || mutable.value.searching || mutable.value.choosing) && now - lastTick >= 250_000L) {
+        if ((mutable.value.joining || mutable.value.searching || mutable.value.choosing || mutable.value.routing != null) && now - lastTick >= 250_000L) {
             lastTick = now
             reduce(PartyInput.Tick)
         }

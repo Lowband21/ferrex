@@ -2,8 +2,9 @@
 //! run per login, delivers events only from its current remote link, and executes
 //! the returned effects on that same player. Room commands are boot-scoped.
 use crate::{
+    devices::*,
     party::*,
-    wire::{ClientFrame, Intent},
+    wire::{ClientFrame, DeviceKey, Intent, Session},
 };
 use uuid::Uuid;
 
@@ -22,6 +23,8 @@ pub struct PartyView {
     pub current: Option<PartySnapshot>,
     pub rooms: Vec<PartyListing>,
     pub problem: Option<PartyProblem>,
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub routing: Option<DeviceRoute>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +35,14 @@ pub enum PartyInput {
         version: Option<u16>,
     },
     Disconnected,
+    /// Local, current facts supplied by the native adapter on PrepareDevice.
+    Prepare {
+        prompt: DevicePrompt,
+        accepting: bool,
+        occupied: bool,
+        session: Option<Session>,
+        start: Option<DeviceStart>,
+    },
     Request {
         request: PartyRequest,
     },
@@ -65,6 +76,9 @@ pub struct PartyStep {
     pub view: PartyView,
     pub outgoing: Vec<ClientFrame>,
     pub effect: Option<PartyEffect>,
+    /// The continuing screen, only on acknowledgement of this controller's
+    /// exact request. Following the destination never starts a local player.
+    pub selected_device: Option<DeviceKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +94,8 @@ pub struct PartyClient {
     boot: Option<Uuid>,
     next: u64,
     view: PartyView,
+    devices: bool,
+    route: Option<(Uuid, u64)>,
     pending: Option<Admission>,
     returning: Option<(Uuid, u64)>,
     discovery: Option<Uuid>,
@@ -98,6 +114,8 @@ impl PartyClient {
             boot: None,
             next: 0,
             view: PartyView::default(),
+            devices: false,
+            route: None,
             pending: None,
             returning: None,
             discovery: None,
@@ -189,14 +207,40 @@ impl PartyClient {
             self.view.problem = None;
         }
         match request {
+            PartyRequest::Route { route } => {
+                if !self.devices
+                    || self.route.is_some()
+                    || self.view.joining
+                    || self.view.reconnecting
+                {
+                    self.view.problem = Some(PartyProblem::Busy);
+                    return;
+                }
+                self.route = Some((
+                    self.send(request, out),
+                    now.saturating_add(90_000_000),
+                ));
+                self.view.routing = Some(route);
+            }
             PartyRequest::Discover => {
                 self.discovery = Some(self.send(request, out));
             }
-            PartyRequest::Open { .. }
+            PartyRequest::AcceptDevice { .. }
+            | PartyRequest::Open { .. }
             | PartyRequest::Create { .. }
             | PartyRequest::Join { .. }
             | PartyRequest::JoinOwn { .. }
             | PartyRequest::Resume { .. } => {
+                if self.route.is_some()
+                    && !matches!(
+                        request,
+                        PartyRequest::AcceptDevice { .. }
+                            | PartyRequest::Resume { .. }
+                    )
+                {
+                    self.view.problem = Some(PartyProblem::Busy);
+                    return;
+                }
                 if self.pending.is_some()
                     || (self.view.current.is_some()
                         && !matches!(request, PartyRequest::Resume { .. }))
@@ -386,6 +430,33 @@ impl PartyClient {
             return;
         }
         match event {
+            PartyEvent::Routed { request }
+                if self.route.is_some_and(|(id, _)| id == request) =>
+            {
+                self.route = None;
+                out.selected_device =
+                    self.view.routing.take().and_then(|route| {
+                        match route.action {
+                            DeviceOperation::Add => Some(route.from),
+                            DeviceOperation::Move => Some(route.to),
+                            DeviceOperation::Remove => None,
+                        }
+                    });
+                self.view.problem = None;
+            }
+            PartyEvent::ReleaseDevice { room, member, stop }
+                if self.devices
+                    && self.view.current.as_ref().is_some_and(|r| {
+                        r.room == room
+                            && r.members
+                                .iter()
+                                .any(|s| s.id == member && s.yours)
+                    }) =>
+            {
+                let watching = !self.view.browsing;
+                self.clear(None, out);
+                out.effect = (stop && watching).then_some(PartyEffect::Stop);
+            }
             PartyEvent::Watching { request }
                 if self.returning.is_some_and(|(id, _)| id == request) =>
             {
@@ -433,7 +504,8 @@ impl PartyClient {
                     return;
                 };
                 match &pending.request {
-                    PartyRequest::Join { .. }
+                    PartyRequest::AcceptDevice { host: None, .. }
+                    | PartyRequest::Join { .. }
                     | PartyRequest::JoinOwn { .. } => {
                         self.view.browsing = snapshot.media.is_none();
                         Self::load(&snapshot, out);
@@ -441,7 +513,11 @@ impl PartyClient {
                     PartyRequest::Open { .. } if snapshot.media.is_none() => {
                         self.view.browsing = true;
                     }
-                    PartyRequest::Create { target, .. }
+                    PartyRequest::AcceptDevice {
+                        host: Some(DeviceStart { target, .. }),
+                        ..
+                    }
+                    | PartyRequest::Create { target, .. }
                         if Some(*target) == snapshot.target() => {}
                     PartyRequest::Resume { room } if *room == snapshot.room => {
                         if !self.update(&snapshot, true, out) {
@@ -476,7 +552,12 @@ impl PartyClient {
                 }
             }
             PartyEvent::Refused { request, problem } => {
-                if self.pending.as_ref().is_some_and(|p| p.id == request) {
+                if self.route.is_some_and(|(id, _)| id == request) {
+                    self.route = None;
+                    self.view.routing = None;
+                    self.view.problem = Some(problem);
+                } else if self.pending.as_ref().is_some_and(|p| p.id == request)
+                {
                     self.clear(Some(problem), out);
                 } else if self.returning.is_some_and(|(id, _)| id == request) {
                     self.returning = None;
@@ -508,9 +589,13 @@ impl PartyClient {
         }
         match input {
             PartyInput::Welcome { boot, version } => {
-                self.view.available =
-                    matches!(version, Some(1 | PARTY_VERSION));
-                self.view.continuous = version == Some(PARTY_VERSION);
+                self.devices = version == Some(DEVICES_VERSION);
+                self.view.available = matches!(
+                    version,
+                    Some(1 | PARTY_VERSION | DEVICES_VERSION)
+                );
+                self.view.continuous =
+                    matches!(version, Some(PARTY_VERSION | DEVICES_VERSION));
                 if self.boot.is_some_and(|old| old != boot)
                     || !self.view.available
                 {
@@ -546,7 +631,61 @@ impl PartyClient {
                     }
                 }
             }
+            PartyInput::Prepare {
+                prompt,
+                accepting,
+                occupied,
+                session,
+                start,
+            } => {
+                if self.devices && self.view.available {
+                    let ticket = prompt.ticket;
+                    let permitted = match prompt.local_request {
+                        Some(request) => self
+                            .route
+                            .is_some_and(|(active, _)| active == request),
+                        None => accepting && self.route.is_none(),
+                    };
+                    let ready = permitted
+                        && self.view.current.is_none()
+                        && self.pending.is_none()
+                        && session.as_ref().map(DeviceSession::from)
+                            == prompt.expected
+                        && if prompt.hosting {
+                            start.is_some_and(|s| {
+                                prompt
+                                    .expected
+                                    .is_none_or(|e| e.item == s.target.item)
+                            })
+                        } else {
+                            !occupied || prompt.expected.is_some()
+                        };
+                    if ready {
+                        let host = if prompt.hosting { start } else { None };
+                        self.request(
+                            PartyRequest::AcceptDevice { ticket, host },
+                            now,
+                            &mut out,
+                        );
+                    } else {
+                        self.send(
+                            PartyRequest::DeclineDevice { ticket },
+                            &mut out,
+                        );
+                    }
+                }
+            }
             PartyInput::Disconnected => {
+                // Routed admissions are link-bound. A fresh connection cannot
+                // replay an offer against a different local player.
+                self.route = None;
+                self.view.routing = None;
+                if self.pending.as_ref().is_some_and(|p| {
+                    matches!(p.request, PartyRequest::AcceptDevice { .. })
+                }) {
+                    self.withdraw(&mut out, now);
+                    self.clear(Some(PartyProblem::Disconnected), &mut out);
+                }
                 self.view.available = false;
                 if self.returning.take().is_some() {
                     self.view.joining = false;
@@ -577,6 +716,11 @@ impl PartyClient {
                 self.local_player(input, &mut out, now);
             }
             PartyInput::Tick => {
+                if self.route.is_some_and(|(_, until)| now >= until) {
+                    self.route = None;
+                    self.view.routing = None;
+                    self.view.problem = Some(PartyProblem::Disconnected);
+                }
                 if self.returning.is_some_and(|(_, until)| now >= until) {
                     self.local_player(PartyInput::Browse, &mut out, now);
                     self.view.problem = Some(PartyProblem::Disconnected);

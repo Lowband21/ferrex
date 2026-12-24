@@ -1,13 +1,16 @@
 //! One measured focus scope for mouse, keyboard, gamepad and couch mode.
+use super::super::surface::{self, semibold};
 use super::*;
+use crate::common::ui_utils::icon_text_with_size as icon;
 use crate::{
     domains::ui::{
         shell_ui::remote_scope,
         theme::{self, Button, MediaServerTheme as Palette},
-        views::components::primitives::PinnedPanel,
-        widgets::keyboard_action::{
-            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, PinnedPanel,
+            form_scrollbar,
         },
+        views::library_surface::card_text::{self, Treatment},
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
@@ -18,6 +21,8 @@ use iced::{
         text_input,
     },
 };
+use lucide_icons::Icon;
+use std::borrow::Cow;
 
 fn msg(input: Input) -> DomainMessage {
     DomainMessage::Remote(Message::Party(Box::new(input)))
@@ -59,7 +64,7 @@ fn status_detail(health: PartyHealth) -> &'static str {
     }
 }
 
-fn problem(reason: PartyProblem) -> &'static str {
+pub(in crate::remote) fn problem(reason: PartyProblem) -> &'static str {
     match reason {
         PartyProblem::Unavailable => {
             "Check the code, your watch party permissions and access to this title on the same server."
@@ -91,7 +96,13 @@ fn problem(reason: PartyProblem) -> &'static str {
 }
 
 struct Style<'s> {
-    sizes: &'s SizeProvider,
+    sizes: Cow<'s, SizeProvider>,
+    tv: bool,
+    pause: bool,
+    narrow: bool,
+    accent: iced::Color,
+    pad: f32,
+    small: f32,
     colors: SurfaceTokens,
     body: f32,
     title: f32,
@@ -100,24 +111,97 @@ struct Style<'s> {
 
 impl<'s> Style<'s> {
     fn new(state: &'s State) -> Self {
-        let sizes = &state.domains.ui.state.size_provider;
-        let colors = SurfaceTokens::from_sizes(sizes);
+        let sizes = surface::panel_sizes(state);
+        let colors = SurfaceTokens::from_sizes(&sizes);
         let tv = state.interface_mode.is_tenfoot();
+        let narrow =
+            state.window_size.width < sizes.scale(if tv { 965. } else { 748. });
+        let tight = state.window_size.width < sizes.scale(500.)
+            || state.window_size.height < sizes.scale(380.);
         Self {
-            sizes,
             colors,
+            tv,
+            pause: view(state).current.as_ref().is_some_and(|room| {
+                room.timeline.rate_ppm > 0 && !room.waiting
+            }),
+            narrow,
             body: if tv {
                 sizes.font.subtitle
             } else {
                 sizes.font.body
             },
-            title: if tv {
+            small: if tv {
+                sizes.font.body_lg
+            } else {
+                sizes.font.caption
+            },
+            title: if tight {
+                sizes.font.body
+            } else if tv {
                 sizes.font.display
             } else {
                 sizes.font.title
             },
+            pad: if tight {
+                sizes.spacing.sm
+            } else if tv {
+                sizes.spacing.lg
+            } else {
+                sizes.scale(20.)
+            },
             secondary: colors.secondary(Palette::TEXT_SECONDARY),
+            accent: colors.focus(crate::infra::theme::accent::focus_on_slate(
+                theme::design_accent(),
+            )),
+            sizes,
         }
+    }
+
+    fn card<'a>(
+        &self,
+        content: impl Into<Element<'a, DomainMessage>>,
+        width: Length,
+        active: bool,
+    ) -> Element<'a, DomainMessage> {
+        let fill = surface::card_color(self.colors, self.accent, active);
+        let edge = if active {
+            self.accent.scale_alpha(0.32)
+        } else {
+            self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
+        };
+        let radius = self.colors.card_radius(self.sizes.scale(12.));
+        container(content.into())
+            .width(width)
+            .padding(self.sizes.spacing.md)
+            .style(move |_| container::Style {
+                background: Some(fill.into()),
+                border: iced::Border {
+                    color: edge,
+                    width: 1.,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    }
+
+    fn heading<'a>(
+        &self,
+        glyph: Icon,
+        title: &'static str,
+    ) -> Element<'a, DomainMessage> {
+        let size = if self.tv {
+            self.sizes.font.title
+        } else {
+            self.sizes.font.subtitle
+        };
+        row![
+            icon(glyph, size).color(self.accent),
+            text(title).size(size).font(semibold())
+        ]
+        .spacing(self.sizes.spacing.sm)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     fn action<'a>(
@@ -136,24 +220,81 @@ impl<'s> Style<'s> {
             Input::Catalog(PartyCatalog::Channels, _) => Length::FillPortion(2),
             _ => Length::Shrink,
         };
+        let label = label.into();
+        let glyph = match &message {
+            Input::People | Input::Open => Some(Icon::Users),
+            Input::Queue => Some(Icon::ListVideo),
+            Input::Copy => Some(Icon::Copy),
+            Input::Start => Some(Icon::Plus),
+            Input::Join | Input::JoinOwn(_) => Some(Icon::LogIn),
+            Input::Watch => Some(Icon::MonitorPlay),
+            Input::Toggle => {
+                Some(if self.pause { Icon::Pause } else { Icon::Play })
+            }
+            Input::Catalog(PartyCatalog::Channels, _) => Some(Icon::Tv),
+            Input::Catalog(PartyCatalog::Titles { .. }, 0) => {
+                Some(Icon::Search)
+            }
+            Input::Stop => Some(Icon::Square),
+            Input::End => Some(Icon::CircleStop),
+            Input::Leave => Some(Icon::LogOut),
+            Input::Share => Some(Icon::SlidersHorizontal),
+            Input::Transfer(_) => Some(Icon::Crown),
+            Input::Refresh | Input::Resync => Some(Icon::RefreshCw),
+            Input::Back => Some(Icon::ArrowLeft),
+            Input::Erase => Some(Icon::Delete),
+            Input::Choose(true) => Some(Icon::Play),
+            Input::Choose(false) => Some(Icon::Plus),
+            Input::Edit(_, PartyEdit::Earlier) => Some(Icon::ArrowUp),
+            Input::Edit(_, PartyEdit::Later) => Some(Icon::ArrowDown),
+            Input::Edit(_, PartyEdit::Remove) => Some(Icon::Minus),
+            Input::Close => Some(Icon::X),
+            Input::Find => Some(Icon::Search),
+            Input::Confirm => Some(Icon::Check),
+            _ => None,
+        };
+        let tab = matches!(message, Input::People | Input::Queue);
         let message = msg(message);
         let primary = matches!(role, Button::Primary);
-        let b = button(text(label.into()).size(self.body))
+        let size = if self.tv { self.body } else { self.small };
+        let label = text(label).size(size).font(semibold());
+        let content: Element<'a, DomainMessage> = match glyph {
+            Some(glyph) => row![icon(glyph, size * 1.12), label]
+                .spacing(self.sizes.spacing.sm)
+                .align_y(Alignment::Center)
+                .into(),
+            None => label.into(),
+        };
+        let b = button(content)
             .width(width)
             .on_press(message.clone())
-            .padding([self.sizes.scale(10.), self.sizes.scale(15.)])
-            .style(theme::resolved_button_style(self.colors, role));
-        if primary {
-            keyboard_action_with_id_and_focus_ring(
-                b,
-                message,
-                self.sizes.scale,
-                id,
-                Palette::BLACK,
-            )
+            .padding([size * 0.62, size * 0.82]);
+        let (b, outline) = if tab {
+            let style = ControlStyle::new(&self.sizes).button(
+                ControlRole::Secondary,
+                ControlState {
+                    selected: primary,
+                    focused: false,
+                },
+            );
+            (b.style(style), self.accent)
         } else {
-            keyboard_action_with_id(b, message, self.sizes.scale, id)
-        }
+            let action = match role {
+                Button::Primary => Some(ControlRole::Primary),
+                Button::Secondary => Some(ControlRole::Secondary),
+                Button::Text => Some(ControlRole::Quiet),
+                _ => None,
+            };
+            if let Some(action) = action {
+                surface::control(b, action, &self.sizes, self.accent, self.tv)
+            } else {
+                (
+                    b.style(theme::resolved_button_style(self.colors, role)),
+                    self.accent,
+                )
+            }
+        };
+        surface::action(b, message, id, &self.sizes, outline, self.tv)
     }
 
     fn detail<'a>(
@@ -161,7 +302,7 @@ impl<'s> Style<'s> {
         copy: impl Into<String>,
     ) -> Element<'a, DomainMessage> {
         text(copy.into())
-            .size(self.body)
+            .size(self.small)
             .color(self.secondary)
             .into()
     }
@@ -186,33 +327,57 @@ fn lobby<'a>(
     if v.joining {
         return body.push(style.detail("Checking access to this title…"));
     }
+    let mut host = column![style.heading(Icon::Users, "Invite people")]
+        .spacing(gap * 1.5)
+        .width(Length::Fill);
     if playing_here(state).is_some() {
-        body = body.push(style.action(
-            "Start a party here", Input::Start, "party-start", Button::Primary,
-        ))
-            .push(style.detail("Pauses this scene while people join. Everyone can control playback until you switch to host only."));
+        host = host
+            .push(style.detail("Pause this title while people join. You decide who controls playback."))
+            .push(style.action(
+                "Start a party here", Input::Start, "party-start", Button::Secondary,
+            ));
     } else if v.continuous
         && state.domains.player.state.current_media_id.is_none()
     {
-        body = body
+        host = host
+            .push(style.detail(
+                "Invite people first, then pick a movie, episode or channel.",
+            ))
             .push(style.action(
                 "Start a party",
                 Input::Start,
                 "party-start",
-                Button::Primary,
-            ))
-            .push(style.detail(
-                "Invite people first, then pick a movie, episode or channel.",
+                Button::Secondary,
             ));
     } else {
-        body = body.push(
+        host = host.push(
             style.detail("Play a movie or episode here to host a party."),
         );
     }
-    if !v.rooms.is_empty() {
-        body = body.push(text("On your devices").size(style.body));
-        for room in &v.rooms {
-            body = body.push(style.action(
+    let mut join = column![
+        style.heading(Icon::LogIn, "Join with a code"),
+        style.detail("Enter the six characters from your host.")
+    ]
+    .spacing(gap * 1.5)
+    .width(Length::Fill);
+    // A same-account room already shown in Devices has its own Add
+    // action. Older hosts still need the original local join entry.
+    let legacy: Vec<_> = v
+        .rooms
+        .iter()
+        .filter(|r| {
+            !state.remote.roster.as_ref().is_some_and(|roster| {
+                roster.devices.iter().any(|d| {
+                    d.routing.as_ref().is_some_and(|cap| cap.supported)
+                        && d.group().is_some_and(|g| g.room == r.room)
+                })
+            })
+        })
+        .collect();
+    if !legacy.is_empty() {
+        host = host.push(text("Other watch parties").size(style.body));
+        for room in legacy {
+            host = host.push(style.action(
                 format!(
                     "Join {}  ·  {} watching",
                     room.device.as_str(),
@@ -224,9 +389,6 @@ fn lobby<'a>(
             ));
         }
     }
-    body = body
-        .push(text("Join with a code").size(style.sizes.font.title))
-        .push(style.detail("Use the host’s six characters on this server."));
     let code = &state.remote.party.code;
     if state.interface_mode.is_tenfoot() {
         let mut characters = code
@@ -236,7 +398,7 @@ fn lobby<'a>(
             .collect::<Vec<_>>();
         characters.insert(3, ' ');
         let characters: String = characters.into_iter().collect();
-        body = body.push(
+        join = join.push(
             row![
                 text(characters)
                     .font(iced::Font::MONOSPACE)
@@ -269,24 +431,26 @@ fn lobby<'a>(
                         .width(Length::Fill)
                         .center(),
                 )
-                .width(style.sizes.scale(58.))
+                .width(style.sizes.scale(52.))
                 .padding(style.sizes.scale(10.))
                 .style(theme::resolved_button_style(
                     style.colors,
                     Button::Secondary,
                 ))
                 .on_press(message.clone());
-                keys = keys.push(keyboard_action_with_id(
+                keys = keys.push(surface::action(
                     button,
                     message,
-                    style.sizes.scale,
                     format!("party-key-{key}"),
+                    &style.sizes,
+                    style.accent,
+                    style.tv,
                 ));
             }
-            body = body.push(keys.wrap());
+            join = join.push(keys.wrap());
         }
     } else {
-        body = body.push(
+        join = join.push(
             row![
                 text_input("Party code", code)
                     .id("party-code")
@@ -310,12 +474,22 @@ fn lobby<'a>(
             .spacing(gap),
         );
     }
-    body.push(style.action(
-        "Refresh my devices",
-        Input::Refresh,
-        "party-refresh",
-        Button::Text,
-    ))
+    if style.narrow {
+        body = body.push(style.card(host, Length::Fill, false));
+        body.push(style.card(join, Length::Fill, true))
+    } else {
+        body.push(
+            row![
+                style.card(host, Length::FillPortion(2), false),
+                style.card(
+                    join,
+                    Length::FillPortion(if style.tv { 4 } else { 3 }),
+                    true
+                )
+            ]
+            .spacing(gap * 1.5),
+        )
+    }
 }
 
 fn in_room<'a>(
@@ -380,78 +554,39 @@ fn in_room<'a>(
                 body.push(style.detail(format!("Channel · {}", name.as_str())));
         }
     }
-    body = body.push(
-        row![
-            text(
-                room.media
-                    .as_ref()
-                    .map_or("Nothing playing", |m| m.title.as_str())
-            )
-            .size(style.sizes.font.title),
-            style.detail(status),
-        ]
-        .spacing(style.sizes.spacing.md)
-        .align_y(Alignment::Center)
-        .wrap(),
-    );
-    if !disconnected && room.media.is_some() && room.programme.is_some() {
-        let mut actions = row![].spacing(gap);
-        if view(state).browsing {
-            actions = actions.push(style.action(
-                "Return to playback",
+    let playing = column![
+        card_text::styled(
+            None,
+            room.media
+                .as_ref()
+                .map_or("Nothing playing", |m| m.title.as_str())
+                .to_owned(),
+            if style.tv {
+                style.sizes.font.title_lg
+            } else {
+                style.sizes.font.subtitle
+            },
+            2,
+            style.colors.primary(Palette::TEXT_PRIMARY),
+            Treatment::Heading
+        ),
+        style.detail(status),
+    ]
+    .spacing(gap * 0.5)
+    .width(Length::Fill);
+    let queue = matches!(state.remote.party.page, Page::Queue);
+    let mut transport = Vec::new();
+    if !disconnected && room.media.is_some() {
+        if view(state).browsing && room.programme.is_some() {
+            transport.push(style.action(
+                "Watch here",
                 Input::Watch,
                 "party-return",
-                Button::Primary,
-            ));
-        }
-        if room.host() {
-            actions = actions.push(style.action(
-                "Stop for everyone",
-                Input::Stop,
-                "party-stop",
                 Button::Secondary,
             ));
         }
-        if view(state).browsing || room.host() {
-            body = body.push(actions.wrap());
-        }
-    }
-    if let Some(p) = &room.programme
-        && matches!(state.remote.party.page, Page::Queue)
-    {
-        return choices(state, room, p, style, body);
-    }
-    if let Some(code) =
-        room.code.as_ref().and_then(|v| normalized_code(v.as_str()))
-        && !disconnected
-    {
-        body = body
-            .push(
-                row![
-                    text(format!("{}  {}", &code[..3], &code[3..]))
-                        .font(iced::Font::MONOSPACE)
-                        .size(style.title * 1.3),
-                    style.action(
-                        if state.remote.party.copied {
-                            "Copied"
-                        } else {
-                            "Copy code"
-                        },
-                        Input::Copy,
-                        "party-copy",
-                        Button::Secondary
-                    )
-                ]
-                .spacing(gap)
-                .align_y(Alignment::Center)
-                .wrap(),
-            )
-            .push(style.detail("Share this code with people on your server."));
-    }
-    if !disconnected && room.media.is_some() {
-        let mut actions = row![].spacing(gap);
-        if room.can_control() {
-            actions = actions.push(style.action(
+        if !queue && room.can_control() {
+            transport.push(style.action(
                 if room.waiting {
                     "Play anyway"
                 } else if running {
@@ -464,26 +599,85 @@ fn in_room<'a>(
                 Button::Primary,
             ));
         }
-        if state.remote.party.bound.is_some() {
-            actions = actions.push(style.action(
-                "Resync here",
-                Input::Resync,
-                "party-resync",
+        if room.host() && room.programme.is_some() {
+            transport.push(style.action(
+                "Stop for everyone",
+                Input::Stop,
+                "party-stop",
                 Button::Secondary,
             ));
-            if let Some(me) = room.members.iter().find(|m| m.yours) {
-                actions = actions.push(style.detail(health(me.health)));
-            }
         }
-        body = body.push(actions.align_y(Alignment::Center).wrap());
     }
-    body = body.push(style.detail(if room.shared {
+    let panel: Element<'a, DomainMessage> = if transport.is_empty() {
+        playing.into()
+    } else if style.narrow || transport.len() > 2 {
+        column![
+            playing,
+            widget::Row::with_children(transport).spacing(gap).wrap()
+        ]
+        .spacing(gap)
+        .into()
+    } else {
+        row![playing, widget::Row::with_children(transport).spacing(gap)]
+            .align_y(Alignment::Center)
+            .spacing(gap)
+            .into()
+    };
+    body = body.push(style.card(panel, Length::Fill, true));
+    if let Some(p) = &room.programme
+        && queue
+    {
+        return choices(state, room, p, style, body);
+    }
+    if let Some(code) =
+        room.code.as_ref().and_then(|v| normalized_code(v.as_str()))
+        && !disconnected
+    {
+        let invitation = column![
+            style.heading(Icon::Ticket, "Invite code"),
+            style.detail("Share with people on your server.")
+        ]
+        .width(Length::Fill)
+        .spacing(gap * 0.5);
+        let value = text(format!("{} {}", &code[..3], &code[3..]))
+            .font(iced::Font::MONOSPACE)
+            .size(style.title * 1.12)
+            .color(style.accent);
+        let copy = style.action(
+            if state.remote.party.copied {
+                "Copied"
+            } else {
+                "Copy code"
+            },
+            Input::Copy,
+            "party-copy",
+            Button::Secondary,
+        );
+        let code: Element<'a, DomainMessage> = if style.narrow {
+            column![
+                invitation,
+                row![value, copy]
+                    .spacing(gap)
+                    .align_y(Alignment::Center)
+                    .wrap()
+            ]
+            .spacing(gap)
+            .into()
+        } else {
+            row![invitation, value, copy]
+                .spacing(gap * 2.)
+                .align_y(Alignment::Center)
+                .into()
+        };
+        body = body.push(style.card(code, Length::Fill, false));
+    }
+    let access = style.detail(if room.shared {
         "Everyone can play, pause and seek."
     } else {
         "Only the host can control playback."
-    }));
+    });
     if room.host() && !disconnected {
-        body = body.push(style.action(
+        let share = style.action(
             if room.shared {
                 "Switch to host only"
             } else {
@@ -492,11 +686,40 @@ fn in_room<'a>(
             Input::Share,
             "party-share",
             Button::Secondary,
-        ));
+        );
+        if style.narrow {
+            body = body.push(column![access, share].spacing(gap));
+        } else {
+            body = body.push(
+                row![access, Space::new().width(Length::Fill), share]
+                    .align_y(Alignment::Center)
+                    .spacing(gap),
+            );
+        }
+    } else {
+        body = body.push(access);
+    }
+    if !disconnected
+        && room.media.is_some()
+        && state.remote.party.bound.is_some()
+    {
+        let mut controls = row![style.action(
+            "Resync here",
+            Input::Resync,
+            "party-resync",
+            Button::Secondary
+        )]
+        .spacing(gap);
+        if let Some(me) = room.members.iter().find(|m| m.yours) {
+            controls = controls.push(style.detail(health(me.health)));
+        }
+        body = body.push(controls.align_y(Alignment::Center).wrap());
     }
     body = body.push(
-        text(format!("Screens  ·  {} of 10", room.members.len()))
-            .size(style.body),
+        text(format!("Screens · {} of 10", room.members.len()))
+            .size(style.small)
+            .color(style.secondary)
+            .font(semibold()),
     );
     for (index, m) in room.members.iter().enumerate() {
         let name = format!(
@@ -505,16 +728,35 @@ fn in_room<'a>(
             if m.yours { " · You" } else { "" },
             if m.host { " · Host" } else { "" }
         );
-        let details = column![
-            text(name).size(style.body),
-            style.detail(format!(
-                "{} {}  ·  {}",
-                m.platform.as_str(),
-                index + 1,
-                health(m.health)
-            ))
+        let glyph = match m.platform.as_str() {
+            "TV" => Icon::Tv,
+            "Android" | "iOS" => Icon::Smartphone,
+            _ => Icon::Monitor,
+        };
+        let details = row![
+            icon(glyph, style.body * 1.25).color(if m.host {
+                style
+                    .colors
+                    .focus(crate::infra::theme::accent::focus_on_slate(
+                        theme::design_accent(),
+                    ))
+            } else {
+                style.secondary
+            }),
+            column![
+                text(name).size(style.body).font(semibold()),
+                style.detail(format!(
+                    "{} {}  ·  {}",
+                    m.platform.as_str(),
+                    index + 1,
+                    health(m.health)
+                ))
+            ]
+            .spacing(3)
+            .width(Length::Fill)
         ]
-        .spacing(3)
+        .spacing(gap * 1.5)
+        .align_y(Alignment::Center)
         .width(Length::Fill);
         if !m.yours
             && m.can_host
@@ -531,8 +773,11 @@ fn in_room<'a>(
             let line = row![details, action]
                 .spacing(gap)
                 .align_y(Alignment::Center);
-            body = body
-                .push(container(line).padding([gap, 0.0]).width(Length::Fill));
+            body = body.push(
+                container(style.card(line, Length::Fill, false))
+                    .width(Length::Fill)
+                    .id(controller::member_card_id(m.id)),
+            );
         } else {
             // A viewer has no transfer buttons. Give every row a real action
             // so D-pad movement can reveal the full roster, including guests.
@@ -548,19 +793,21 @@ fn in_room<'a>(
                 content = content.push(style.detail(status_detail(m.health)));
             }
             let message = msg(Input::Details(m.id));
-            let row = button(content)
+            let row = button(style.card(content, Length::Fill, m.yours))
                 .on_press(message.clone())
-                .padding(gap)
+                .padding(0)
                 .width(Length::Fill)
                 .style(theme::resolved_button_style(
                     style.colors,
                     Button::Text,
                 ));
-            body = body.push(keyboard_action_with_id(
+            body = body.push(surface::action(
                 row,
                 message,
-                style.sizes.scale,
                 format!("party-screen-{}", m.id),
+                &style.sizes,
+                style.accent,
+                style.tv,
             ));
         }
     }
@@ -593,16 +840,12 @@ pub(in crate::remote) fn panel<'a>(
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
     let style = Style::new(state);
-    let sizes = style.sizes;
+    let sizes = style.sizes.as_ref();
     let v = view(state);
     let party = &state.remote.party;
     let mut body = column![]
-        .spacing(if state.interface_mode.is_tenfoot() {
-            sizes.spacing.sm
-        } else {
-            sizes.spacing.md
-        })
-        .padding(sizes.spacing.sm)
+        .spacing(sizes.spacing.sm * 1.4)
+        .padding(2.)
         .width(Length::Fill);
     let mut footer =
         row![].spacing(sizes.spacing.sm).align_y(Alignment::Center);
@@ -686,6 +929,14 @@ pub(in crate::remote) fn panel<'a>(
             "remote-close",
             Button::Secondary,
         ));
+        if v.current.is_none() && v.available && !admitting(state) {
+            footer = footer.push(style.action(
+                "Refresh parties",
+                Input::Refresh,
+                "party-refresh",
+                Button::Text,
+            ));
+        }
         if v.current.is_some()
             && !admitting(state)
             && matches!(party.page, Page::People)
@@ -699,7 +950,8 @@ pub(in crate::remote) fn panel<'a>(
         }
     }
     let mut header = row![
-        text("Watch party").size(style.title),
+        icon(Icon::Users, style.title).color(style.accent),
+        text("Watch party").size(style.title).font(semibold()),
         Space::new().width(Length::Fill)
     ]
     .align_y(Alignment::Center)
@@ -709,31 +961,36 @@ pub(in crate::remote) fn panel<'a>(
             "Close",
             Input::Close,
             "party-close",
-            Button::Secondary,
+            Button::Text,
         ));
     }
     let dialog = container(
         PinnedPanel::new(
-            scrollable(body).id("party-body").height(Length::Shrink),
+            scrollable(body)
+                .id("party-body")
+                .direction(form_scrollbar(sizes))
+                .height(Length::Shrink),
             footer.wrap(),
         )
         .header(header)
-        .spacing(sizes.spacing.md),
+        .spacing(sizes.spacing.sm * 1.5),
     )
     .id("party-dialog")
-    .width(sizes.scale(if state.interface_mode.is_tenfoot() {
-        680.
+    .width(sizes.scale(if party.confirm.is_some() || admitting(state) {
+        if style.tv { 610. } else { 472. }
+    } else if style.tv {
+        930.
     } else {
-        540.
+        750.
     }))
-    .max_height((state.window_size.height - sizes.spacing.lg * 2.).max(1.))
-    .padding(sizes.spacing.lg)
+    .max_height((state.window_size.height - style.pad * 2.).max(1.))
+    .padding(style.pad)
     .style(theme::resolved_modal_style(style.colors));
     let modal = widget::opaque(
         container(dialog)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
-            .padding(sizes.spacing.md)
+            .padding(style.pad)
             .style(theme::resolved_modal_backdrop(style.colors)),
     );
     widget::stack![content, remote_scope::controller_scope(state, modal)].into()

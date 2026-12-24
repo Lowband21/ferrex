@@ -14,6 +14,16 @@ pub const MAX_SCREENS: usize = 10;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyRequest {
     Discover,
+    Route {
+        route: crate::devices::DeviceRoute,
+    },
+    AcceptDevice {
+        ticket: Uuid,
+        host: Option<crate::devices::DeviceStart>,
+    },
+    DeclineDevice {
+        ticket: Uuid,
+    },
     /// Create an empty room while browsing.
     Open {
         shared: bool,
@@ -277,6 +287,19 @@ pub enum PartyProblem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PartyEvent {
+    PrepareDevice {
+        prompt: crate::devices::DevicePrompt,
+    },
+    Routed {
+        request: Uuid,
+    },
+    /// Only the named seat can release its bound output. The last screen
+    /// of an automatic group keeps playing as an ordinary solo session.
+    ReleaseDevice {
+        room: Uuid,
+        member: Uuid,
+        stop: bool,
+    },
     /// This screen can now open a delivery for the requested occurrence.
     Watching {
         request: Uuid,

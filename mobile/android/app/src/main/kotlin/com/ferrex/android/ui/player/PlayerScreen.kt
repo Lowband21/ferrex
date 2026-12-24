@@ -969,12 +969,17 @@ private fun PlayerContent(
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
     var queueOpen by remember(session.launchId) { mutableStateOf(false) }
     var localNowPlayingOpen by remember(session.launchId) { mutableStateOf(false) }
+    val channel = channelStatus
+    val channelAvailable = channel == null || (channel.problem == null && !channel.sending &&
+        !channel.pending && !channel.moved && channel.recovery == null)
+    val hasNowPlaying = channelAvailable && (localDevices != null || (queue != null && channel == null))
     // On a phone. The TV has its own controls.
     var controlsVisible by remember { mutableStateOf(false) }
     var barHeight by remember { mutableIntStateOf(0) }
     var filmPanel by remember(session.launchId) { mutableStateOf<FilmPanel?>(null) }
     val film = filmView(session, controlsVisible || filmPanel != null)
     val note by session.note.collectAsState()
+    LaunchedEffect(hasNowPlaying) { if (!hasNowPlaying) localNowPlayingOpen = false }
     LaunchedEffect(videoOnly) {
         if (videoOnly) {
             queueOpen = false
@@ -1055,7 +1060,7 @@ private fun PlayerContent(
                     queue = queue,
                     onOpenQueue = { session.host.queueBinding?.opened(); queueOpen = true },
                     onPictureInPicture = picture?.takeIf { it.canEnter }?.let { it::enter },
-                    onOpenNowPlaying = if (channelStatus != null || (queue == null && localDevices == null)) null
+                    onOpenNowPlaying = if (!hasNowPlaying) null
                         else ({ if (attachment?.let(session::attached) == true) localNowPlayingOpen = true }),
                     showsOrientationLock = windowPolicy.showsOrientationLockControl,
                     orientationLocked = phoneOrientationLocked,
@@ -1112,7 +1117,7 @@ private fun PlayerContent(
             }
         }
 
-        if (!videoOnly && localNowPlayingOpen && channelStatus == null) {
+        if (!videoOnly && localNowPlayingOpen && hasNowPlaying) {
             LocalNowPlayingSheet(
                 player = exoPlayer,
                 queue = queue,
@@ -1125,6 +1130,7 @@ private fun PlayerContent(
                     localNowPlayingOpen = false
                     queueOpen = true
                 },
+                channelTitle = channel?.title,
                 devices = localDevices,
             )
         }

@@ -56,18 +56,24 @@ pub fn controller_scope<'a>(
         false,
     );
     scope.modal = true;
+    // Each modal owns Tab and its own focus target. A saved row from an
+    // earlier visit must never preselect a confirmation or a different room.
+    scope.local_traversal = true;
+    // The invite keypad and host card sit side by side. Elsewhere each
+    // controller page is a column of actions with a fixed header and footer.
+    scope.panel_rows = scope.scene != "party-lobby"
+        && !crate::remote::controller::queue_is_open(state);
+    scope.saved = None;
+    scope
+        .card_ids
+        .extend(crate::remote::controller::card_ids(state));
     scope.authority = None;
     scope.allow_header = false;
     scope.header = false;
     scope.reveal_on_layout = true;
-    scope.reveal_on_reflow = crate::remote::party::is_open(state);
-    scope.back = DomainMessage::Remote(
-        if crate::remote::controller::queue_is_open(state) {
-            crate::remote::Message::CloseQueue
-        } else {
-            crate::remote::Message::CloseController
-        },
-    );
+    scope.reveal_on_reflow = true;
+    scope.back =
+        DomainMessage::Remote(crate::remote::controller::back_message(state));
     Element::new(scope)
 }
 pub fn controller_input(
@@ -77,13 +83,9 @@ pub fn controller_input(
     use crate::common::{focus::SpatialAction, messages::DomainUpdateResult};
     if action == SpatialAction::Back {
         return DomainUpdateResult::task(iced::Task::done(
-            DomainMessage::Remote(
-                if crate::remote::controller::queue_is_open(state) {
-                    crate::remote::Message::CloseQueue
-                } else {
-                    crate::remote::Message::CloseController
-                },
-            ),
+            DomainMessage::Remote(crate::remote::controller::back_message(
+                state,
+            )),
         ));
     }
     if !matches!(action, SpatialAction::Move(_) | SpatialAction::Activate) {
@@ -134,7 +136,7 @@ pub fn player_recovery<'a>(
     native.header = false;
     native.allow_header = false;
     native.modal = true;
-    native.recovery = true;
+    native.local_traversal = true;
     // Returning from a confirmation should never re-arm Skip on the next OK.
     native.saved = None;
     native.back = back;
@@ -258,7 +260,8 @@ fn scope_widget<'a>(
         epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
         session: search
             .then_some(state.domains.ui.state.search_sessions.active),
-        recovery: false,
+        local_traversal: false,
+        panel_rows: false,
         modal: search && state.domains.ui.state.search_sessions.confirm_clear,
         back: if search && state.domains.ui.state.search_sessions.confirm_clear
         {
@@ -482,7 +485,8 @@ struct RemoteScope<'a> {
     reveal_on_reflow: bool,
     session: Option<uuid::Uuid>,
     modal: bool,
-    recovery: bool,
+    local_traversal: bool,
+    panel_rows: bool,
     back: DomainMessage,
     authority: Option<crate::common::messages::ContentTaskAuthority>,
     detail: Option<DetailControls>,
@@ -492,6 +496,7 @@ struct RemoteScope<'a> {
 struct Local {
     scene: String,
     focus: SpatialFocusState<Id>,
+    panel_rows: Vec<Vec<(Id, f32)>>,
     composing: bool,
     restore: bool,
     last_move: Option<std::time::Instant>,
@@ -501,6 +506,54 @@ struct Local {
     last_reveal_bounds: Option<Rectangle>,
     keyboard_model:
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
+}
+impl Local {
+    fn move_focus(&mut self, direction: SpatialDirection) {
+        let Some(current) = self.focus.focused() else {
+            self.focus.move_focus(direction);
+            return;
+        };
+        let Some((row, index)) =
+            self.panel_rows
+                .iter()
+                .enumerate()
+                .find_map(|(row, actions)| {
+                    actions
+                        .iter()
+                        .position(|(id, _)| id == current)
+                        .map(|i| (row, i))
+                })
+        else {
+            self.focus.move_focus(direction);
+            return;
+        };
+        let actions = &self.panel_rows[row];
+        let x = actions[index].1;
+        let nearest = |actions: &[(Id, f32)]| {
+            actions
+                .iter()
+                .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                .map(|(id, _)| id.clone())
+        };
+        let next = match direction {
+            SpatialDirection::Up => row
+                .checked_sub(1)
+                .and_then(|i| nearest(&self.panel_rows[i])),
+            SpatialDirection::Down => self
+                .panel_rows
+                .get(row + 1)
+                .and_then(|actions| nearest(actions)),
+            SpatialDirection::Left => {
+                index.checked_sub(1).map(|i| actions[i].0.clone())
+            }
+            SpatialDirection::Right => {
+                actions.get(index + 1).map(|a| a.0.clone())
+            }
+        };
+        if let Some(id) = next {
+            self.focus.focus(id);
+        }
+    }
 }
 #[derive(Clone)]
 struct Region {
@@ -1125,7 +1178,7 @@ impl RemoteScope<'_> {
             SpatialAction::Move(direction) => {
                 let local = tree.state.downcast_mut::<Local>();
                 let before = local.focus.focused().cloned();
-                local.focus.move_focus(direction);
+                local.move_focus(direction);
                 let next = local.focus.focused().cloned();
                 if (before == next || next.is_none())
                     && let Some(message) = self.detail_boundary(direction)
@@ -1413,6 +1466,28 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         let previous = old.clone();
         let entering_or_resized =
             local.restore || local.viewport != Some(node.bounds().size());
+        // The scroller reports document bounds. The pinned footer reports
+        // viewport bounds, which can overlap the middle of a long document.
+        // Use measured rows in traversal order so Down never skips devices
+        // to reach an aligned footer and Left/Right stay on this device.
+        local.panel_rows.clear();
+        if self.panel_rows {
+            local.panel_rows.extend(
+                measured
+                    .nodes
+                    .chunk_by(|a, b| {
+                        a.regions.last().map(|r| &r.id)
+                            == b.regions.last().map(|r| &r.id)
+                            && (a.bounds.center_y() - b.bounds.center_y()).abs()
+                                < a.bounds.height.max(b.bounds.height) * 0.5
+                    })
+                    .map(|row| {
+                        row.iter()
+                            .map(|n| (n.id.clone(), n.bounds.center_x()))
+                            .collect()
+                    }),
+            );
+        }
         local.focus.set_focusables(
             measured
                 .nodes
@@ -1633,7 +1708,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             && !modifiers.logo()
             && !tree.state.downcast_ref::<Local>().composing
         {
-            if self.recovery && matches!(key, Key::Named(Named::Tab)) {
+            if self.local_traversal && matches!(key, Key::Named(Named::Tab)) {
                 if !*repeat {
                     let measured = self.measure(tree, layout, renderer);
                     if !measured.nodes.is_empty() {
@@ -1651,13 +1726,20 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                         let id = measured.nodes[next].id.clone();
                         self.focus(tree, layout, renderer, id.clone());
                         tree.state.downcast_mut::<Local>().focus.focus(id);
+                        self.reveal(
+                            tree,
+                            layout,
+                            renderer,
+                            &measured.nodes[next],
+                        );
                         shell.request_redraw();
                     }
                 }
                 shell.capture_event();
                 return;
             }
-            if self.recovery && matches!(key, Key::Named(Named::Escape)) {
+            if self.local_traversal && matches!(key, Key::Named(Named::Escape))
+            {
                 if !*repeat {
                     shell.publish(self.back.clone());
                 }
@@ -1795,7 +1877,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             if let Some(direction) = direction {
                 let local = tree.state.downcast_mut::<Local>();
                 let before = local.focus.focused().cloned();
-                local.focus.move_focus(direction);
+                local.move_focus(direction);
                 let next = local.focus.focused().cloned();
                 if (before == next || next.is_none())
                     && let Some(message) = self.detail_boundary(direction)

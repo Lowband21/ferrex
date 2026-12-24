@@ -16,6 +16,7 @@ final class WatchPartyTests: XCTestCase {
         let boot = UUID().uuidString.lowercased()
         let room = UUID().uuidString.lowercased()
         var continuous = false
+        var devices = false
         var frames: [ClientFrame] = []
         var playing = false
         private(set) var lastPing: UInt64?
@@ -30,11 +31,11 @@ final class WatchPartyTests: XCTestCase {
             switch frame {
             case .hello(let hello):
                 XCTAssertFalse(hello.state.acceptsRemoteStart)
-                XCTAssertEqual(hello.partyVersion, 2)
+                XCTAssertEqual(hello.partyVersion, 3)
                 XCTAssertNil(hello.state.session)
                 let key = CorpusSession.identity()
                 try respond(["Welcome": ["you": ["account_id": key.account, "client_device_id": key.deviceID.uuidString],
-                                         "boot_id": boot, "party_version": continuous ? 2 : 1, "server_us": 1_000_000]])
+                                         "boot_id": boot, "party_version": devices ? 3 : (continuous ? 2 : 1), "server_us": 1_000_000]])
             case .ping(let sent, _):
                 try respond(["Pong": ["c0": sent, "s1": sent, "s2": sent]])
                 lastPing = sent
@@ -173,12 +174,17 @@ final class WatchPartyTests: XCTestCase {
             window.isHidden = true
         }
         host.view.layoutIfNeeded()
-        party.open()
-        try await playerEventually("The invitation did not appear", seconds: 5) {
+        party.openDevices()
+        try await playerEventually("The device sheet did not appear", seconds: 5) {
             party.state.available && host.presentedViewController?.viewIfLoaded?.window != nil
                 && host.presentedViewController?.isBeingPresented == false
         }
         let sheet = try XCTUnwrap(host.presentedViewController)
+        XCTAssertTrue(party.devicesOpen)
+        party.open()
+        await Task.yield()
+        XCTAssertFalse(party.devicesOpen)
+        XCTAssertTrue(host.presentedViewController === sheet)
         XCTAssertTrue(player.owner.plays.isEmpty)
         party.edit("ABC 234")
         party.join()
@@ -399,5 +405,117 @@ final class WatchPartyTests: XCTestCase {
         try await playerEventually { !player.owner.plays.isEmpty }
         XCTAssertEqual(player.owner.plays.map(\.startMS), [3_000])
         XCTAssertFalse(delayed.controlling)
+    }
+    @MainActor
+    func testMovingAnotherScreenKeepsThisPhonesSeatAndExcludesOtherRooms() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.devices = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        party.open()
+        try await playerEventually { party.state.continuous }
+        party.start()
+        try await playerEventually { party.room != nil }
+        let you = try XCTUnwrap(party.you)
+        func screen(_ name: String, room: String?, local: Bool = false) -> [String: Any] {
+            var routing: [String: Any] = ["supported": true]
+            if let room {
+                routing["group"] = ["room": room, "member": UUID().uuidString, "host": local,
+                                    "health": "Browsing", "playing": false, "screens": 2, "removable": true] as [String: Any]
+            }
+            return ["key": ["account_id": you.accountId, "client_device_id": local ? you.clientDeviceId : UUID().uuidString],
+                    "caps": ["video": true, "audio": false],
+                    "state": ["name": name, "volume_ppm": 500_000, "background": false, "accepts_remote_start": !local] as [String: Any],
+                    "presence": "Online", "platform": local ? "ios" : "android-tv", "routing": routing]
+        }
+        let screens = [screen("Phone", room: peer.room, local: true), screen("Bedroom", room: peer.room),
+                       screen("Office", room: UUID().uuidString), screen("Living room", room: nil)]
+        try peer.respond(["Roster": ["boot_id": peer.boot, "rev": 1, "devices": screens] as [String: Any]])
+        try await playerEventually { party.screens.count == 4 }
+        party.openDevices()
+        let office = try XCTUnwrap(party.screens.first { $0.name == "Office" })
+        XCTAssertFalse(party.canSelect(office))
+        party.select(office)
+        XCTAssertEqual(party.source?.key, you)
+        let bedroom = try XCTUnwrap(party.screens.first { $0.name == "Bedroom" })
+        party.select(bedroom)
+        let target = try XCTUnwrap(party.screens.first { $0.name == "Living room" })
+        let move = try XCTUnwrap(target.actions.moveGroup)
+        XCTAssertEqual(move.from, bedroom.device.key)
+        party.routeDevice(target, move)
+        var moveID: String? {
+            for case let .intent(id, .party(.route(route))) in peer.frames where route == move { return id }
+            return nil
+        }
+        try await playerEventually { party.state.routing == move && moveID != nil }
+        try peer.respond(["Party": ["Routed": ["request": try XCTUnwrap(moveID)]]])
+        var moved = screens
+        moved[1]["routing"] = ["supported": true]
+        moved[3]["routing"] = screen("Living room", room: peer.room)["routing"]
+        try peer.respond(["Roster": ["boot_id": peer.boot, "rev": 2, "devices": moved] as [String: Any]])
+        try await playerEventually { party.state.routing == nil && party.source?.key == target.device.key }
+        XCTAssertEqual(party.room?.room, peer.room)
+        XCTAssertTrue(player.owner.plays.isEmpty)
+    }
+
+    @MainActor
+    func testDevicePickerOnlyAdmitsAnInvitationForTheCurrentLocalPress() async throws {
+        let player = PlayerHarness()
+        let peer = Peer()
+        peer.devices = true
+        let party = makeParty(player, peer: peer, file: PlayerHarness.file)
+        defer { party.reset() }
+        party.openDevices()
+        try await playerEventually { party.state.available }
+        let you = try XCTUnwrap(party.you)
+        let tv = UUID().uuidString.lowercased()
+        func device(_ id: String, _ name: String, session: [String: Any]?) -> [String: Any] {
+            var state: [String: Any] = ["name": name, "volume_ppm": 500_000,
+                                        "background": false, "accepts_remote_start": id == tv]
+            state["session"] = session
+            return ["key": ["account_id": you.accountId, "client_device_id": id],
+                    "caps": ["video": true, "audio": false], "state": state,
+                    "presence": "Online", "platform": id == tv ? "android-tv" : "ios",
+                    "routing": ["supported": true]]
+        }
+        let active: [String: Any] = [
+            "id": UUID().uuidString, "owner_rev": 1, "rendering": "Playing",
+            "item": ["id": PlayerHarness.item, "kind": "Video"],
+            "timeline": ["clock_id": peer.boot, "anchor_us": 0, "position_us": 100, "rate_ppm": 1_000_000] as [String: Any]
+        ]
+        let devices = [device(you.clientDeviceId, "Phone", session: nil), device(tv, "Living room", session: active)]
+        try peer.respond(["Roster": ["boot_id": peer.boot, "rev": 1, "devices": devices] as [String: Any]])
+        try await playerEventually { party.screens.count == 2 }
+        let here = try XCTUnwrap(party.screens.first(where: { $0.device.key == you }))
+        XCTAssertNil(here.actions.transfer, "The phone has no externally launchable output")
+        XCTAssertEqual(here.actions.moveGroup?.action, .move)
+        let add = try XCTUnwrap(here.actions.add)
+        XCTAssertEqual(add.from.clientDeviceId, tv)
+        let ticket = UUID().uuidString.lowercased()
+        func prepare(_ request: String) throws {
+            let prompt: [String: Any] = ["ticket": ticket, "local_request": request, "hosting": false]
+            try peer.respond(["Party": ["PrepareDevice": ["prompt": prompt]]])
+        }
+        try prepare(UUID().uuidString)
+        try await playerEventually {
+            peer.frames.contains {
+                if case .intent(_, .party(.declineDevice)) = $0 { return true }
+                return false
+            }
+        }
+        XCTAssertFalse(party.state.joining)
+        XCTAssertTrue(player.controller.acceptsCatalogStart)
+        party.routeDevice(here, add)
+        XCTAssertFalse(player.controller.acceptsCatalogStart, "Keep this output reserved before the device prompt arrives")
+        var request: String? {
+            for case let .intent(id, .party(.route(route))) in peer.frames where route == add { return id }
+            return nil
+        }
+        try await playerEventually { request != nil }
+        try prepare(try XCTUnwrap(request))
+        try await playerEventually { party.state.joining }
+        XCTAssertEqual(party.state.routing, add)
+        XCTAssertTrue(player.owner.plays.isEmpty, "Do not start playback before the server grants this exact file")
     }
 }

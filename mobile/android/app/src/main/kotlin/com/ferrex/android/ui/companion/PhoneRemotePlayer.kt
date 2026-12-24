@@ -43,25 +43,23 @@ internal data class RemotePlayingUi(val title: String, val subtitle: String?, va
 /** Transport commands never take over the device list or scroll it into view. */
 internal data class RemotePlayerUi(
     val playing: RemotePlayingUi?,
-    val devices: List<RemoteDeviceUi> = emptyList(),
     val transfer: String? = null,
     val targetIcon: String = "desktop",
-    val connected: Boolean = true,
 ) {
     val transferring get() = transfer != null
 }
 
 internal class RemotePlayerActions(val toggle: () -> Unit, val seekTo: (Long) -> Unit, val skip: (Long) -> Unit,
-    val next: () -> Unit, val volume: (Float) -> Unit, val chooseDevice: (RemoteDeviceUi) -> Unit,
+    val next: () -> Unit, val volume: (Float) -> Unit,
     val cancel: () -> Unit = {})
 
 internal fun deviceIcon(platform: String) = when (platform) {
-    "android-tv" -> "tv"
+    "android-tv", "tv" -> "tv"
     "android-phone", "ios" -> "phone"
     else -> "desktop"
 }
 internal fun platformLabel(platform: String) = when (platform) {
-    "android-tv" -> "TV"
+    "android-tv", "tv" -> "TV"
     "android-phone" -> "Phone"
     "ios" -> "iPhone or iPad"
     else -> "Desktop"
@@ -149,7 +147,7 @@ internal fun platformLabel(platform: String) = when (platform) {
 internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlayerActions, onCollapse: () -> Unit,
     artwork: (@Composable (Modifier) -> Unit)? = null,
     queue: com.ferrex.presentation.core.Queue? = null, onOpenQueue: (() -> Unit)? = null,
-    watchParty: com.ferrex.android.core.remote.WatchParty? = null) {
+    deviceList: @Composable () -> Unit) {
     val playing = ui.playing
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val (offset, drag) = rememberVerticalDrag(threshold * 4) { moved, velocity ->
@@ -160,46 +158,39 @@ internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlaye
         Surface(Modifier.fillMaxSize().offset { IntOffset(0, offset.coerceAtLeast(0f).roundToInt()) }
             .semantics { testTagsAsResourceId = BuildConfig.DEBUG }.testTag("remote-now-playing"), color = T.Canvas) {
             Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.TopCenter) {
-                PhoneNowPlayingLayout(
+                if (playing == null) {
+                    PhoneNowPlayingLayout(onCollapse = onCollapse, headerDrag = drag,
+                        title = "Devices", destinations = null, playback = deviceList)
+                } else PhoneNowPlayingLayout(
                     onCollapse = onCollapse,
                     headerDrag = drag,
-                    destinations = {
-                        if (playing?.controlOnly != true) watchParty?.let { WatchPartyEntry(it) }
-                        if (playing?.controlOnly == true) Text("Playback stays on the current device.", color = T.Muted)
-                        else PlaybackDestinations(ui.devices, if (playing != null) DeviceAction.Move else DeviceAction.Show,
-                            actions.chooseDevice, notice = ui.transfer, onCancel = actions.cancel.takeIf { ui.transferring },
-                            unavailable = if (!ui.connected) "Devices are unavailable. Check your connection." else null)
-                    },
+                    destinations = if (playing.controlOnly) {
+                        { Text("Playback stays on the current device.", color = T.Muted) }
+                    } else deviceList,
                 ) {
-                    if (playing == null) {
-                        Text(if (ui.transferring) "Playback controls will appear here when the device is ready."
-                            else if (ui.devices.any { it.enabled }) "Choose a device to see its playback controls."
-                            else "Nothing is playing on another device.", color = T.Muted, fontSize = 15.sp)
-                    } else {
-                        Column(Modifier.fillMaxWidth()) {
-                            NowPlayingIdentity(playing.title, playing.subtitle, "${playing.rendering.label()} on ${playing.device}",
-                                playing.deviceIcon, artwork)
-                            key(playing.device, playing.title) {
-                                NowPlayingProgress(playing.positionUs?.div(1000), playing.durationUs?.div(1000),
-                                    "Seek on ${playing.device}", !ui.transferring, Modifier.testTag("remote-seek")) {
-                                    actions.seekTo(it * 1000)
-                                }
+                    Column(Modifier.fillMaxWidth()) {
+                        NowPlayingIdentity(playing.title, playing.subtitle, "${playing.rendering.label()} on ${playing.device}",
+                            playing.deviceIcon, artwork)
+                        key(playing.device, playing.title) {
+                            NowPlayingProgress(playing.positionUs?.div(1000), playing.durationUs?.div(1000),
+                                "Seek on ${playing.device}", !ui.transferring, Modifier.testTag("remote-seek")) {
+                                actions.seekTo(it * 1000)
                             }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically) {
-                                NowPlayingSkip(-10, !ui.transferring && playing.positionUs != null,
-                                    Modifier.testTag("remote-back")) { actions.skip(-10_000_000) }
-                                NowPlayingToggle(playing.playing, !ui.transferring, Modifier.testTag("remote-toggle"), actions.toggle)
-                                NowPlayingSkip(30, !ui.transferring && playing.positionUs != null,
-                                    Modifier.testTag("remote-forward")) { actions.skip(30_000_000) }
-                                val blockedChannel = queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL &&
-                                    (queue.facts.currentKey == null || !queue.canNext)
-                                if (playing.hasNext && !blockedChannel) CompanionIconButton("next", queue?.nextLabel ?: "Next",
-                                    enabled = !ui.transferring, modifier = Modifier.size(48.dp), onClick = actions.next)
-                            }
-                            playing.volume?.let { RemoteVolume(it, playing.device, actions, !ui.transferring) }
-                            if (queue != null && onOpenQueue != null) NowPlayingQueue(queue, onOpenQueue)
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically) {
+                            NowPlayingSkip(-10, !ui.transferring && playing.positionUs != null,
+                                Modifier.testTag("remote-back")) { actions.skip(-10_000_000) }
+                            NowPlayingToggle(playing.playing, !ui.transferring, Modifier.testTag("remote-toggle"), actions.toggle)
+                            NowPlayingSkip(30, !ui.transferring && playing.positionUs != null,
+                                Modifier.testTag("remote-forward")) { actions.skip(30_000_000) }
+                            val blockedChannel = queue?.facts?.source == com.ferrex.presentation.core.QueueSource.CHANNEL &&
+                                (queue.facts.currentKey == null || !queue.canNext)
+                            if (playing.hasNext && !blockedChannel) CompanionIconButton("next", queue?.nextLabel ?: "Next",
+                                enabled = !ui.transferring, modifier = Modifier.size(48.dp), onClick = actions.next)
+                        }
+                        playing.volume?.let { RemoteVolume(it, playing.device, actions, !ui.transferring) }
+                        if (queue != null && onOpenQueue != null) NowPlayingQueue(queue, onOpenQueue)
                     }
                 }
             }

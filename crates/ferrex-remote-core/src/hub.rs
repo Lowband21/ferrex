@@ -230,6 +230,7 @@ impl HubCore {
         // Timeouts happen before inbound work, so late progress cannot revive an expired intent.
         self.expire(now);
         self.expire_parties(now);
+        self.expire_device_routes(now);
         self.reclaim_floors();
         match event {
             Event::Connect { key, link, hello } => {
@@ -314,6 +315,7 @@ impl HubCore {
             }
             Event::Tick => {}
         }
+        self.progress_devices(now);
         self.progress(now);
         let mut accounts: Vec<_> =
             self.devices.keys().map(|k| k.account_id).collect();
@@ -488,7 +490,7 @@ impl HubCore {
         let party_version = hello
             .party_version
             .unwrap_or(1)
-            .clamp(1, crate::party::PARTY_VERSION);
+            .clamp(1, crate::devices::DEVICES_VERSION);
         self.devices.insert(
             key,
             LiveDevice {
@@ -2497,14 +2499,13 @@ impl HubCore {
                 .devices
                 .iter()
                 .filter(|(k, _)| k.account_id == key.account_id)
-                .map(|(k, d)| Device {
-                    key: *k,
-                    presence: d.presence(now),
-                    caps: d.caps,
-                    state: d.state.clone(),
-                    display_name: d.display_name.clone(),
-                    platform: d.platform.clone(),
-                    last_seen_unix_ms: Some(d.last_seen_unix_ms),
+                .map(|(k, d)| {
+                    self.roster_device(
+                        *k,
+                        d,
+                        self.devices[&key].party_version,
+                        now,
+                    )
                 })
                 .collect();
             self.effects.push(Effect::Roster {

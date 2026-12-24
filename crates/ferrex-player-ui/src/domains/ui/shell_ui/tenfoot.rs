@@ -70,7 +70,7 @@ impl HeaderTarget {
             Self::Collections => "Collections",
             Self::Channels => "Channels",
             Self::Search => "Search",
-            Self::NowPlaying => "Now Playing",
+            Self::NowPlaying => "Devices",
             Self::Account => "Account",
             Self::WatchRecovery => "Retry watch update",
         }

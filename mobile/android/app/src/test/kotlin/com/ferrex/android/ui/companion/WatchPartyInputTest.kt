@@ -38,6 +38,19 @@ import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import com.ferrex.android.core.remote.RosterSnapshot
+import com.ferrex.android.core.remote.session
+import com.ferrex.remote.core.Device
+import com.ferrex.remote.core.DeviceOperation
+import com.ferrex.remote.core.DeviceKey
+import com.ferrex.remote.core.DeviceRouting
+import com.ferrex.remote.core.DeviceGroup
+import com.ferrex.remote.core.Caps
+import com.ferrex.remote.core.Kind
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Rendering
+import com.ferrex.remote.core.Presence
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -109,7 +122,11 @@ class WatchPartyInputTest {
             withParty(tv = true, playing = true, roster = room) {
                 val last = (if (hosting) "party-host-" else "party-screen-") + members.last().id
                 val count = sent.size
-                if (hosting) capture("tv-host")
+                if (hosting) {
+                    capture("tv-host")
+                    assertFullyVisible("party-toggle")
+                    assertFullyVisible("party-stop")
+                }
                 for (step in 0..18) {
                     if (node(last).config.getOrNull(SemanticsProperties.Focused) == true) break
                     key(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -194,7 +211,165 @@ class WatchPartyInputTest {
 
     private fun ClientFrame.Intent.request() = (intent as Intent.Party).request
 
-    private fun withParty(tv: Boolean, playing: Boolean = false, roster: PartySnapshot? = null, run: Window.() -> Unit) {
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    fun tvCanMoveOrAddFromTheSameRowWithoutTouchingGuestControls() {
+        fun id() = UUID.randomUUID().toString()
+        val here = DeviceKey(id(), id())
+        val phone = DeviceKey(here.accountId, id())
+        val active = session(id(), 1u, Item(id(), Kind.VIDEO), Rendering.PLAYING,
+            PlaybackTimeline(id(), 0u, 0u, 1_000_000))
+        val rows = listOf(
+            Device(phone, Presence.ONLINE, Caps(true, false), deviceState("Pixel", true, false, 800_000u, active),
+                null, "android-phone", null, DeviceRouting(true, null)),
+            Device(here, Presence.ONLINE, Caps(true, false), deviceState("Living room", true, false, 800_000u, null),
+                null, "android-tv", null, DeviceRouting(true, null)),
+        )
+        var moved: DeviceKey? = null
+        val roster = MutableStateFlow<RosterSnapshot?>(null)
+        withParty(tv = true, devices = { party, boot ->
+            roster.value = RosterSnapshot(boot, 1u, rows)
+            DeviceConnection(party, roster, MutableStateFlow(here),
+                MutableStateFlow(rows[1].state), MutableStateFlow(active.id), MutableStateFlow(null),
+                { null }, { "The Last Observatory" }, { fail("unexpected follow") }, { session, target ->
+                    assertEquals(active.id, session)
+                    moved = target
+                    true
+                }, { _, _ -> fail("unexpected playback command") }, {}, {})
+        }) {
+            val add = "remote-add:" + here.clientDeviceId
+            val move = "remote-device:" + here.clientDeviceId
+            assertTrue(node("devices-close").config[SemanticsProperties.Focused])
+            capture("tv-devices")
+            for (i in 0..8) {
+                if (node(move).config.getOrNull(SemanticsProperties.Focused) == true) break
+                key(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            assertTrue("Expected Move, got " + focused(), node(move).config[SemanticsProperties.Focused])
+            assertFullyVisible(move)
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(here, moved)
+            assertTrue(sent.isEmpty())
+            key(KeyEvent.KEYCODE_DPAD_LEFT)
+            assertTrue("Expected Add, got " + focused(), node(add).config[SemanticsProperties.Focused])
+            assertFullyVisible(add)
+            capture("tv-devices-add")
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            val request = sent.single().request() as PartyRequest.Route
+            assertEquals(DeviceOperation.ADD, request.route.action)
+            assertEquals(phone, request.route.from)
+            assertEquals(here, request.route.to)
+            assertEquals(request.route, party.state.value.routing)
+            party.receive(PartyEvent.Routed(sent.single().id))
+            frame()
+            assertNull(party.state.value.routing)
+
+            val room = id()
+            val group = DeviceGroup(room, id(), room, "The Last Observatory", true,
+                PartyHealth.READY, true, 2u, true)
+            val guest = DeviceKey(here.accountId, id())
+            val offline = DeviceKey(here.accountId, id())
+            val grouped = listOf(
+                rows[0].copy(routing = DeviceRouting(true, group)), rows[1],
+                rows[1].copy(key = guest, displayName = "Studio", platform = "desktop",
+                    routing = DeviceRouting(true, group.copy(member = id(), host = false))),
+                rows[1].copy(key = offline, displayName = "Bedroom", presence = Presence.OFFLINE),
+            )
+            roster.value = RosterSnapshot(boot, 2u, grouped)
+            frame()
+            val other = "remote-follow:" + guest.clientDeviceId
+            val remove = "remote-remove:" + guest.clientDeviceId
+            assertTrue(has(other) && has(remove))
+            assertFalse(has("remote-info:" + offline.clientDeviceId))
+            click(other)
+            capture("tv-devices-group")
+            // The destination starts below the fold on a 540dp TV. An OK
+            // press must refer to the fully revealed row, including its name.
+            for (step in 0..8) {
+                if (node(move).config.getOrNull(SemanticsProperties.Focused) == true) break
+                key(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            assertTrue("Move from Studio, got " + focused(), node(move).config[SemanticsProperties.Focused])
+            assertFullyVisible("remote-screen:" + here.clientDeviceId)
+            capture("tv-devices-target")
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            val chosen = sent.last().request() as PartyRequest.Route
+            assertEquals(guest, chosen.route.from)
+            assertEquals(here, chosen.route.to)
+            assertEquals(DeviceOperation.MOVE, chosen.route.action)
+            party.receive(PartyEvent.Refused(sent.last().id, com.ferrex.remote.core.PartyProblem.CHANGED))
+            frame()
+            click(remove)
+            val leave = sent.last().request() as PartyRequest.Route
+            assertEquals(DeviceOperation.REMOVE, leave.route.action)
+            assertEquals(guest, leave.route.to)
+            party.receive(PartyEvent.Routed(sent.last().id))
+            frame()
+            click("remote-offline")
+            assertTrue(has("remote-info:" + offline.clientDeviceId))
+            assertFalse(has("remote-device:" + offline.clientDeviceId))
+            back()
+            assertFalse(party.panel.value)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-mdpi")
+    fun aJoinedScreenCanMoveAnotherMemberButCannotChooseAnUnrelatedRoom() {
+        fun id() = UUID.randomUUID().toString()
+        val here = DeviceKey(id(), id())
+        val guest = DeviceKey(here.accountId, id())
+        val other = DeviceKey(here.accountId, id())
+        val target = DeviceKey(here.accountId, id())
+        val room = id()
+        val group = DeviceGroup(room, id(), null, null, false, PartyHealth.BROWSING, true, 2u, true)
+        val member = group.copy(member = id(), host = false)
+        val output = deviceState("Cinema room", true, false, 800_000u, null)
+        fun screen(key: DeviceKey, name: String, route: DeviceGroup?) =
+            Device(key, Presence.ONLINE, Caps(true, false), output, name, "android-tv", null, DeviceRouting(true, route))
+        val rows = listOf(
+            screen(here, "Cinema room", group),
+            screen(guest, "Bedroom", member),
+            screen(target, "Studio", null),
+            screen(other, "Office", group.copy(room = id(), member = id())),
+        )
+        val roster = MutableStateFlow<RosterSnapshot?>(null)
+        withParty(tv = true, devices = { party, boot ->
+            roster.value = RosterSnapshot(boot, 1u, rows)
+            DeviceConnection(party, roster, MutableStateFlow(here),
+                MutableStateFlow(output), MutableStateFlow(null), MutableStateFlow(null), { null }, { null },
+                { fail("Do not switch the bound player") }, { _, _ -> false },
+                { _, _ -> fail("Do not change playback") }, {}, {})
+        }) {
+            party.start()
+            val admission = sent.single { it.request() == PartyRequest.Open(true) }
+            val state = PartySnapshot(room, null, PartyProgramme(null, null, 1u, emptyList(), false),
+                "ABC234", listOf(
+                    PartyMember(group.member, "Host", "TV", PartyHealth.BROWSING, true, true, true),
+                    PartyMember(member.member, "Viewer", "TV", PartyHealth.BROWSING, false, true, false)
+                ), true, false, PlaybackTimeline(boot, 0u, 0u, 0), 1u, 1u)
+            party.receive(PartyEvent.Joined(admission.id, state))
+            frame()
+            assertFalse(has("remote-follow:" + other.clientDeviceId))
+            click("remote-follow:" + guest.clientDeviceId)
+            click("remote-device:" + target.clientDeviceId)
+            val action = (sent.last().request() as PartyRequest.Route).route
+            assertEquals(DeviceOperation.MOVE, action.action)
+            assertEquals(guest, action.from)
+            assertEquals(target, action.to)
+            party.receive(PartyEvent.Routed(sent.last().id))
+            roster.value = RosterSnapshot(boot, 2u, listOf(rows[0], screen(guest, "Bedroom", null),
+                screen(target, "Studio", member.copy(member = id())), rows[3]))
+            frame()
+            assertTrue(has("remote-follow:" + here.clientDeviceId))
+            assertFalse(has("remote-follow:" + target.clientDeviceId))
+            assertFalse(has("remote-follow:" + other.clientDeviceId))
+            assertEquals(room, party.state.value.current?.room)
+        }
+    }
+
+    private fun withParty(tv: Boolean, playing: Boolean = false, roster: PartySnapshot? = null,
+        devices: ((WatchParty, String) -> DeviceConnection)? = null, run: Window.() -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
         val frames = BroadcastFrameClock()
@@ -207,12 +382,13 @@ class WatchPartyInputTest {
         val party = WatchParty(host, scope, { null }, { 0L }, null,
             { sent.add(it as ClientFrame.Intent) }, adapter)
         try {
-            party.welcome(boot, 2u)
-            party.open()
+            val connection = devices?.invoke(party, boot)
+            party.welcome(boot, if (connection != null) 3u else 2u)
+            if (connection != null) party.openDevices() else party.open()
             scope.launch(frames) { recomposer.runRecomposeAndApplyChanges() }
             controller.get().setContent(parent = recomposer) {
                 FerrexTheme {
-                    if (roster == null) WatchPartyHost(party, playing, tv)
+                    if (roster == null) WatchPartyHost(party, playing, tv, connection)
                     else WatchPartyDialog(party, party.state.value.copy(current = roster), playing, tv)
                 }
             }

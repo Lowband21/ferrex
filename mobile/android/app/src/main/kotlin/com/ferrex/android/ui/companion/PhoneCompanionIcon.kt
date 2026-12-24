@@ -18,6 +18,18 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 /** Companion glyphs follow the existing 24-unit native header stroke system. */
 @Composable internal fun CompanionIcon(name: String, modifier: Modifier = Modifier, tint: Color = ModernBrowseTheme.Text) {
     val data = when (name) {
+        "devices" -> "M3 8V5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4M3 20h.1"
+        "add" -> "M5 12h14M12 5v14"
+        "remove" -> "M5 12h14"
+        "move" -> "M3 12h17m-7-7 7 7-7 7"
+        "controls" -> "M4 7h7m4 0h5M4 17h3m4 0h9M11 4v6M7 14v6"
+        "party" -> "M12 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M2 21v-2a6 6 0 0 1 12 0v2M16 4a4 4 0 0 1 0 8M17 14a6 6 0 0 1 5 6v1"
+        "join" -> "M14 3h6v18h-6M3 12h12m-5-5 5 5-5 5"
+        "left" -> "M21 12H3l7-7M3 12l7 7"
+        "refresh" -> "M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2"
+        "host" -> "M3 6l5 5 4-7 4 7 5-5-2 11H5ZM6 21h12"
+        "exit" -> "M8 3H4v18h4M10 12h11m-5-5 5 5-5 5"
+        "info" -> "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7h.1"
         "phone" -> "M7 2h10v20H7ZM10 18h4"
         "tv" -> "M3 5h18v14H3ZM8 2l4 3 4-3M8 22h8"
         "desktop" -> "M2 3h20v14H2ZM12 17v4M7 21h10"

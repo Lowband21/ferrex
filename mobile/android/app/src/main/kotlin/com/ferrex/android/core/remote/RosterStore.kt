@@ -12,7 +12,7 @@ internal class RosterStore {
     fun replace(value: RosterSnapshot?) { _roster.value=value }
 }
 
-internal fun Device.eligibleFor(kind: Kind) = presence == Presence.ONLINE && state.acceptsRemoteStart &&
+internal fun Device.eligibleFor(kind: Kind) = presence == Presence.ONLINE && state.acceptsRemoteStart && routing?.group == null && state.session?.controlOnly != true &&
     when (kind) { Kind.VIDEO -> caps.video; Kind.AUDIO -> caps.audio }
 
 /** Current owner facts for the followed session, independent of the next Play target. */

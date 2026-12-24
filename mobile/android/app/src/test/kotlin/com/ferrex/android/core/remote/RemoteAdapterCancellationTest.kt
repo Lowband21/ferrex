@@ -649,6 +649,50 @@ class RemoteAdapterCancellationTest {
         PartyMember(id(), "Guest", "Android", PartyHealth.LOADING, false, false, true),
     )
 
+    @Test fun addedScreenHonorsTheLivePlayerAndOnlyStopsForItsOwnRemoval() = runTest(dispatcher) {
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        try {
+            for (stop in listOf(true, false)) {
+                val host = host(backgroundScope, native = true)
+                val media = PartyMedia(id(), id(), false, "Movie", 60_000_000u)
+                val route = PlaybackRouteContract(media.file, media.item, BrowseMediaType.Movie, 0.0, false, "synthetic")
+                val room = PartySnapshot(id(), media, PartyProgramme(id(), null, 1u, emptyList(), false), null,
+                    screens(), true, false, PlaybackTimeline(boot, 0u, 13_000_000u, 0), 1u, 1u)
+                val sent = mutableListOf<ClientFrame.Intent>()
+                val adapter = adapter(host, backgroundScope) { error("Unexpected handoff") }
+                val party = WatchParty(host, backgroundScope, { clock }, { 1_000_000L }, playerPort(host) { route },
+                    { sent.add(it as ClientFrame.Intent) }, adapter)
+                adapter.party = party
+                try {
+                    party.welcome(boot, 3u)
+                    val stale = DevicePrompt(id(), null, false, DeviceSession(id(), 1u, id()))
+                    party.receive(PartyEvent.PrepareDevice(stale))
+                    assertEquals(PartyRequest.DeclineDevice(stale.ticket), (sent.single().intent as Intent.Party).request)
+                    assertFalse(party.state.value.joining)
+                    val available = DevicePrompt(id(), null, false, null)
+                    party.receive(PartyEvent.PrepareDevice(available))
+                    val accept = sent.last()
+                    assertEquals(PartyRequest.AcceptDevice(available.ticket, null), (accept.intent as Intent.Party).request)
+                    assertNull(host.activeRoute)
+                    party.receive(PartyEvent.Joined(accept.id, room))
+                    runCurrent()
+                    assertEquals(13.0, host.activeRoute!!.startPositionSeconds!!, .001)
+                    party.receive(PartyEvent.ReleaseDevice(room.room, room.members.first().id, true))
+                    assertTrue(party.active)
+                    assertNotNull(host.activeRoute)
+                    party.receive(PartyEvent.ReleaseDevice(room.room, room.members.last().id, stop))
+                    runCurrent()
+                    assertFalse(party.active)
+                    assertEquals(stop, host.activeRoute == null)
+                } finally {
+                    party.close()
+                }
+            }
+        } finally {
+            clock.close()
+        }
+    }
+
     @Test fun watchPartyJoinsAtRoomPositionAndRoutesOnlyGroupTransportThroughTheServer() = runTest(dispatcher) {
         val host = host(backgroundScope, native = true)
         val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }

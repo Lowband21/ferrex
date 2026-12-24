@@ -37,10 +37,47 @@ pub fn keyboard_action_with_id_and_focus_ring<
         message,
         scale,
         Some(id.into()),
-        Some(color),
+        Some(color.into()),
         None,
     )
 }
+
+/// Follow the shape and stroke of a remote control without moving its
+/// pointer target or replacing the original native action.
+#[derive(Clone, Copy)]
+pub(crate) struct FocusOutline {
+    pub color: iced::Color,
+    pub radius: f32,
+    pub width: f32,
+}
+
+impl From<iced::Color> for FocusOutline {
+    fn from(color: iced::Color) -> Self {
+        Self {
+            color,
+            radius: 2.,
+            width: 2.,
+        }
+    }
+}
+
+pub(crate) fn outlined_action<'a, Message: Clone + 'a + 'static>(
+    content: impl Into<iced::Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<iced::advanced::widget::Id>,
+    outline: FocusOutline,
+) -> iced::Element<'a, Message> {
+    keyboard_action_inner(
+        content,
+        message,
+        scale,
+        Some(id.into()),
+        Some(outline),
+        None,
+    )
+}
+
 /// Remember which desktop media command opened the next screen. The
 /// existing button or poster is still the only source of pointer actions.
 pub(crate) fn media_action<'a>(
@@ -66,7 +103,7 @@ pub(crate) fn media_action_with_menu<'a>(
         message,
         scale,
         Some(id.into()),
-        ring,
+        ring.map(Into::into),
         Some(MediaBinding {
             remember: |id| {
                 crate::domains::ui::interaction_ui::InteractionMessage::MediaFocus(id).into()
@@ -91,7 +128,7 @@ fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     message: Message,
     scale: f32,
     id: Option<iced::advanced::widget::Id>,
-    focus_ring: Option<iced::Color>,
+    focus_ring: Option<FocusOutline>,
     media: Option<MediaBinding<Message>>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
@@ -112,7 +149,7 @@ struct KeyboardAction<'a, Message> {
     content: iced::Element<'a, Message>,
     message: Message,
     scale: f32,
-    focus_ring: Option<iced::Color>,
+    focus_ring: Option<FocusOutline>,
     media: Option<MediaBinding<Message>>,
 }
 /// Read-only admission snapshot for the existing measured native dispatcher.
@@ -382,21 +419,26 @@ impl<Message: Clone + 'static>
                         layout.bounds()
                     },
                     border: iced::Border {
-                        color: self.focus_ring.unwrap_or_else(|| {
-                            let accent = crate::infra::theme::accent::accent();
-                            if self.media.is_some() {
-                                crate::infra::theme::accent::focus_on_slate(
-                                    accent,
-                                )
-                            } else {
-                                accent
-                            }
-                        }),
-                        width: 2.0 * self.scale,
+                        color: self
+                            .focus_ring
+                            .map(|ring| ring.color)
+                            .unwrap_or_else(|| {
+                                let accent =
+                                    crate::infra::theme::accent::accent();
+                                if self.media.is_some() {
+                                    crate::infra::theme::accent::focus_on_slate(
+                                        accent,
+                                    )
+                                } else {
+                                    accent
+                                }
+                            }),
+                        width: self.focus_ring.map_or(2., |ring| ring.width)
+                            * self.scale,
                         radius: ((if self.media.is_some() {
                             6.0
                         } else {
-                            2.0
+                            self.focus_ring.map_or(2., |ring| ring.radius)
                         }) * self.scale)
                             .into(),
                     },

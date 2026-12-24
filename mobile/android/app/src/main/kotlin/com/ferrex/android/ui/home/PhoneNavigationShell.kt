@@ -124,14 +124,14 @@ internal fun AuthenticatedPhoneShell(
                         listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections, PhoneShellDestination.Channels).forEach { destination ->
                             DrawerRow(destination.shellLabel(), destination.shellIcon(), if (inspectionTitle != null) destination == PhoneShellDestination.Collections else selectedDestination == destination) { select(destination) }
                         }
-                        onOpenWatchParty?.let {
+                        if (onOpenNowPlaying == null) onOpenWatchParty?.let {
                             DrawerRow("Watch party", "party", false) {
                                 more = false
                                 scope.launch { drawer.close(); openWatchParty?.invoke() }
                             }
                         }
                         onOpenNowPlaying?.let {
-                            DrawerRow("Now Playing", "channels", nowPlayingSelected) {
+                            DrawerRow("Devices", "devices", nowPlayingSelected) {
                                 more = false
                                 scope.launch { drawer.close(); openNowPlaying?.invoke() }
                             }
@@ -190,7 +190,7 @@ internal fun AuthenticatedPhoneShell(
                                     // The global row identifies the destination, never the current library.
                                     if (selectedDestination !in setOf(PhoneShellDestination.AccountServer, PhoneShellDestination.Search) || nowPlayingSelected || inspectionTitle != null) ShellIconButton(
                                         if (nowPlayingSelected) "channels" else if (inspectionTitle != null) "collections" else selectedDestination.shellIcon(),
-                                        if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(),
+                                        if (nowPlayingSelected) "Devices" else inspectionTitle ?: selectedDestination.shellLabel(),
                                         enabled = !modalVisible,
                                         selected = true,
                                     ) { if (!nowPlayingSelected && inspectionTitle == null) select(selectedDestination) }

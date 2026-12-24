@@ -112,7 +112,7 @@ pub fn update(
     if crate::remote::controller::is_open(state) && matches!(&message,
         DomainMessage::Player(crate::domains::player::messages::PlayerMessage::NavigateBack | crate::domains::player::messages::PlayerMessage::NavigateHome)
         | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))) {
-        return crate::remote::update(state,crate::remote::Message::CloseController);
+        return crate::remote::update(state,crate::remote::controller::back_message(state));
     }
     if let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
         playback,

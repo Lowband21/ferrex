@@ -546,6 +546,9 @@ pub struct Device {
     pub platform: Text,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub routing: Option<crate::devices::DeviceRouting>,
 }
 fn default_platform() -> Text {
     Text::new("desktop").unwrap()

@@ -47,6 +47,56 @@ final class WatchPartyLinkTests: XCTestCase {
         guard test() else { XCTFail("Missing socket event"); throw NativeRequestError.closed }
     }
 
+    func testMoveConfirmsTheSameIntentAndPublishesOneReceiptWithoutEnablingRemoteStarts() async throws {
+        func id() -> String { UUID().uuidString.lowercased() }
+        let time = Time()
+        let boot = id()
+        let account = id()
+        let identity = NativeSessionIdentity(
+            authority: Authority(account: account, server: "local", epoch: 3, corpusRevision: 1),
+            access: AccessSnapshot(accountId: account, serverId: "local", policyRevision: 1, corpusRevision: 1,
+                                   permittedLibraryIds: [], verifiedAt: "now", expiresAt: "later"),
+            deviceID: UUID(), deviceSessionID: UUID())
+        let socket = Socket()
+        let link = WatchPartyLink(now: { time.us }, identity: { identity }, dial: { _ in socket })
+        defer { link.reset(); socket.finish() }
+        let target = DeviceKey(accountId: account, clientDeviceId: id())
+        let session = id()
+        let replacing = id()
+        var statuses: [FerrexRemoteCoreFfi.Status] = []
+        link.moveStatus = { destination, status in
+            XCTAssertEqual(destination, target)
+            statuses.append(status)
+        }
+        link.pump(needed: true)
+        try await expect { socket.sent.count == 1 && socket.waiting != nil }
+        try socket.deliver(["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 3,
+            "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]])
+        try await expect { socket.sent.count == 2 && socket.waiting != nil }
+        link.move(session, to: target)
+        try await expect { socket.sent.count == 3 }
+        guard case .intent(let request, .move(let source, let destination, false)) = socket.sent[2] else {
+            return XCTFail("Expected a handoff that requires confirmation")
+        }
+        XCTAssertEqual(source, session)
+        XCTAssertEqual(destination, target)
+        try socket.deliver(["IntentStatus": ["id": id(), "status": "Done"]])
+        try await expect { socket.waiting != nil }
+        XCTAssertEqual(statuses, [.accepted])
+        try socket.deliver(["IntentStatus": ["id": request, "status": ["Confirm": ["replacing": replacing]]] as [String: Any]])
+        try await expect { statuses.last == .confirm(replacing: replacing) && socket.waiting != nil }
+        link.confirmMove()
+        try await expect { socket.sent.count == 4 }
+        XCTAssertEqual(socket.sent[3], .intent(id: request, intent: .move(session: session, to: target, replace: true)))
+        try socket.deliver(["IntentStatus": ["id": request, "status": "Done"]])
+        try await expect { socket.sent.count == 5 && statuses.last == .done }
+        guard case .state(let state) = socket.sent[4] else { return XCTFail("Missing receipt") }
+        XCTAssertFalse(state.acceptsRemoteStart)
+        XCTAssertNil(state.session)
+        XCTAssertEqual(state.lastIntents.map { $0.intent.id }, [request])
+        XCTAssertEqual(state.lastIntents.first?.outcome, .done)
+    }
+
     func testTimedOutConnectionRetiresItsClockAndRejectsLatePartyFrames() async throws {
         let time = Time()
         let boot = UUID().uuidString.lowercased()
@@ -67,10 +117,13 @@ final class WatchPartyLinkTests: XCTestCase {
         defer { link.reset(); first.finish(); second.finish() }
         var received: [PartyInput] = []
         link.receive = { received.append($0) }
+        var roster: [Device] = []
+        link.roster = { _, devices in roster = devices }
         link.pump(needed: true)
         try await expect { first.sent.count == 1 && first.waiting != nil }
         guard case .hello(let hello) = first.sent[0] else { return XCTFail("Hello must go first") }
         XCTAssertFalse(hello.state.acceptsRemoteStart)
+        XCTAssertEqual(hello.partyVersion, 3)
         let welcome: [String: Any] = ["Welcome": ["boot_id": boot, "server_us": time.us, "party_version": 1,
             "you": ["account_id": account, "client_device_id": identity.deviceID.uuidString]] as [String: Any]]
         try first.deliver(welcome)
@@ -78,9 +131,24 @@ final class WatchPartyLinkTests: XCTestCase {
         try first.deliver(["Pong": ["c0": time.us, "s1": time.us, "s2": time.us]])
         try await expect { link.estimate(time.us) != nil && first.waiting != nil }
         XCTAssertEqual(received, [.welcome(boot: boot, version: 1)])
+        // Cross the foreign window boundary and ensure a stale revision
+        // cannot change a device selected by the user.
+        let devices: [[String: Any]] = (0..<257).map { index in
+            ["key": ["account_id": account, "client_device_id": UUID().uuidString],
+             "presence": "Online", "caps": ["video": true, "audio": false],
+             "state": ["name": "Screen \(index)", "accepts_remote_start": true, "background": false,
+                       "volume_ppm": 900_000, "last_intents": []] as [String: Any]]
+        }
+        try first.deliver(["Roster": ["boot_id": boot, "rev": 3, "devices": devices] as [String: Any]])
+        try await expect { roster.count == 257 && first.waiting != nil }
+        XCTAssertEqual(roster.last?.state.name, "Screen 256")
+        try first.deliver(["Roster": ["boot_id": boot, "rev": 2, "devices": []] as [String: Any]])
+        try await expect { first.waiting != nil }
+        XCTAssertEqual(roster.count, 257)
         time.us += 9_000_000
         link.pump(needed: true)
         XCTAssertTrue(first.closed)
+        XCTAssertTrue(roster.isEmpty)
         XCTAssertNil(link.estimate(time.us))
         XCTAssertEqual(received.last, .disconnected)
         time.us += 500_000

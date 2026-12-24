@@ -63,6 +63,27 @@ pub fn encode_remote_client(
     Ok(bytes)
 }
 
+/// Native clients project a revision-bound roster page at a time.
+#[uniffi::export]
+pub fn playback_device_controls(
+    you: DeviceKey,
+    source: Option<Device>,
+    devices: Vec<Device>,
+    private_playback: bool,
+) -> Vec<crate::devices::DeviceControls> {
+    devices
+        .iter()
+        .map(|d| {
+            crate::devices::device_controls(
+                you,
+                source.as_ref(),
+                d,
+                private_playback,
+            )
+        })
+        .collect()
+}
+
 #[uniffi::export]
 pub fn remote_protocol() -> u16 {
     PROTOCOL

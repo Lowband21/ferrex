@@ -88,7 +88,7 @@ internal fun TvHomePlaybackHost(
                         else guarded { confirmNext = { guarded(action.next) } }
                     })
                 },
-                onWatchParty = watchParty?.let { { guarded(it::open) } },
+                onDevices = watchParty?.let { { guarded(it::openDevices) } },
                 partyOpen = partyOpen, inParty = inParty,
                 queue = others.queue.takeUnless { inParty }, onPrevious = others.previous, onNext = others.next, onQueue = others.open,
                 bufferedPositionMs = buffered,

@@ -62,6 +62,7 @@ private fun remoteFailure(reason: FailedReason): String = when(reason) {
 internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,origin: Any,
     originCurrent: () -> Boolean): PhoneCompanionRootBinding {
     val runtime=root?.remote
+    val devicesConnection=remember(root) { root?.let(::DeviceConnection) }
     val partyOpen by runtime?.party?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
     val roster by runtime?.roster?.roster?.collectAsState() ?: remember { mutableStateOf<RosterSnapshot?>(null) }
     val you by runtime?.you?.collectAsState() ?: remember { mutableStateOf<DeviceKey?>(null) }
@@ -153,23 +154,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         RemotePlayingUi(if (current.controlOnly) "Catalog playback" else display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.shownName,deviceIcon(leader.platform),
             current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,!current.controlOnly && current.queue.isNotEmpty(),current.controlOnly)
     } else null
-    val ui = RemotePlayerUi(playingUi, transfer = notice, connected = roster != null,
+    val ui = RemotePlayerUi(playingUi, transfer = notice,
         targetIcon = destination?.let { deviceIcon(it.platform) } ?: "desktop")
-    fun choose(device: RemoteDeviceUi) {
-        if (runtime == null || !originCurrent() || runtime.intents.view.value?.pendingTransfer == true) return
-        val latest = runtime.roster.roster.value ?: return
-        if (remotePlaying && session != null) {
-            val owner = latest.followedLeader(runtime.followed.value) ?: return
-            val current = owner.state.session ?: return
-            if (owner.key == leader?.key && current.id == session.id && current.item == session.item &&
-                current.ownerRev == session.ownerRev && latest.canMoveTo(session, device.key)) {
-                runtime.move(session.id, device.key)
-            }
-        } else {
-            latest.devices.firstOrNull { it.key == device.key && it.presence == Presence.ONLINE }
-                ?.state?.session?.let { runtime.follow(it.id) }
-        }
-    }
     val actions=RemotePlayerActions(
         toggle={session?.let { runtime?.control(it.id,if(it.rendering==Rendering.PLAYING) Action.Pause else Action.Play) }},
         seekTo={us -> session?.let { runtime?.control(it.id,Action.Seek(it.item.id,us.coerceAtLeast(0).toULong())) }},
@@ -185,25 +171,37 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             }
         },
         volume={level -> leader?.let { runtime?.volume(it.key,(level*1_000_000).toUInt()) }},
-        chooseDevice=::choose,cancel=::cancelPending)
+        cancel=::cancelPending)
     val strip: (@Composable ()->Unit)? = if(playingUi!=null || pending!=null) { { PhoneRemoteBar(ui,{nowPlaying=true},actions) } } else null
     return PhoneCompanionRootBinding(nowPlaying, partyOpen || request != null || intent?.status is Status.Confirm, {
         request = null
         nowPlaying = true
     }, { value,_ -> stageTarget(value) },PhonePlaybackDestination.capture(CompanionState(),true),
         originCurrent,{ _,_,_ -> null },{nowPlaying=false},{nowPlaying=false;request=null},strip,
-        localDevices = root?.let { connected -> { current ->
-            LocalPlaybackDevices(connected, roster, you, notice, pending?.let { ::cancelPending }, current)
+        localDevices = devicesConnection?.let { connected -> { current ->
+            PlaybackDevices(connected, local = true, originCurrent = current)
         } },
         content = {
-            val devices = roster?.playbackDevices(you, if (remotePlaying) DeviceAction.Move else DeviceAction.Show, session) {
-                root?.remoteMediaDisplay(it)?.title
-            }.orEmpty()
-            PhoneRemoteNowPlayingPanel(ui.copy(devices = devices), actions, onCollapse = { nowPlaying = false },
-                watchParty = runtime?.party?.takeUnless { session?.controlOnly == true }, queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
+            // A group has one shared clock even when a particular output is
+            // between titles. Show its controls once in the device list.
+            val room = runtime?.party?.state?.collectAsState()?.value?.current
+            val selectedGroup = remember(runtime, you, room?.room) { mutableStateOf<DeviceKey?>(null) }
+            val selected = roster?.devices?.firstOrNull { it.key == selectedGroup.value && it.presence == Presence.ONLINE }
+            val single = playingUi?.takeIf {
+                room == null && leader?.routing?.group == null && selected?.routing?.group == null
+            }
+            PhoneRemoteNowPlayingPanel(ui.copy(playing = single), actions, onCollapse = { nowPlaying = false },
+                deviceList = {
+                    if (devicesConnection != null) {
+                        PlaybackDevices(devicesConnection, local = false, showHeading = single != null,
+                            originCurrent = originCurrent, selectedGroup = selectedGroup)
+                    } else {
+                        Text("Devices are unavailable. Check your connection.")
+                    }
+                }, queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
         },
         sheets={
-            root?.let { WatchPartyHost(it.remote.party, it.host.activeRoute != null, tv = false) }
+            root?.let { WatchPartyHost(it.remote.party, it.host.activeRoute != null, tv = false, connected = devicesConnection) }
             if (queueOpen) followedQueue?.let { queue ->
                 com.ferrex.android.ui.player.PlaybackQueueSheet(queue, false,
                     onDismiss = { queueOpen=false }, onPage = { queuePaged=true;queueOffset=it },
@@ -217,7 +215,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             }
 
             request?.let { play ->
-                val targets = roster?.playbackDevices(you, DeviceAction.Play, kind = play.first.kind) {
+                val targets = roster?.playDestinations(you, play.first.kind) {
                     root?.remoteMediaDisplay(it)?.title
                 }.orEmpty()
                 PhoneRemoteDestinationChooser(targets, onChoose = { device ->
@@ -232,9 +230,13 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 text={Text(remoteFailure((failed.status as Status.Failed).reason))},confirmButton={TextButton(onClick={dismissedFailure=failed.id}) {Text("Close")}})
             val confirmation = pending?.status as? Status.Confirm
             if (pending != null && confirmation != null && runtime != null) {
+                val expected = remember(pending.id, confirmation.replacing) {
+                    destination?.state?.session?.takeIf { it.id == confirmation.replacing }
+                }
                 val replacing = destination?.takeIf { it.presence == Presence.ONLINE }?.state?.session
-                    ?.takeIf { it.id == confirmation.replacing }
-                val title = replacing?.takeUnless { it.controlOnly }?.let { root.remoteMediaDisplay(it.item)?.title ?: "another video" }
+                    ?.takeIf { !it.controlOnly && it.id == expected?.id &&
+                        it.ownerRev == expected.ownerRev && it.item == expected.item }
+                val title = replacing?.let { root.remoteMediaDisplay(it.item)?.title ?: "another video" }
                 PlaybackReplacementDialog(destinationName, title, pending.intent is Intent.Move, ::cancelPending) {
                     val current = runtime.roster.roster.value?.devices
                         ?.firstOrNull { it.key == targetKey && it.presence == Presence.ONLINE }?.state?.session
@@ -251,35 +253,3 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
 
 private val IntentView.pendingTransfer: Boolean
     get() = (intent is Intent.Play || intent is Intent.Move) && (status == Status.Accepted || status is Status.Confirm)
-
-/** Opening the sheet never changes the followed session. Only an explicit move does that. */
-@Composable
-private fun LocalPlaybackDevices(root: AndroidConnectedPlaybackRoot, roster: RosterSnapshot?, you: DeviceKey?,
-    notice: String?, onCancel: (() -> Unit)?, current: () -> Boolean) {
-    val runtime = root.remote
-    WatchPartyEntry(runtime.party, current)
-    val party by runtime.party.state.collectAsState()
-    if (party.current != null) return
-    val local by runtime.state.collectAsState()
-    val source = roster?.localMoveSource(you, local?.session, root.host.activeRoute?.logicalMediaId)
-    val targets = if (roster == null || source == null) emptyList()
-        else roster.playbackDevices(you, DeviceAction.Move, source) { root.remoteMediaDisplay(it)?.title }
-    var problem by remember(source?.id, notice) { mutableStateOf<String?>(null) }
-    PlaybackDestinations(targets, DeviceAction.Move, notice = notice ?: problem, onCancel = onCancel,
-        unavailable = when {
-            roster == null -> "Devices are unavailable. Check your connection."
-            source == null && notice == null -> "Waiting for playback on this phone…"
-            else -> null
-        },
-        onChoose = choose@{ device ->
-            if (source == null || !current() || runtime.intents.view.value?.pendingTransfer == true) return@choose
-            val latest = runtime.roster.roster.value
-            val active = latest?.localMoveSource(runtime.you.value, runtime.state.value?.session, root.host.activeRoute?.logicalMediaId)
-            if (active?.id != source.id || active.item != source.item || active.ownerRev != source.ownerRev ||
-                latest?.canMoveTo(source, device.key) != true) {
-                problem = "Playback or device availability changed. Choose a device again."
-            } else if (!runtime.move(source.id, device.key)) {
-                problem = "Couldn't start the move. Try again."
-            }
-        })
-}

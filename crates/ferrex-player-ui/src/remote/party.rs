@@ -6,6 +6,7 @@ use ferrex_player_playback::contract::{
     PlaybackState as Native, SessionGeneration,
 };
 use ferrex_remote_core::{
+    devices::DeviceStart,
     follow::{PartyFollower, Sample},
     party::*,
     party_client::{PartyClient, PartyEffect, PartyInput, PartyView},
@@ -17,7 +18,7 @@ mod load_tests;
 mod native_tests;
 mod programme;
 mod view;
-pub(super) use view::{indicator, panel};
+pub(super) use view::{indicator, panel, problem};
 
 #[derive(Clone)]
 pub enum Input {
@@ -335,7 +336,7 @@ pub(super) fn admitting(state: &State) -> bool {
             .is_some_and(|l| l.attempt.is_none())
 }
 
-fn view(state: &State) -> &PartyView {
+pub(super) fn view(state: &State) -> &PartyView {
     state.remote.party.client.view()
 }
 
@@ -445,7 +446,62 @@ pub(super) fn receive(
     state: &mut State,
     event: PartyEvent,
 ) -> Task<DomainMessage> {
+    if let PartyEvent::PrepareDevice { prompt } = event {
+        // The ordinary roster can sample a quarter second apart. Drain any
+        // pending position and pause events before anchoring a running room.
+        if let Some(video) = state.domains.player.state.video_opt.as_mut() {
+            video.synchronize_snapshot();
+        }
+        let p = &state.domains.player.state;
+        let start = prompt.hosting.then(|| playing_here(state)).flatten().map(
+            |(target, position_us)| DeviceStart {
+                target,
+                position_us,
+                playing: p
+                    .playback_snapshot()
+                    .is_some_and(|s| s.state == Native::Playing),
+            },
+        );
+        if start.is_some() && !view(state).joining && !active(state) {
+            state.remote.party.hosting =
+                Some((p.playback_attempt, p.playback_generation));
+        }
+        // A local selection can replace a renderer before its next published
+        // sample. A prompt about the old title cannot replace the new one.
+        let available = state.remote.pending.is_none()
+            && !p.is_loading_video
+            && !p.is_resolving_stream_url;
+        let session = state
+            .remote
+            .state
+            .session
+            .as_ref()
+            .filter(|s| {
+                available
+                    && p.current_media_id
+                        .is_some_and(|id| *id.as_uuid() == s.item.id)
+                    && p.playback_snapshot().is_some_and(|native| {
+                        native.generation == p.playback_generation
+                    })
+            })
+            .cloned();
+        let input = PartyInput::Prepare {
+            prompt,
+            accepting: available && state.remote.state.accepts_remote_start,
+            occupied: !available || p.current_media_id.is_some(),
+            session,
+            start,
+        };
+        return step(state, input);
+    }
     step(state, PartyInput::Received { event })
+}
+
+pub(super) fn route(
+    state: &mut State,
+    route: ferrex_remote_core::devices::DeviceRoute,
+) -> Task<DomainMessage> {
+    request(state, PartyRequest::Route { route })
 }
 
 fn request(state: &mut State, request: PartyRequest) -> Task<DomainMessage> {
@@ -491,6 +547,9 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
     let before = current(state).map(|s| (s.room, s.revision));
     let now = state.remote.us(Instant::now());
     let update = state.remote.party.client.step(input, now);
+    if let Some(device) = update.selected_device {
+        controller::routed(state, device);
+    }
     if !update.view.joining && update.view.current.is_none() {
         state.remote.party.hosting = None;
     }
@@ -516,9 +575,10 @@ fn step(state: &mut State, input: PartyInput) -> Task<DomainMessage> {
         );
         // Retire only the party's own prepared attempt. A local replacement
         // already goes through the ordinary cancellation path itself.
-        if !replacing
-            && state.remote.party.loading.as_ref().and_then(|l| l.attempt)
-                == Some(state.domains.player.state.playback_attempt)
+        if (owned && matches!(update.effect, Some(PartyEffect::Stop)))
+            || (!replacing
+                && state.remote.party.loading.as_ref().and_then(|l| l.attempt)
+                    == Some(state.domains.player.state.playback_attempt))
         {
             tasks.push(stop(state));
         }
@@ -813,6 +873,7 @@ pub(super) fn needs_tick(state: &State) -> bool {
         || v.joining
         || v.searching
         || v.choosing
+        || v.routing.is_some()
         || active(state)
 }
 
@@ -820,7 +881,11 @@ pub(super) fn tick(state: &mut State, tasks: &mut Vec<Task<DomainMessage>>) {
     if !state.remote.linked && view(state).available {
         tasks.push(disconnect(state));
     }
-    if view(state).joining || view(state).searching || view(state).choosing {
+    if view(state).joining
+        || view(state).searching
+        || view(state).choosing
+        || view(state).routing.is_some()
+    {
         tasks.push(step(state, PartyInput::Tick));
     }
     if !active(state) || view(state).reconnecting || view(state).browsing {
@@ -972,6 +1037,12 @@ fn open(state: &mut State) -> Task<DomainMessage> {
     state.remote.party.confirm = None;
     state.remote.party.copied = false;
     state.remote.party.notice = None;
+    // Device lists and party pages share the pinned panel layout. Re-enter
+    // at the tabs rather than inheriting a previous roster's scroll offset.
+    let top = iced::widget::operation::scroll_to(
+        "party-body",
+        iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
+    );
     if !active(state) && view(state).available && !view(state).joining {
         let first = if playing_here(state).is_some() {
             "party-start"
@@ -980,9 +1051,9 @@ fn open(state: &mut State) -> Task<DomainMessage> {
         } else {
             "party-code"
         };
-        Task::batch([request(state, PartyRequest::Discover), focus(first)])
+        Task::batch([top, request(state, PartyRequest::Discover), focus(first)])
     } else {
-        Task::none()
+        top
     }
 }
 
@@ -1019,6 +1090,10 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
     state.remote.party.notice = None;
     match input {
         Input::Open => return open(state),
+        Input::Queue if active(state) && !is_open(state) => {
+            state.remote.party.open = true;
+            return programme::update(state, Input::Queue);
+        }
         Input::Close => {
             state.remote.party.page = Page::People;
             return controller::update(state, Message::CloseController);
@@ -1044,8 +1119,7 @@ pub(super) fn update(state: &mut State, input: Input) -> Task<DomainMessage> {
             if programme::back(state) {
                 return Task::none();
             }
-            state.remote.party.open = false;
-            state.remote.party.code.clear();
+            hide(state);
             return focus("party-open");
         }
         Input::Refresh => return request(state, PartyRequest::Discover),
@@ -1337,7 +1411,7 @@ pub fn intercept(
 }
 
 pub(super) fn open_controller(state: &mut State) {
-    state.remote.party.open = active(state);
+    state.remote.party.open = false;
 }
 
 pub(super) fn hide(state: &mut State) {

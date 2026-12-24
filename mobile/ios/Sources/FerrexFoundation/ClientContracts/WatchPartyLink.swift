@@ -11,6 +11,19 @@ public final class WatchPartyLink {
     private let now: @MainActor () -> UInt64
     private let identity: @MainActor () -> NativeSessionIdentity?
     public var receive: (@MainActor (PartyInput) -> Void)?
+    public var roster: (@MainActor (DeviceKey?, [Device]) -> Void)?
+    public var moveStatus: (@MainActor (DeviceKey, Status) -> Void)?
+    private var you: DeviceKey?
+    private var state = WatchPartyLink.controllerState()
+    private struct Move {
+        let key: IntentKey
+        let session: SessionId
+        let destination: DeviceKey
+        let submitted: UInt64
+        var context: RemoteContext
+        var wait: IntentWaitHandle
+    }
+    private var moving: Move?
     private var socket: (any WatchPartySocket)?
     private var client: RemoteClient?
     private var clock: RemoteClockHandle?
@@ -45,9 +58,62 @@ public final class WatchPartyLink {
                       ratePpm: ratePPM, publishedAnchorUs: 0, publishedPositionUs: 0, publishedRatePpm: 0, shared: false)
     }
 
+    private static func controllerState() -> DeviceState {
+        DeviceState(name: "Ferrex on iOS", acceptsRemoteStart: false, background: false,
+                    volumePpm: 1_000_000, session: nil, lastIntents: [])
+    }
+
+    /// An ordinary handoff between other screens uses the same operation and
+    /// deadline across confirmation and a reconnect. A phone is never silently
+    /// upgraded to an externally launchable renderer.
+    public func move(_ session: SessionId, to destination: DeviceKey) {
+        guard moving == nil, let client, let you, destination.accountId == you.accountId else { return }
+        let key = IntentKey(controller: you, id: UUID().uuidString.lowercased())
+        let submitted = now()
+        let intent = Intent.move(session: session, to: destination, replace: false)
+        let wait = IntentWaitHandle(context: client.context, key: key, intent: intent, submittedUs: submitted)
+        moving = Move(key: key, session: session, destination: destination, submitted: submitted,
+                      context: client.context, wait: wait)
+        moveStatus?(destination, .accepted)
+        if let frame = wait.frame(context: client.context) { send(frame) }
+    }
+
+    public func confirmMove() {
+        consume(nil)
+        guard var operation = moving, operation.context == client?.context, you != nil else { return }
+        let intent = Intent.move(session: operation.session, to: operation.destination, replace: true)
+        operation.wait = IntentWaitHandle(context: operation.context, key: operation.key,
+                                          intent: intent, submittedUs: operation.submitted)
+        moving = operation
+        moveStatus?(operation.destination, .accepted)
+        if let frame = operation.wait.frame(context: operation.context) { send(frame) }
+    }
+
+    public func cancelMove() { consume(.failed(reason: .superseded)) }
+
+    private func consume(_ status: Status?) {
+        guard let operation = moving else { return }
+        let result = operation.wait.consume(context: operation.context, key: operation.key, device: state,
+                                            nowUs: now(), status: status)
+        guard let outcome = result.outcome else {
+            if let status { moveStatus?(operation.destination, status) }
+            return
+        }
+        moving = nil
+        state = result.state
+        if boot != nil { send(.state(state)) }
+        switch outcome {
+        case .done: moveStatus?(operation.destination, .done)
+        case .failed(let reason): moveStatus?(operation.destination, .failed(reason: reason))
+        }
+    }
+
     public func pump(needed: Bool) {
         let time = now()
-        if !needed {
+        if let moving, time >= (moving.wait.deadlineUs(context: moving.context) ?? time) {
+            consume(nil)
+        }
+        if !needed && moving == nil {
             // Allow an ordered Leave or Cancel to drain before releasing the link.
             if idleSince == nil { idleSince = time }
             if let idleSince, time >= idleSince + 2_000_000 { close() }
@@ -68,6 +134,8 @@ public final class WatchPartyLink {
     public var connected: Bool { socket != nil }
     public func reset() {
         close()
+        moving = nil
+        state = Self.controllerState()
         run = UUID().uuidString.lowercased()
         idleSince = nil
         retryAt = 0
@@ -134,20 +202,31 @@ public final class WatchPartyLink {
         }
         // Participation is opt-in. This endpoint does not accept arbitrary
         // remote launches, queue replacements or external volume commands.
-        let state = DeviceState(name: "Ferrex on iOS", acceptsRemoteStart: false, background: false,
-                                volumePpm: 1_000_000, session: nil, lastIntents: [])
-        send(.hello(Hello(protocol: remoteProtocol(), partyVersion: 2, run: run, roles: [.controller], platform: "ios",
+        send(.hello(Hello(protocol: remoteProtocol(), partyVersion: 3, run: run, roles: [.controller], platform: "ios",
                           caps: Caps(video: true, audio: false), state: state)))
     }
 
     private func accept(_ update: RemoteUpdate, from context: RemoteContext) {
         switch update {
-        case let .welcome(_, bootId, _, version):
+        case let .welcome(key, bootId, _, version):
+            you = key
             boot = bootId
             clock = RemoteClockHandle(context: context, boot: bootId)
             backoff = 250_000
             ping()
             receive?(.welcome(boot: bootId, version: version))
+            roster?(key, [])
+            if var operation = moving {
+                guard operation.key.controller == key, operation.wait.reconnect(context: context),
+                      let frame = operation.wait.frame(context: context) else {
+                    moving = nil
+                    moveStatus?(operation.destination, .failed(reason: .deviceOffline))
+                    return
+                }
+                operation.context = context
+                moving = operation
+                send(frame)
+            }
         case let .pong(c0, s1, s2):
             let time = now()
             guard let boot, c0 <= time, s1 <= s2,
@@ -156,7 +235,24 @@ public final class WatchPartyLink {
             rtt = time - c0 - min(time - c0, s2 - s1)
         case let .party(event): receive?(.received(event: event))
         case .error: lost(context.connection)
-        case .command, .intentStatus, .rosterChanged: break
+        case let .rosterChanged(bootId, revision, total):
+            guard let client, let you, bootId == boot else { return }
+            var devices: [Device] = []
+            while UInt64(devices.count) < total {
+                guard let page = client.page(boot: bootId, revision: revision, offset: UInt64(devices.count)),
+                      page.total == total, !page.devices.isEmpty else { return }
+                devices.append(contentsOf: page.devices)
+            }
+            if let moving, devices.contains(where: {
+                $0.key == moving.destination && $0.state.session?.id == moving.session &&
+                $0.state.session?.rendering == .loading
+            }) {
+                moving.wait.loading(context: context, key: moving.key, nowUs: now())
+            }
+            roster?(you, devices)
+        case let .intentStatus(id, status):
+            if moving?.key.id == id { consume(status) }
+        case .command: break
         }
     }
 
@@ -184,7 +280,11 @@ public final class WatchPartyLink {
         clock = nil
         boot = nil
         rtt = nil
-        if established { receive?(.disconnected) }
+        you = nil
+        if established {
+            roster?(nil, [])
+            receive?(.disconnected)
+        }
     }
 }
 

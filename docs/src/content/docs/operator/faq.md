@@ -21,29 +21,52 @@ No. **Play**, **Resume** and **Start over** use the copy of mpv embedded in Ferr
 
 If playback cannot start, Ferrex shows the error in the player. Check that you are running a packaged build and that Vulkan is available. Installing a separate mpv executable does not change the renderer.
 
-## How do we watch together on different screens?
+## How do I play on another device?
 
-Sign in to the same Ferrex server on each screen. You can use separate accounts
-or the same account on several devices. Up to ten screens can join. Each
-screen needs access to the same copy of the movie or episode. The **User**
-role includes the required permissions. For custom roles, grant `media:read`
-and `media:stream` with `sync:create` for hosts and `sync:join` for viewers.
+Open **Devices** to see the screens signed in to your account on this
+server. Start a movie or episode, then choose an action beside a device.
 
-1. Open **Watch party** while browsing and choose **Start a party**. To share
-   a movie or episode you’re already watching, choose **Start a party here**
-   in the player. Playback pauses at that scene while people join.
-2. On another screen, open **Watch party**. Pick the room under **On your
-   devices** or enter the host’s six-character code. A late arrival catches
-   up automatically.
-3. Use **People** to share the code, see who’s watching and change hosts.
-   Choose **Play for all** to resume, or open **Queue** to pick a new title.
-
-| Device | Where to find Watch party |
+| Action | What happens |
 | --- | --- |
-| Desktop or TV mode | Open Now Playing from the cast icon, or Devices in the player. |
-| Android phone | Open the navigation drawer or Now Playing in the player. |
-| Android TV | Use the sidebar or the people icon in the player. The remote can enter all six characters. |
-| iPhone | Use the people icon at the top of the main screen or player. |
+| **Add** | The new screen joins you at the current scene. Both screens play together. |
+| **Move** | Playback continues on the destination and stops on the selected screen. Other screens keep playing. |
+| **Remove** | The named screen stops watching. The others continue. |
+
+If several screens are watching together, use **Select** to choose which
+one to move. Look for **Selected** beside its name before you choose **Move**.
+If a destination is already playing something, Ferrex asks before replacing it.
+
+| Platform | Where to open Devices |
+| --- | --- |
+| Desktop or TV mode | Use the cast icon in the header or player controls. |
+| Android phone | Choose **Devices** in the navigation drawer or open **Now Playing** in the player. |
+| Android TV | Choose **Devices** in the sidebar or the cast icon in the player. |
+| iPhone | Use the screen icon at the top of the app or in the player. |
+
+Only available actions appear. For example, a channel can move with its
+lineup. To watch a channel together, choose it from a party’s **Queue**.
+To start watching on an iPhone, open **Devices** on the phone and choose
+the action there. If a screen is offline, open Ferrex on it and check that
+it’s signed in to the same account. Older clients may need an update.
+
+## How do I invite someone to watch with me?
+
+Open **Devices** and choose **Watch party**. Guests sign in to the same
+Ferrex server with their own accounts. A party can have up to ten screens.
+Each screen needs access to the same copy of the movie or episode. The
+**User** role includes the required permissions. For custom roles, grant
+`media:read` and `media:stream` with `sync:create` for hosts and `sync:join`
+for viewers.
+
+1. Choose **Start a party** while browsing. To share something you’re already
+   watching, choose **Start a party here** in the player. Playback pauses at
+   that scene while people join. If you’re already watching together, open
+   **People** to find the invitation code.
+2. On a guest’s screen, open **Watch party** and enter the host’s
+   six-character code. A TV remote can enter all six characters. A late
+   arrival catches up automatically.
+3. Use **People** to see who’s watching and change hosts. Choose
+   **Play for all** to resume, or open **Queue** to pick a new title.
 
 Everyone can play, pause and seek until the host chooses **Switch to host only**.
 Audio tracks, subtitles and volume are personal. People in the party see your
@@ -66,7 +89,7 @@ in the party. The personal channel keeps its own position.
 
 | Action | What happens |
 | --- | --- |
-| Back or close the player | Everyone else keeps watching. When all screens are browsing, playback pauses. Choose **Return to playback** to catch up, or browse until the next title opens. |
+| Back or close the player | Everyone else keeps watching. When all screens are browsing, playback pauses. Choose **Watch here** or **Return to playback** to catch up, or browse until the next title opens. |
 | **Stop for everyone** | The host stops playback on all screens. The party, code and queue stay ready. |
 | **Leave party** | Only this screen leaves. If the host leaves, another eligible screen takes over. Without one, the party ends. |
 | **End for everyone** | The host pauses all screens and closes the party. |

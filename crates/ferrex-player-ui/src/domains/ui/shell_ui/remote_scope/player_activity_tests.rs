@@ -30,7 +30,7 @@ async fn player_event(frame: &mut Frame, event: Event, cursor: mouse::Cursor) {
 }
 
 fn activity_bounds(frame: &mut Frame) -> Vec<Rectangle> {
-    let glyph = lucide_icons::Icon::Radio.unicode().to_string();
+    let glyph = lucide_icons::Icon::Cast.unicode().to_string();
     frame
         .text_bounds()
         .0
@@ -160,7 +160,7 @@ async fn desktop_player_activity_follows_actual_control_visibility_and_returns_f
             .text_bounds()
             .0
             .iter()
-            .any(|(text, _)| text == "Now Playing"),
+            .any(|(text, _)| text == "Devices" || text == "Now Playing"),
         "the root must not replace the hidden icon with a floating entry"
     );
     if let Some(output) = &output {

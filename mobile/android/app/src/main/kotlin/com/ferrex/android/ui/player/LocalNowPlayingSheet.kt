@@ -36,6 +36,7 @@ internal fun LocalNowPlayingSheet(
     current: () -> Boolean,
     onDismiss: () -> Unit,
     onOpenQueue: () -> Unit,
+    channelTitle: String? = null,
     devices: (@Composable (current: () -> Boolean) -> Unit)?,
 ) {
     CompanionTheme {
@@ -54,7 +55,14 @@ internal fun LocalNowPlayingSheet(
                 modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                     .semantics { testTagsAsResourceId = BuildConfig.DEBUG }.testTag("local-now-playing"),
             ) {
-                LocalPlaybackControls(player, queue, display, artwork, current, onOpenQueue)
+                if (channelTitle == null) {
+                    LocalPlaybackControls(player, queue, display, artwork, current, onOpenQueue)
+                } else {
+                    // Keep channel navigation in its own lineup. A handoff
+                    // retains the channel and its current occurrence.
+                    NowPlayingIdentity(channelTitle, display?.title, "Channel on this phone", "phone")
+                    if (queue != null) NowPlayingQueue(queue) { if (current()) onOpenQueue() }
+                }
             }
         }
     }

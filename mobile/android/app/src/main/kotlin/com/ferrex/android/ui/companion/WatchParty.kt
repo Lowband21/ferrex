@@ -39,7 +39,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.remote.core.*
 
-private fun PartyHealth.label() = when (this) {
+internal fun PartyHealth.label() = when (this) {
     PartyHealth.BROWSING -> "Browsing"
     PartyHealth.LOADING -> "Opening…"
     PartyHealth.ALIGNING -> "Syncing…"
@@ -49,7 +49,7 @@ private fun PartyHealth.label() = when (this) {
     PartyHealth.RECONNECTING -> "Reconnecting…"
 }
 
-private fun PartyProblem.label() = when (this) {
+internal fun PartyProblem.label() = when (this) {
     PartyProblem.UNAVAILABLE -> "Check the code, your watch party permissions and access to this title on the same server."
     PartyProblem.BUSY -> "Finish the current device transfer or leave your other party first."
     PartyProblem.QUEUE_FULL -> "The queue is full. Remove an item before adding another."
@@ -63,20 +63,20 @@ private fun PartyProblem.label() = when (this) {
 }
 
 @Composable
-internal fun WatchPartyEntry(party: WatchParty, current: () -> Boolean = { true }) {
+internal fun WatchPartyEntry(party: WatchParty, current: () -> Boolean = { true }, compact: Boolean = false) {
     val state by party.state.collectAsState()
     val room = state.current
     Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)
         .background(T.DetailsAction, RoundedCornerShape(12.dp))
         .clickable(role = androidx.compose.ui.semantics.Role.Button) { if (current()) party.open() }
-        .testTag("watch-party-open").padding(16.dp),
+        .testTag("watch-party-open").heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         BrowseIcon("party", size = 24.dp, tint = T.Teal)
         Column(Modifier.weight(1f)) {
             Text("Watch party", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             val detail = if (room == null) "Start or join on this screen" else
                 "${room.members.size} screens  ·  " + (room.media?.title ?: "Nothing playing")
-            Text(detail, color = T.Muted, fontSize = 14.sp)
+            if (!compact) Text(detail, color = T.Muted, fontSize = 14.sp)
         }
     }
 }
@@ -96,7 +96,8 @@ private class Confirmation(val copy: String, val label: String, val member: Stri
 /** One dialog over the current destination. Neither a code nor a host action survives sign-out.
  * An explicit keypad keeps the TV entry usable with just a remote and no software keyboard. */
 @Composable
-internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean) {
+internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean,
+    connected: DeviceConnection? = null) {
     val open by party.panel.collectAsState()
     val state by party.state.collectAsState()
     val room = state.current
@@ -112,12 +113,23 @@ internal fun WatchPartyHost(party: WatchParty, playingHere: Boolean, tv: Boolean
         }
         return
     }
-    WatchPartyDialog(party, state, playingHere, tv)
+    val devices by party.showingDevices.collectAsState()
+    if (tv && connected != null && devices) {
+        PlaybackDevicesDialog(connected, playingHere, onClose = party::dismiss)
+    } else {
+        val devicesWithGroups = connected?.roster?.collectAsState()?.value?.devices.orEmpty()
+        val legacy = state.rooms.filterNot { room ->
+            devicesWithGroups.any { it.routing?.supported == true && it.routing?.group?.room == room.room }
+        }
+        WatchPartyDialog(party, state.copy(rooms = legacy), playingHere, tv,
+            toDevices = if (tv && connected != null) party::openDevices else null)
+    }
 }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: Boolean, tv: Boolean) {
+internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: Boolean, tv: Boolean,
+    toDevices: (() -> Unit)? = null) {
     val room = state.current
     val notice by party.notice.collectAsState()
     val offered by party.selection.collectAsState()
@@ -140,7 +152,11 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
         if (confirm != null) {
             returnTo = confirm?.member
             confirm = null
-        } else if (opening || !pages.back()) party.dismiss()
+        } else if (opening || state.joining && room == null) {
+            party.dismiss()
+        } else if (!pages.back()) {
+            if (toDevices == null || offered != null) party.dismiss() else toDevices()
+        }
     }
     val first = remember { FocusRequester() }
     val lobby = remember { FocusRequester() }
@@ -151,36 +167,48 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
         CompositionLocalProvider(LocalDensity provides density) {
             ModernBrowseTypography {
                 Surface(Modifier.padding(if (tv) 24.dp else 14.dp).imePadding()
-                    .widthIn(max = if (tv) 560.dp else 460.dp).fillMaxWidth()
+                    .widthIn(max = when {
+                        !tv -> 460.dp
+                        confirm != null || opening || state.joining && room == null -> 540.dp
+                        else -> 780.dp
+                    }).fillMaxWidth()
                     .semantics { paneTitle = "Watch party" }.testTag("watch-party"),
                     shape = RoundedCornerShape(18.dp), color = T.Drawer, contentColor = T.Text) {
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            BrowseIcon("party", size = 24.dp, tint = T.Teal)
                             Text("Watch party", fontWeight = FontWeight.SemiBold, fontSize = 23.sp,
                                 modifier = Modifier.weight(1f).semantics { heading() })
                             if (tv && confirm == null && room == null && state.available && !state.joining) {
-                                PartyAction("Refresh devices", onClick = party::discover)
+                                PartyAction("Refresh", icon = "refresh", onClick = party::discover)
                             }
                             PartyAction(when {
                                 confirm != null || opening || state.joining && room == null -> "Cancel"
                                 pages.page != PartyPanel.People -> "Back"
+                                toDevices != null && offered == null -> "Devices"
                                 else -> "Close"
                             },
-                                modifier = Modifier.focusRequester(first).testTag("party-close"), onClick = cancel)
+                                modifier = Modifier.focusRequester(first).testTag("party-close"),
+                                icon = when {
+                                    !tv -> null
+                                    toDevices != null && offered == null && pages.page == PartyPanel.People && confirm == null && !opening && !state.joining -> "devices"
+                                    pages.page != PartyPanel.People -> "left"
+                                    else -> "close"
+                                }, onClick = cancel)
                         }
                         if (room?.programme != null && !opening && confirm == null &&
                             pages.page in listOf(PartyPanel.People, PartyPanel.Queue)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 PartyAction("People · ${room.members.size}", Modifier.weight(1f).testTag("party-people"),
-                                    primary = pages.page == PartyPanel.People) { pages.people() }
+                                    isSelected = pages.page == PartyPanel.People, icon = if (tv) "party" else null) { pages.people() }
                                 PartyAction("Queue · ${room.programme?.queue?.size ?: 0}", Modifier.weight(1f).testTag("party-queue"),
-                                    primary = pages.page == PartyPanel.Queue) { pages.queue() }
+                                    isSelected = pages.page == PartyPanel.Queue, icon = if (tv) "queue" else null) { pages.queue() }
                             }
                         }
                         key(room?.room, confirm, pages.page, pages.restoredPage, state.page?.offset) {
-                            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                            Column(Modifier.fillMaxWidth().weight(1f, fill = false).partyScroll(tv).padding(vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 val question = confirm
                                 if (question != null) {
@@ -206,7 +234,7 @@ internal fun WatchPartyDialog(party: WatchParty, state: PartyView, playingHere: 
                         }
                         if (room != null && pages.page == PartyPanel.People && !opening && confirm == null) {
                             HorizontalDivider(color = T.Muted.copy(alpha = .25f))
-                            PartyAction("Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave")) {
+                            PartyAction("Leave party", modifier = Modifier.fillMaxWidth().testTag("party-leave"), icon = "exit") {
                                 if (room.code != null && room.members.size > 1 && !room.hasSuccessor() && !state.reconnecting) {
                                     confirm = Confirmation("End this party and pause playback on every screen?", "End party") { party.end(room.room) }
                                 } else party.leave()
@@ -254,107 +282,197 @@ private fun Lobby(party: WatchParty, rooms: List<PartyListing>, continuous: Bool
         else action()
     }
     val host = playingHere && party.canHostHere
-    if (host) {
-        PartyAction("Start a party here", primary = true, modifier = Modifier.fillMaxWidth().focusRequester(lobby).testTag("party-start"), onClick = party::start)
-        Text("Pauses this scene while people join. Everyone can control playback until you switch to host only.", color = T.Muted)
-    } else if (continuous && !playingHere) {
-        PartyAction("Start a party", primary = true, modifier = Modifier.fillMaxWidth().testTag("party-start"), onClick = party::start)
-        Text("Invite people first, then pick a movie, episode or channel.", color = T.Muted)
-    } else Text("Play a movie or episode here to host a party.", color = T.Muted)
-    if (rooms.isNotEmpty()) {
-        Text("On your devices", color = T.Text, fontWeight = FontWeight.SemiBold)
-        rooms.forEachIndexed { index, room ->
-            val focus = if (!host && index == 0) Modifier.focusRequester(lobby) else Modifier
-            PartyAction("Join ${room.device}  ·  ${room.screens} watching", modifier = Modifier.fillMaxWidth().then(focus)) {
-                join { party.joinOwn(room.room) }
+    val invite: @Composable () -> Unit = {
+        if (tv) Text("Invite people", color = T.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        if (host) {
+            PartyAction("Start a party here", icon = "add", primary = !tv, modifier = Modifier.fillMaxWidth().focusRequester(lobby).testTag("party-start"), onClick = party::start)
+            Text("Playback pauses while guests join. You can change who controls it.", color = T.Muted)
+        } else if (continuous && !playingHere) {
+            PartyAction("Start a party", icon = "add", primary = !tv, modifier = Modifier.fillMaxWidth().testTag("party-start"), onClick = party::start)
+            Text("Invite people first, then pick a movie, episode or channel.", color = T.Muted)
+        } else Text("Play a movie or episode here to host a party.", color = T.Muted)
+        if (rooms.isNotEmpty()) {
+            Text("Other watch parties", color = T.Text, fontWeight = FontWeight.SemiBold)
+            rooms.forEachIndexed { index, room ->
+                val focus = if (!host && index == 0) Modifier.focusRequester(lobby) else Modifier
+                PartyAction("Join ${room.device}  ·  ${room.screens} watching", modifier = Modifier.fillMaxWidth().then(focus)) {
+                    join { party.joinOwn(room.room) }
+                }
             }
         }
     }
-    Text(if (tv) "Enter the code from your host" else "Join with a code",
-        color = T.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-    if (!tv) Text("Use the six characters from the host on this Ferrex server.", color = T.Muted)
-    if (tv) {
-        val joinButton = remember { FocusRequester() }
-        LaunchedEffect(code.length) { if (code.length == 6) joinButton.requestFocus() }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Code(code.padEnd(6, '·'), Modifier.weight(1f))
-            PartyAction("Erase") { updateCode(code.dropLast(1)) }
-            PartyAction("Join", primary = true, modifier = Modifier.focusRequester(joinButton).testTag("party-join")) { join { party.join(code) } }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".chunked(8).forEach { keys ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    keys.forEach { key ->
-                        val focus = if (key == 'A' && !host && rooms.isEmpty()) Modifier.focusRequester(lobby) else Modifier
-                        PartyAction(key.toString(), modifier = Modifier.weight(1f).then(focus).testTag("party-key-$key")) {
-                            if (code.length < 6) updateCode(code + key)
+    val enter: @Composable () -> Unit = {
+        Text("Join with a code",
+            color = T.Text, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (tv) "Enter the six characters from your host." else "Use the six characters from the host on this Ferrex server.", color = T.Muted)
+        if (tv) {
+            val joinButton = remember { FocusRequester() }
+            LaunchedEffect(code.length) { if (code.length == 6) joinButton.requestFocus() }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Code(code.padEnd(6, '·'), Modifier.weight(1f))
+                PartyAction("Erase") { updateCode(code.dropLast(1)) }
+                PartyAction("Join", icon = "join", primary = true, modifier = Modifier.focusRequester(joinButton).testTag("party-join")) { join { party.join(code) } }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".chunked(8).forEach { keys ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        keys.forEach { key ->
+                            val focus = if (key == 'A' && !host && rooms.isEmpty()) Modifier.focusRequester(lobby) else Modifier
+                            PartyAction(key.toString(), modifier = Modifier.weight(1f).then(focus).testTag("party-key-$key")) {
+                                if (code.length < 6) updateCode(code + key)
+                            }
                         }
                     }
                 }
             }
+        } else {
+            OutlinedTextField(value = code, onValueChange = { raw ->
+                updateCode(raw.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(6))
+            }, modifier = Modifier.fillMaxWidth().testTag("party-code"),
+                label = { Text("Party code") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { join { party.join(code) } }),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = T.Text, unfocusedTextColor = T.Text,
+                    focusedLabelColor = T.Teal, unfocusedLabelColor = T.Muted, cursorColor = T.Teal, focusedBorderColor = T.Teal))
+            PartyAction("Join party", icon = "join", primary = true, modifier = Modifier.fillMaxWidth().testTag("party-join")) { join { party.join(code) } }
+        }
+    }
+    if (tv) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val split = maxWidth >= 672.dp && LocalDensity.current.fontScale <= 1.18f
+            val spacing = Arrangement.spacedBy(10.dp)
+            if (split) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PartyCard(Modifier.weight(2f), false, invite)
+                    PartyCard(Modifier.weight(4f), true, enter)
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = spacing) {
+                    PartyCard(Modifier.fillMaxWidth(), false, invite)
+                    PartyCard(Modifier.fillMaxWidth(), true, enter)
+                }
+            }
         }
     } else {
-        OutlinedTextField(value = code, onValueChange = { raw ->
-            updateCode(raw.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(6))
-        }, modifier = Modifier.fillMaxWidth().testTag("party-code"),
-            label = { Text("Party code") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { join { party.join(code) } }),
-            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = T.Text, unfocusedTextColor = T.Text,
-                focusedLabelColor = T.Teal, unfocusedLabelColor = T.Muted, cursorColor = T.Teal, focusedBorderColor = T.Teal))
-        PartyAction("Join party", primary = true, modifier = Modifier.fillMaxWidth().testTag("party-join")) { join { party.join(code) } }
+        invite()
+        enter()
     }
-    if (!tv) PartyAction("Refresh my devices", onClick = party::discover)
+    if (!tv) PartyAction("Refresh parties", onClick = party::discover)
+}
+
+@Composable
+private fun PartyCard(modifier: Modifier, active: Boolean, content: @Composable () -> Unit) {
+    val tint = if (active) T.Teal else T.Text
+    val shape = RoundedCornerShape(15.dp)
+    Column(modifier.background(tint.copy(alpha = if (active) .08f else .04f), shape)
+        .border(1.dp, tint.copy(alpha = if (active) .38f else .10f), shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
 }
 
 private fun PartySnapshot.hasSuccessor() = members.any { !it.yours && it.canHost }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RoomOverview(party: WatchParty, room: PartySnapshot, state: PartyView, tv: Boolean) {
+    val context = LocalContext.current
+    val code = room.code?.takeUnless { state.reconnecting }
+    val playing = room.timeline.ratePpm > 0
+    val description: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            room.programme?.channel?.let { Text("Channel · $it", color = T.Teal) }
+            Text(room.media?.title ?: "Nothing playing", color = T.Text, fontWeight = FontWeight.SemiBold,
+                fontSize = if (tv) 23.sp else 20.sp, lineHeight = 28.sp)
+            Text(when {
+                state.reconnecting -> "Reconnecting to the party…"
+                room.programme?.blocked == true -> "The next item couldn’t play on every screen. Check the queue or choose another title."
+                room.media == null -> "Everyone stays in the party between titles."
+                room.waiting -> "Waiting for buffering to finish. Playback will resume together."
+                playing -> "Playing together"
+                else -> "Paused"
+            }, color = T.Muted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        if (!state.reconnecting && room.media != null) {
+            if (room.programme != null && state.browsing)
+                PartyAction("Watch here", Modifier.testTag("party-return"), icon = "devices", onClick = party::watch)
+            if (code != null || room.shared && !room.waiting) {
+                PartyAction(when { room.waiting -> "Play anyway"; playing -> "Pause for all"; else -> "Play for all" },
+                    primary = true, modifier = Modifier.testTag("party-toggle"),
+                    icon = if (playing && !room.waiting) "pause" else "play", onClick = party::toggle)
+            }
+            if (room.programme != null && code != null)
+                PartyAction("Stop for everyone", Modifier.testTag("party-stop"), icon = "stop", onClick = party::stop)
+        }
+    }
+    val permission: @Composable (Modifier) -> Unit = { modifier ->
+        Text(if (room.shared) "Everyone can play, pause and seek." else "Only the host can control playback.",
+            modifier, color = T.Muted)
+    }
+    val change: @Composable () -> Unit = {
+        if (code != null)
+            PartyAction(if (room.shared) "Switch to host only" else "Share controls",
+                icon = if (room.shared) "host" else "party", onClick = party::share)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val wide = tv && maxWidth >= 620.dp && LocalDensity.current.fontScale <= 1.3f
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PartyCard(Modifier.fillMaxWidth(), true) {
+                if (wide) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        description(Modifier.weight(1f))
+                        if (code != null) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Invite code", color = T.Teal, fontSize = 15.sp)
+                                Code(code, Modifier)
+                            }
+                        }
+                    }
+                } else {
+                    description(Modifier.fillMaxWidth())
+                    if (code != null) {
+                        Text("Invite code", color = T.Teal)
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Code(code, Modifier)
+                            if (!tv) {
+                                var copied by remember(code) { mutableStateOf(false) }
+                                PartyAction(if (copied) "Copied" else "Copy code", icon = if (copied) "check" else null) {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Ferrex watch party", code))
+                                    copied = true
+                                }
+                            }
+                        }
+                    }
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
+            }
+            if (!state.reconnecting) {
+                if (wide) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        permission(Modifier.weight(1f))
+                        change()
+                    }
+                } else {
+                    permission(Modifier.fillMaxWidth())
+                    change()
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: Boolean,
     restoreMember: String?, restore: FocusRequester, ask: (Confirmation) -> Unit) {
-    val context = LocalContext.current
-    val code = room.code
-    val playing = room.timeline.ratePpm > 0
-    val host = code != null
+    val host = room.code != null
     val reconnecting = state.reconnecting
-    room.programme?.channel?.let { Text("Channel · $it", color = T.Teal) }
-    Text(room.media?.title ?: "Nothing playing", color = T.Text, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
-    Text(when {
-        reconnecting -> "Reconnecting to the party…"
-        room.programme?.blocked == true -> "The next item couldn’t play on every screen. Check the queue or choose another title."
-        room.media == null -> "Everyone stays in the party between titles."
-        room.waiting -> "Waiting for buffering to finish. Playback will resume together."
-        playing -> "Playing together"
-        else -> "Paused"
-    }, color = T.Muted, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-    if (!reconnecting) {
-        if (room.media != null && room.programme != null) {
-            if (state.browsing) PartyAction("Return to playback", Modifier.fillMaxWidth().testTag("party-return"), primary = true, onClick = party::watch)
-            if (host) PartyAction("Stop for everyone", Modifier.fillMaxWidth().testTag("party-stop"), onClick = party::stop)
-        }
-        if (code != null) {
-            Text("Invite people on your server", color = T.Muted)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Code(code, Modifier.weight(1f))
-                if (!tv) {
-                    var copied by remember(code) { mutableStateOf(false) }
-                    PartyAction(if (copied) "Copied" else "Copy code") {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Ferrex watch party", code))
-                        copied = true
-                    }
-                }
-            }
-        }
-        if (room.media != null && (host || room.shared && !room.waiting)) {
-            PartyAction(when { room.waiting -> "Play anyway"; playing -> "Pause for all"; else -> "Play for all" },
-                primary = true, modifier = Modifier.fillMaxWidth().testTag("party-toggle"), onClick = party::toggle)
-        }
-        Text(if (room.shared) "Everyone can play, pause and seek." else "Only the host can control playback.", color = T.Muted)
-        if (host) PartyAction(if (room.shared) "Switch to host only" else "Let everyone control playback",
-            modifier = Modifier.fillMaxWidth(), onClick = party::share)
-    }
+    RoomOverview(party, room, state, tv)
     Text("Screens  ·  ${room.members.size} of 10", fontWeight = FontWeight.SemiBold, color = T.Text)
     var expanded by remember(room.room) { mutableStateOf<String?>(null) }
     room.members.forEachIndexed { index, screen ->
@@ -375,6 +493,12 @@ private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: B
             Column(Modifier.fillMaxWidth().bringIntoViewRequester(reveal).then(modifier).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val glyph = when (screen.platform) {
+                        "TV" -> "tv"
+                        "Android", "iOS" -> "phone"
+                        else -> "desktop"
+                    }
+                    CompanionIcon(glyph, Modifier.size(22.dp), if (screen.host) T.Teal else T.Muted)
                     Column(Modifier.weight(1f)) {
                         val name = screen.name + (if (screen.yours) " · You" else "") + (if (screen.host) " · Host" else "")
                         Text(name, color = T.Text, fontWeight = FontWeight.Medium)
@@ -382,7 +506,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: B
                     }
                     if (canHost) {
                         val focus = if (restoreMember == screen.id) Modifier.focusRequester(restore) else Modifier
-                        PartyAction("Make host", modifier = focus.testTag("party-host-${screen.id}")) {
+                        PartyAction("Make host", modifier = focus.testTag("party-host-${screen.id}"), icon = if (tv) "host" else null) {
                             ask(Confirmation("Make ${screen.name} on ${screen.platform} ${index+1} the host? They’ll control invites and can end the party.",
                                 "Make host", screen.id) { party.transfer(room.room, room.revision, screen.id) })
                         }
@@ -396,7 +520,7 @@ private fun Room(party: WatchParty, room: PartySnapshot, state: PartyView, tv: B
     if (!reconnecting && !state.browsing && room.media != null) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            PartyAction("Resync here", onClick = party::resync)
+            PartyAction("Resync here", icon = "refresh", onClick = party::resync)
             room.members.firstOrNull { it.yours }?.let { Text(it.health.label(), color = T.Muted) }
         }
     }
@@ -418,14 +542,30 @@ private fun Code(code: String, modifier: Modifier) {
 }
 
 @Composable
-internal fun PartyAction(label: String, modifier: Modifier = Modifier, primary: Boolean = false, onClick: () -> Unit) {
+internal fun PartyAction(label: String, modifier: Modifier = Modifier, primary: Boolean = false,
+    icon: String? = null, isSelected: Boolean? = null, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val background = when { focused -> T.Teal; primary -> T.PlayAction; else -> T.DetailsAction }
-    Button(onClick, modifier.heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused },
-        border = if (focused) BorderStroke(2.dp, T.Text) else null,
+    val background = when {
+        focused -> T.Teal
+        primary -> T.PlayAction
+        isSelected == true -> T.Teal.copy(alpha = .14f)
+        else -> T.DetailsAction
+    }
+    val edge = when {
+        focused -> BorderStroke(2.dp, T.Text)
+        isSelected == true -> BorderStroke(1.dp, T.Teal.copy(alpha = .6f))
+        else -> null
+    }
+    Button(onClick, modifier.heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
+        .semantics { if (isSelected != null) selected = isSelected },
+        border = edge,
         shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(containerColor = background,
-            contentColor = if (focused || primary) T.Canvas else T.Text)) {
+            contentColor = if (focused || primary) T.Canvas else if (isSelected == true) T.Teal else T.Text)) {
+        if (icon != null) {
+            CompanionIcon(icon, Modifier.size(19.dp), LocalContentColor.current)
+            Spacer(Modifier.width(7.dp))
+        }
         Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }

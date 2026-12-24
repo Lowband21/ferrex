@@ -1,18 +1,13 @@
 //! Roster-only controller. Every target belongs to one explicit press.
 use super::*;
-use crate::common::ui_utils::icon_text;
-use crate::domains::ui::{
-    theme,
-    views::components::primitives::{
-        ControlRole, form_scrollbar, labelled_action, text_action,
-    },
-};
+use crate::domains::ui::theme;
 use ferrex_remote_core::controller::IntentWait;
-use iced::{
-    Alignment, Element, Length,
-    widget::{Space, button, column, container, row, scrollable, text},
+use ferrex_remote_core::devices::{
+    DeviceOperation, DeviceRoute, DeviceSession, device_controls,
 };
-use lucide_icons::Icon;
+use iced::{Element, Length, widget::container};
+
+mod devices;
 
 #[derive(Debug, Default)]
 pub(super) struct Controller {
@@ -22,6 +17,10 @@ pub(super) struct Controller {
     pub operation: Option<(Uuid, Intent, Status)>,
     waits: BTreeMap<Uuid, (Intent, IntentWait, Instant)>,
     pub offline: bool,
+    inspect: Option<DeviceKey>,
+    selected_screen: Option<DeviceKey>,
+    confirm_route: Option<DeviceRoute>,
+    replacement: Option<(Uuid, DeviceSession)>,
     pub queue_open: bool,
     pub queue_offset: Option<u32>,
     last_lineup_read: Option<(channel_playback::QueueTarget, Instant)>,
@@ -45,31 +44,6 @@ impl Owner {
             .unwrap_or(fallback)
     }
 }
-fn action<'a>(
-    state: &State,
-    label: impl Into<String>,
-    message: Message,
-    id: impl Into<iced::advanced::widget::Id>,
-) -> Element<'a, DomainMessage> {
-    let message = msg(message);
-    if !state.interface_mode.is_tenfoot() {
-        return text_action(
-            &state.domains.ui.state.size_provider,
-            label.into(),
-            id,
-            Some(message),
-            ControlRole::Secondary,
-        );
-    }
-    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-        button(text(label.into()))
-            .padding([10, 16])
-            .on_press(message.clone()),
-        message,
-        1.0,
-        id,
-    )
-}
 fn device_name(device: &Device) -> String {
     device
         .display_name
@@ -77,14 +51,6 @@ fn device_name(device: &Device) -> String {
         .unwrap_or(&device.state.name)
         .as_str()
         .to_owned()
-}
-fn platform(value: &Text) -> &'static str {
-    match value.as_str() {
-        "android-phone" => "Phone",
-        "android-tv" => "TV",
-        "ios" => "iPhone",
-        _ => "Desktop",
-    }
 }
 fn failure(reason: &FailedReason) -> String {
     match reason {
@@ -114,7 +80,8 @@ fn current(state: &State) -> Option<(&Device, &Session)> {
                 .session
                 .as_ref()
                 .filter(|s| {
-                    s.role == Role::Leader
+                    d.presence != Presence::Offline
+                        && s.role == Role::Leader
                         && followed.is_none_or(|id| id == s.id)
                 })
                 .map(|s| (d, s))
@@ -134,10 +101,165 @@ pub(crate) fn scene(state: &State) -> &'static str {
         "remote-closed"
     } else if party::is_open(state) {
         party::scene(state)
+    } else if confirming(state) {
+        "remote-replace"
     } else if queue_is_open(state) {
         "remote-queue"
     } else {
         "remote-controller"
+    }
+}
+
+pub(crate) fn confirming(state: &State) -> bool {
+    state.remote.controller.confirm_route.is_some()
+        || matches!(
+            state.remote.controller.operation,
+            Some((_, _, Status::Confirm { .. }))
+        )
+}
+
+fn card_id(key: DeviceKey) -> iced::widget::Id {
+    iced::widget::Id::from(format!("remote-card:{}", key.client_device_id))
+}
+
+pub(super) fn member_card_id(id: Uuid) -> iced::widget::Id {
+    iced::widget::Id::from(format!("party-member-card:{id}"))
+}
+
+pub(crate) fn card_ids(
+    state: &State,
+) -> impl Iterator<Item = iced::widget::Id> + '_ {
+    let people = party::is_open(state);
+    state
+        .remote
+        .roster
+        .iter()
+        .filter(move |_| !people)
+        .flat_map(|r| r.devices.iter().map(|d| card_id(d.key)))
+        .chain(
+            party::view(state)
+                .current
+                .iter()
+                .filter(move |_| people)
+                .flat_map(|r| r.members.iter().map(|m| member_card_id(m.id))),
+        )
+}
+
+fn selectable_group(state: &State, device: &Device) -> bool {
+    // When this player is a member, keep playback controls in its room.
+    // Moving a different one of our screens must not release this player.
+    device.presence == Presence::Online
+        && device.group().is_some_and(|g| {
+            party::view(state)
+                .current
+                .as_ref()
+                .is_none_or(|room| room.room == g.room)
+        })
+}
+
+pub(super) fn routed(state: &mut State, device: DeviceKey) {
+    if state
+        .remote
+        .you
+        .is_some_and(|me| me.account_id == device.account_id)
+    {
+        state.remote.controller.selected_screen = Some(device);
+    }
+}
+
+fn selected_device(state: &State) -> Option<&Device> {
+    let devices = &state.remote.roster.as_ref()?.devices;
+    if let Some(key) = state.remote.controller.selected_screen
+        && let Some(screen) = devices
+            .iter()
+            .find(|d| d.key == key && selectable_group(state, d))
+    {
+        return Some(screen);
+    }
+    if let Some(room) = &party::view(state).current {
+        return devices.iter().find(|d| {
+            Some(d.key) == state.remote.you
+                && d.group().is_some_and(|g| g.room == room.room)
+        });
+    }
+    if state.remote.controller.followed.is_none()
+        && let Some(local) = state.remote.state.session.as_ref()
+    {
+        let (device, reported) = current(state)?;
+        return (Some(device.key) == state.remote.you
+            && DeviceSession::from(local) == DeviceSession::from(reported))
+        .then_some(device);
+    }
+    current(state).map(|(d, _)| d).or_else(|| {
+        devices
+            .iter()
+            .filter(|d| d.group().is_some() && d.presence == Presence::Online)
+            .max_by_key(|d| d.group().is_some_and(|g| g.host))
+    })
+}
+
+fn busy(state: &State) -> bool {
+    let v = party::view(state);
+    v.joining
+        || v.routing.is_some()
+        || v.reconnecting
+        || matches!(
+            state.remote.controller.operation,
+            Some((
+                _,
+                Intent::Move { .. } | Intent::Play { .. },
+                Status::Accepted | Status::Confirm { .. }
+            ))
+        )
+}
+
+fn request_route(
+    state: &mut State,
+    route: DeviceRoute,
+    confirmed: bool,
+) -> Task<DomainMessage> {
+    if busy(state) || state.remote.controller.staged.is_some() {
+        return Task::none();
+    }
+    let live = state
+        .remote
+        .you
+        .zip(state.remote.roster.as_ref())
+        .is_some_and(|(you, roster)| {
+            roster
+                .devices
+                .iter()
+                .find(|d| d.key == route.to)
+                .is_some_and(|target| {
+                    device_controls(you, selected_device(state), target, false)
+                        .allows(&route)
+                })
+        });
+    if !live {
+        state.remote.controller.notice =
+            Some("Playback changed. Choose a device again.".into());
+    } else if !confirmed && route.replacing.is_some() {
+        state.remote.controller.confirm_route = Some(route);
+    } else {
+        state.remote.controller.notice = None;
+        state.remote.controller.operation = None;
+        return party::route(state, route);
+    }
+    Task::none()
+}
+
+/// Escape and controller Back return to the previous surface. An explicit
+/// close still exits the entire picker. A pending admission keeps its own
+/// cancellation path.
+pub(crate) fn back_message(state: &State) -> Message {
+    if confirming(state) {
+        Message::CloseController
+    } else if party::is_open(state) && !party::admitting(state) {
+        Message::Party(Box::new(party::Input::Back))
+    } else if queue_is_open(state) {
+        Message::CloseQueue
+    } else {
+        Message::CloseController
     }
 }
 
@@ -165,6 +287,10 @@ fn msg(message: Message) -> DomainMessage {
 }
 fn submit(state: &mut State, intent: Intent) {
     let id = Uuid::new_v4();
+    state.remote.controller.replacement = None;
+    if matches!(intent, Intent::Move { .. } | Intent::Play { .. }) {
+        state.remote.controller.selected_screen = None;
+    }
     let now = Instant::now();
     let us = state.remote.us(now);
     if state.remote.controller.waits.len() >= 64 {
@@ -238,6 +364,27 @@ pub(super) fn status(state: &mut State, id: Uuid, status: Status) {
         .as_ref()
         .is_some_and(|(current, _, _)| *current == id)
     {
+        if let Status::Confirm { replacing } = &status
+            && state
+                .remote
+                .controller
+                .replacement
+                .is_none_or(|(key, _)| key != id)
+            && let Intent::Play { to, .. } | Intent::Move { to, .. } = &intent
+            && let Some(session) = state
+                .remote
+                .roster
+                .as_ref()
+                .and_then(|r| {
+                    r.devices.iter().find(|d| {
+                        d.key == *to && d.presence == Presence::Online
+                    })
+                })
+                .and_then(|d| d.state.session.as_ref())
+                .filter(|s| s.id == *replacing)
+        {
+            state.remote.controller.replacement = Some((id, session.into()));
+        }
         state.remote.controller.operation = Some((id, intent, status));
     }
 }
@@ -341,12 +488,26 @@ pub(super) fn update(
     match message {
         Message::OpenController => {
             party::open_controller(state);
+            state.remote.controller.inspect = None;
+            state.remote.controller.confirm_route = None;
+            if state.domains.player.state.current_media_id.is_some()
+                && !busy(state)
+            {
+                state.remote.controller.selected_screen = None;
+                state.remote.controller.followed = None;
+            }
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             state.remote.controller.open = true;
             state.remote.controller.staged = None;
             state.remote.controller.header_return = None;
         }
         Message::CloseController => {
+            if state.remote.controller.confirm_route.take().is_some() {
+                return Task::none();
+            }
+            if !party::is_open(state) && confirming(state) {
+                return update(state, Message::CancelIntent);
+            }
             if party::is_open(state)
                 && party::active(state)
                 && party::admitting(state)
@@ -422,12 +583,35 @@ pub(super) fn update(
         }
         Message::PlayOn { item, from } => {
             party::hide(state);
+            state.remote.controller.confirm_route = None;
+            state.remote.controller.inspect = None;
             state.remote.controller.header_return = None;
             state.remote.controller.staged = Some((item, from));
             state.remote.controller.open = true;
         }
         Message::ChooseDevice(to) => {
-            if let Some((item, from)) = state.remote.controller.staged.take() {
+            let Some((item, _)) = &state.remote.controller.staged else {
+                return Task::none();
+            };
+            let valid = state.remote.roster.as_ref().is_some_and(|r| {
+                r.devices.iter().any(|d| {
+                    d.key == to
+                        && d.presence == Presence::Online
+                        && d.state.accepts_remote_start
+                        && d.group().is_none()
+                        && d.caps.supports(item.kind)
+                        && d.state
+                            .session
+                            .as_ref()
+                            .is_none_or(|s| !s.control_only)
+                })
+            });
+            if !valid {
+                state.remote.controller.notice =
+                    Some("This device is no longer available.".into());
+            } else if let Some((item, from)) =
+                state.remote.controller.staged.take()
+            {
                 submit(
                     state,
                     Intent::Play {
@@ -438,23 +622,68 @@ pub(super) fn update(
                         replace: false,
                     },
                 );
-            } else if let Some((_, session)) =
-                current(state).filter(|(_, s)| !s.control_only)
+            }
+        }
+        Message::Route(route) => return request_route(state, route, false),
+        Message::ConfirmRoute => {
+            if let Some(route) = state.remote.controller.confirm_route.take() {
+                return request_route(state, route, true);
+            }
+        }
+        Message::InspectDevice(key) => {
+            let c = &mut state.remote.controller;
+            c.inspect = (c.inspect != Some(key)).then_some(key);
+        }
+        Message::MoveTo { to, expected } => {
+            if busy(state) {
+                return Task::none();
+            }
+            if let Some(from) = selected_device(state)
+                && let Some(session) = &from.state.session
+                && DeviceSession::from(session) == expected
+                && let Some(you) = state.remote.you
+                && let Some(dest) = state
+                    .remote
+                    .roster
+                    .as_ref()
+                    .and_then(|r| r.devices.iter().find(|d| d.key == to))
+                && device_controls(you, Some(from), dest, false).transfer
+                    == Some(expected.id)
             {
+                state.remote.controller.notice = None;
                 submit(
                     state,
                     Intent::Move {
-                        session: session.id,
+                        session: expected.id,
                         to,
                         replace: false,
                     },
                 );
+            } else {
+                state.remote.controller.notice =
+                    Some("Playback changed. Choose a device again.".into());
+            }
+        }
+        Message::SelectScreen(key) if !busy(state) => {
+            if let Some(screen) = state.remote.roster.as_ref().and_then(|r| {
+                r.devices
+                    .iter()
+                    .find(|d| d.key == key && selectable_group(state, d))
+            }) {
+                let followed = screen.state.session.as_ref().map(|s| s.id);
+                state.remote.controller.selected_screen = Some(key);
+                if !party::active(state) {
+                    state.remote.controller.followed = followed;
+                }
+                state.remote.controller.notice = None;
             }
         }
         Message::FollowSession(session) => {
+            state.remote.controller.selected_screen = None;
+            state.remote.controller.notice = None;
             state.remote.controller.followed = Some(session)
         }
-        Message::SubmitIntent(intent) => submit(state, intent),
+        Message::SubmitIntent(intent) if !busy(state) => submit(state, intent),
         Message::CancelIntent => {
             if let Some((id, _, _)) = state.remote.controller.operation {
                 status(
@@ -467,12 +696,32 @@ pub(super) fn update(
             }
         }
         Message::ConfirmIntent => {
-            if let Some((id, mut intent, Status::Confirm { .. })) =
+            if let Some((id, mut intent, Status::Confirm { replacing })) =
                 state.remote.controller.operation.clone()
             {
                 match &mut intent {
-                    Intent::Play { replace, .. }
-                    | Intent::Move { replace, .. } => *replace = true,
+                    Intent::Play { to, replace, .. }
+                    | Intent::Move { to, replace, .. } => {
+                        if !state.remote.roster.as_ref().is_some_and(|r| {
+                            r.devices.iter().any(|d| {
+                                d.key == *to
+                                    && d.presence == Presence::Online
+                                    && d.state.session.as_ref().is_some_and(
+                                        |s| {
+                                            s.id == replacing
+                                                && state
+                                                    .remote
+                                                    .controller
+                                                    .replacement
+                                                    == Some((id, s.into()))
+                                        },
+                                    )
+                            })
+                        }) {
+                            return update(state, Message::CancelIntent);
+                        }
+                        *replace = true;
+                    }
                     _ => return Task::none(),
                 };
                 if let Some((stored, _, sent)) =
@@ -544,61 +793,41 @@ pub(super) fn update(
     Task::none()
 }
 fn title(state: &State, item: &Item) -> String {
+    known_title(state, item).unwrap_or_else(|| match item.kind {
+        Kind::Video => "Video".into(),
+        Kind::Audio => "Audio".into(),
+    })
+}
+
+fn known_title(state: &State, item: &Item) -> Option<String> {
+    if item.kind == Kind::Audio {
+        return None;
+    }
+    let player = &state.domains.player.state;
+    if player
+        .current_media_id
+        .is_some_and(|id| *id.as_uuid() == item.id)
+        && let Some(title) =
+            player.display_title().filter(|s| !s.trim().is_empty())
+    {
+        return Some(title.to_owned());
+    }
     for id in [
         MediaID::Movie(MovieID(item.id)),
         MediaID::Episode(EpisodeID(item.id)),
     ] {
         if let Ok(media) = state.domains.ui.state.repo_accessor.get(&id) {
-            return match media {
+            return Some(match media {
                 Media::Movie(m) => m.title.as_str().to_owned(),
                 Media::Episode(e) => format!(
                     "{} · S{:02} E{:02}",
                     e.details.name, e.season_number, e.episode_number
                 ),
-                _ => "Video".into(),
-            };
+                _ => continue,
+            });
         }
     }
-    "Video".into()
-}
-fn status_line(state: &State, device: &Device) -> String {
-    let status = match device.presence {
-        Presence::Reconnecting => "Reconnecting…".into(),
-        Presence::Offline => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let days = device
-                .last_seen_unix_ms
-                .map(|at| now.saturating_sub(at) / 86_400_000)
-                .unwrap_or(0);
-            if days > 0 {
-                format!("Offline · last seen {days} d ago")
-            } else {
-                "Offline".into()
-            }
-        }
-        Presence::Online if !device.state.accepts_remote_start => {
-            "Open Ferrex on this device to play here".into()
-        }
-        Presence::Online if !device.caps.video => {
-            "This device cannot play video".into()
-        }
-        _ => device
-            .state
-            .session
-            .as_ref()
-            .map(|s| {
-                if s.control_only {
-                    "Catalog playback".into()
-                } else {
-                    format!("Playing {}", title(state, &s.item))
-                }
-            })
-            .unwrap_or("Ready".into()),
-    };
-    format!("{} · {status}", platform(&device.platform))
+    None
 }
 pub fn wrap<'a>(
     state: &'a State,
@@ -620,465 +849,29 @@ pub fn wrap<'a>(
     if party::is_open(state) {
         return party::panel(state, content);
     }
-    if queue_is_open(state) {
-        if let Some((_, session)) = current(state) {
-            let position = server_now(state)
-                .map(|at| session.timeline.position_at(at))
-                .unwrap_or(session.timeline.position_us);
-            let queue = crate::domains::player::followed_queue::projection(
-                state,
-                session,
-                position,
-                state.remote.controller.queue_offset,
-            );
-            let lineup = crate::domains::player::followed_queue::panel(
-                state,
-                &queue,
-                msg(Message::CloseQueue),
-                msg(Message::OpenQueue),
-                |offset| msg(Message::QueuePage(offset)),
-                |key| msg(Message::QueueJump(key)),
-            );
-            return controller_surface(state, lineup);
-        }
-    }
-    let sizes = &state.domains.ui.state.size_provider;
-    let desktop = !state.interface_mode.is_tenfoot();
-    let stack_actions = desktop && state.window_size.width < sizes.scale(520.);
-    let compact = stack_actions
-        || (desktop && state.window_size.height < sizes.scale(320.));
-    let inset = if compact {
-        sizes.spacing.sm
-    } else {
-        sizes.spacing.lg
-    };
-    let body_size = if desktop { sizes.font.body } else { 16. };
-    let title_label = text(if state.remote.controller.staged.is_some() {
-        "Play on…"
-    } else {
-        "Now Playing"
-    });
-    let header = row![
-        if desktop {
-            title_label
-                .size(if compact {
-                    sizes.font.subtitle
-                } else {
-                    sizes.font.title
-                })
-                .font(iced::Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..iced::Font::with_name("Inter")
-                })
-                .width(Length::Fill)
-        } else {
-            title_label.size(24)
-        },
-        Space::new().width(if desktop {
-            Length::Shrink
-        } else {
-            Length::Fill
-        }),
-        action(state, "Close", Message::CloseController, "remote-close")
-    ]
-    .align_y(Alignment::Center);
-    let (mut panel, pinned) = if desktop {
-        (column![].spacing(sizes.spacing.md), Some(header))
-    } else {
-        (column![header].spacing(16), None)
-    };
-    if state.remote.controller.staged.is_none()
-        && !current(state).is_some_and(|(_, s)| s.control_only)
+    if queue_is_open(state)
+        && let Some((_, session)) = current(state)
     {
-        panel = panel.push(action(
-            state,
-            if party::active(state) {
-                "Return to watch party"
-            } else {
-                "Watch party"
-            },
-            Message::Party(Box::new(party::Input::Open)),
-            "party-open",
-        ));
-    }
-    if let Some((device, session)) = current(state) {
-        panel = panel.push(
-            text(format!(
-                "{} · {}",
-                if session.control_only {
-                    "Catalog playback".into()
-                } else {
-                    title(state, &session.item)
-                },
-                device_name(device)
-            ))
-            .size(if desktop { sizes.font.subtitle } else { 20. }),
-        );
-        if let Some(channel) = &session.channel {
-            panel = panel.push(
-                text(format!("Channel · {}", channel.title.as_str()))
-                    .size(body_size),
-            );
-        }
         let position = server_now(state)
             .map(|at| session.timeline.position_at(at))
-            .unwrap_or(session.timeline.position_us)
-            / 1_000_000;
-        panel = panel.push(
-            text(format!("{}:{:02}", position / 60, position % 60))
-                .size(body_size),
+            .unwrap_or(session.timeline.position_us);
+        let queue = crate::domains::player::followed_queue::projection(
+            state,
+            session,
+            position,
+            state.remote.controller.queue_offset,
         );
-        if !session.control_only {
-            panel = panel.push(action(
-                state,
-                if session.channel.is_some() {
-                    "Channel lineup"
-                } else {
-                    "Up next"
-                },
-                Message::OpenQueue,
-                "remote-up-next",
-            ));
-        } else {
-            panel = panel.push(
-                text("Playback stays on the current device.").size(body_size),
-            );
-        }
-        let playback = row![
-            action(
-                state,
-                "Back 10 s",
-                Message::SubmitIntent(Intent::Control {
-                    session: session.id,
-                    action: Action::Seek {
-                        item: session.item.id,
-                        us: position.saturating_sub(10) * 1_000_000
-                    }
-                }),
-                "remote-back"
-            ),
-            action(
-                state,
-                if session.rendering == Rendering::Playing {
-                    "Pause"
-                } else {
-                    "Play"
-                },
-                Message::SubmitIntent(Intent::Control {
-                    session: session.id,
-                    action: if session.rendering == Rendering::Playing {
-                        Action::Pause
-                    } else {
-                        Action::Play
-                    }
-                }),
-                "remote-toggle"
-            ),
-            action(
-                state,
-                "Forward 30 s",
-                Message::SubmitIntent(Intent::Control {
-                    session: session.id,
-                    action: Action::Seek {
-                        item: session.item.id,
-                        us: (position + 30) * 1_000_000
-                    }
-                }),
-                "remote-forward"
-            ),
-        ]
-        .spacing(8);
-        panel = if desktop {
-            panel.push(playback.wrap())
-        } else {
-            panel.push(playback)
-        };
-    }
-    if let Some((_, intent, status)) = &state.remote.controller.operation {
-        let target = match intent {
-            Intent::Play { to, .. } | Intent::Move { to, .. } => state
-                .remote
-                .roster
-                .as_ref()
-                .and_then(|r| r.devices.iter().find(|d| d.key == *to)),
-            _ => None,
-        };
-        match status {
-            Status::Accepted => {
-                panel = panel
-                    .push(
-                        text(
-                            target
-                                .map(|d| {
-                                    if d.state.session.as_ref().is_some_and(
-                                        |s| s.rendering != Rendering::Loading,
-                                    ) {
-                                        "Syncing…".into()
-                                    } else {
-                                        format!(
-                                            "Preparing on {}…",
-                                            device_name(d)
-                                        )
-                                    }
-                                })
-                                .unwrap_or("Updating playback…".into()),
-                        )
-                        .size(body_size),
-                    )
-                    .push(action(
-                        state,
-                        "Cancel",
-                        Message::CancelIntent,
-                        "remote-cancel",
-                    ));
-            }
-            Status::Confirm { .. } => {
-                let replacing = target
-                    .and_then(|d| d.state.session.as_ref())
-                    .map(|s| title(state, &s.item))
-                    .unwrap_or("another session".into());
-                panel = panel
-                    .push(
-                        text(format!(
-                            "Replace {replacing} on {}?",
-                            target.map(device_name).unwrap_or("device".into())
-                        ))
-                        .size(body_size),
-                    )
-                    .push(
-                        row![
-                            action(
-                                state,
-                                "Replace",
-                                Message::ConfirmIntent,
-                                "remote-confirm"
-                            ),
-                            action(
-                                state,
-                                "Cancel",
-                                Message::CancelIntent,
-                                "remote-cancel"
-                            )
-                        ]
-                        .spacing(8),
-                    );
-            }
-            Status::Failed { reason } => {
-                panel = panel.push(text(failure(reason)).size(body_size))
-            }
-            Status::Done => {}
-        }
-    }
-    let followed = current(state).map(|(_, s)| s.id);
-    let mut devices = state
-        .remote
-        .roster
-        .as_ref()
-        .map(|r| r.devices.to_vec())
-        .unwrap_or_default();
-    devices.sort_by_key(|d| {
-        (
-            if Some(d.key) == state.remote.you {
-                0
-            } else if d.presence == Presence::Online
-                && d.state.accepts_remote_start
-                && d.caps.video
-            {
-                1
-            } else if d.presence == Presence::Online {
-                2
-            } else if d.presence == Presence::Reconnecting {
-                3
-            } else {
-                4
-            },
-            device_name(d).to_lowercase(),
-        )
-    });
-    let count = devices
-        .iter()
-        .filter(|d| d.presence == Presence::Offline)
-        .count();
-    let mut offline_started = false;
-    for device in &devices {
-        if device.presence == Presence::Offline && !offline_started {
-            panel = panel.push(action(
-                state,
-                format!(
-                    "Offline ({count}) · {}",
-                    if state.remote.controller.offline {
-                        "Hide"
-                    } else {
-                        "Show"
-                    }
-                ),
-                Message::ToggleOffline,
-                "remote-offline",
-            ));
-            offline_started = true;
-        }
-        if device.presence == Presence::Offline
-            && !state.remote.controller.offline
-        {
-            continue;
-        }
-        let rendering = device
-            .state
-            .session
-            .as_ref()
-            .is_some_and(|s| Some(s.id) == followed)
-            && state.remote.controller.staged.is_none();
-        let can_transfer = state.remote.controller.staged.is_some()
-            || !current(state).is_some_and(|(_, s)| s.control_only);
-        let enabled = can_transfer
-            && device.presence == Presence::Online
-            && device.state.accepts_remote_start
-            && device.caps.video
-            && !rendering
-            && (followed.is_some() || state.remote.controller.staged.is_some());
-        let label = if rendering {
-            "Playing here"
-        } else if state.remote.controller.staged.is_some() {
-            "Play here"
-        } else if !can_transfer {
-            "Unavailable"
-        } else if followed.is_some() {
-            "Move here"
-        } else {
-            "Choose a title"
-        };
-        let choose = enabled.then(|| msg(Message::ChooseDevice(device.key)));
-        let id = format!("remote-device:{}", device.key.client_device_id);
-        let primary: Element<DomainMessage> = if desktop {
-            labelled_action(
-                sizes,
-                label,
-                id,
-                choose,
-                ControlRole::Primary,
-                Length::Fill,
-            )
-        } else {
-            let primary = button(text(label)).padding(12);
-            if let Some(command) = choose {
-                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                    primary.on_press(command.clone()),
-                    command,
-                    1.0,
-                    id,
-                )
-            } else {
-                primary.into()
-            }
-        };
-        let name = format!(
-            "{}{}",
-            device_name(device),
-            if Some(device.key) == state.remote.you {
-                " · This device"
-            } else {
-                ""
-            }
+        let lineup = crate::domains::player::followed_queue::panel(
+            state,
+            &queue,
+            msg(Message::CloseQueue),
+            msg(Message::OpenQueue),
+            |offset| msg(Message::QueuePage(offset)),
+            |key| msg(Message::QueueJump(key)),
         );
-        let name: Element<DomainMessage> = if desktop {
-            // Show truncation explicitly while preserving the complete label
-            // for native text operations. Device names stay out of the media cache.
-            crate::domains::ui::views::library_surface::card_text::bounded_text(
-                None,
-                name,
-                sizes.font.body_lg,
-                2,
-                theme::MediaServerTheme::TEXT_PRIMARY,
-            )
-        } else {
-            container(text(name).size(18))
-                .max_height(44)
-                .clip(true)
-                .into()
-        };
-        let mut details = column![
-            name,
-            text(status_line(state, device)).size(if desktop {
-                sizes.font.caption
-            } else {
-                14.
-            })
-        ]
-        .spacing(4)
-        .width(Length::Fill);
-        if let Some(session) = &device.state.session {
-            details = details.push(action(
-                state,
-                "Show playback",
-                Message::FollowSession(session.id),
-                format!("remote-follow:{}", device.key.client_device_id),
-            ));
-        }
-        let icon = icon_text(match device.platform.as_str() {
-            "android-phone" | "ios" => Icon::Smartphone,
-            "android-tv" => Icon::Tv,
-            _ => Icon::Monitor,
-        })
-        .size(if desktop { sizes.font.subtitle } else { 20. });
-        // Keep an aligned action column when there is room for the name.
-        // At large UI scales the button moves below both lines of text.
-        let card_contents: Element<DomainMessage> = if stack_actions {
-            column![
-                row![icon, details]
-                    .spacing(sizes.spacing.sm)
-                    .align_y(Alignment::Center),
-                primary
-            ]
-            .spacing(sizes.spacing.sm)
-            .into()
-        } else {
-            let width = if desktop { sizes.scale(156.) } else { 140. };
-            row![icon, details, container(primary).width(width)]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .into()
-        };
-        let card: Element<DomainMessage> = container(card_contents)
-            .padding(if compact {
-                sizes.spacing.sm
-            } else if desktop {
-                sizes.spacing.md
-            } else {
-                16.
-            })
-            .style(theme::Container::Card.style())
-            .into();
-        panel = panel.push(if enabled {
-            iced::widget::mouse_area(card)
-                .on_press(msg(Message::ChooseDevice(device.key)))
-                .into()
-        } else {
-            card
-        });
+        return controller_surface(state, lineup);
     }
-    if devices.is_empty() {
-        panel = panel.push(
-            text("Open Ferrex on another device to play there.")
-                .size(body_size),
-        );
-    }
-    if let Some(notice) = &state.remote.controller.notice {
-        panel = panel.push(text(notice).size(body_size));
-    }
-    let list = scrollable(panel).id("remote-devices-scroll");
-    let content = if let Some(header) = pinned {
-        let list = list.direction(form_scrollbar(sizes)).height(Length::Shrink);
-        container(column![header, list].spacing(inset))
-            .padding(inset)
-            .into()
-    } else {
-        container(list)
-            .padding(24)
-            .max_width(720)
-            .height(Length::Fill)
-            .into()
-    };
-    controller_surface(state, content)
+    devices::panel(state, content)
 }
 
 // The video is composited behind Iced. Replacing the controls alone leaves

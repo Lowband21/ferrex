@@ -31,17 +31,18 @@ internal fun PhoneNowPlayingLayout(
     destinations: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
     headerDrag: Modifier = Modifier,
+    title: String = "Now Playing",
     playback: @Composable () -> Unit,
 ) {
-    Column(modifier.widthIn(max = 920.dp).fillMaxWidth().semantics { paneTitle = "Now Playing" }) {
+    Column(modifier.widthIn(max = 920.dp).fillMaxWidth().semantics { paneTitle = title }) {
         Column(Modifier.fillMaxWidth().then(headerDrag).padding(top = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(36.dp, 4.dp).background(T.Muted.copy(alpha = .45f), CircleShape))
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 20.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                CompanionIconButton("down", "Collapse Now Playing",
+                CompanionIconButton("down", "Collapse $title",
                     modifier = Modifier.size(48.dp).testTag("remote-collapse"), onClick = onCollapse)
-                Text("Now Playing", modifier = Modifier.semantics { heading() },
+                Text(title, modifier = Modifier.semantics { heading() },
                     color = T.Text, fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold)
             }
         }

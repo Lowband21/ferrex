@@ -13,6 +13,7 @@ use ferrex_remote_core::{
 mod stream;
 
 struct Pair {
+    same_account: bool,
     started: Instant,
     devices: [Box<State>; 2],
     hub: HubCore,
@@ -68,6 +69,29 @@ async fn screen(file: &MediaFile, url: url::Url, volume: f64) -> Box<State> {
 }
 
 impl Pair {
+    fn new(
+        devices: [Box<State>; 2],
+        item: MovieID,
+        file: &MediaFile,
+        same_account: bool,
+    ) -> Self {
+        Self {
+            same_account,
+            started: Instant::now(),
+            devices,
+            hub: HubCore::new(Uuid::new_v4()),
+            links: [LinkId(Uuid::new_v4()), LinkId(Uuid::new_v4())],
+            uplink: Default::default(),
+            downlink: Default::default(),
+            media: PartyMedia {
+                item: item.0,
+                file: file.id,
+                episode: false,
+                title: Text::new("Synthetic").unwrap(),
+                duration_us: None,
+            },
+        }
+    }
     fn drive(&mut self) {
         let mut events = VecDeque::from([Event::Tick]);
         for i in 0..self.devices.len() {
@@ -90,7 +114,13 @@ impl Pair {
                     match frame {
                         ClientFrame::Hello(hello) => Event::Connect {
                             key: DeviceKey {
-                                account_id: Uuid::from_u128(10 + i as u128),
+                                account_id: Uuid::from_u128(
+                                    if self.same_account {
+                                        10
+                                    } else {
+                                        10 + i as u128
+                                    },
+                                ),
                                 client_device_id: Uuid::from_u128(
                                     20 + i as u128,
                                 ),
@@ -145,7 +175,18 @@ impl Pair {
                         self.downlink[index]
                             .push_back((Instant::now() + delay, frame));
                     }
-                    Effect::Roster { .. } => {}
+                    Effect::Roster { link, roster } => {
+                        if self.same_account
+                            && let Some(index) =
+                                self.links.iter().position(|id| *id == link)
+                        {
+                            let delay = self.delay(index, true);
+                            self.downlink[index].push_back((
+                                Instant::now() + delay,
+                                ServerFrame::Roster(roster),
+                            ));
+                        }
+                    }
                     Effect::Close { link } => {
                         assert!(!self.links.contains(&link), "link closed")
                     }
@@ -290,6 +331,9 @@ impl Pair {
                     - room.timeline.position_at(at) as i64;
             }
             if fresh {
+                if errors.is_empty() {
+                    eprintln!("{label} first_offsets_us={offsets:?}");
+                }
                 for (i, state) in self.devices.iter().enumerate() {
                     last[i] = Some(
                         state
@@ -367,6 +411,97 @@ async fn watch_party_host_installs_the_selected_stream_on_the_first_attempt() {
     }
 }
 
+/// Two outputs on the same account, both with a decoder already open.
+/// The exact busy destination must be confirmed. Its decoder follows the
+/// existing movie, then removal leaves the source advancing on its own.
+#[tokio::test]
+#[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA"]
+async fn playback_devices_add_sync_and_remove_two_native_outputs() {
+    let item = MovieID::new_uuid();
+    let file = MediaFile::new(
+        MediaID::Movie(item),
+        std::env::var_os("FERREX_TRANSFER_SMOKE_MEDIA")
+            .unwrap()
+            .into(),
+        LibraryId(Uuid::new_v4()),
+    )
+    .unwrap();
+    let local = url::Url::from_file_path(&file.path).unwrap();
+    let devices = [
+        screen(&file, local.clone(), 0.34).await,
+        screen(&file, local, 0.76).await,
+    ];
+    let mut pair = Pair::new(devices, item, &file, true);
+    pair.devices[0]
+        .domains
+        .player
+        .state
+        .video_opt
+        .as_mut()
+        .unwrap()
+        .set_paused(false);
+    pair.run_for(Duration::from_secs(2)).await;
+    let controls = |host: &State| {
+        let you = host.remote.you.unwrap();
+        let devices = &host.remote.roster.as_ref().unwrap().devices;
+        let from = devices.iter().find(|d| d.key == you).unwrap();
+        let to = devices.iter().find(|d| d.key != you).unwrap();
+        ferrex_remote_core::devices::device_controls(you, Some(from), to, false)
+    };
+    let host = &mut pair.devices[0];
+    drop(crate::remote::update(host, Message::OpenController));
+    let add = controls(host).add.expect("native pair available for Add");
+    assert!(add.replacing.is_some());
+    drop(crate::remote::update(host, Message::Route(add)));
+    assert!(controller::confirming(host));
+    assert!(view(host).routing.is_none());
+    drop(crate::remote::update(host, Message::ConfirmRoute));
+    assert_eq!(view(host).routing, Some(add));
+    pair.run_for(Duration::from_secs(7)).await;
+    let host = &pair.devices[0];
+    assert_eq!(view(host).problem, None, "Add must be admitted");
+    assert!(
+        view(host).routing.is_none(),
+        "Wait for the new decoder to synchronize"
+    );
+    pair.measure("added_screen", true).await;
+    let host = &mut pair.devices[0];
+    let before = host
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap()
+        .position;
+    let remove = controls(host)
+        .remove
+        .expect("joined device available for Remove");
+    drop(crate::remote::update(host, Message::Route(remove)));
+    assert_eq!(view(host).routing, Some(remove));
+    pair.run_for(Duration::from_secs(2)).await;
+    for state in &pair.devices {
+        assert!(current(state).is_none() && view(state).routing.is_none());
+        assert_eq!(view(state).problem, None);
+    }
+    let solo = pair.devices[0]
+        .domains
+        .player
+        .state
+        .playback_snapshot()
+        .unwrap();
+    assert_eq!(solo.state, Native::Playing);
+    assert!(solo.position > before + Duration::from_secs(1));
+    assert!(
+        pair.devices[1]
+            .domains
+            .player
+            .state
+            .playback_snapshot()
+            .is_none_or(|p| p.state != Native::Playing)
+    );
+    assert!(controls(&pair.devices[0]).transfer.is_some());
+}
+
 #[tokio::test]
 #[ignore = "requires isolated display, libmpv and FERREX_TRANSFER_SMOKE_MEDIA pointing to a disposable 55 s faststart silent MP4"]
 async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
@@ -386,21 +521,7 @@ async fn watch_party_two_native_decoders_follow_join_seek_pause_and_resume() {
         screen(&file, local, 0.34).await,
         screen(&file, remote, 0.76).await,
     ];
-    let mut pair = Pair {
-        started: Instant::now(),
-        devices,
-        hub: HubCore::new(Uuid::new_v4()),
-        links: [LinkId(Uuid::new_v4()), LinkId(Uuid::new_v4())],
-        uplink: Default::default(),
-        downlink: Default::default(),
-        media: PartyMedia {
-            item: item.0,
-            file: file.id,
-            episode: false,
-            title: Text::new("Synthetic").unwrap(),
-            duration_us: None,
-        },
-    };
+    let mut pair = Pair::new(devices, item, &file, false);
     pair.run_for(Duration::from_millis(650)).await;
     drop(update(&mut pair.devices[0], Input::Start));
     pair.run_for(Duration::from_millis(300)).await;

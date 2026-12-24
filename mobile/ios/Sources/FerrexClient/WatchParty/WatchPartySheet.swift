@@ -70,7 +70,9 @@ private struct WatchPartySheet: View {
                 if let detail = party.notice ?? party.state.problem?.label {
                     Section { Text(detail).accessibilityIdentifier("party-notice") }
                 }
-                if party.checking && (!party.state.reconnecting || party.room == nil) {
+                if party.devicesOpen {
+                    PlaybackDevices(party: party)
+                } else if party.checking && (!party.state.reconnecting || party.room == nil) {
                     Section {
                         HStack(spacing: 12) {
                             ProgressView()
@@ -115,20 +117,33 @@ private struct WatchPartySheet: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden)
             .background(ShellPalette.canvas)
-            .navigationTitle("Watch party")
+            .navigationTitle(party.devicesOpen ? "Devices" : "Watch party")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if party.panel != .people && party.panel != .queue && !party.checking {
+                if !party.devicesOpen && !party.checking && (party.panel == .people || party.panel == .queue) {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: party.openDevices) { Label("Devices", systemImage: "airplayvideo") }
+                    }
+                } else if !party.devicesOpen && party.panel != .people && party.panel != .queue && !party.checking {
                     ToolbarItem(placement: .topBarLeading) {
                         Button(action: party.back) { Label("Back", systemImage: "chevron.backward") }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(party.checking && !party.state.reconnecting ? "Cancel" : "Close", action: party.dismiss)
+                    Button(party.checking && !party.state.reconnecting && party.state.routing == nil ? "Cancel" : "Close", action: party.dismiss)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let room = party.room, !party.resolving && party.panel == .people {
+                if party.devicesOpen {
+                    Button(action: party.open) {
+                        Label("Watch party", systemImage: "person.2")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                    }
+                    .disabled(party.busy || party.replacement != nil)
+                    .background(.bar)
+                    .accessibilityIdentifier("watch-party-open")
+                } else if let room = party.room, !party.resolving && party.panel == .people {
                     Button("Leave party") {
                         if room.code != nil && room.members.count > 1 && !room.hasSuccessor && !party.state.reconnecting {
                             confirmation = .end(room.room)
@@ -154,10 +169,13 @@ private struct WatchPartySheet: View {
         .preferredColorScheme(.dark)
         .presentationDragIndicator(.visible)
         .presentationDetents([.medium, .large], selection: $detent)
+        .onChange(of: party.devicesOpen, initial: true) { _, open in
+            if open { detent = .large }
+        }
         .onChange(of: party.panel, initial: true) { _, page in
             if page != .people { detent = .large }
         }
-        .accessibilityIdentifier("watch-party")
+        .accessibilityIdentifier(party.devicesOpen ? "playback-devices" : "watch-party")
     }
 
     @ViewBuilder private var lobby: some View {
@@ -174,9 +192,12 @@ private struct WatchPartySheet: View {
                     .accessibilityIdentifier("party-start")
             } footer: { Text("Invite people first, then pick a movie, episode or channel.") }
         }
-        if !party.state.rooms.isEmpty {
-            Section("On your devices") {
-                ForEach(party.state.rooms, id: \.room) { room in
+        let legacy = party.state.rooms.filter { room in
+            !party.devices.contains { $0.routing?.supported == true && $0.routing?.group?.room == room.room }
+        }
+        if !legacy.isEmpty {
+            Section("Other watch parties") {
+                ForEach(legacy, id: \.room) { room in
                     Button { join(room.room) } label: {
                         Label("Join \(room.device) · \(room.screens) watching", systemImage: "play.circle")
                     }
@@ -202,7 +223,7 @@ private struct WatchPartySheet: View {
             Text("Enter the six characters from a host on this server.")
         }
         Section {
-            Button(action: party.refresh) { Label("Refresh my devices", systemImage: "arrow.clockwise") }
+            Button(action: party.refresh) { Label("Refresh parties", systemImage: "arrow.clockwise") }
         } footer: {
             if !party.playingHere && !party.state.continuous { Text("Play a movie or episode here to host a party.") }
         }
@@ -330,7 +351,7 @@ private struct WatchPartySheet: View {
     }
 }
 
-private extension PartyHealth {
+extension PartyHealth {
     var detail: String {
         switch self {
         case .browsing: "This screen stays in the party and will join the next title."

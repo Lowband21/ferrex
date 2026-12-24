@@ -24,7 +24,23 @@ import com.ferrex.presentation.core.QueueFacts
 import com.ferrex.presentation.core.QueueItem
 import com.ferrex.presentation.core.QueueSource
 import com.ferrex.presentation.ffi.queueWindow
+import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.remote.*
+import com.ferrex.remote.core.Caps
+import com.ferrex.remote.core.ChannelSession
+import com.ferrex.remote.core.ChannelKind
+import com.ferrex.remote.core.Device
 import com.ferrex.remote.core.DeviceKey
+import com.ferrex.remote.core.DeviceRouting
+import com.ferrex.remote.core.Intent
+import com.ferrex.remote.core.Item
+import com.ferrex.remote.core.Kind
+import com.ferrex.remote.core.PlaybackTimeline
+import com.ferrex.remote.core.Presence
+import com.ferrex.remote.core.Status
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import com.ferrex.remote.core.Rendering
 import java.io.File
 import java.time.Duration
@@ -48,10 +64,45 @@ import org.robolectric.annotation.LooperMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneNowPlayingTest {
-    private val tv = RemoteDeviceUi(DeviceKey("a", "tv"), "Living room", "tv", "TV · Ready", true, false)
-    private val devices = listOf(tv,
-        RemoteDeviceUi(DeviceKey("a", "desk"), "Office", "desktop", "Desktop · Paused · Drift", true, false),
-        RemoteDeviceUi(DeviceKey("a", "other"), "Bedroom", "tv", "TV · Offline", false, true))
+    /** Supply the same live roster, native session and intent flows as both phone sheets. */
+    private class Devices(val local: Boolean, channel: Boolean = false) : AutoCloseable {
+        private fun id() = UUID.randomUUID().toString()
+        private val boot = id()
+        val phone = DeviceKey(id(), id())
+        val tv = DeviceKey(phone.accountId, id())
+        val offline = DeviceKey(phone.accountId, id())
+        private val active = session(id(), 1u, Item(id(), Kind.VIDEO), Rendering.PLAYING,
+            PlaybackTimeline(boot, 0u, 0u, 1_000_000),
+            channel = if (channel) ChannelSession(id(), ChannelKind.FINITE, "Late show") else null)
+        private fun screen(key: DeviceKey, name: String, playing: Boolean) =
+            Device(key, if (key == offline) Presence.OFFLINE else Presence.ONLINE, Caps(true, false),
+                deviceState(name, true, false, 700_000u, active.takeIf { playing }), null,
+                if (key == phone) "android-phone" else "android-tv", null, DeviceRouting(true, null))
+        private val screens = listOf(screen(phone, "Pixel", local), screen(tv, "Living room", !local),
+            screen(offline, "Bedroom", false))
+        val roster = MutableStateFlow<RosterSnapshot?>(RosterSnapshot(boot, 1u, screens))
+        private val scope = CoroutineScope(Dispatchers.Main.immediate)
+        private val host = PlaybackSessionHost({ null }, emptyFlow<Unit>(), { error("Unexpected launch") }, scope)
+        private val adapter = RemoteAdapter(host, scope, { null }, { null }, { boot }, { 0L },
+            { error("Unexpected load") }, {}, { _, _ -> }, screens.first().state)
+        private val party = WatchParty(host, scope, { null }, { 0L }, null,
+            { error("Unexpected party request") }, adapter).apply { welcome(boot, 3u) }
+        private val pending = MutableStateFlow<IntentView?>(null)
+        val moved get() = (pending.value?.intent as? Intent.Move)?.to
+        val runtime = DeviceConnection(party, roster, MutableStateFlow(phone),
+            MutableStateFlow(screens.first().state), MutableStateFlow(active.id), pending,
+            { if (local) active.item.id else null }, { "The Crossing" },
+            { error("Unexpected follow") }, { session, device ->
+                assertEquals(active.id, session)
+                pending.value = IntentView(id(), Intent.Move(session, device, false), Status.Accepted)
+                true
+            }, { _, _ -> error("Unexpected playback command") }, {}, { pending.value = null })
+        override fun close() {
+            party.close()
+            host.close()
+            scope.cancel()
+        }
+    }
     private val item = QueueItem("one", "00000000-0000-4000-8000-000000000001", "The Crossing", "North Shore · S02 E04", null,
         2_880_000uL, 952_000uL, false, false, true)
     private val next = item.copy(key = "two", mediaId = "00000000-0000-4000-8000-000000000002",
@@ -75,20 +126,20 @@ class PhoneNowPlayingTest {
         fun pauseExternally() { playing = false; invalidateState() }
     }
 
-    @Test fun destinationIsVisibleOnOpeningAndRemainsInPlaceThroughPauseMoveAndCancel() {
+    @Test fun destinationIsVisibleOnOpeningAndRemainsInPlaceThroughPauseMoveAndCancel() = Devices(true).use { devices ->
         val player = NativePlayer()
-        var moved by mutableStateOf<RemoteDeviceUi?>(null)
         var dismissed = false
         var openedQueue = false
         render(360, 760, {
             LocalNowPlayingSheet(player, queue, null, null, { true }, { dismissed = true }, { openedQueue = true }) {
-                PlaybackDestinations(devices, DeviceAction.Move, { moved = it },
-                    notice = moved?.let { "Moving to ${it.name}…" },
-                    onCancel = if (moved != null) ({ moved = null }) else null)
+                PlaybackDevices(devices.runtime, local = true, originCurrent = it)
             }
         }) {
-            capture("phone")
-            val destination = tagged("remote-device:tv")
+            capture("devices-phone")
+            val add = tagged("remote-add:${devices.tv.clientDeviceId}")
+            val destination = tagged("remote-device:${devices.tv.clientDeviceId}")
+            assertTrue("add=${add.boundsInWindow}", add.boundsInWindow.height >= 48f)
+            assertTrue(add.boundsInWindow.right <= destination.boundsInWindow.left)
             assertTrue("destination=${destination.boundsInWindow} root=${destination.boundsInRoot}", destination.boundsInWindow.height >= 48f)
             assertTrue(destination.boundsInWindow.top >= tagged("local-toggle").boundsInWindow.bottom)
             assertTrue(tagged("local-previous").config.contains(SemanticsProperties.Disabled))
@@ -96,16 +147,16 @@ class PhoneNowPlayingTest {
             player.pauseExternally()
             settle()
             assertEquals("Play", tagged("local-toggle").config[SemanticsProperties.ContentDescription].single())
-            tagged("remote-device:tv").click()
+            tagged("remote-device:${devices.tv.clientDeviceId}").click()
             settle()
-            assertEquals(tv, moved)
-            assertTrue(tagged("remote-device:desk").config.contains(SemanticsProperties.Disabled))
+            assertEquals(devices.tv, devices.moved)
+            assertFalse(nodes().any { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("remote-add:") == true })
             assertFalse(dismissed)
             assertFalse(openedQueue)
-            capture("moving")
+            capture("devices-moving")
             nodes().single { it.text() == "Cancel" }.click()
             settle()
-            assertNull(moved)
+            assertNull(devices.moved)
             tagged("now-playing-queue").click()
             assertTrue(openedQueue)
         }
@@ -114,16 +165,16 @@ class PhoneNowPlayingTest {
 
     @Test
     @Config(qualifiers = "w740dp-h360dp-land-mdpi")
-    fun landscapeHasSeparateReachableControlsAndDestinationsWithoutQueueData() {
+    fun landscapeHasSeparateReachableControlsAndDestinationsWithoutQueueData() = Devices(true).use { devices ->
         val player = NativePlayer()
         render(740, 360, {
             LocalNowPlayingSheet(player, null, CompanionDisplay("The Crossing", item.subtitle), null, { true }, {}, {}) {
-                PlaybackDestinations(devices, DeviceAction.Move, {})
+                PlaybackDevices(devices.runtime, local = true, originCurrent = it)
             }
         }) {
-            capture("landscape")
+            capture("devices-landscape")
             val control = tagged("local-toggle").boundsInWindow
-            val target = tagged("remote-device:tv").boundsInWindow
+            val target = tagged("remote-device:${devices.tv.clientDeviceId}").boundsInWindow
             assertTrue("control=$control, device=$target", control.height >= 48f && target.height >= 48f && target.left > control.right)
             assertEquals("Back 15 seconds", tagged("local-back").config[SemanticsProperties.ContentDescription].single())
             assertEquals("Forward 30 seconds", tagged("local-forward").config[SemanticsProperties.ContentDescription].single())
@@ -133,35 +184,57 @@ class PhoneNowPlayingTest {
 
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
-    fun expandedRemoteOffersThePhoneAsOneActionAndOfflineDevicesAreReadOnlyAtLargeType() {
-        var choice: RemoteDeviceUi? = null
-        val phone = RemoteDeviceUi(DeviceKey("a", "self"), "This phone", "phone", "Pixel · Ready", true, false)
+    fun expandedRemoteOffersSeparateActionsAndRevealsOfflineDevicesAtLargeType() = Devices(false).use { devices ->
         val ui = RemotePlayerUi(RemotePlayingUi("The extraordinarily long title of a journey across the ocean",
-            item.subtitle, "Living room", "tv", Rendering.PAUSED, 952_000_000L, 2_880_000_000L, .7f, true),
-            devices = listOf(phone, devices.last()))
+            item.subtitle, "Living room", "tv", Rendering.PAUSED, 952_000_000L, 2_880_000_000L, .7f, true))
         render(320, 640, {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.6f)) {
-                PhoneRemoteNowPlayingPanel(ui, RemotePlayerActions({}, {}, {}, {}, {}, { choice = it }), {}, queue = queue, onOpenQueue = {})
+                PhoneRemoteNowPlayingPanel(ui, RemotePlayerActions({}, {}, {}, {}, {}), {}, queue = queue, onOpenQueue = {},
+                    deviceList = { PlaybackDevices(devices.runtime, local = false) })
             }
         }) {
-            capture("large-type")
+            val add = "remote-add:${devices.phone.clientDeviceId}"
+            val move = "remote-device:${devices.phone.clientDeviceId}"
             val scroll = nodes().single { it.config.contains(SemanticsProperties.VerticalScrollAxisRange) }
-            scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 640f)
+            scroll.config[SemanticsActions.ScrollBy].action!!.invoke(0f, tagged(add).positionInRoot.y - 140f)
             settle()
-            assertTrue(tagged("remote-device:self").boundsInWindow.height >= 48f)
-            tagged("remote-device:self").click()
-            assertEquals(phone, choice)
-            fun disclosure() = nodes().single { it.text().startsWith("Offline devices") }
-            assertTrue(disclosure().boundsInWindow.height >= 48f)
-            disclosure().click()
+            capture("devices-large-type")
+            assertTrue(tagged(add).boundsInWindow.height >= 48f)
+            assertTrue(tagged(move).boundsInWindow.height >= 48f)
+            assertFalse(tagged(move).boundsInWindow.overlaps(tagged(add).boundsInWindow))
+            tagged(move).click()
+            assertEquals(devices.phone, devices.moved)
             settle()
-            capture("offline")
-            assertEquals("Expanded", disclosure().config[SemanticsProperties.StateDescription])
-            val offline = tagged("remote-device:other")
+            nodes().single { it.text() == "Cancel" }.click()
+            settle()
+            val disclosure = "remote-offline"
+            assertTrue(tagged(disclosure).size.height >= 48)
+            tagged(disclosure).click()
+            settle()
+            capture("devices-offline")
+            assertEquals("Expanded", tagged(disclosure).config[SemanticsProperties.StateDescription])
+            val offline = tagged("remote-screen:${devices.offline.clientDeviceId}")
             assertTrue("Expanded offline row at ${offline.boundsInRoot}", offline.boundsInWindow.height >= 48f)
             assertNull(offline.config.getOrNull(SemanticsActions.OnClick))
-            assertEquals(phone, choice)
+            assertNull(devices.moved)
         }
+    }
+
+    @Test fun movingAChannelKeepsItsOwnNavigationAndHasNoVideoGroupActions() = Devices(true, channel = true).use { devices ->
+        val player = NativePlayer()
+        render(360, 760, {
+            LocalNowPlayingSheet(player, null, null, null, { true }, {}, {}, channelTitle = "Late show") {
+                PlaybackDevices(devices.runtime, local = true, originCurrent = it)
+            }
+        }) {
+            val tags = nodes().mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+            assertFalse(tags.any { it.startsWith("remote-add:") || it == "local-next" || it == "watch-party-open" })
+            val move = tagged("remote-device:${devices.tv.clientDeviceId}")
+            assertTrue(move.boundsInWindow.height >= 48f)
+            move.click()
+            assertEquals(devices.tv, devices.moved)
+        }
+        player.release()
     }
 
     @Test fun changedPlaybackRemovesReplacementConsentWithoutSendingAMove() {

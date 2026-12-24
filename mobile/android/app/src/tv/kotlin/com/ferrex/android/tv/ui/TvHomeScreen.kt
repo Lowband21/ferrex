@@ -146,8 +146,7 @@ internal fun TvHomeScreen(
     searchPresentationProvider: com.ferrex.android.tv.ui.search.TvSearchPresentationProvider? = null,
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
-    watchParty: com.ferrex.android.core.remote.WatchParty? = null,
-    catalogRemote: com.ferrex.android.core.remote.RemoteRuntime? = null,
+    connectedPlayback: com.ferrex.android.core.di.AndroidConnectedPlaybackRoot? = null,
     /** The Activity's navigation owner; QA hosts without one get a screen-scoped owner. */
     shellNavigation: com.ferrex.android.tv.navigation.TvShellNavigation? = null,
 ) {
@@ -365,6 +364,8 @@ internal fun TvHomeScreen(
     LaunchedEffect(collectionSaveController, noticesAllowed) {
         if (noticesAllowed) collectionSaveController?.notices()?.collect { saveNotice = it }
     }
+    val deviceConnection = remember(connectedPlayback) { connectedPlayback?.let { com.ferrex.android.ui.companion.DeviceConnection(it) } }
+    val watchParty = deviceConnection?.party
     val partyOpen by watchParty?.panel?.collectAsState() ?: remember { mutableStateOf(false) }
     val modalVisible = partyOpen || collectionState.layer != null || collectionActionId != null || browseEditorVisit != null || saveNotice != null
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
@@ -1034,11 +1035,11 @@ internal fun TvHomeScreen(
             },
             onOpenDiagnostics = onOpenDiagnostics,
             channelNext = channelPlayerPresentation,
-            watchParty = watchParty.takeIf { channelPlayerContext == null },
+            watchParty = watchParty,
         )
     watchParty?.let {
         TvUiScaled(homeRows) {
-            com.ferrex.android.ui.companion.WatchPartyHost(it, showingPlayback && channelPlayerContext == null, tv = true)
+            com.ferrex.android.ui.companion.WatchPartyHost(it, showingPlayback, tv = true, connected = deviceConnection)
         }
     }
     // Keep the remaining composition conditional; an early return from key can
@@ -1345,7 +1346,7 @@ internal fun TvHomeScreen(
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
-        onWatchParty = watchParty?.let { it::open },
+        onWatchParty = watchParty?.let { it::openDevices },
         homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     // Home and its rows preview: the same stage, each with its own place and focus.
     val homeStage: @Composable (Int, TvFocusRestorer, androidx.compose.foundation.ScrollState,
@@ -1447,7 +1448,7 @@ internal fun TvHomeScreen(
             val caller = nav.caller
             com.ferrex.android.ui.home.CatalogEntry(indexBinding, libraryIndexTransport, catalogLaunch, {
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope)
-            }, showButton = false, remote = catalogRemote) viewing@{ reference, library, file, valid ->
+            }, showButton = false, remote = connectedPlayback?.remote) viewing@{ reference, library, file, valid ->
                 val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
                     ?: return@viewing false
                 fun current() = valid() && nav.caller == caller && nav.playback == null && playbackSession?.activeRoute == null &&

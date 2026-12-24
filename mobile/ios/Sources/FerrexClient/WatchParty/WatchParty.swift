@@ -15,6 +15,13 @@ final class WatchParty {
                                          current: nil, rooms: [], problem: nil)
     private(set) var state = WatchParty.empty
     private(set) var showing = false
+    private(set) var devicesOpen = false
+    private(set) var devices: [FerrexRemoteCoreFfi.Device] = []
+    private(set) var you: DeviceKey?
+    private var selected: DeviceKey?
+    private(set) var moveDestination: DeviceKey?
+    private(set) var replacement: Replacement?
+    @ObservationIgnored private var routingGeneration: Int?
     private(set) var notice: String?
     private(set) var resolving = false
     private(set) var unsupported = false
@@ -56,6 +63,11 @@ final class WatchParty {
         self.now = now
         client = PartyClientHandle(run: link.run)
         link.receive = { [weak self] input in self?.step(input) }
+        link.roster = { [weak self] you, devices in
+            self?.you = you
+            self?.devices = devices.filter { $0.key.accountId == you?.accountId }
+        }
+        link.moveStatus = { [weak self] destination, status in self?.moved(destination, status: status) }
     }
 
     var room: PartySnapshot? { state.current }
@@ -69,9 +81,25 @@ final class WatchParty {
         guard let room, room.media != nil, !state.reconnecting else { return false }
         return room.code != nil || (room.shared && !room.waiting)
     }
-    var checking: Bool { state.joining || resolving }
+    var checking: Bool {
+        if state.joining || resolving { return true }
+        // Reserve this output from the tap through admission. A catalog or
+        // channel start in that gap could otherwise collide with a join.
+        guard let route = state.routing, let you else { return false }
+        return route.to == you || route.from == you
+    }
+
+    func openDevices() {
+        devicesOpen = true
+        showing = true
+        notice = nil
+        code = ""
+        panel = .people
+        startTicker()
+    }
 
     func open() {
+        devicesOpen = false
         showing = true
         notice = nil
         startTicker()
@@ -79,7 +107,8 @@ final class WatchParty {
     }
 
     func dismiss() {
-        if room == nil && state.joining { retire() }
+        cancelReplacement()
+        if room == nil && state.joining && state.routing == nil { retire() }
         if resolving || (state.joining && state.browsing && !state.reconnecting) { cancelLoad() }
         showing = false
         panel = .people
@@ -260,6 +289,13 @@ final class WatchParty {
         unsupported = false
         ticker?.cancel()
         ticker = nil
+        devicesOpen = false
+        devices = []
+        you = nil
+        selected = nil
+        moveDestination = nil
+        replacement = nil
+        routingGeneration = nil
         link.reset()
         client = PartyClientHandle(run: link.run)
         state = Self.empty
@@ -315,12 +351,17 @@ final class WatchParty {
 
     private func step(_ input: PartyInput) {
         let old = state
+        if case .received(.prepareDevice(let prompt)) = input {
+            prepareDevice(prompt)
+            return
+        }
         let result = client.step(input: input, nowUs: now())
         state = result.view
+        if let device = result.selectedDevice, device.accountId == you?.accountId { selected = device }
         for frame in result.outgoing { link.send(frame) }
         if case .welcome = input {
             unsupported = !state.available
-            if showing && state.available && room == nil && !state.joining { refresh() }
+            if showing && !devicesOpen && state.available && room == nil && !state.joining { refresh() }
         }
         if old.choosing && !state.choosing && state.problem == nil { panel = .queue }
         if state.reconnecting && !old.reconnecting {
@@ -339,8 +380,11 @@ final class WatchParty {
         }
         guard let room else {
             if old.current != nil {
+                let stop = result.effect == .stop && output?.current == true
+                let keepPicker = devicesOpen && showing && !stop
                 clear()
-                showing = state.problem != nil
+                showing = keepPicker || state.problem != nil
+                if stop { player?.closePlayback() }
             }
             if !state.joining { origin = nil }
             return
@@ -482,10 +526,10 @@ final class WatchParty {
     @discardableResult
     func tick() -> Duration? {
         let time = now()
-        let needed = showing || state.joining || room != nil
+        let needed = showing || state.joining || room != nil || state.routing != nil || moveDestination != nil
         link.pump(needed: needed)
         if !needed && !link.connected { ticker = nil; return nil }
-        if (state.joining || state.searching || state.choosing) && time >= lastTick + 250_000 {
+        if (state.joining || state.searching || state.choosing || state.routing != nil) && time >= lastTick + 250_000 {
             lastTick = time
             step(.tick)
         }
@@ -498,3 +542,192 @@ final class WatchParty {
         return .milliseconds(25)
     }
 }
+
+// MARK: - Playback devices
+
+extension WatchParty {
+    struct Screen: Identifiable {
+        let device: FerrexRemoteCoreFfi.Device
+        let actions: DeviceControls
+        let source: DeviceKey?
+        let session: DeviceSession?
+        let generation: Int?
+        var id: String { device.key.clientDeviceId }
+        var name: String { device.displayName ?? device.state.name }
+        var section: Int {
+            if device.presence == .offline { return 3 }
+            if actions.active { return 0 }
+            if actions.add != nil || actions.moveGroup != nil || actions.transfer != nil { return 1 }
+            if device.presence == .online, device.caps.video, device.routing?.group == nil,
+               device.state.acceptsRemoteStart, device.state.session?.controlOnly != true,
+               device.state.session?.rendering != .loading { return 1 }
+            return 2
+        }
+    }
+
+    struct Replacement {
+        let screen: Screen
+        let expected: DeviceSession
+        let route: DeviceRoute?
+        var action: String { route?.action == .add ? "Replace and add" : "Replace and move" }
+    }
+
+    var busy: Bool { checking || state.routing != nil || state.reconnecting || moveDestination != nil }
+    var localTitle: String? { playingHere ? player?.title : nil }
+
+    var source: FerrexRemoteCoreFfi.Device? {
+        guard let you else { return nil }
+        if let room {
+            return devices.first {
+                $0.key == selected && $0.presence == .online && $0.routing?.group?.room == room.room
+            } ?? devices.first { $0.key == you && $0.routing?.group?.room == room.room }
+        }
+        if playingHere {
+            return devices.first { $0.key == you && $0.routing?.group == nil }
+        }
+        let candidates = devices.filter {
+            $0.presence == .online && ($0.routing?.group != nil || $0.state.session?.role == .leader)
+        }
+        return candidates.first { $0.key == selected }
+            ?? candidates.first { $0.routing?.group?.playing == true || $0.state.session?.rendering == .playing }
+            ?? candidates.first
+    }
+
+    var screens: [Screen] {
+        guard let you else { return [] }
+        let from = source
+        let local = room == nil && playingHere && canHost
+        var rows: [Screen] = []
+        for offset in stride(from: 0, to: devices.count, by: 256) {
+            let page = Array(devices[offset..<min(offset + 256, devices.count)])
+            let controls = playbackDeviceControls(you: you, source: from, devices: page, privatePlayback: local)
+            for (device, actions) in zip(page, controls) {
+                rows.append(Screen(device: device, actions: actions, source: from?.key,
+                                   session: from?.state.session?.deviceIdentity, generation: player?.playbackGeneration))
+            }
+        }
+        return rows.sorted { a, b in
+            if a.section != b.section { return a.section < b.section }
+            if (a.device.key == you) != (b.device.key == you) { return a.device.key == you }
+            let order = a.name.localizedCaseInsensitiveCompare(b.name)
+            return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+        }
+    }
+
+    func canSelect(_ screen: Screen) -> Bool {
+        guard screen.device.key != screen.source, screen.device.presence == .online else { return false }
+        if let room { return screen.device.routing?.group?.room == room.room }
+        return !playingHere && (screen.device.routing?.group != nil || screen.device.state.session?.role == .leader)
+    }
+
+    func select(_ screen: Screen) {
+        guard !busy, let live = current(screen), canSelect(live),
+              live.device.routing?.group?.member == screen.device.routing?.group?.member,
+              live.device.state.session?.deviceIdentity == screen.device.state.session?.deviceIdentity else { return }
+        selected = live.device.key
+        notice = nil
+    }
+
+    private func current(_ screen: Screen) -> Screen? {
+        screens.first {
+            $0.device.key == screen.device.key && $0.source == screen.source && $0.session == screen.session
+                && $0.generation == screen.generation
+        }
+    }
+
+    func move(_ screen: Screen) {
+        guard !busy, let session = screen.actions.transfer, current(screen)?.actions.transfer == session else {
+            notice = "Playback changed. Choose the device again."
+            return
+        }
+        notice = nil
+        selected = screen.source
+        link.move(session, to: screen.device.key)
+    }
+
+    private func moved(_ destination: DeviceKey, status: FerrexRemoteCoreFfi.Status) {
+        switch status {
+        case .accepted:
+            moveDestination = destination
+        case .confirm(let replacing):
+            guard showing && devicesOpen,
+                  let screen = screens.first(where: { $0.device.key == destination && $0.device.presence == .online }),
+                  let session = screen.device.state.session, session.id == replacing else {
+                link.cancelMove()
+                notice = "Playback changed. Choose the device again."
+                return
+            }
+            replacement = Replacement(screen: screen, expected: session.deviceIdentity, route: nil)
+        case .done:
+            selected = destination
+            moveDestination = nil
+            replacement = nil
+        case .failed(let reason):
+            moveDestination = nil
+            replacement = nil
+            if reason != .superseded {
+                notice = "Playback couldn’t move. Check both devices and try again."
+            }
+        }
+    }
+
+    func cancelReplacement() {
+        if let replacement, replacement.route == nil { link.cancelMove() }
+        replacement = nil
+    }
+
+    func replacementScreen(_ answer: Replacement) -> Screen? {
+        guard let live = current(answer.screen), live.device.presence == .online,
+              live.device.state.session?.deviceIdentity == answer.expected else { return nil }
+        if let route = answer.route {
+            return [live.actions.add, live.actions.moveGroup].contains(route) ? live : nil
+        }
+        return live.actions.transfer != nil && live.actions.transfer == answer.screen.actions.transfer ? live : nil
+    }
+
+    func confirmReplacement() {
+        guard let answer = replacement else { return }
+        guard let live = replacementScreen(answer) else {
+            cancelReplacement()
+            notice = "Playback changed. Choose the device again."
+            return
+        }
+        replacement = nil
+        if let route = answer.route {
+            routeDevice(live, route, confirmed: true)
+        } else {
+            link.confirmMove()
+        }
+    }
+
+    func routeDevice(_ screen: Screen, _ route: DeviceRoute, confirmed: Bool = false) {
+        guard !busy, let actions = current(screen)?.actions,
+              [actions.add, actions.remove, actions.moveGroup].contains(route) else {
+            notice = "Playback changed. Choose the device again."
+            return
+        }
+        if let replacing = route.replacing, !confirmed {
+            replacement = Replacement(screen: screen, expected: replacing, route: route)
+            return
+        }
+        routingGeneration = screen.generation
+        request(.route(route: route))
+    }
+
+    private func prepareDevice(_ prompt: DevicePrompt) {
+        var start: DeviceStart?
+        let current = routingGeneration == player?.playbackGeneration && state.routing != nil && caller() != nil
+        if current, prompt.hosting, canHost, let player, let target = player.partySource?.partyTarget,
+           let seconds = player.position?.seconds, let us = WatchPartyOutput.microseconds(seconds) {
+            start = DeviceStart(target: target, positionUs: us, playing: player.status == .playing)
+        } else if current, !prompt.hosting, !playingHere, let player, let caller = caller() {
+            origin = Origin(generation: player.playbackGeneration, caller: caller, started: now())
+        }
+        step(.prepare(prompt: prompt, accepting: false, occupied: playingHere || !current, session: nil, start: start))
+    }
+}
+
+private extension FerrexRemoteCoreFfi.Session {
+    var deviceIdentity: DeviceSession { DeviceSession(id: id, ownerRev: ownerRev, item: item.id) }
+}
+

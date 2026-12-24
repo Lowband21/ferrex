@@ -171,7 +171,7 @@ fn context_header(
     ));
     tools.push((
         Icon::Cast,
-        "Now playing on your devices",
+        "Playback devices",
         UiShellMessage::OpenRemoteController.into(),
     ));
     if !management {
@@ -714,7 +714,7 @@ pub(super) fn desktop_primary_parts<'a>(
         ),
         header_icon(
             Icon::Cast,
-            "Now playing on your devices",
+            "Playback devices",
             Some(UiShellMessage::OpenRemoteController.into()),
             false,
             scale,

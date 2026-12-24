@@ -35,12 +35,21 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
     onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
     modifier: Modifier = Modifier, queue: com.ferrex.presentation.core.Queue? = null,
     onPrevious: () -> Unit = {}, onNext: () -> Unit = {}, onQueue: () -> Unit = {}, bufferedPositionMs: Long = positionMs,
-    onWatchParty: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
+    onDevices: (() -> Unit)? = null, partyOpen: Boolean = false, inParty: Boolean = false,
     onQuality: (() -> Unit)? = null, onDetails: (() -> Unit)? = null) {
 
     ModernBrowseTypography {
+        // Allow room for Devices alongside quality, diagnostics and the
+        // queue even at the largest TV scale. Each button keeps a full cell.
+        val enlarged = LocalTvUiScale.current > 1.2f
+        val gap = if (enlarged) 4 else 8
+        val extras = listOfNotNull(onDevices, onQuality, onDetails).size
+        val navigation = if (queue != null) 2 else if (channelNext != null) 1 else 0
+        val dividers = if (navigation > 0) 2 else 1
+        val count = 7 + extras + navigation
+        val rowWidth = (58 * count + 11 * dividers + (count + dividers - 1) * gap).dp
         Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
-            listOf(Color.Transparent, Color(0xD60A1117), Color(0xED0A1117)))).padding(horizontal = 48.dp),
+            listOf(Color.Transparent, Color(0xD60A1117), Color(0xED0A1117)))).padding(horizontal = if (enlarged) 20.dp else 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(7.dp))
             val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
@@ -53,7 +62,7 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerTime(playerTime(positionMs))
                 PlayerTime(if (durationMs > 0) playerTime(durationMs) else "—:—")
             }
-            Row(Modifier.height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.width(rowWidth).height(58.dp), horizontalArrangement = Arrangement.spacedBy(gap.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIconControl("back", "Back", onBack)
                 PlayerIconControl("previous", queue?.previousLabel ?: "Previous episode", onPrevious, enabled = queue?.canPrevious == true)
                 PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, seekSeconds = 10)
@@ -64,12 +73,12 @@ internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlayi
                 PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
                 if (onQuality != null) PlayerIconControl("quality", "Quality", onQuality)
                 if (onDetails != null) PlayerIconControl("status", "About this playback", onDetails)
-                if (onWatchParty != null) {
+                if (onDevices != null) {
                     val requester = remember { FocusRequester() }
                     var restore by remember { mutableStateOf(false) }
-                    PlayerIconControl("party", if (inParty) "Watch party controls" else "Watch party", {
+                    PlayerIconControl("devices", if (inParty) "Devices and watch party" else "Playback devices", {
                         restore = true
-                        onWatchParty()
+                        onDevices()
                     }, requester)
                     androidx.compose.runtime.LaunchedEffect(partyOpen) {
                         if (restore && !partyOpen) {
@@ -100,10 +109,10 @@ private fun PlayerTime(text: String) = androidx.compose.material3.Text(text,
 private fun PlayerDivider() = Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(Color(0x33F2F2EB)))
 
 @Composable
-private fun PlayerIconControl(glyph: String, label: String, onClick: () -> Unit,
+private fun RowScope.PlayerIconControl(glyph: String, label: String, onClick: () -> Unit,
     focus: FocusRequester? = null, seekSeconds: Int? = null, enabled: Boolean = true) {
     var focused by remember { mutableStateOf(false) }
-    Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.weight(1f).height(58.dp), contentAlignment = Alignment.Center) {
         TvCompactButton(label, onClick, modifier = Modifier.fillMaxSize().onFocusChanged { focused = it.isFocused }, enabled = enabled,
             focusRequester = focus, contentDescription = label, testTag = "tv-player:$glyph",
             onFocused = { focused = true }, containerColor = Color.Transparent) {
@@ -173,7 +182,7 @@ private fun PlayerSeekGlyph(seconds: Int, forward: Boolean, enabled: Boolean) {
 
 @Composable
 private fun PlayerGlyph(kind: String, enabled: Boolean) {
-    if (kind in listOf("party", "quality", "status")) {
+    if (kind in listOf("devices", "quality", "status")) {
         com.ferrex.android.ui.components.BrowseIcon(kind, size = 24.dp)
         return
     }

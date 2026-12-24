@@ -398,6 +398,7 @@ impl Frame {
             target.bounds
         );
     }
+    #[track_caller]
     fn assert_native_action_visible(&mut self, id: &Id) {
         let measured = self.measurement();
         let target = measured
@@ -412,11 +413,16 @@ impl Frame {
             &target.regions,
             Rectangle::with_size(self.size),
         )
-        .expect("selected native action visible");
+        .unwrap_or_else(|| {
+            panic!(
+                "selected native action {id:?} is outside its viewport at {:?}",
+                target.bounds
+            )
+        });
         assert!(
             (clipped.height - target.bounds.height).abs() < 0.1
                 && (clipped.width - target.bounds.width).abs() < 0.1,
-            "fully reveal actual action, not an estimated card: {:?}, {clipped:?}",
+            "actual action {id:?} is only partially visible at {:?}, {clipped:?}",
             target.bounds
         );
     }
@@ -3892,7 +3898,7 @@ async fn remote_controller_native_entries_and_back_work_without_content_authorit
                     .text_bounds()
                     .0
                     .iter()
-                    .any(|(text, _)| text == "Now Playing")
+                    .any(|(text, _)| text == "Devices")
             );
             frame.operate(Box::new(operation::focusable::focus::<()>(
                 Id::from("remote-open"),
@@ -4141,6 +4147,21 @@ impl Frame {
                 &mut self.tree,
                 &self.renderer,
                 &layout::Limits::new(Size::ZERO, self.size),
+            );
+            // Iced computes button states during redraw. Drawing a fresh view
+            // without this event paints enabled controls with disabled colors.
+            let mut messages = Vec::new();
+            element.as_widget_mut().update(
+                &mut self.tree,
+                &Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &self.renderer,
+                &mut iced_test::core::clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &Rectangle::with_size(self.size),
             );
             element.as_widget().draw(
                 &self.tree,
@@ -4911,6 +4932,8 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
                 .capture_native_root(&std::path::PathBuf::from(dir).join(name));
         }
     };
+    frame.click_input_control(Id::from("party-open")).await;
+    frame.layout_tick().await;
     capture(&mut frame, "party-host.png");
     frame.click_text("Queue · 12").await;
     frame.layout_tick().await;
@@ -5032,8 +5055,10 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
         },
         3,
     );
-    let task = frame.output(DomainMessage::Remote(Remote::OpenController));
-    frame.drain(task).await;
+    frame.layout_tick().await;
+    assert!(remote::controller::is_open(&frame.state));
+    frame.assert_native_action_visible(&Id::from("party-open"));
+    frame.click_input_control(Id::from("party-open")).await;
     frame.layout_tick().await;
     let last_viewer = Id::from(format!("party-screen-{last}"));
     for _ in 0..16 {
@@ -5090,8 +5115,10 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
     frame.controller(SpatialAction::Back).await;
     frame.layout_tick().await;
     assert!(!remote::party::is_open(&frame.state));
-    let task = frame.output(DomainMessage::Remote(Remote::OpenController));
-    frame.drain(task).await;
+    frame.layout_tick().await;
+    assert!(remote::controller::is_open(&frame.state));
+    frame.assert_native_action_visible(&Id::from("party-open"));
+    frame.click_input_control(Id::from("party-open")).await;
     frame.layout_tick().await;
     frame.assert_native_action_visible(&Id::from("party-queue"));
     frame.click_text("Queue · 12").await;
@@ -5187,4 +5214,442 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
         focused(&mut frame, target);
     }
     assert!(protocol.lock().await.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
+    use crate::remote::{self, Message as Remote};
+    use ferrex_remote_core::{
+        devices::{
+            DEVICES_VERSION, DeviceGroup, DeviceOperation, DeviceRouting,
+        },
+        party::{PartyEvent, PartyHealth, PartyRequest},
+        wire::*,
+    };
+    use uuid::Uuid;
+    // A narrow window can require scrolling. Use the actual Tab path so a
+    // clipped, skipped or unreachable choice cannot pass on its layout alone.
+    async fn tab_to(frame: &mut Frame, target: &Id) {
+        let mut visited = Vec::new();
+        for _ in 0..16 {
+            let focus = frame
+                .measurement()
+                .nodes
+                .into_iter()
+                .find(|n| n.focused)
+                .map(|n| n.id);
+            if focus.as_ref() == Some(target) {
+                frame.assert_native_action_visible(target);
+                return;
+            }
+            visited.push(focus);
+            frame.setup_tab(false).await;
+            frame.layout_tick().await;
+        }
+        panic!("Keyboard could not reach {target:?}, visited {visited:?}");
+    }
+    load_party_capture_fonts();
+    for (mode, width, height, name) in [
+        (crate::state::InterfaceMode::Desktop, 1280., 800., "desktop"),
+        (crate::state::InterfaceMode::TenFoot, 1280., 720., "tv"),
+        (crate::state::InterfaceMode::Desktop, 466., 690., "compact"),
+    ] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.interface_mode = mode;
+        state.content_access = None;
+        let frames = remote::test_protocol_frames(&state);
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(width, height);
+        frame.state.window_size = frame.size;
+
+        let fixtures: Vec<ServerFrame> =
+            serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/remote/server-v1.json"
+            )))
+            .unwrap();
+        let mut roster = fixtures
+            .into_iter()
+            .find_map(|f| {
+                if let ServerFrame::Roster(r) = f {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let mut host = roster.devices[0].clone();
+        host.display_name = Some(Text::new("Living room").unwrap());
+        host.platform = Text::new("android-tv").unwrap();
+        host.routing = Some(DeviceRouting {
+            supported: true,
+            group: None,
+        });
+        let session = host.state.session.as_mut().unwrap();
+        session.duration_us = Some(6_540_000_000);
+        session.timeline.position_us = 2_422_000_000;
+        let source = session.id;
+        let idle = |label: &str, platform: &str| {
+            let mut d = host.clone();
+            d.key.client_device_id = Uuid::new_v4();
+            d.state.session = None;
+            d.display_name = Some(Text::new(label).unwrap());
+            d.platform = Text::new(platform).unwrap();
+            d
+        };
+        let local = if mode.is_tenfoot() {
+            idle("Cinema room", "tv")
+        } else {
+            idle("Studio Mac", "desktop")
+        };
+        let phone = idle("Pixel 9", "android-phone");
+        let mut office = idle("Office monitor", "desktop");
+        office.presence = Presence::Offline;
+        roster.devices =
+            vec![host.clone(), local.clone(), phone.clone(), office];
+        let wire = |frame| Remote::Wire {
+            received: std::time::Instant::now(),
+            frame,
+        };
+        for message in [
+            Remote::Connected,
+            wire(ServerFrame::Welcome {
+                you: local.key,
+                boot_id: roster.boot_id,
+                server_us: 1000,
+                party_version: Some(DEVICES_VERSION),
+            }),
+            wire(ServerFrame::Roster(roster.clone())),
+            Remote::OpenController,
+            Remote::FollowSession(source),
+        ] {
+            let task = frame.output(DomainMessage::Remote(message));
+            frame.drain(task).await;
+        }
+        frame.layout_tick().await;
+        let capture = |frame: &mut Frame, scene: &str| {
+            if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+                frame.capture_native_root(
+                    &std::path::PathBuf::from(dir)
+                        .join(format!("devices-{scene}-{name}.png")),
+                );
+            }
+        };
+        capture(&mut frame, "playing");
+        let add =
+            Id::from(format!("remote-add:{}", local.key.client_device_id));
+        let move_to =
+            Id::from(format!("remote-device:{}", local.key.client_device_id));
+        let targets = frame.measurement();
+        let rect = |id: &Id| {
+            targets.nodes.iter().find(|n| n.id == *id).unwrap().bounds
+        };
+        assert!(rect(&add).intersection(&rect(&move_to)).is_none());
+        assert!(
+            !frame
+                .text_bounds()
+                .0
+                .iter()
+                .any(|(s, _)| s == "Office monitor")
+        );
+        frame.assert_native_action_visible(&Id::from("party-open"));
+        if name == "compact" {
+            tab_to(&mut frame, &add).await;
+            capture(&mut frame, "focus");
+        } else {
+            frame.assert_native_action_visible(&add);
+            frame.assert_native_action_visible(&move_to);
+        }
+        if mode.is_tenfoot() {
+            // Walk down through the summary and current screen. Both actions
+            // on the next screen must be individually reachable and visible.
+            let mut route = Vec::new();
+            for _ in 0..10 {
+                frame
+                    .controller(SpatialAction::Move(SpatialDirection::Down))
+                    .await;
+                frame.layout_tick().await;
+                let focus = frame
+                    .measurement()
+                    .nodes
+                    .into_iter()
+                    .find(|n| n.focused)
+                    .expect("device panel focus")
+                    .id;
+                frame.assert_native_action_visible(&focus);
+                route.push(focus.clone());
+                if focus == move_to || focus == add {
+                    break;
+                }
+            }
+            if route.last() == Some(&move_to) {
+                frame
+                    .controller(SpatialAction::Move(SpatialDirection::Left))
+                    .await;
+                frame.layout_tick().await;
+            }
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|n| n.focused && n.id == add),
+                "Add must be reachable via the D-pad. Visited {route:?}"
+            );
+            frame.assert_native_action_visible(&add);
+            capture(&mut frame, "focus");
+            frame.controller(SpatialAction::Activate).await;
+        } else {
+            frame.click_input_control(add.clone()).await;
+        }
+        let next = async || {
+            let mut rx = frames.lock().await;
+            let mut intents = Vec::new();
+            while let Ok(message) = rx.try_recv() {
+                if let ClientFrame::Intent { id, intent } = message {
+                    intents.push((id, intent));
+                }
+            }
+            intents
+        };
+        let presses = next().await;
+        assert!(
+            matches!(&presses[..], [(_,Intent::Party{request:PartyRequest::Route{route}})]
+            if route.action==DeviceOperation::Add && route.from==host.key && route.to==local.key)
+        );
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::Party(PartyEvent::Routed {
+                request: presses[0].0,
+            }),
+        )));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        if name == "compact" {
+            tab_to(&mut frame, &move_to).await;
+        }
+        frame.click_input_control(move_to.clone()).await;
+        let moves = next().await;
+        assert!(
+            matches!(&moves[..],[(_,Intent::Move{session,to,replace:false})] if *session==source && *to==local.key)
+        );
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::IntentStatus {
+                id: moves[0].0,
+                status: Status::Done,
+            },
+        )));
+        frame.drain(task).await;
+
+        // Confirmation belongs to one exact session and title only.
+        let mut occupied = host.state.session.clone().unwrap();
+        occupied.id = SessionId(Uuid::new_v4());
+        occupied.rendering = Rendering::Paused;
+        roster.rev += 1;
+        roster.devices[1].state.session = Some(occupied);
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::Roster(roster.clone()),
+        )));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        capture(&mut frame, "occupied");
+        if name == "compact" {
+            tab_to(&mut frame, &add).await;
+        }
+        frame.click_input_control(add.clone()).await;
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&Id::from("remote-confirm"));
+        assert!(next().await.is_empty());
+        capture(&mut frame, "replace");
+        roster.rev += 1;
+        roster.devices[1].state.session.as_mut().unwrap().item.id =
+            Uuid::new_v4();
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::Roster(roster.clone()),
+        )));
+        frame.drain(task).await;
+        let task = frame.output(DomainMessage::Remote(Remote::ConfirmRoute));
+        frame.drain(task).await;
+        assert!(
+            next().await.is_empty(),
+            "a stale confirmation must not touch new playback"
+        );
+        let task =
+            frame.output(DomainMessage::Remote(Remote::FollowSession(source)));
+        frame.drain(task).await;
+        let room = Uuid::new_v4();
+        roster.rev += 1;
+        roster.devices[1] = local.clone();
+        for index in [0, 2] {
+            roster.devices[index].routing.as_mut().unwrap().group =
+                Some(DeviceGroup {
+                    room,
+                    member: Uuid::new_v4(),
+                    occurrence: Some(room),
+                    title: Some(Text::new("The Last Observatory").unwrap()),
+                    playing: true,
+                    health: PartyHealth::Ready,
+                    host: index == 0,
+                    screens: 2,
+                    removable: true,
+                });
+        }
+        let task = frame.output(DomainMessage::Remote(wire(
+            ServerFrame::Roster(roster.clone()),
+        )));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        capture(&mut frame, "together");
+        let remove =
+            Id::from(format!("remote-remove:{}", host.key.client_device_id));
+        if !mode.is_tenfoot() {
+            tab_to(&mut frame, &remove).await;
+        }
+        frame.assert_native_action_visible(&remove);
+        let alternate =
+            Id::from(format!("remote-select:{}", phone.key.client_device_id));
+        if !mode.is_tenfoot() {
+            tab_to(&mut frame, &alternate).await;
+        }
+        frame.assert_native_action_visible(&alternate);
+        frame.click_input_control(alternate).await;
+        frame.layout_tick().await;
+        assert!(
+            frame
+                .text_bounds()
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("from Pixel 9")),
+            "Move must name the chosen screen"
+        );
+        // A grouped Move must name the chosen screen and leave controls on
+        // its replacement, even when another screen in the room is the host.
+        if mode.is_tenfoot() {
+            for _ in 0..10 {
+                let focus = frame
+                    .measurement()
+                    .nodes
+                    .into_iter()
+                    .find(|n| n.focused)
+                    .map(|n| n.id);
+                if focus.as_ref() == Some(&move_to) {
+                    break;
+                }
+                let direction = if focus.as_ref() == Some(&add) {
+                    SpatialDirection::Right
+                } else {
+                    SpatialDirection::Down
+                };
+                frame.controller(SpatialAction::Move(direction)).await;
+                frame.layout_tick().await;
+            }
+            assert!(
+                frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == move_to && n.focused)
+            );
+        } else {
+            tab_to(&mut frame, &move_to).await;
+        }
+        frame.assert_native_action_visible(&move_to);
+        capture(&mut frame, "destination");
+        frame.click_input_control(move_to.clone()).await;
+        let grouped = next().await;
+        assert!(
+            matches!(&grouped[..],[(_,Intent::Party{request:PartyRequest::Route{route}})]
+            if route.action==DeviceOperation::Move && route.from==phone.key && route.to==local.key)
+        );
+        let mut member = roster.devices[2]
+            .routing
+            .as_mut()
+            .unwrap()
+            .group
+            .take()
+            .unwrap();
+        member.member = Uuid::new_v4();
+        roster.devices[1].routing.as_mut().unwrap().group = Some(member);
+        roster.rev += 1;
+        for received in [
+            ServerFrame::Party(PartyEvent::Routed {
+                request: grouped[0].0,
+            }),
+            ServerFrame::Roster(roster.clone()),
+        ] {
+            let task = frame.output(DomainMessage::Remote(wire(received)));
+            frame.drain(task).await;
+        }
+        frame.layout_tick().await;
+        let from =
+            format!("from {}", local.display_name.as_ref().unwrap().as_str());
+        assert!(
+            frame.text_bounds().0.iter().any(|(s, _)| s.contains(&from)),
+            "Move must follow the new screen"
+        );
+        if mode.is_tenfoot() {
+            for _ in 0..10 {
+                if frame
+                    .measurement()
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == remove && n.focused)
+                {
+                    break;
+                }
+                frame
+                    .controller(SpatialAction::Move(SpatialDirection::Down))
+                    .await;
+                frame.layout_tick().await;
+            }
+            frame.assert_native_action_visible(&remove);
+        } else {
+            tab_to(&mut frame, &remove).await;
+        }
+        frame.click_input_control(remove).await;
+        let removal = next().await;
+        assert!(
+            matches!(&removal[..],[(_,Intent::Party{request:PartyRequest::Route{route}})]
+                if route.action==DeviceOperation::Remove && route.to==host.key)
+        );
+        // At the end of a film the roster stays useful. No screen should
+        // advertise a playback action until the next session starts.
+        roster.rev += 1;
+        for device in &mut roster.devices {
+            device.routing.as_mut().unwrap().group = None;
+            device.state.session = None;
+        }
+        let last = Id::from(format!(
+            "remote-inspect:{}",
+            roster.devices[3].key.client_device_id
+        ));
+        for received in [
+            ServerFrame::Party(PartyEvent::Routed {
+                request: removal[0].0,
+            }),
+            ServerFrame::Roster(roster),
+        ] {
+            let task = frame.output(DomainMessage::Remote(wire(received)));
+            frame.drain(task).await;
+        }
+        frame.layout_tick().await;
+        let offline = Id::from("remote-offline");
+        assert!(
+            !frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|n| n.id == last || n.id == add || n.id == move_to)
+        );
+        tab_to(&mut frame, &offline).await;
+        frame.click_input_control(offline).await;
+        frame.layout_tick().await;
+        tab_to(&mut frame, &last).await;
+        frame.click_input_control(last.clone()).await;
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&last);
+        capture(&mut frame, "offline");
+        assert!(next().await.is_empty());
+    }
 }

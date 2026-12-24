@@ -2,6 +2,7 @@
 pub mod controller;
 mod link;
 pub mod party;
+mod surface;
 use crate::domains::ui::channels::remote_playback as channel_playback;
 use crate::{
     common::messages::DomainMessage,
@@ -57,6 +58,14 @@ pub enum Message {
         from: From,
     },
     ChooseDevice(DeviceKey),
+    Route(ferrex_remote_core::devices::DeviceRoute),
+    ConfirmRoute,
+    InspectDevice(DeviceKey),
+    SelectScreen(DeviceKey),
+    MoveTo {
+        to: DeviceKey,
+        expected: ferrex_remote_core::devices::DeviceSession,
+    },
     FollowSession(SessionId),
     SubmitIntent(Intent),
     CancelIntent,
@@ -738,6 +747,11 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         | Message::CloseController
         | Message::PlayOn { .. }
         | Message::ChooseDevice(_)
+        | Message::Route(_)
+        | Message::ConfirmRoute
+        | Message::InspectDevice(_)
+        | Message::SelectScreen(_)
+        | Message::MoveTo { .. }
         | Message::FollowSession(_)
         | Message::SubmitIntent(_)
         | Message::CancelIntent
@@ -772,7 +786,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             state.remote.last_ping = None;
             let hello = Hello {
                 protocol: PROTOCOL,
-                party_version: Some(ferrex_remote_core::party::PARTY_VERSION),
+                party_version: Some(
+                    ferrex_remote_core::devices::DEVICES_VERSION,
+                ),
                 run: state.remote.run,
                 roles: Limited::new(vec![
                     LinkRole::Output,

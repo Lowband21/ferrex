@@ -36,7 +36,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 private val sidebarDestinations = listOf(
     "home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels",
 )
-private val sidebarUtilities = listOf("search" to "Search", "party" to "Watch party", "account" to "Account & Server", "more" to "More actions")
+private val sidebarUtilities = listOf("search" to "Search", "party" to "Devices", "account" to "Account & Server", "more" to "More actions")
 
 /** About two thirds of the former 64dp rail: a 32dp icon cell with a 5dp margin each side. */
 internal val TvSidebarWidth = 42.dp
@@ -215,6 +215,6 @@ private fun SidebarItem(
         presentation = TvControlPresentation.Compact.copy(minHeight = 36.dp, contentPadding = PaddingValues(horizontal = 6.dp)),
         containerColor = Color.Transparent, contentColor = tint,
     ) {
-        BrowseIcon(key, size = 20.dp, tint = tint)
+        BrowseIcon(if (key == "party") "devices" else key, size = 20.dp, tint = tint)
     }
 }

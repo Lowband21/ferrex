@@ -129,7 +129,7 @@ fn icon_button(
         Icon::Volume2 => "Mute (M)",
         Icon::Info => "About this playback",
         Icon::Settings => "Player settings",
-        Icon::Radio => "Now playing on your devices",
+        Icon::Cast => "Playback devices",
         Icon::ListVideo => "Channel lineup",
         _ => "Player control",
     };
@@ -833,7 +833,7 @@ impl PlayerDomainState {
         };
         let options = row![
             icon_button(
-                Icon::Radio,
+                Icon::Cast,
                 Some(PlayerMessage::OpenOutputPicker),
                 scale
             ),
