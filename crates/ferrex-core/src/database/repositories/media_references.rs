@@ -577,7 +577,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.title,
                 sr.theme_color,
                 sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!"
+                COALESCE(sr.created_at, sr.discovered_at) AS "created_at!"
             FROM series sr
             WHERE sr.library_id = $1
             ORDER BY LOWER(sr.title), sr.id
@@ -717,7 +717,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.library_id,
                 sr.tmdb_series_id,
                 sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!",
+                COALESCE(sr.created_at, sr.discovered_at) AS "created_at!",
                 sr.theme_color
             FROM season_references sr
             WHERE sr.library_id = $1
@@ -879,7 +879,8 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
         }
         let uuids: Vec<Uuid> =
             series_ids.iter().map(|id| id.to_uuid()).collect();
-        // Same columns and NULL handling as get_series_seasons.
+        // The creation date is optional, including on existing libraries.
+        // Keep published archives consistent with individual season reads.
         let rows = sqlx::query_as!(
             SeasonReferenceRow,
             r#"
@@ -890,7 +891,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 library_id,
                 tmdb_series_id,
                 discovered_at AS "discovered_at!",
-                created_at AS "created_at!",
+                COALESCE(created_at, discovered_at) AS "created_at!",
                 theme_color
             FROM season_references
             WHERE series_id = ANY($1)
@@ -1886,7 +1887,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 library_id,
                 tmdb_series_id,
                 discovered_at AS "discovered_at!",
-                created_at AS "created_at!",
+                COALESCE(created_at, discovered_at) AS "created_at!",
                 theme_color
             FROM season_references
             WHERE series_id = $1
@@ -1973,7 +1974,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.title,
                 sr.theme_color,
                 sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!"
+                COALESCE(sr.created_at, sr.discovered_at) AS "created_at!"
             FROM series sr
             WHERE sr.library_id = $1
               AND sr.tmdb_id = $2

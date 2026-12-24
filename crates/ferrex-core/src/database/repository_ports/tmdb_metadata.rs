@@ -113,6 +113,17 @@ pub struct EpisodeReferenceRow {
     pub technical_metadata: Option<serde_json::Value>,
 }
 
+impl EpisodeReferenceRow {
+    // A missing source date must not make reads of the same episode depend
+    // on which client requested the archive or when the cache was rebuilt.
+    fn timestamps(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+        let discovered = self
+            .episode_discovered_at
+            .unwrap_or(self.file_discovered_at);
+        (discovered, self.episode_created_at.unwrap_or(discovered))
+    }
+}
+
 trait MediaFileRow {
     fn file_id(&self) -> Uuid;
     fn library_id(&self) -> Uuid;
@@ -620,8 +631,7 @@ impl<'a> TmdbMetadataRepository<'a> {
         let season_number = row.season_number as u16;
         let tmdb_series_id = row.tmdb_series_id;
         // Episode-level timestamps (distinct from media file timestamps)
-        let discovered_at = row.episode_discovered_at.unwrap_or_else(Utc::now);
-        let created_at = row.episode_created_at.unwrap_or_else(Utc::now);
+        let (discovered_at, created_at) = row.timestamps();
 
         let media_file = hydrate_media_file_row(
             &row,
@@ -896,9 +906,7 @@ impl<'a> TmdbMetadataRepository<'a> {
             let episode_number = row.episode_number as u16;
             let season_number = row.season_number as u16;
             let tmdb_series_id = row.tmdb_series_id;
-            let discovered_at =
-                row.episode_discovered_at.unwrap_or_else(Utc::now);
-            let created_at = row.episode_created_at.unwrap_or_else(Utc::now);
+            let (discovered_at, created_at) = row.timestamps();
 
             let media_file = hydrate_media_file_row(
                 &row,

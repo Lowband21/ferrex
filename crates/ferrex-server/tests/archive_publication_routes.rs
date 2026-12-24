@@ -497,11 +497,41 @@ async fn series_bundle_builds_match_per_series_hydration_and_stay_warm(
     sqlx::query("INSERT INTO series_genres(series_id,genre_id,name) SELECT id,g,'Genre '||g FROM series CROSS JOIN generate_series(1,3) g WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
     sqlx::query("INSERT INTO season_metadata(season_id,tmdb_id,name,primary_poster_image_id) SELECT id,tmdb_series_id+100,'Season',lpad(to_hex(600000+tmdb_series_id-1000000),32,'0')::uuid FROM season_references WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
     sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,season_number,episode_number,name) SELECT e.id,tmdb_series_id+100+episode_number,season_number,episode_number,'Episode '||episode_number FROM episode_references e JOIN series s ON s.id=e.series_id WHERE s.library_id=$1").bind(libs.series).execute(&pool).await?;
-    sqlx::query("UPDATE season_references SET created_at='2021-01-01'::timestamptz WHERE library_id=$1").bind(libs.series).execute(&pool).await?;
-    sqlx::query("UPDATE episode_references e SET created_at='2021-01-01'::timestamptz FROM series s WHERE s.id=e.series_id AND s.library_id=$1").bind(libs.series).execute(&pool).await?;
-
+    // Exercise both missing and recorded source dates through the individual
+    // and archive paths. The fallback must preserve known dates.
+    sqlx::query("UPDATE series SET created_at=NULL WHERE id=$1")
+        .bind(fixture::id(1))
+        .execute(&pool)
+        .await?;
+    let dated = fixture::episode(1, 2);
+    sqlx::query(
+        "UPDATE episode_references
+         SET created_at=discovered_at - interval '1 day' WHERE id=$1",
+    )
+    .bind(dated)
+    .execute(&pool)
+    .await?;
     let uow = state.unit_of_work();
     let library = LibraryId(libs.series);
+    let series = uow
+        .media_refs
+        .get_series_by_tmdb_id(library, 1_000_001)
+        .await?
+        .expect("the undated series is still visible");
+    assert_eq!(series.created_at, series.discovered_at);
+    let seasons = uow.media_refs.get_series_seasons(&series.id).await?;
+    assert_eq!(seasons.len(), 1);
+    assert_eq!(seasons[0].created_at, seasons[0].discovered_at);
+    let episodes = uow.media_refs.get_series_episodes(&series.id).await?;
+    assert_eq!(episodes.len(), 3);
+    for episode in episodes {
+        let expected = if episode.id.to_uuid() == dated {
+            episode.discovered_at - chrono::Duration::days(1)
+        } else {
+            episode.discovered_at
+        };
+        assert_eq!(episode.created_at, expected);
+    }
     let cache = SeriesBundlesCache::new();
     let mut all = (1..=40)
         .map(|n| SeriesID(fixture::id(n)))

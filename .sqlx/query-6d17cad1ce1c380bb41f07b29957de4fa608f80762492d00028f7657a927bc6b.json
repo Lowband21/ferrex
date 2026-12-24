@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                sr.id,\n                sr.library_id,\n                sr.tmdb_id,\n                sr.title,\n                sr.theme_color,\n                sr.discovered_at AS \"discovered_at!\",\n                sr.created_at AS \"created_at!\"\n            FROM series sr\n            WHERE sr.library_id = $1\n            ORDER BY LOWER(sr.title), sr.id\n            ",
+  "query": "\n            SELECT\n                sr.id,\n                sr.library_id,\n                sr.tmdb_id,\n                sr.title,\n                sr.theme_color,\n                sr.discovered_at AS \"discovered_at!\",\n                COALESCE(sr.created_at, sr.discovered_at) AS \"created_at!\"\n            FROM series sr\n            WHERE sr.library_id = $1\n              AND sr.tmdb_id = $2\n            ",
   "describe": {
     "columns": [
       {
@@ -41,7 +41,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -51,8 +52,8 @@
       false,
       true,
       false,
-      true
+      null
     ]
   },
-  "hash": "fe1afef44dc09eb20250c0e2d2f691fab76b8a7213613211da9c8478960ac1bb"
+  "hash": "6d17cad1ce1c380bb41f07b29957de4fa608f80762492d00028f7657a927bc6b"
 }

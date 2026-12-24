@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT\n                id,\n                series_id,\n                season_number,\n                library_id,\n                tmdb_series_id,\n                discovered_at AS \"discovered_at!\",\n                created_at AS \"created_at!\",\n                theme_color\n            FROM season_references\n            WHERE series_id = $1\n            ORDER BY season_number\n            ",
+  "query": "\n            SELECT\n                id,\n                series_id,\n                season_number,\n                library_id,\n                tmdb_series_id,\n                discovered_at AS \"discovered_at!\",\n                COALESCE(created_at, discovered_at) AS \"created_at!\",\n                theme_color\n            FROM season_references\n            WHERE series_id = ANY($1)\n            ",
   "describe": {
     "columns": [
       {
@@ -46,7 +46,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
@@ -56,9 +56,9 @@
       false,
       false,
       false,
-      true,
+      null,
       true
     ]
   },
-  "hash": "39262e1037f08649235d1f148eada673c9ef91a296e84808bfb5248a3c78fb56"
+  "hash": "3a5bb219d9d0c9ef47d6361404b9d0fc632c327ef8f5c453380be74547d68343"
 }
