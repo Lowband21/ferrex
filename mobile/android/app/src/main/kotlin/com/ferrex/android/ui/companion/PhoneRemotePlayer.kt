@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
 
 /** A followed session rendering on another device; all facts come from the pushed roster. */
 internal data class RemotePlayingUi(val title: String, val subtitle: String?, val device: String, val deviceIcon: String,
-    val rendering: Rendering, val positionUs: Long?, val durationUs: Long?, val volume: Float?, val hasNext: Boolean) {
+    val rendering: Rendering, val positionUs: Long?, val durationUs: Long?, val volume: Float?, val hasNext: Boolean, val controlOnly: Boolean = false) {
     val playing get() = rendering == Rendering.PLAYING
 }
 
@@ -164,8 +164,9 @@ internal fun PhoneRemoteNowPlayingPanel(ui: RemotePlayerUi, actions: RemotePlaye
                     onCollapse = onCollapse,
                     headerDrag = drag,
                     destinations = {
-                        watchParty?.let { WatchPartyEntry(it) }
-                        PlaybackDestinations(ui.devices, if (playing != null) DeviceAction.Move else DeviceAction.Show,
+                        if (playing?.controlOnly != true) watchParty?.let { WatchPartyEntry(it) }
+                        if (playing?.controlOnly == true) Text("Playback stays on the current device.", color = T.Muted)
+                        else PlaybackDestinations(ui.devices, if (playing != null) DeviceAction.Move else DeviceAction.Show,
                             actions.chooseDevice, notice = ui.transfer, onCancel = actions.cancel.takeIf { ui.transferring },
                             unavailable = if (!ui.connected) "Devices are unavailable. Check your connection." else null)
                     },

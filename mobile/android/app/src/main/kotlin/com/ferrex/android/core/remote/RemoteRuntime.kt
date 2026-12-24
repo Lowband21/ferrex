@@ -266,6 +266,8 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
     }
     fun captureSeriesContinuation(expectedLaunch: Long, route: com.ferrex.android.core.playback.PlaybackRouteContract) = adapter.captureSeriesContinuation(expectedLaunch,route)
     fun publishQueue(route: com.ferrex.android.core.playback.PlaybackRouteContract, items: List<Item>) = adapter.publishQueue(route,items)
+    fun attachCatalog(output: CatalogOutput) = adapter.attachCatalog(output)
+    fun detachCatalog(output: CatalogOutput) = adapter.detachCatalog(output)
     fun follow(session: SessionId) { intents.followed=session }
     /** This target belongs to this press only; ordinary Play is always local. */
     fun play(to: DeviceKey,item: Item,from: From=From.Start): Boolean =
@@ -293,7 +295,24 @@ internal class RemoteRuntime(context: Context,private val auth: AuthManager,priv
         fields.forEach { (key,item) -> value.put(key,item ?: org.json.JSONObject.NULL) }
         android.util.Log.d("FerrexRemote",value.toString())
     }
-    override fun close() { host.partyControl=null; host.onPartyExit={}; host.onPreparedAgain={}; party.close(); adapter.party=null; host.onOrdinarySourceSelection={}; host.onOrdinaryDiscontinuity={}; host.onNativePlaybackEnded={}; link.close(); adapter.cancelUnpromoted(); clock?.close(); clock=null; runCatching { connectivity.unregisterNetworkCallback(network) }; runCatching { audio.unregisterAudioDeviceCallback(outputs) }; scope.cancel() }
+    override fun close() {
+        adapter.detachCatalog(revoked = true)
+        host.partyControl = null
+        host.onPartyExit = {}
+        host.onPreparedAgain = {}
+        party.close()
+        adapter.party = null
+        host.onOrdinarySourceSelection = {}
+        host.onOrdinaryDiscontinuity = {}
+        host.onNativePlaybackEnded = {}
+        link.close()
+        adapter.cancelUnpromoted()
+        clock?.close()
+        clock = null
+        runCatching { connectivity.unregisterNetworkCallback(network) }
+        runCatching { audio.unregisterAudioDeviceCallback(outputs) }
+        scope.cancel()
+    }
 }
 
 /** Connected outputs that take media audio by default and report latency approximately. */

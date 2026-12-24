@@ -52,7 +52,54 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     private var template: Session?=null
     private var pending: Pending?=null
     private var load: Job?=null
+    private var catalog: CatalogOutput? = null
     private var launched: Long?=null
+
+    fun attachCatalog(output: CatalogOutput): Boolean {
+        if (catalog != null || host.activeRoute != null || load?.isActive == true || pending != null ||
+            queue.isNotEmpty() || party?.retained == true || channels?.currentChannel() != null ||
+            template?.role == Role.FOLLOWER || sourceExit != null) return false
+        template = null
+        launched = null
+        shared = false
+        catalog = output
+        state = state.copy(session = null, acceptsRemoteStart = false)
+        publish()
+        return true
+    }
+
+    fun detachCatalog(output: CatalogOutput? = catalog, revoked: Boolean = false) {
+        if (output == null || catalog !== output) return
+        catalog = null
+        state = state.copy(session = null)
+        if (revoked) output.revoke()
+        val outstanding = listOfNotNull(pending?.command) + queue
+        pending = null
+        queue.clear()
+        outstanding.forEach { reject(it, "Playback is no longer active.") }
+        publish()
+    }
+
+    private fun sampleCatalog(output: CatalogOutput) {
+        val facts = output.observe()
+        if (host.activeRoute != null || party?.active == true || facts == null) {
+            detachCatalog(output, revoked = true)
+            return
+        }
+        val at = nowUs()
+        val old = lastPublished.session
+        val rate = if (facts.rendering == Rendering.PLAYING) 1_000_000 else 0
+        val mapped = clock()?.sample(at, at, at, facts.positionMs.coerceIn(0, Long.MAX_VALUE / 1000) * 1000,
+            rate, old?.timeline, false) ?: return
+        val session = output.current(boot(), mapped.observedUs, facts)
+        state = state.copy(session = session, volumePpm = (facts.gain * 1_000_000).toUInt())
+        if (publicationNeeded(lastPublished, state, mapped.needsState)) publish()
+        pending?.takeIf { at > it.applied && output.confirmed(it.command.body, facts) }?.let {
+            pending = null
+            complete(it.command, CommandResult.Ok)
+        }
+    }
+
     private data class SourceExit(val command: Command,val launch: Long,val native: Long,val input: Long)
     private var sourceExit: SourceExit?=null
     private fun phase(command: Command,label: String)=command.intent?.let {command.id==remoteCommandId(boot(),it,label)}==true
@@ -128,7 +175,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         private set
     /** Receipts Rust wrote while consuming this controller's intents. */
     fun remembered(next: DeviceState) { state=state.copy(lastIntents=next.lastIntents); publish() }
-    fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(acceptsRemoteStart=accepting,background=background); if(next!=state) { state=next; publish() } }
+    fun availability(accepting: Boolean,background: Boolean) { val next=state.copy(acceptsRemoteStart=accepting && catalog == null,background=background); if(next!=state) { state=next; publish() } }
     private fun publish() { lastPublished=state; output(state) }
     private fun restoreOutput() { fadeStart=null; host.setOutputGain(1f) }
     /** A cancelled native load is terminal on this process, including across link reconnects. */
@@ -157,11 +204,12 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         if(template?.role==Role.FOLLOWER || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop() else cancelLoads()
     }
     fun localSelection() {
+        detachCatalog(revoked = true)
         sourceExit=null
         if(template?.role==Role.FOLLOWER || load?.isActive==true || pending?.command?.body is CommandBody.Load || pending?.command?.body is CommandBody.LoadChannel) stop()
         else cancelLoads()
     }
-    fun identityChanged() { sourceExit=null;cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
+    fun identityChanged() { detachCatalog(revoked = true); sourceExit=null;cancelUnpromoted(); host.finish(authorized=false,priorityStop=true); template=null; launched=null; pending=null; state=initial; publish() }
     fun reset() { cancelUnpromoted() }
     private fun complete(command: Command,value: CommandResult) {
         if(com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexRemote","result command=${command.id} ok=${value==CommandResult.Ok} local_us=${nowUs()}")
@@ -211,6 +259,16 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         receipts.firstOrNull { it.first.id==command.id && (command.body !is CommandBody.Follow || it.first==command) }?.let { publish(); result(command,it.second); return }
         if(expired(command) && command.body !is CommandBody.Adopt) { reject(command,"Playback request timed out."); return }
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
+        catalog?.let { output ->
+            if (command.body !is CommandBody.Control && command.body !is CommandBody.Volume) {
+                reject(command, "Catalog playback stays on this device.")
+            } else if (pending != null) {
+                if (queue.size < 64) queue.addLast(command) else reject(command, "Too many pending controls.")
+            } else if (host.activeRoute == null && party?.active != true && output.apply(command.body)) {
+                pending = Pending(command, nowUs())
+            } else reject(command, "This control is unavailable.")
+            return
+        }
         val immediate=(command.body is CommandBody.ExitChannel && (phase(command,"cancel-channel") || pending?.command?.let {channelCancellationMatches(it,command)}==true || queue.any {channelCancellationMatches(it,command)})) || (command.body is CommandBody.Control && pending?.command?.body is CommandBody.Follow) || command.body is CommandBody.Discard || command.body is CommandBody.Release || command.body is CommandBody.Adopt || command.body is CommandBody.Follow
         if(pending!=null && !immediate) {
             if(queue.size<64) queue.addLast(command)
@@ -434,7 +492,9 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
     }
     suspend fun sample(roster: RosterSnapshot?) {
         tick(acquisition=false)
+        catalog?.let { sampleCatalog(it); return }
         val native=sampleFacts()
+        if (catalog != null) return
         val active=host.activeRoute
         val channelLoad=pending?.command?.body as? CommandBody.LoadChannel
         val channel=channels?.currentChannel()?.let {ChannelSession(it.channelId,if(it.personal) ChannelKind.PERSONAL else ChannelKind.FINITE,it.title)}

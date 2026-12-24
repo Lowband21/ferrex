@@ -120,6 +120,7 @@ internal fun TvFerrexNavGraph(
     shellNavigation: TvShellNavigation? = null,
     playbackOpen: Int = 0,
     watchParty: com.ferrex.android.core.remote.WatchParty? = null,
+    catalogRemote: com.ferrex.android.core.remote.RemoteRuntime? = null,
 ) {
     val view by connection.view.collectAsState()
     val session by connection.session.collectAsState()
@@ -226,7 +227,7 @@ internal fun TvFerrexNavGraph(
             shellNavigation = shellNavigation,
             channelFeature = channelFeature,
             ordinaryPlayback = ordinaryPlayback,
-            watchParty = watchParty,
+            watchParty = watchParty, catalogRemote = catalogRemote,
             layoutPreferences = layoutPreferences,
             collectionSaveController = collectionSaveController,
                         collectionOccurrenceResolver = collectionOccurrenceResolver,

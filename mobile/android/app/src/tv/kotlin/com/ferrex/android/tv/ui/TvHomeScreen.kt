@@ -147,6 +147,7 @@ internal fun TvHomeScreen(
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
     watchParty: com.ferrex.android.core.remote.WatchParty? = null,
+    catalogRemote: com.ferrex.android.core.remote.RemoteRuntime? = null,
     /** The Activity's navigation owner; QA hosts without one get a screen-scoped owner. */
     shellNavigation: com.ferrex.android.tv.navigation.TvShellNavigation? = null,
 ) {
@@ -239,6 +240,7 @@ internal fun TvHomeScreen(
     var selectedTab by rememberSaveable { mutableStateOf(HomeLibraryTab.Movies) }
     var selectedMovieLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSeriesLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val catalogLaunch = remember(state.serverUrl, state.user.id, state.loginGeneration) { com.ferrex.android.ui.home.CatalogLaunch() }
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
     val browseEditorAuthority = listOf(state.serverUrl, state.user.id, state.sessionKey, state.loginGeneration,
         indexAuthority.epoch, indexAuthority.snapshot?.cacheKey).joinToString("|")
@@ -1441,61 +1443,88 @@ internal fun TvHomeScreen(
         TvHomeChild.Search -> com.ferrex.android.tv.ui.search.TvSearchPanel(
             com.ferrex.android.tv.ui.search.tvSearchPresentation(controlledSearch),searchFocusRestorer,
             onDiagnostics=onOpenDiagnostics,contentPadding=rootPadding,showHeader=false)
-        TvHomeChild.Grid -> TvLibraryGridScreen(
-            tab = selectedTab,
-            selectedMovieInfo = selectedMovieInfo,
-            selectedSeriesInfo = selectedSeriesInfo,
-            movieLibraryInfos = movieLibraryInfos,
-            seriesLibraryInfos = seriesLibraryInfos,
-            selectedMovieLibraryId = selectedMovieLibraryId,
-            selectedSeriesLibraryId = selectedSeriesLibraryId,
-            cachedMovieLibraryIds = movieLibraries.map { it.library.id }.toSet(),
-            cachedSeriesLibraryIds = seriesLibraries.map { it.library.id }.toSet(),
-            onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
-            onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
-            onSelectedTab = {
-                browsePlayRequest = null
-                selectedTab = it
-            },
-            browseQuery = browsePresentation,
-            indexedMovieCards = indexedMovieCards,
-            selectedSeriesCards = selectedSeriesCards,
-            fullMovieCount = selectedMovieLibrary?.accessor?.movieCount ?: 0,
-            fullSeriesCount = selectedSeriesLibrary?.accessor?.seriesReferenceCount ?: 0,
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            scope = scope,
-            focusRestorer = gridFocusRestorer,
-            gridState = libraryGridState,
-            onSelect = { card -> if (browseCardCurrent(card)) openBrowseDetail(card, selectedTab) },
-            viewMode = browseMode, onViewModeChanged = ::changeBrowseLayout,
-            onNavigationInterrupted = { browsePlayRequest = null },
-            presentation = cachedBrowse::presentation,
-            onPlay = if (playbackSession != null && watchRepository != null) ::playBrowse else null,
-            playable = { browsePlayAction(it) != null }, playLabel = { browsePlayAction(it)?.label ?: "Play" },
-            libraryFreshness = when (selectedTab) {
-                HomeLibraryTab.Movies -> selectedMovieFreshness
-                HomeLibraryTab.Series -> selectedSeriesFreshness
-            },
-            retryAllLabel = LibraryBrowseModels.retryAllTargetPlan(selectedTab, repositoryState?.libraries.orEmpty()).label,
-            onSyncSelected = {
-                if (selectedTab == HomeLibraryTab.Movies) syncSelectedLibrary(selectedTab)
-                else coroutineScope.launch { if (browseViewCurrent()) queryOwner.controls?.refreshApplied() }
-            },
-            onRetryAll = { retryAllLibrariesForTab(selectedTab) },
-            onClearSelected = {
-                val libraryId = when (selectedTab) {
-                    HomeLibraryTab.Movies -> selectedMovieInfo?.id
-                    HomeLibraryTab.Series -> selectedSeriesInfo?.id
-                } ?: return@TvLibraryGridScreen
-                libraryRepository?.clearSelectedCache(scope, libraryId)
-            },
-            onClearAll = { libraryRepository?.clearAllCache(scope) },
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-            contentPadding = rootPadding,
-        )
+        TvHomeChild.Grid -> {
+            val caller = nav.caller
+            com.ferrex.android.ui.home.CatalogEntry(indexBinding, libraryIndexTransport, catalogLaunch, {
+                com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope)
+            }, showButton = false, remote = catalogRemote) viewing@{ reference, library, file, valid ->
+                val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
+                    ?: return@viewing false
+                fun current() = valid() && nav.caller == caller && nav.playback == null && playbackSession?.activeRoute == null &&
+                    com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, library)
+                val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
+                    collectionOccurrenceResolver, authority, reference, library, file, ::current
+                ) ?: return@viewing false
+                if (file != null) {
+                    refreshVisibleWatchState(detail, ::current)
+                    if (!current()) return@viewing false
+                }
+                hydratedDetail = detail
+                if (file == null) openDetail(detail.route, caller) else playResolved(detail)
+                true
+            }
+            TvLibraryGridScreen(
+                onCatalog = if (indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true) { {
+                    if (nav.caller == caller && nav.playback == null) {
+                        browsePlayRequest = null
+                        catalogLaunch.visible = true
+                    }
+                } } else null,
+                tab = selectedTab,
+                selectedMovieInfo = selectedMovieInfo,
+                selectedSeriesInfo = selectedSeriesInfo,
+                movieLibraryInfos = movieLibraryInfos,
+                seriesLibraryInfos = seriesLibraryInfos,
+                selectedMovieLibraryId = selectedMovieLibraryId,
+                selectedSeriesLibraryId = selectedSeriesLibraryId,
+                cachedMovieLibraryIds = movieLibraries.map { it.library.id }.toSet(),
+                cachedSeriesLibraryIds = seriesLibraries.map { it.library.id }.toSet(),
+                onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
+                onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
+                onSelectedTab = {
+                    browsePlayRequest = null
+                    selectedTab = it
+                },
+                browseQuery = browsePresentation,
+                indexedMovieCards = indexedMovieCards,
+                selectedSeriesCards = selectedSeriesCards,
+                fullMovieCount = selectedMovieLibrary?.accessor?.movieCount ?: 0,
+                fullSeriesCount = selectedSeriesLibrary?.accessor?.seriesReferenceCount ?: 0,
+                imageResolutions = imageResolutions,
+                imageLoader = imageLoader,
+                scope = scope,
+                focusRestorer = gridFocusRestorer,
+                gridState = libraryGridState,
+                onSelect = { card -> if (browseCardCurrent(card)) openBrowseDetail(card, selectedTab) },
+                viewMode = browseMode, onViewModeChanged = ::changeBrowseLayout,
+                onNavigationInterrupted = { browsePlayRequest = null },
+                presentation = cachedBrowse::presentation,
+                onPlay = if (playbackSession != null && watchRepository != null) ::playBrowse else null,
+                playable = { browsePlayAction(it) != null }, playLabel = { browsePlayAction(it)?.label ?: "Play" },
+                libraryFreshness = when (selectedTab) {
+                    HomeLibraryTab.Movies -> selectedMovieFreshness
+                    HomeLibraryTab.Series -> selectedSeriesFreshness
+                },
+                retryAllLabel = LibraryBrowseModels.retryAllTargetPlan(selectedTab, repositoryState?.libraries.orEmpty()).label,
+                onSyncSelected = {
+                    if (selectedTab == HomeLibraryTab.Movies) syncSelectedLibrary(selectedTab)
+                    else coroutineScope.launch { if (browseViewCurrent()) queryOwner.controls?.refreshApplied() }
+                },
+                onRetryAll = { retryAllLibrariesForTab(selectedTab) },
+                onClearSelected = {
+                    val libraryId = when (selectedTab) {
+                        HomeLibraryTab.Movies -> selectedMovieInfo?.id
+                        HomeLibraryTab.Series -> selectedSeriesInfo?.id
+                    } ?: return@TvLibraryGridScreen
+                    libraryRepository?.clearSelectedCache(scope, libraryId)
+                },
+                onClearAll = { libraryRepository?.clearAllCache(scope) },
+                onChangeServer = onChangeServer,
+                onResetConnection = onResetConnection,
+                onOpenDiagnostics = onOpenDiagnostics,
+                contentPadding = rootPadding,
+            )
+        }
         is TvHomeChild.Detail -> TvMediaDetailScreen(
             detailResult = detailResult,
             restoreFocus = !detailLoading,

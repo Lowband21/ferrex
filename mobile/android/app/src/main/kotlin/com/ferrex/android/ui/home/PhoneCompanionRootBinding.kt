@@ -117,7 +117,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
         mutableStateOf<com.ferrex.android.core.playback.PlaybackQueueSnapshot?>(null)
     }
     LaunchedEffect(root, queueOpen, nowPlaying, session?.queue?.isNotEmpty(), session?.id, session?.ownerRev, session?.item, session?.channel, session?.rendering) {
-        val current = session?.takeIf { it.channel != null } ?: return@LaunchedEffect
+        val current = session?.takeIf { !it.controlOnly && it.channel != null } ?: return@LaunchedEffect
         if (root == null || (!queueOpen && !(nowPlaying && current.queue.isNotEmpty()))) return@LaunchedEffect
         refreshedChannelQueue = null
         while (isActive) {
@@ -151,7 +151,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     val display=session?.takeUnless { it.controlOnly }?.item?.let { root?.remoteMediaDisplay(it) }
     val playingUi=if(remotePlaying) session?.let { current ->
         RemotePlayingUi(if (current.controlOnly) "Catalog playback" else display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.shownName,deviceIcon(leader.platform),
-            current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,current.queue.isNotEmpty())
+            current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,!current.controlOnly && current.queue.isNotEmpty(),current.controlOnly)
     } else null
     val ui = RemotePlayerUi(playingUi, transfer = notice, connected = roster != null,
         targetIcon = destination?.let { deviceIcon(it.platform) } ?: "desktop")
@@ -179,7 +179,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             val live = owner?.state?.session
             if (runtime != null && session != null && originCurrent() && leader?.key == owner?.key &&
                 live?.id == session.id && live.ownerRev == session.ownerRev && live.item == session.item &&
-                live.channel == session.channel && live.queue.isNotEmpty() &&
+                live.channel == session.channel && !live.controlOnly && live.queue.isNotEmpty() &&
                 (live.channel == null || followedQueue?.canNext == true)) {
                 runtime.control(session.id, Action.Next(session.item.id))
             }
@@ -200,7 +200,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
                 root?.remoteMediaDisplay(it)?.title
             }.orEmpty()
             PhoneRemoteNowPlayingPanel(ui.copy(devices = devices), actions, onCollapse = { nowPlaying = false },
-                watchParty = runtime?.party, queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
+                watchParty = runtime?.party?.takeUnless { session?.controlOnly == true }, queue = followedQueue, onOpenQueue = { queuePaged = false; queueOpen = true })
         },
         sheets={
             root?.let { WatchPartyHost(it.remote.party, it.host.activeRoute != null, tv = false) }
@@ -234,7 +234,7 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
             if (pending != null && confirmation != null && runtime != null) {
                 val replacing = destination?.takeIf { it.presence == Presence.ONLINE }?.state?.session
                     ?.takeIf { it.id == confirmation.replacing }
-                val title = replacing?.let { root.remoteMediaDisplay(it.item)?.title ?: "another video" }
+                val title = replacing?.takeUnless { it.controlOnly }?.let { root.remoteMediaDisplay(it.item)?.title ?: "another video" }
                 PlaybackReplacementDialog(destinationName, title, pending.intent is Intent.Move, ::cancelPending) {
                     val current = runtime.roster.roster.value?.devices
                         ?.firstOrNull { it.key == targetKey && it.presence == Presence.ONLINE }?.state?.session

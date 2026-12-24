@@ -28,7 +28,7 @@ import kotlin.coroutines.resume
 internal sealed interface LibraryIndexResult<out T> {
     data class Success<T>(val value: T) : LibraryIndexResult<T>
     data class Unsupported(val message: String) : LibraryIndexResult<Nothing>
-    data class Failure(val message: String) : LibraryIndexResult<Nothing>
+    data class Failure(val message: String, val status: Int? = null) : LibraryIndexResult<Nothing>
     data class Preparing(val retryAfterSeconds: Long) : LibraryIndexResult<Nothing>
     data class Incomplete(val matched: Int, val resolved: Int, val missing: Int) : LibraryIndexResult<Nothing>
 }
@@ -50,6 +50,7 @@ internal class OkHttpLibraryIndexTransport(
 ) : LibraryIndexTransport {
     private val client = OkHttpClient.Builder().ferrexTransport().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
+    internal fun catalogCredentials(binding: LibraryIndexBinding) = capture(binding)
     override fun isCurrent(binding: LibraryIndexBinding): Boolean = capture(binding)?.stillCurrent?.invoke() == true
     override suspend fun capabilities(binding: LibraryIndexBinding) =
         execute(binding, "/api/v1/libraries/indices/capabilities", null, true) { decodeLibraryIndexCapabilities(it.code, it.retryAfter, it.bytes) }
@@ -72,9 +73,17 @@ internal class OkHttpLibraryIndexTransport(
         return execute(binding, request.path, request.body, false, dispatch) { received ->
             if (received.code == 426 || (received.code == 404 && request.method == FeatureMethod.GET)) {
                 LibraryIndexResult.Unsupported("This server needs a compatible catalog version")
-            } else {
+            } else if (received.code !in 200..299) {
+                LibraryIndexResult.Failure("Catalog request refused", received.code)
+            } else if (received.version != dispatch.version) {
+                LibraryIndexResult.Unsupported("This server needs a compatible catalog version")
+            } else try {
                 LibraryIndexResult.Success(call.decode(grant, System.currentTimeMillis(), received.code.toUShort(),
                     received.retryAfter, received.bytes))
+            } catch (_: com.ferrex.connectivity.ResponseException.Conflict) {
+                // An otherwise successful reply can carry a newer scope.
+                // Ask for fresh authority before displaying any of it.
+                LibraryIndexResult.Failure("Catalog access changed", 409)
             }
         }
     }
@@ -86,7 +95,11 @@ internal class OkHttpLibraryIndexTransport(
         return try {
             val origin = ServerConfig.transportUrl(binding.origin).toHttpUrl()
             val dispatched = java.util.concurrent.atomic.AtomicBoolean()
-            val bound = client.newBuilder().addNetworkInterceptor { chain ->
+            val bound = client.newBuilder().apply {
+                if (path == "/api/v1/catalog/manage" && catalog?.request?.readOnly == false) {
+                    readTimeout(120, TimeUnit.SECONDS)
+                }
+            }.addNetworkInterceptor { chain ->
                 if (catalog?.request?.readOnly == false && !dispatched.compareAndSet(false, true)) {
                     throw IOException("Catalog write already dispatched")
                 }
@@ -99,6 +112,9 @@ internal class OkHttpLibraryIndexTransport(
             if (catalog != null) builder.header(catalog.versionHeader, catalog.version)
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             val call = bound.newCall(builder.build())
+            if (path == "/api/v1/catalog/manage" && catalog?.request?.readOnly == false) {
+                call.timeout().timeout(120, TimeUnit.SECONDS)
+            }
             val received = suspendCancellableCoroutine<Received> { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
@@ -106,7 +122,7 @@ internal class OkHttpLibraryIndexTransport(
                         continuation.resume(Received.Early(LibraryIndexResult.Failure("Library index request unavailable")))
                     }
                     override fun onResponse(call: Call, response: Response) {
-                        continuation.resume(response.use { receive(it, credentials, capability, catalog?.request?.maximumBytes?.toInt()) })
+                        continuation.resume(response.use { receive(it, credentials, capability, catalog?.request?.maximumBytes?.toInt(), catalog?.versionHeader) })
                     }
                 })
             }
@@ -127,11 +143,11 @@ internal class OkHttpLibraryIndexTransport(
 
     private sealed interface Received {
         class Early(val result: LibraryIndexResult<Nothing>) : Received
-        class Body(val code: Int, val retryAfter: String?, val bytes: ByteArray) : Received
+        class Body(val code: Int, val retryAfter: String?, val bytes: ByteArray, val version: String?) : Received
     }
 
     /** Callback thread: authority and size checks plus the bounded body read only. */
-    private fun receive(response: Response, credentials: LibraryIndexCredentials, capability: Boolean, limit: Int?): Received {
+    private fun receive(response: Response, credentials: LibraryIndexCredentials, capability: Boolean, limit: Int?, versionHeader: String?): Received {
         if (!credentials.stillCurrent()) return Received.Early(LibraryIndexResult.Failure("Library index response belongs to expired authority"))
         if (capability && response.code in listOf(404, 501)) return Received.Early(LibraryIndexResult.Unsupported("This server does not support library sorting and filters"))
         return try {
@@ -146,7 +162,7 @@ internal class OkHttpLibraryIndexTransport(
                 }
                 output.toByteArray()
             }
-            Received.Body(response.code, response.header("Retry-After"), bytes)
+            Received.Body(response.code, response.header("Retry-After"), bytes, versionHeader?.let { response.headers(it).singleOrNull() })
         } catch (_: Exception) { Received.Early(LibraryIndexResult.Failure("Library index response was not understood")) }
     }
 

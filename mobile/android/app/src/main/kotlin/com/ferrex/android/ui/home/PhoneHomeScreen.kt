@@ -254,6 +254,7 @@ internal fun PhoneHomeScreen(
     onOpenTvAuthorization: (() -> Unit)? = null,
     globalWatchPort: com.ferrex.android.core.watch.GlobalWatchPresentationPort? = watchRepository?.globalWatch,
 ) {
+    val catalogLaunch = remember(state.serverUrl, state.user.id, state.loginGeneration) { CatalogLaunch() }
     val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
     val scope = remember(state.serverUrl, state.user.id, indexAuthority.snapshot?.cacheKey, indexAuthority.epoch) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
@@ -1867,6 +1868,28 @@ internal fun PhoneHomeScreen(
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
                     PhoneShellDestination.Libraries -> LibraryDestinationContent(
+                        contextContent = {
+                            CatalogEntry(indexBinding, libraryIndexTransport, catalogLaunch, {
+                                com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope)
+                            }, remote = connectedPlayback?.remote) viewing@{ reference, library, file, valid ->
+                                val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
+                                    ?: return@viewing false
+                                fun current() = valid() && approvedAuthorityCurrent() && companionPlayEntry.current(routes) &&
+                                    routes.selectedDestination == PhoneShellDestination.Libraries &&
+                                    com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, library)
+                                val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
+                                    collectionOccurrenceResolver, authority, reference, library, file, ::current
+                                ) ?: return@viewing false
+                                if (file != null) {
+                                    refreshVisibleWatchState(detail, ::current)
+                                    if (!current()) return@viewing false
+                                }
+                                hydratedDetail = detail
+                                if (file == null) routes.openDetail(detail.route, companionPlayEntry.caller)
+                                else playResolved(detail, companionPlayEntry)
+                                true
+                            }
+                        },
                         contentPadding = contentPadding,
                         connectionStatus = homeConnectionUi,
                         selectedTab = selectedTab,

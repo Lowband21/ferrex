@@ -109,6 +109,10 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
+            // Reuse the local ten-second color chart for the Media3 range and container test.
+            val film = rootProject.file("../../crates/ferrex-transcode/src/hardware/films/hd.mkv")
+            test.inputs.file(film).withPathSensitivity(PathSensitivity.RELATIVE)
+            test.systemProperty("ferrex.testFilm", film.absolutePath)
             // Robolectric resolves framework jars in the test JVM, independently of Gradle.
             (gradle.extra.properties["ferrexAndroidTestCache"] as? File)?.let { cache ->
                 val sdks = File(cache, "sdks")

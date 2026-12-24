@@ -50,6 +50,76 @@ class RemoteAdapterCancellationTest {
         },{}, {_,_->},deviceState("fixture",true,false,1_000_000u,null))
     private fun load(session: SessionId,item: Item,role: Role)=Command(id(),null,
         loadBody(session,1u,item,From.Start,if(role==Role.FOLLOWER) Start.PREPARE else Start.PLAYING,emptyList(),role))
+    @Test fun privateTransportReportsOnlyRenderedControlsAndRejectsAStaleSession() = runTest(dispatcher) {
+        val host = host(backgroundScope)
+        val clock = RemoteClock(connection, boot).also { it.observe(0u, 0u, 0u, 0) }
+        var at = 0L
+        var revoked = false
+        var allowed = true
+        var playing = true
+        var requested = true
+        var position = 900L
+        var seeked = -1L
+        val results = mutableListOf<Pair<Command, CommandResult>>()
+        val adapter = RemoteAdapter(host, backgroundScope, { clock }, { connection }, { boot }, { at },
+            { error("a catalog stream must never enter ordinary admission") }, {}, { c, r -> results += c to r },
+            deviceState("fixture", true, false, 1_000_000u, null))
+        val privateOutput = CatalogOutput(false, {
+            if (allowed) CatalogOutput.Facts(if (playing) Rendering.PLAYING else Rendering.PAUSED,
+                position, 32_000, 0.5f) else null
+        }, { requested = it; true }, { seeked = it; true }, {}, { revoked = true })
+        assertTrue(adapter.attachCatalog(privateOutput))
+        assertFalse(adapter.attachCatalog(privateOutput))
+        adapter.availability(true, false)
+        assertFalse(adapter.state.acceptsRemoteStart)
+        at = 50
+        adapter.sample(null)
+        val active = requireNotNull(adapter.state.session)
+        assertTrue(active.controlOnly)
+        assertEquals(Kind.AUDIO, active.item.kind)
+        assertTrue(active.queue.isEmpty())
+        assertNull(active.channel)
+
+        val pause = Command(id(), null, CommandBody.Control(active.id, Action.Pause))
+        adapter.command(pause)
+        assertFalse(requested)
+        at += 10_000
+        adapter.sample(null)
+        assertTrue(results.isEmpty())
+        playing = false
+        at += 10_000
+        adapter.sample(null)
+        assertEquals(pause to CommandResult.Ok, results.single())
+        val seek = Command(id(), null, CommandBody.Control(active.id, Action.Seek(active.item.id, 4_000_000u)))
+        adapter.command(seek)
+        assertEquals(4000L, seeked)
+        at += 10_000
+        adapter.sample(null)
+        assertEquals(1, results.size)
+        position = seeked
+        at += 10_000
+        adapter.sample(null)
+        assertEquals(seek to CommandResult.Ok, results.last())
+
+        for (refused in listOf(
+            Command(id(), null, CommandBody.Control(id(), Action.Play)),
+            Command(id(), null, CommandBody.Control(active.id, Action.Seek(id(), 33_000u))),
+            Command(id(), null, CommandBody.Control(active.id, Action.Next(active.item.id))),
+            load(id(), active.item, Role.LEADER),
+        )) {
+            adapter.command(refused)
+            assertTrue(results.last().first == refused && results.last().second is CommandResult.Err)
+        }
+        val play = Command(id(), null, CommandBody.Control(active.id, Action.Play))
+        adapter.command(play)
+        allowed = false
+        at += 10_000
+        adapter.sample(null)
+        assertTrue(revoked)
+        assertTrue(results.last().first == play && results.last().second is CommandResult.Err)
+        assertNull(adapter.state.session)
+        assertTrue(made.isEmpty())
+    }
     @Test fun receivedTrackIntentReachesPreparationAndNewPlayDoesNotInheritIt() = runTest(dispatcher) {
         val host = host(backgroundScope)
         val adapter = adapter(host, backgroundScope) { route(it) }

@@ -136,6 +136,7 @@ internal fun TvLibraryGridScreen(
     playLabel: (LibraryMediaCard) -> String,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     onNavigationInterrupted: () -> Unit = {},
+    onCatalog: (() -> Unit)? = null,
 ) {
     RememberTvFocusEntry(focusRestorer)
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
@@ -200,13 +201,14 @@ internal fun TvLibraryGridScreen(
                         if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total} titles"
                     } ?: if (browseQuery.state.loading) "Updating…" else "Unavailable",
                     actions = tvGridTopActions(
+                        onCatalog = onCatalog,
                         selectedLibrary = selectedLibrary,
                         hasCards = cards.isNotEmpty(),
-                        browseQuery = browseQuery,
                         viewMode = viewMode,
                         onViewModeChanged = onViewModeChanged,
                         onSortFilter = { onNavigationInterrupted(); browseQuery.onOpen() },
-                        onOpenPanel = { onNavigationInterrupted(); openPanel = it },
+                        onLibrary = { onNavigationInterrupted(); openPanel = TvGridControlPanel.Library },
+                        onStatus = { onNavigationInterrupted(); openPanel = TvGridControlPanel.StatusMore },
                     ),
                     focusRestorer = focusRestorer,
                     autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
@@ -387,6 +389,7 @@ internal fun TvBrowseHeader(
                     val icon = when (action.key) {
                         "browse-wide" -> "wide-layout"
                         "browse-posters" -> "poster-layout"
+                        "catalog" -> "catalog"
                         "sort-filter" -> "sort-filter"
                         else -> if (iconOnly) "status" else null
                     }
@@ -413,20 +416,21 @@ internal fun TvBrowseHeader(
     }
 }
 
-private fun tvGridTopActions(
+internal fun tvGridTopActions(
+    onCatalog: (() -> Unit)?,
     selectedLibrary: LibraryInfo?,
     hasCards: Boolean,
-    browseQuery: TvBrowseQueryPresentation,
     viewMode: BrowseViewMode,
     onViewModeChanged: (BrowseViewMode) -> Unit,
     onSortFilter: () -> Unit,
-    onOpenPanel: (TvGridControlPanel) -> Unit,
-): List<TvButtonAction> = listOf(
+    onLibrary: () -> Unit,
+    onStatus: () -> Unit,
+): List<TvButtonAction> = listOfNotNull(
     TvButtonAction(
         key = "library",
         label = selectedLibrary?.name?.ifBlank { "Untitled library" } ?: "Choose library",
         role = TvActionRole.Primary,
-        onSelect = { onOpenPanel(TvGridControlPanel.Library) },
+        onSelect = onLibrary,
     ),
     TvButtonAction("browse-wide", "Wide", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Wide) {
         if (viewMode != BrowseViewMode.Wide) onViewModeChanged(BrowseViewMode.Wide)
@@ -434,11 +438,12 @@ private fun tvGridTopActions(
     TvButtonAction("browse-posters", "Posters", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Posters) {
         if (viewMode != BrowseViewMode.Posters) onViewModeChanged(BrowseViewMode.Posters)
     },
+    onCatalog?.let { TvButtonAction("catalog", "Catalog", TvActionRole.Primary, onSelect = it) },
     TvButtonAction(
         key = "status-more",
         label = "Status",
         role = if (hasCards) TvActionRole.Cache else TvActionRole.Retry,
-        onSelect = { onOpenPanel(TvGridControlPanel.StatusMore) },
+        onSelect = onStatus,
     ),
     TvButtonAction("sort-filter", "Sort & filter", TvActionRole.Cache, onSelect = onSortFilter),
 )

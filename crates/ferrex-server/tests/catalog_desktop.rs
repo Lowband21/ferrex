@@ -119,6 +119,17 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
     // Use the same offline movie and TV references as the shared parity
     // test. Keep these roots separate from the personal source chooser.
     let libraries = feature_library::seed_feature_library(&pool).await?;
+    // Home only resolves the first episode. Ordinary Android playback
+    // fetches the full season, including both neighbours, in one archive.
+    sqlx::query(
+        "INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number)
+         VALUES ($1,3000002,'Journey',1,2),($2,3000003,'Finale',1,3)",
+    )
+    .bind(fixture::episode(1, 2))
+    .bind(fixture::episode(1, 3))
+    .execute(&pool)
+    .await?;
+    fixture::refresh(&pool).await?;
     for (id, name) in [
         (libraries.movies, "Offline films"),
         (libraries.series, "Offline TV"),
@@ -251,6 +262,64 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
             rescan = true;
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    // Optionally keep this disposable server alive for the Android integration
+    // suite. No developer profile, external server or package installation.
+    if let Some(bridge) = std::env::var_os("FERREX_CATALOG_HANDOFF") {
+        let dir = std::path::PathBuf::from(bridge).canonicalize()?;
+        let login = server.post(ferrex_core::api::routes::v1::auth::LOGIN)
+            .json(&serde_json::json!({"username":"private_owner","password":"Password#123"})).await;
+        login.assert_status_ok();
+        let login = login.json::<serde_json::Value>();
+        let credential = login["data"]["access_token"]
+            .as_str()
+            .context("trial login")?;
+        #[derive(sqlx::FromRow)]
+        struct Position {
+            library_id: uuid::Uuid,
+            item_id: uuid::Uuid,
+            edition_id: uuid::Uuid,
+            revision: i64,
+            offset_ms: i64,
+        }
+        let query = "SELECT p.library_id, p.item_id, p.edition_id, p.revision,
+                            (p.location->>'offset_ms')::bigint AS offset_ms
+                     FROM ferrex.catalog_positions p
+                     JOIN ferrex.libraries l ON l.id=p.library_id
+                     WHERE p.account_id=$1 AND l.library_type='personal_videos'";
+        let initial = sqlx::query_as::<_, Position>(query)
+            .bind(owner)
+            .fetch_one(&pool)
+            .await?;
+        let before = initial.offset_ms;
+        assert!(before >= 1500);
+        let mut handoff = tempfile::NamedTempFile::new_in(&dir)?;
+        writeln!(handoff, "{endpoint}\n{credential}\n{before}")?;
+        handoff
+            .into_temp_path()
+            .persist_noclobber(dir.join("returning"))?;
+        let started = Instant::now();
+        while !dir.join("saved").exists()
+            && started.elapsed() < Duration::from_secs(200)
+        {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = fs::remove_file(dir.join("returning"));
+        assert!(dir.join("saved").exists(), "no returning Android client");
+        let updated = sqlx::query_as::<_, Position>(query)
+            .bind(owner)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(updated.library_id, initial.library_id);
+        assert_eq!(updated.item_id, initial.item_id);
+        assert_eq!(updated.edition_id, initial.edition_id);
+        assert_eq!(updated.revision, initial.revision + 1);
+        let after = updated.offset_ms;
+        // The first actual 12 fps video sample after 1.75 s of new content.
+        assert!((1750..=2000).contains(&(after - before)));
+        eprintln!(
+            "Desktop saved at {before}ms. Android resumed, read MP4 and saved at {after}ms."
+        );
     }
     drop(service);
     state
