@@ -1,35 +1,13 @@
-//! The approved three-stage strip shows only versioned server observations.
+//! Responsive collection progress for desktop and ten-foot layouts.
+use super::super::presentation::progress::ProgressObservation;
 use super::{MUTED, WHITE};
 use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{common::messages::DomainMessage, state::State};
-use ferrex_core::api::types::semantic_discovery::{
-    DiscoveryProgressOutcome as Outcome, DiscoveryProgressStage as Stage,
-};
 use iced::{
     Color, Element, Length,
     widget::{column, container, responsive, row, sensor, text},
 };
 use std::time::Instant;
-
-fn duration(ms: u64) -> String {
-    let seconds = ms / 1000;
-    if ms > 0 && seconds == 0 {
-        "<1s".into()
-    } else if seconds < 60 {
-        format!("{seconds}s")
-    } else {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
-    }
-}
-
-fn outcome(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Finished => "Finished",
-        Outcome::Failed => "Failed",
-        Outcome::Cancelled => "Cancelled",
-        Outcome::Interrupted => "Interrupted",
-    }
-}
 
 pub(super) fn total(
     state: &State,
@@ -44,23 +22,13 @@ pub(super) fn total(
         .progress
         .as_ref()?;
     let note = if !progress.snapshot.timing_complete {
-        "Timing is incomplete; this may include downtime."
+        "Timing is incomplete and may include downtime."
     } else if progress.interpolating() {
-        "Estimated from the last server observation; includes queued time and provider waits."
+        "Includes time in the queue and time waiting for the provider."
     } else {
         "Measured as of the last server observation."
     };
-    let label = format!(
-        "Total {}{}",
-        duration(progress.elapsed_ms(Instant::now())),
-        if !progress.snapshot.timing_complete {
-            " · incomplete"
-        } else if progress.interpolating() {
-            " elapsed"
-        } else {
-            " measured"
-        }
-    );
+    let label = progress.total(Instant::now());
     Some(
         hint_tooltip(
             text(label).size(14.0 * scale).color(MUTED),
@@ -107,37 +75,19 @@ fn body(
     let progress = activity.and_then(|a| a.progress.as_ref());
     let now = Instant::now();
     let mut stages: Vec<Element<'_, DomainMessage>> = Vec::new();
-    for (stage, label) in [
-        (Stage::Interpretation, "Interpretation"),
-        (Stage::Evidence, "Evidence"),
-        (Stage::Picks, "Picks"),
-    ] {
-        let observed = progress.and_then(|p| p.stage(stage));
-        let active = observed.is_some_and(|s| !s.active.is_empty());
+    for stage in ProgressObservation::stages(progress, now) {
+        let active = stage.active;
         let color = if active {
             Color::from_rgb8(133, 198, 200)
-        } else if observed.is_some() {
+        } else if stage.reported {
             WHITE
         } else {
             MUTED
         };
-        let status = observed.map_or("Not reported", |s| {
-            if active {
-                if s.active.iter().any(|a| a.waiting_for_provider) {
-                    "Waiting for provider"
-                } else {
-                    "Active"
-                }
-            } else {
-                s.last_outcome.map_or("Reported", outcome)
-            }
-        });
         let marker = container(
             text(if active {
                 "•"
-            } else if observed
-                .is_some_and(|s| s.last_outcome == Some(Outcome::Finished))
-            {
+            } else if stage.finished {
                 "✓"
             } else {
                 ""
@@ -161,52 +111,13 @@ fn body(
             },
             ..Default::default()
         });
-        let status = if let (Some(progress), Some(stage)) = (progress, observed)
-        {
-            format!(
-                "{status} · {}{}",
-                duration(progress.stage_elapsed_ms(stage, now)),
-                if stage.timing_complete {
-                    ""
-                } else {
-                    " · incomplete"
-                }
-            )
-        } else {
-            status.into()
-        };
         let mut details = column![
-            text(label).size(14.0 * scale).color(color),
-            text(status).size(12.0 * scale).color(MUTED)
+            text(stage.title).size(14.0 * scale).color(color),
+            text(stage.status).size(12.0 * scale).color(MUTED)
         ]
         .spacing(3.0 * scale);
-        if let Some(stage) = observed {
-            let mut facts = Vec::new();
-            if stage.reported_retries > 0 {
-                facts.push(format!("Retries: {}", stage.reported_retries));
-            }
-            if stage.failed_activities > 0 {
-                facts.push(format!("Failed: {}", stage.failed_activities));
-            }
-            if stage.cancelled_activities > 0
-                && stage.last_outcome != Some(Outcome::Cancelled)
-            {
-                facts
-                    .push(format!("Cancelled: {}", stage.cancelled_activities));
-            }
-            if stage.interrupted_activities > 0
-                && stage.last_outcome != Some(Outcome::Interrupted)
-            {
-                facts.push(format!(
-                    "Interrupted: {}",
-                    stage.interrupted_activities
-                ));
-            }
-            if !facts.is_empty() {
-                details = details.push(
-                    text(facts.join(" · ")).size(12.0 * scale).color(MUTED),
-                );
-            }
+        if let Some(facts) = stage.details {
+            details = details.push(text(facts).size(12.0 * scale).color(MUTED));
         }
         stages.push(
             container(row![marker, details].spacing(10.0 * scale))

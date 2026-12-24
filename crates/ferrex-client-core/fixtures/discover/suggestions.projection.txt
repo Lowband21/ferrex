@@ -16,7 +16,7 @@ Ready {
                         season_id: None,
                     },
                     title: "Winter",
-                    subtitle: "Series • 2021 • Discovery suggestion",
+                    subtitle: "Series • 2021",
                     poster_id: Some(
                         "00000000-0000-4000-8000-0000000000c1",
                     ),

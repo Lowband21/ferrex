@@ -42,6 +42,31 @@ final class CollectionAuthoringTests: XCTestCase {
         NativeResponse(status: 200, body: Data(body.utf8))
     }
 
+    func testLostBuilderReceiptOnlyReadsUntilAnExplicitSameBodyRetry() async throws {
+        let store = JournalFixture.store(self)
+        let scope = try WriteScope(JournalFixture.identity())
+        let original = CollectionIntent(kind: "create_from_proposal", operation: UUID().journalID,
+                                        collection: nil, body: Data("{}".utf8))
+        let operation = try family.operation(original, in: scope)
+        try store.enqueue(operation, in: scope)
+        let replay = JournalReplay(store: store, families: [family])
+        let first = try await WatchFixture.dispatch(replay, scope)
+        XCTAssertEqual(first.exchange.request.body, .json(original.body))
+        let later = Date(timeIntervalSinceNow: -100)
+        _ = try await replay.complete(first, response: nil, now: later)
+        let reopened = JournalReplay(store: JournalStore(directory: store.directory), families: [family])
+        let lookup = try await WatchFixture.dispatch(reopened, scope)
+        XCTAssertEqual(lookup.exchange.request.method, .get)
+        XCTAssertEqual(lookup.exchange.request.path, "api/v1/receipt")
+        let unresolved = try await reopened.complete(lookup, response: nil, now: later)
+        let retry = try family.retryBuilder(unresolved, in: scope)
+        guard case .dispatch(let sent) = try await reopened.explicit(retry, in: scope) else { return XCTFail() }
+        XCTAssertEqual(sent.exchange.request.body, .json(original.body))
+        let confirmed = try await reopened.complete(sent, response: answer("verified receipt"), now: Date())
+        XCTAssertEqual(try CollectionAuthoring.status(confirmed), Self.accepted)
+        XCTAssertThrowsError(try family.retryBuilder(confirmed, in: scope))
+    }
+
     func testOriginalBodyIsSubmittedOnceAndCompetingSaveCannotReplaceIt() async throws {
         let store = JournalFixture.store(self)
         let scope = try WriteScope(JournalFixture.identity())

@@ -8,6 +8,9 @@ struct CollectionIntent: Codable, Equatable, Sendable {
     let operation: String
     let collection: String?
     let body: Data
+
+    /// This family has its own receipt endpoint and no generic resolver.
+    var isBuilder: Bool { kind == "create_from_proposal" }
 }
 
 public enum NativeCollectionWriteStatus: Equatable, Sendable {
@@ -115,6 +118,13 @@ struct CollectionAuthoring: JournalFamily {
         return try JournalAttempt(scope: scope, record: record, exchange: exchange(intent, scope, .resolve))
     }
 
+    /// Only a conscious retry may post the original idempotent creation again.
+    func retryBuilder(_ record: JournalRecord, in scope: WriteScope) throws -> JournalAttempt {
+        let intent = try Self.intent(record)
+        guard intent.isBuilder, record.status == .unresolved else { throw JournalError.invalidOperation }
+        return try JournalAttempt(scope: scope, record: record, exchange: exchange(intent, scope, .resolve))
+    }
+
     private func exchange(_ intent: CollectionIntent, _ scope: WriteScope, _ route: Route) throws -> JournalExchange {
         let native = try request(intent, scope, route)
         switch route {
@@ -122,7 +132,8 @@ struct CollectionAuthoring: JournalFamily {
         case .outcome, .receipt: guard native.method == .get, native.body == nil else { throw JournalError.invalidOperation }
         case .resolve: guard native.method == .post else { throw JournalError.invalidOperation }
         }
-        return try JournalExchange(request: native, checkpoint: JournalOperation.encode(Stage.check),
+        let recovery: Stage = intent.isBuilder ? .receipt : .check
+        return try JournalExchange(request: native, checkpoint: JournalOperation.encode(recovery),
                                    unresolvedOnLoss: true) { response in
             switch try decode(intent, scope, route, response) {
             case .committed(let id, let revision, let available):

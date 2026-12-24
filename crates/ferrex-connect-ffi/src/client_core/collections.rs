@@ -1,6 +1,7 @@
 //! Collection authoring handoff to the host's recoverable operation store.
 mod authoring;
 mod browse;
+mod progress;
 mod read;
 use ferrex_client_core::{
     ResponseError,
@@ -71,6 +72,34 @@ pub fn decode_collection_write(
         &account_id,
         &server_id,
         outcome,
+        status,
+        retry_after.as_deref(),
+        &body,
+    )
+}
+
+#[uniffi::export]
+pub fn builder_write_request(
+    command: CollectionWrite,
+    account_id: String,
+    server_id: String,
+    receipt: bool,
+) -> Result<ferrex_client_core::feature::FeatureRequest, FeatureRequestError> {
+    command.builder_request(&account_id, &server_id, receipt)
+}
+
+#[uniffi::export]
+pub fn decode_builder_receipt(
+    command: CollectionWrite,
+    account_id: String,
+    server_id: String,
+    status: u16,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+) -> Result<CollectionWriteResult, ResponseError> {
+    command.builder_receipt(
+        &account_id,
+        &server_id,
         status,
         retry_after.as_deref(),
         &body,

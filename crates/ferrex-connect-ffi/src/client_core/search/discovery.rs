@@ -1,16 +1,25 @@
-//! Explicit Search discovery. A run handle can only be made from a start answer.
+//! Collection builder. A run handle can only be made from a start answer.
 use ferrex_client_core::{
     ResponseError,
+    collections::progress::BuilderProgress,
+    collections::{builder::BuilderPick, write::CollectionWrite},
     feature::{FeatureGrant, FeatureRequest, FeatureRequestError},
+    references::ContentId,
     search::{
         SearchCard,
         discovery::{
             self, Discover, DiscoverChoice, DiscoverPage, DiscoverPoll,
-            DiscoverTicket,
+            DiscoverTicket, DiscoverUpdate,
         },
     },
 };
 use std::sync::Arc;
+
+#[uniffi::remote(Record)]
+pub struct BuilderPick {
+    pub item: ContentId,
+    pub included: bool,
+}
 
 #[uniffi::remote(Record)]
 pub struct DiscoverChoice {
@@ -36,6 +45,12 @@ pub enum DiscoverPoll {
     Failed,
     Cancelled,
     Ready { page: DiscoverPage },
+}
+
+#[uniffi::remote(Record)]
+pub struct DiscoverUpdate {
+    pub result: DiscoverPoll,
+    pub progress: Option<BuilderProgress>,
 }
 
 #[uniffi::export]
@@ -92,6 +107,26 @@ pub struct DiscoverRunHandle(Arc<Discover>, DiscoverTicket);
 
 #[uniffi::export]
 impl DiscoverRunHandle {
+    pub fn prepare_collection(
+        &self,
+        operation_id: String,
+        title: String,
+        picks: Vec<BuilderPick>,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<CollectionWrite, ResponseError> {
+        self.0.prepare_collection(
+            &self.1,
+            &operation_id,
+            &title,
+            &picks,
+            status,
+            retry_after.as_deref(),
+            &body,
+        )
+    }
+
     pub fn review(&self) -> FeatureRequest {
         self.0.review()
     }
@@ -112,6 +147,15 @@ impl DiscoverRunHandle {
             &body,
         )?;
         Ok(Arc::new(DiscoverRequestHandle(Arc::new(request))))
+    }
+    pub fn update(
+        &self,
+        status: u16,
+        retry_after: Option<String>,
+        body: Vec<u8>,
+    ) -> Result<DiscoverUpdate, ResponseError> {
+        self.0
+            .update(&self.1, status, retry_after.as_deref(), &body)
     }
     pub fn read(&self) -> Result<FeatureRequest, FeatureRequestError> {
         self.1.read()

@@ -287,3 +287,173 @@ fn a_follow_up_requires_the_same_review_and_reads_only_its_revised_intent() {
     };
     assert_eq!(page.query, operation.rule.prompt);
 }
+
+#[test]
+fn builder_progress_is_advisory_scoped_and_identical_across_native_clients() {
+    use crate::collections::progress::decode_builder_progress;
+    use serde_json::{Value, json};
+
+    let record = answer();
+    let proposal = record.proposal.as_ref().unwrap();
+    let rule = DiscoveryRule::from_request(&proposal.request);
+    let mut op = json!({
+        "request_id": proposal.request.request_id,
+        "authority": {
+            "owner_id": proposal.owner_id, "server_id": proposal.server_id,
+            "policy_revision": proposal.policy_revision, "corpus_revision": proposal.corpus_revision,
+        },
+        "rule": rule, "record": record,
+        "progress": {"sequence": 12, "server_observed_at_epoch_ms": 5000, "snapshot": {
+            "schema_version": 1, "request_id": proposal.request.request_id, "run_id": proposal.run_id,
+            "execution": "planned", "state": "running", "queued_at_epoch_ms": 1000,
+            "observed_at_epoch_ms": 3000, "elapsed_ms": 2000, "timing_complete": true,
+            "stages": [{"stage":"evidence","started_at_epoch_ms":2500,"elapsed_ms":500,
+                "timing_complete":true,"visits":2,"reported_retries":1,
+                "finished_activities":0,"failed_activities":1,"cancelled_activities":0,
+                "interrupted_activities":0,"active":[{"activity_id":id(55),"activity":"provider_request",
+                    "started_at_epoch_ms":2500,"waiting_for_provider":true}]}]
+        }}
+    });
+    let read = |v: &Value| {
+        request().update(
+            &ticket(),
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(v)).unwrap(),
+        )
+    };
+    let finished = op["record"].clone();
+    op["record"]["status"] = json!("running");
+    op["record"]["proposal"] = Value::Null;
+    let update = read(&op).unwrap();
+    assert_eq!(update.result, DiscoverPoll::Pending);
+    let progress = update.progress.unwrap();
+    let bytes = serde_json::to_vec(&op["progress"]).unwrap();
+    assert_eq!(
+        decode_builder_progress(
+            &id(0xabc).to_string(),
+            &ticket().run_id,
+            true,
+            &bytes
+        )
+        .unwrap(),
+        progress
+    );
+    assert_eq!(progress.total, "Total 4s elapsed");
+    assert!(!progress.stages[0].reported);
+    assert_eq!(progress.stages[1].status, "Waiting for provider · 2s");
+    assert!(
+        progress.stages[1]
+            .details
+            .as_ref()
+            .unwrap()
+            .contains("Retries: 1")
+    );
+    assert!(!progress.stages[2].reported);
+    op["record"] = finished;
+    assert_eq!(
+        read(&op).unwrap().progress.unwrap().total,
+        "Total 2s measured"
+    );
+    op["progress"]["snapshot"]["run_id"] = json!(id(8));
+    assert!(read(&op).unwrap().progress.is_none());
+    op["progress"] = json!({"sequence": 1, "snapshot": {"schema_version": 12}});
+    let update = read(&op).unwrap();
+    assert!(update.progress.is_none());
+    assert!(matches!(update.result, DiscoverPoll::Ready { .. }));
+    op["authority"]["corpus_revision"] = json!(10);
+    assert!(read(&op).is_err());
+}
+
+#[test]
+fn collection_confirmation_requires_exact_choices_and_correlates_recovered_receipts()
+ {
+    use crate::collections::builder::BuilderPick;
+    use ferrex_api_types::api::types::live_collections::CreateLiveCollectionFromProposalRequest;
+    use serde_json::json;
+
+    let record = answer();
+    let proposal = record.proposal.as_ref().unwrap();
+    let rule = DiscoveryRule::from_request(&proposal.request);
+    let revision =
+        ferrex_api_types::canonical::canonical_hash(&(proposal, &rule))
+            .unwrap();
+    let authority = DiscoveryAuthority {
+        owner_id: proposal.owner_id,
+        server_id: proposal.server_id,
+        policy_revision: proposal.policy_revision,
+        corpus_revision: proposal.corpus_revision,
+    };
+    let request_id = id(0xdef).to_string();
+    let mut pick = BuilderPick {
+        item: proposal.choices[0].media_id.into(),
+        included: true,
+    };
+    let operation = DiscoveryOperation {
+        request_id: proposal.request.request_id,
+        authority,
+        proposal_revision: Some(revision),
+        rule,
+        record,
+        refinement: None,
+        comparison: None,
+        plan_edit: None,
+        progress: None,
+    };
+    let body = serde_json::to_vec(&ApiResponse::success(operation)).unwrap();
+    let save = |picks: &[BuilderPick]| {
+        request().prepare_collection(
+            &ticket(),
+            &request_id,
+            "  Snow day  ",
+            picks,
+            200,
+            None,
+            &body,
+        )
+    };
+    let command = save(std::slice::from_ref(&pick)).unwrap();
+    pick.included = false;
+    assert!(save(std::slice::from_ref(&pick)).is_err());
+    pick.included = true;
+    pick.item.media_id = id(88).to_string();
+    assert!(save(&[pick]).is_err());
+    let creation: CreateLiveCollectionFromProposalRequest =
+        serde_json::from_slice(&command.body).unwrap();
+    assert_eq!(creation.title, "Snow day");
+    assert!(!creation.automatic);
+    let server = creation.authority.server_id.to_string();
+    let account = creation.authority.owner_id.to_string();
+    let submit = command.builder_request(&account, &server, false).unwrap();
+    assert_eq!(submit.body.as_ref(), Some(&command.body));
+    assert!(!submit.read_only);
+    let recovery = command.builder_request(&account, &server, true).unwrap();
+    assert!(recovery.read_only && recovery.body.is_none());
+    assert_eq!(
+        recovery.path,
+        format!("/api/v1/collections/live-creation-requests/{request_id}")
+    );
+    assert!(command.builder_request(&server, &account, true).is_err());
+    let mut receipt = json!({
+        "request_id": creation.request_id, "authority": creation.authority,
+        "collection_id":id(76), "collection_revision":1,
+        "version":{"policy":1,"membership":1,"overlay":0},
+        "proposal_id":creation.proposal_id, "proposal_revision":creation.proposal_revision,
+        "rule":creation.rule, "members":creation.reviewed_media_ids, "pinned":[], "excluded":[],
+        "replayed":true, "collection_available":false
+    });
+    let read = |r: &serde_json::Value| {
+        command.builder_receipt(
+            &account,
+            &server,
+            200,
+            None,
+            &serde_json::to_vec(&ApiResponse::success(r)).unwrap(),
+        )
+    };
+    let result = read(&receipt).unwrap();
+    assert_eq!(result.collection_id, Some(id(76).to_string()));
+    assert!(!result.available);
+    receipt["members"] = json!([]);
+    assert!(read(&receipt).is_err());
+}

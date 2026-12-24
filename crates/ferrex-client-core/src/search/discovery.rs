@@ -1,7 +1,8 @@
-//! Only a user-invoked Discover may start a run. The host negotiates support,
+//! Only an explicit collection draft can start a run. The host negotiates support,
 //! supplies a fresh request ID and owns cancellation, pacing and timeout.
 use crate::{
     ResponseError,
+    collections::progress::{BuilderObservation, BuilderProgress},
     feature::{
         FeatureGrant, FeatureMethod, FeatureRequest, FeatureRequestError, id,
         present,
@@ -128,6 +129,15 @@ pub enum DiscoverPoll {
     },
 }
 
+/// One authority-checked operation. Progress cannot override the result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoverUpdate {
+    /// The verified result or its current disposition.
+    pub result: DiscoverPoll,
+    /// Optional status for this exact request and run.
+    pub progress: Option<BuilderProgress>,
+}
+
 impl Discover {
     /// Build only in response to an explicit action. No implicit history,
     /// stored search input, seeds or prior review state.
@@ -180,7 +190,7 @@ impl Discover {
         }
     }
 
-    /// Read the immutable parent only when the viewer requests a change.
+    /// Read a draft operation for progress, review, refinement or saving.
     pub fn review(&self) -> FeatureRequest {
         FeatureRequest::new(
             FeatureMethod::Get,
@@ -198,17 +208,13 @@ impl Discover {
             intent==serde_json::json!({"original_intent":self.wire.prompt,"semantic_steering":self.steering}))
     }
 
-    /// Only the signed-in viewer's exact, successful parent can issue a
-    /// refinement. Neither the revision nor the prior intent comes from text.
-    pub fn follow_up(
+    pub(crate) fn reviewed_parent(
         &self,
         ticket: &DiscoverTicket,
-        request_id: &str,
-        instruction: &str,
         status: u16,
         retry_after: Option<&str>,
         body: &[u8],
-    ) -> Result<Self, ResponseError> {
+    ) -> Result<DiscoveryOperation, ResponseError> {
         let operation: DiscoveryOperation =
             response::decode(status, retry_after, body, MAX_BYTES)?;
         let authority = &operation.authority;
@@ -217,14 +223,9 @@ impl Discover {
             parent.proposal.as_ref().ok_or(ResponseError::Malformed)?;
         let revision = operation
             .proposal_revision
+            .as_deref()
             .ok_or(ResponseError::Malformed)?;
-        let instruction = instruction.trim();
-        let request_id =
-            id(request_id).map_err(|_| ResponseError::Malformed)?;
-        if request_id == self.wire.request_id
-            || !present(instruction, 512)
-            || self.steering.len() >= 8
-            || operation.request_id != self.wire.request_id
+        if operation.request_id != self.wire.request_id
             || authority.owner_id.to_string() != self.grant.account_id
             || authority.server_id.to_string() != self.grant.server_id
             || authority.policy_revision != self.grant.policy_revision
@@ -255,6 +256,36 @@ impl Discover {
         {
             return Err(ResponseError::Malformed);
         }
+        Ok(operation)
+    }
+
+    /// Only the signed-in viewer's exact, successful parent can issue a
+    /// refinement. Neither the revision nor the prior intent comes from text.
+    pub fn follow_up(
+        &self,
+        ticket: &DiscoverTicket,
+        request_id: &str,
+        instruction: &str,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<Self, ResponseError> {
+        let instruction = instruction.trim();
+        let request_id =
+            id(request_id).map_err(|_| ResponseError::Malformed)?;
+        if request_id == self.wire.request_id
+            || !present(instruction, 512)
+            || self.steering.len() >= 8
+        {
+            return Err(ResponseError::Malformed);
+        }
+        let operation =
+            self.reviewed_parent(ticket, status, retry_after, body)?;
+        let proposal =
+            operation.record.proposal.ok_or(ResponseError::Malformed)?;
+        let revision = operation
+            .proposal_revision
+            .ok_or(ResponseError::Malformed)?;
         let refinement = DiscoveryRefinementRequest::follow_up(
             request_id,
             proposal.id,
@@ -303,6 +334,49 @@ impl Discover {
     ) -> Result<DiscoverPoll, ResponseError> {
         let answer: DiscoveryRunRecord =
             response::decode(status, retry_after, body, MAX_BYTES)?;
+        self.result(ticket, answer)
+    }
+
+    /// Decode the operation readback with the same validation as the older
+    /// proposal-only endpoint. Only a verified record can return a page.
+    pub fn update(
+        &self,
+        ticket: &DiscoverTicket,
+        status: u16,
+        retry_after: Option<&str>,
+        body: &[u8],
+    ) -> Result<DiscoverUpdate, ResponseError> {
+        let operation: DiscoveryOperation =
+            response::decode(status, retry_after, body, MAX_BYTES)?;
+        let authority = &operation.authority;
+        if operation.request_id != self.wire.request_id
+            || authority.owner_id.to_string() != self.grant.account_id
+            || authority.server_id.to_string() != self.grant.server_id
+            || authority.policy_revision != self.grant.policy_revision
+            || authority.corpus_revision != self.grant.corpus_revision
+        {
+            return Err(ResponseError::Malformed);
+        }
+        let progress = operation.progress.as_ref().and_then(|readback| {
+            BuilderObservation::admit(
+                operation.request_id,
+                operation.record.run_id,
+                readback,
+                operation.record.status == ProposalStatus::Running,
+            )
+            .map(|observation| observation.at_receipt())
+        });
+        Ok(DiscoverUpdate {
+            result: self.result(ticket, operation.record)?,
+            progress,
+        })
+    }
+
+    pub(crate) fn result(
+        &self,
+        ticket: &DiscoverTicket,
+        answer: DiscoveryRunRecord,
+    ) -> Result<DiscoverPoll, ResponseError> {
         if answer.run_id.to_string() != ticket.run_id
             || answer.proposal_id.to_string() != ticket.proposal_id
             || answer.run_id.is_nil()
@@ -354,15 +428,11 @@ impl Discover {
             {
                 return Err(ResponseError::Malformed);
             }
-            let subtitle = [
-                card.subtitle,
-                card.year.map(|v| v.to_string()),
-                Some("Discovery suggestion".into()),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" • ");
+            let subtitle = [card.subtitle, card.year.map(|v| v.to_string())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" • ");
             choices.push(DiscoverChoice {
                 card: SearchCard {
                     route,

@@ -3104,6 +3104,7 @@ dependencies = [
  "env_logger",
  "evdev",
  "eventsource-stream",
+ "ferrex-client-core",
  "ferrex-connect",
  "ferrex-contracts",
  "ferrex-core",

@@ -16,6 +16,16 @@ extension CollectionAuthoring {
     /// Only the shared codec interprets a request, builds the resolver
     /// envelope, computes a payload hash or accepts a server receipt.
     static let shared = CollectionAuthoring(request: { intent, scope, route in
+        if intent.isBuilder {
+            guard route != .outcome else { throw JournalError.invalidOperation }
+            let lookup = route == .receipt
+            let plan = try builderWriteRequest(command: intent.command, accountId: scope.account.journalID,
+                                               serverId: scope.server.journalID, receipt: lookup)
+            guard plan.path.hasPrefix("/api/v1/collections/"), plan.readOnly == lookup else {
+                throw JournalError.invalidOperation
+            }
+            return try plan.native(content: true)
+        }
         let plan = try collectionWritePlan(command: intent.command, serverId: scope.server.journalID)
         let path: String
         let body: NativeRequest.Body?
@@ -42,9 +52,16 @@ extension CollectionAuthoring {
         return NativeRequest(method, path: relative, body: body, evidence: [.reachability, .accessRefusal],
                              maximumResponseBytes: 1024 * 1024)
     }, decode: { intent, scope, route, response in
-        let answer = try decodeCollectionWrite(command: intent.command, accountId: scope.account.journalID,
-            serverId: scope.server.journalID, outcome: route == .outcome || route == .resolve,
-            status: UInt16(clamping: response.status), retryAfter: response.header("retry-after"), body: response.body)
+        let answer: CollectionWriteResult
+        if intent.isBuilder {
+            answer = try decodeBuilderReceipt(command: intent.command, accountId: scope.account.journalID,
+                serverId: scope.server.journalID, status: UInt16(clamping: response.status),
+                retryAfter: response.header("retry-after"), body: response.body)
+        } else {
+            answer = try decodeCollectionWrite(command: intent.command, accountId: scope.account.journalID,
+                serverId: scope.server.journalID, outcome: route == .outcome || route == .resolve,
+                status: UInt16(clamping: response.status), retryAfter: response.header("retry-after"), body: response.body)
+        }
         switch answer.state {
         case .unresolved: return .unresolved
         case .rejected: return .conflict
@@ -111,6 +128,13 @@ extension NativeAuthorityOwner {
         guard let record = try writes.store.record(id, in: binding.scope) else { throw JournalError.invalidOperation }
         let status = try CollectionAuthoring.status(record)
         guard status == .unresolved else { return status }
+        if try CollectionAuthoring.intent(record).isBuilder {
+            let action = try CollectionAuthoring.shared.retryBuilder(record, in: binding.scope)
+            try Task.checkCancellation()
+            try await writes.pump.perform(action, for: binding)
+            guard try writes.canReadResult(binding, for: identity) else { return .unresolved }
+            return try collectionResult(id, in: binding.scope)
+        }
         let capabilities = try await send(CollectionAuthoring.capabilities)
         guard try writes.require(identity) == binding else { throw NativeRequestError.stale }
         guard try CollectionAuthoring.supportsResolution(capabilities) else { return .unresolved }

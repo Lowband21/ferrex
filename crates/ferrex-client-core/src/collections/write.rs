@@ -35,7 +35,7 @@ const MAX_BYTES: usize = 1024 * 1024;
 /// Never recreate the request from UI state during recovery.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CollectionWrite {
-    /// create_browse, update_browse or save_edits.
+    /// create_browse, update_browse, save_edits, or create_from_proposal.
     pub kind: String,
     /// Host-supplied non-nil operation UUID.
     pub operation: String,

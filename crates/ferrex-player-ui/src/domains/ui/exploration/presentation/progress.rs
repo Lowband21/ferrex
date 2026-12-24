@@ -1,17 +1,78 @@
-//! Advisory v1 measurements; operation readback remains result authority.
+//! Bind shared collection progress to the desktop monotonic display clock.
 use super::RunBinding;
-use ferrex_core::api::types::semantic_discovery::{
-    DiscoveryProgressReadback, DiscoveryProgressStage, DiscoveryProgressState,
-    DiscoveryRuntimeProgress, DiscoveryStageProgress,
+use ferrex_client_core::collections::progress::{
+    BuilderObservation, BuilderStage,
 };
-use std::{collections::HashSet, time::Instant};
+use ferrex_core::api::types::semantic_discovery::DiscoveryProgressReadback;
+use std::time::Instant;
 
 #[derive(Debug)]
 pub struct ProgressObservation {
-    pub sequence: i32,
-    pub snapshot: DiscoveryRuntimeProgress,
-    // Display-only age from two server clocks, anchored at local receipt.
-    anchor: Option<(Instant, u64)>,
+    sample: BuilderObservation,
+    received: Instant,
+}
+
+impl std::ops::Deref for ProgressObservation {
+    type Target = BuilderObservation;
+    fn deref(&self) -> &Self::Target {
+        &self.sample
+    }
+}
+
+impl ProgressObservation {
+    pub(super) fn admit(
+        binding: &RunBinding,
+        readback: &DiscoveryProgressReadback,
+        now: Instant,
+        allow_clock: bool,
+    ) -> Option<Self> {
+        Some(Self {
+            sample: BuilderObservation::admit(
+                binding.request_id,
+                binding.run_id,
+                readback,
+                allow_clock,
+            )?,
+            received: now,
+        })
+    }
+
+    pub(super) fn freeze(&mut self) {
+        self.sample.freeze();
+    }
+
+    pub fn interpolating(&self) -> bool {
+        self.sample.interpolating()
+    }
+
+    fn since_receipt(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.received)
+            .as_millis()
+            .min(u64::MAX as u128) as u64
+    }
+
+    pub fn elapsed_ms(&self, now: Instant) -> u64 {
+        self.sample.elapsed_ms(self.since_receipt(now))
+    }
+
+    pub fn stage_elapsed_ms(
+        &self,
+        stage: &ferrex_core::api::types::semantic_discovery::DiscoveryStageProgress,
+        now: Instant,
+    ) -> u64 {
+        self.sample.stage_elapsed_ms(stage, self.since_receipt(now))
+    }
+
+    pub fn total(&self, now: Instant) -> String {
+        self.sample.total(self.since_receipt(now))
+    }
+
+    pub fn stages(sample: Option<&Self>, now: Instant) -> Vec<BuilderStage> {
+        BuilderObservation::stages(
+            sample.map(|p| &p.sample),
+            sample.map_or(0, |p| p.since_receipt(now)),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -332,96 +393,5 @@ pub(crate) mod tests {
                     .is_none()
             );
         }
-    }
-}
-
-impl ProgressObservation {
-    pub(super) fn admit(
-        binding: &RunBinding,
-        readback: &DiscoveryProgressReadback,
-        now: Instant,
-        allow_clock: bool,
-    ) -> Option<Self> {
-        let snapshot = &readback.snapshot;
-        let mut stages = HashSet::new();
-        let mut activities = HashSet::new();
-        if readback.sequence < 0
-            || snapshot.schema_version != 1
-            || snapshot.request_id != binding.request_id
-            || snapshot.run_id != binding.run_id
-            || snapshot.stages.len() > 3
-            || snapshot.stages.iter().any(|stage| {
-                !stages.insert(stage.stage)
-                    || stage.active.iter().any(|activity| {
-                        activity.activity_id.is_nil()
-                            || !activities.insert(activity.activity_id)
-                    })
-            })
-            || activities.len() > 32
-            || (snapshot.state.is_terminal()
-                && snapshot.stages.iter().any(|s| !s.active.is_empty()))
-        {
-            return None;
-        }
-        let anchor = (allow_clock
-            && snapshot.state == DiscoveryProgressState::Running
-            && snapshot.timing_complete)
-            .then(|| {
-                readback.server_observed_at_epoch_ms.map(|server_now| {
-                    let age = server_now
-                        .saturating_sub(snapshot.observed_at_epoch_ms)
-                        .max(0) as u64;
-                    (now, age)
-                })
-            })
-            .flatten();
-        Some(Self {
-            sequence: readback.sequence,
-            snapshot: snapshot.clone(),
-            anchor,
-        })
-    }
-
-    pub(super) fn freeze(&mut self) {
-        self.anchor = None;
-    }
-
-    pub fn interpolating(&self) -> bool {
-        self.anchor.is_some()
-    }
-
-    fn age_ms(&self, now: Instant) -> u64 {
-        self.anchor.map_or(0, |(receipt, server_age)| {
-            server_age.saturating_add(
-                now.saturating_duration_since(receipt)
-                    .as_millis()
-                    .min(u64::MAX as u128) as u64,
-            )
-        })
-    }
-
-    pub fn elapsed_ms(&self, now: Instant) -> u64 {
-        self.snapshot.elapsed_ms.saturating_add(self.age_ms(now))
-    }
-
-    pub fn stage(
-        &self,
-        stage: DiscoveryProgressStage,
-    ) -> Option<&DiscoveryStageProgress> {
-        self.snapshot.stages.iter().find(|s| s.stage == stage)
-    }
-
-    pub fn stage_elapsed_ms(
-        &self,
-        stage: &DiscoveryStageProgress,
-        now: Instant,
-    ) -> u64 {
-        stage.elapsed_ms.saturating_add(
-            if stage.active.is_empty() || !stage.timing_complete {
-                0
-            } else {
-                self.age_ms(now)
-            },
-        )
     }
 }
