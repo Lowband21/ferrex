@@ -27,7 +27,8 @@ use ferrex_core::{
     player_prelude::{LibraryId, MediaID, MediaOps},
 };
 use ferrex_player_api::media_cards::{
-    CardCapabilities, CardSessionFence, CardSummaryRequest, CardSummaryResponse,
+    CardCapabilities, CardReadError, CardSessionFence, CardSummaryRequest,
+    CardSummaryResponse,
 };
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::Task;
@@ -97,13 +98,16 @@ pub struct Cache {
     bytes: usize,
     tick: Cell<u64>,
     flight: Option<Flight>,
+    // Suppress reads against the rejected projection while its replacement
+    // loads. Preserve this guard across stamp changes until a read succeeds.
+    rejected_index: Option<(SurfaceId, Uuid)>,
     failed: HashSet<MediaID>,
     error: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
     CapabilitiesLoaded(Uuid, SessionScope, Result<CardCapabilities, String>),
-    Loaded(Flight, Result<CardSummaryResponse, String>),
+    Loaded(Flight, Result<CardSummaryResponse, CardReadError>),
     Retry,
 }
 fn cache(state: &State) -> &Cache {
@@ -205,6 +209,11 @@ pub(crate) fn invalidate_content(state: &mut State) {
     cache_mut(state).clear_cards();
 }
 pub fn error(state: &State) -> Option<&str> {
+    if let Some(surface) = rejected_current(state)
+        && !refresh_pending(state, surface)
+    {
+        return Some("The library changed. Retry loading titles.");
+    }
     cache(state).error.as_deref()
 }
 pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
@@ -349,15 +358,39 @@ fn card_scope(state: &State) -> Scope {
         state.domains.ui.state.scope
     }
 }
-fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
+fn active_index(state: &State) -> Option<&all_libraries::AppliedIndex> {
     match card_scope(state) {
-        Scope::BrowseAll => all_libraries::applied(state).map(|a| &a.stamp),
+        Scope::BrowseAll => all_libraries::applied(state),
         Scope::Library(id) => {
-            scoped_indices::applied(state, id).map(|a| &a.stamp)
+            scoped_indices::applied(state, id).map(AsRef::as_ref)
         }
         _ => None,
     }
 }
+
+fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
+    active_index(state).map(|index| &index.stamp)
+}
+
+fn rejected_current(state: &State) -> Option<SurfaceId> {
+    if !matches!(state.domains.ui.state.view, ViewState::Library) {
+        return None;
+    }
+    let (surface, request) = cache(state).rejected_index?;
+    (super::current_surface(state) == Some(surface)
+        && active_index(state)?.request == request)
+        .then_some(surface)
+}
+fn refresh_pending(state: &State, surface: SurfaceId) -> bool {
+    match surface {
+        SurfaceId::BrowseAll => all_libraries::pending_request(state).is_some(),
+        SurfaceId::Library(id) => {
+            matches!(state.tab_manager.get_tab(TabId::Library(id)),Some(TabState::Library(tab)) if tab.query.in_flight.is_some())
+        }
+        _ => false,
+    }
+}
+
 impl Cache {
     fn current(state: &State) -> Option<&Self> {
         let c = cache(state);
@@ -591,6 +624,7 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
     if support(state) != Some(true)
         || cache(state).flight.is_some()
         || cache(state).error.is_some()
+        || rejected_current(state).is_some()
     {
         return Task::none();
     }
@@ -684,10 +718,9 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
     };
     cache_mut(state).flight = Some(flight.clone());
     let read = state.api_service.resolve_media_cards(request);
-    Task::perform(
-        async move { read.await.map_err(|e| e.to_string()) },
-        move |result| message(Message::Loaded(flight.clone(), result)),
-    )
+    Task::perform(read, move |result| {
+        message(Message::Loaded(flight.clone(), result))
+    })
 }
 #[cfg(test)]
 thread_local! {
@@ -758,13 +791,7 @@ pub(crate) fn install_first(
     {
         return;
     }
-    let applied = match state.domains.ui.state.scope {
-        Scope::BrowseAll => all_libraries::applied(state),
-        Scope::Library(id) => {
-            scoped_indices::applied(state, id).map(AsRef::as_ref)
-        }
-        _ => None,
-    };
+    let applied = active_index(state);
     let Some(applied) = applied.filter(|a| a.request == request) else {
         return;
     };
@@ -860,6 +887,7 @@ fn store(state: &mut State, response: CardSummaryResponse) {
     }
     c.stamp = Some(response.wire.stamp.clone());
     c.receipt_fence = response.session_fence;
+    c.rejected_index = None;
     c.error = None;
     for card in response.wire.items {
         let bytes = retained_bytes(&card);
@@ -879,6 +907,27 @@ fn store(state: &mut State, response: CardSummaryResponse) {
         );
     }
     c.trim();
+}
+
+/// Recover once without losing the current order, scroll or filter draft.
+/// A newer user query already in progress owns the replacement index.
+fn refresh_index(state: &mut State, surface: SurfaceId) -> Task<DomainMessage> {
+    if refresh_pending(state, surface) {
+        return Task::none();
+    }
+    match surface {
+        SurfaceId::BrowseAll => all_libraries::retry(state),
+        SurfaceId::Library(id) => {
+            if let Some(TabState::Library(tab)) =
+                state.tab_manager.get_tab_mut(TabId::Library(id))
+            {
+                tab.query.needs_reapply = true;
+                return scoped_indices::reconcile(state);
+            }
+            Task::none()
+        }
+        _ => Task::none(),
+    }
 }
 
 pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
@@ -916,10 +965,24 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
             {
                 return Task::none();
             }
+            if let Err(CardReadError::IndexChanged) = &result
+                && let Owner::Browse { surface, request } = &flight.owner
+                && flight.request.wire.expected.is_some()
+                && flight.request.wire.expected.as_ref() == active_stamp(state)
+            {
+                let previous = cache_mut(state)
+                    .rejected_index
+                    .replace((*surface, *request));
+                if previous.is_some_and(|(id, _)| id == *surface) {
+                    return Task::none();
+                }
+                return refresh_index(state, *surface);
+            }
             let result = result.and_then(|response| {
-                flight.request.validate_response(&response).map_err(|_| {
-                    "Title summaries could not be verified".to_string()
-                })?;
+                flight
+                    .request
+                    .validate_response(&response)
+                    .map_err(|_| CardReadError::Unavailable)?;
                 if response.wire.items.iter().zip(&flight.expected).any(
                     |(item, (_, expected))| {
                         expected.is_some()
@@ -927,7 +990,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
                             && *expected != item.library_id
                     },
                 ) {
-                    return Err("Title summary ownership changed".into());
+                    return Err(CardReadError::Unavailable);
                 }
                 Ok(response)
             });
@@ -947,6 +1010,10 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
             }
         }
         Message::Retry => {
+            // Retrying against the known rejected stamp would always fail.
+            if let Some(surface) = rejected_current(state) {
+                return refresh_index(state, surface);
+            }
             let c = cache_mut(state);
             if matches!(c.capabilities, CapabilityState::Failed(_)) {
                 c.capabilities = CapabilityState::Idle;

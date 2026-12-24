@@ -45,6 +45,7 @@ pub enum HistoryConflict {
     Import,
     ImportDisabled,
     RevisionExhausted,
+    MediaCardIndexChanged,
     Unknown,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +100,16 @@ impl HistoryError {
                 .and_then(|v| v.pointer("/error/message"))
                 .and_then(|v| v.as_str())
             {
+                Some(crate::media_cards::INDEX_CHANGED)
+                    if !mutation
+                        && value.as_ref().is_some_and(|v| {
+                            v.pointer("/error/status").and_then(|s| s.as_u64())
+                                == Some(409)
+                                && v.pointer("/error/code").is_none()
+                        }) =>
+                {
+                    HistoryConflict::MediaCardIndexChanged
+                }
                 Some("history_epoch_conflict") => HistoryConflict::Epoch,
                 Some("history_revision_conflict") => HistoryConflict::Revision,
                 Some("history_cursor_stale") => HistoryConflict::Cursor,

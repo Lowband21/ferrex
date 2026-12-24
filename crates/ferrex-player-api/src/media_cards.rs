@@ -52,6 +52,32 @@ pub struct CardSummaryResponse {
 fn invalid(message: &str) -> RepositoryError {
     RepositoryError::QueryFailed(message.into())
 }
+pub(crate) const INDEX_CHANGED: &str = "media_card_index_changed";
+
+/// Only the server's exact stale-index response warrants a second index
+/// read. Other 409s include timeouts and retries would amplify that load.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, thiserror::Error)]
+pub enum CardReadError {
+    #[error("The library changed. Reload titles to continue.")]
+    IndexChanged,
+    #[error("Title summaries could not be loaded. Try again.")]
+    Unavailable,
+}
+pub type CardReadResult = Result<CardSummaryResponse, CardReadError>;
+
+impl From<crate::history::HistoryError> for CardReadError {
+    fn from(error: crate::history::HistoryError) -> Self {
+        if error.status == Some(409)
+            && error.conflict
+                == Some(crate::history::HistoryConflict::MediaCardIndexChanged)
+        {
+            Self::IndexChanged
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
 fn mapped(error: crate::history::HistoryError) -> RepositoryError {
     if let Some(status) = error.status {
         RepositoryError::HttpStatus {
@@ -183,17 +209,16 @@ impl ApiClient {
     pub fn resolve_media_cards(
         &self,
         request: CardSummaryRequest,
-    ) -> impl std::future::Future<Output = RepositoryResult<CardSummaryResponse>>
-    + Send
-    + 'static {
+    ) -> impl std::future::Future<Output = CardReadResult> + Send + 'static
+    {
         let lineage = self.capture_native_lineage();
         let client = self.clone();
         async move {
             use ferrex_core::api::routes::v1;
-            request.validate()?;
-            let lineage = lineage.map_err(mapped)?;
+            request.validate().map_err(|_| CardReadError::Unavailable)?;
+            let lineage = lineage?;
             let body = serde_json::to_vec(&request.wire)
-                .map_err(|_| invalid("Invalid card summary request"))?;
+                .map_err(|_| CardReadError::Unavailable)?;
             let wire: ResolveMediaCardsResponse = tokio::time::timeout(
                 Duration::from_secs(MEDIA_CARDS_DEADLINE_SECONDS),
                 client.native_request_bounded(
@@ -207,13 +232,14 @@ impl ApiClient {
                 ),
             )
             .await
-            .map_err(|_| invalid("Card summary read timed out"))?
-            .map_err(mapped)?;
+            .map_err(|_| CardReadError::Unavailable)??;
             let response = CardSummaryResponse {
                 wire,
                 session_fence: Some(CardSessionFence { client, lineage }),
             };
-            request.validate_response(&response)?;
+            request
+                .validate_response(&response)
+                .map_err(|_| CardReadError::Unavailable)?;
             Ok(response)
         }
     }
@@ -227,6 +253,29 @@ mod tests {
         AuthToken, LibraryId, MovieID, SeriesID,
     };
     use uuid::Uuid;
+    #[test]
+    fn card_index_recovery_requires_the_specific_read_conflict() {
+        use crate::history::HistoryError;
+        let classify = |status, mutation, body: &[u8]| {
+            CardReadError::from(HistoryError::http(status, mutation, body))
+        };
+        let stale =
+            br#"{"error":{"status":409,"message":"media_card_index_changed"}}"#;
+        assert_eq!(classify(409, false, stale), CardReadError::IndexChanged);
+        assert_eq!(classify(409, true, stale), CardReadError::Unavailable);
+        assert_eq!(classify(403, false, stale), CardReadError::Unavailable);
+        for body in [
+            &br#"{"error":{"status":409,"message":"media_card_index_changed_or_timeout"}}"#[..],
+            br#"{"error":{"status":403,"message":"media_card_index_changed"}}"#,
+            br#"{"error":{"status":409,"code":"other","message":"media_card_index_changed"}}"#,
+            br#"{"error":{"message":"media_card_index_changed"}}"#,
+            br#"{"error":{"status":409,"message":"media_card_timeout"}}"#,
+            b"media_card_index_changed",
+        ] {
+            assert_eq!(classify(409,false,body),CardReadError::Unavailable);
+        }
+    }
+
     fn request() -> CardSummaryRequest {
         let now = chrono::Utc::now();
         let authority = ContentAccessSnapshot {

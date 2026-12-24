@@ -712,11 +712,8 @@ impl ApiService for ApiClientAdapter {
         request: crate::media_cards::CardSummaryRequest,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<
-                    Output = RepositoryResult<
-                        crate::media_cards::CardSummaryResponse,
-                    >,
-                > + Send
+            dyn std::future::Future<Output = crate::media_cards::CardReadResult>
+                + Send
                 + 'static,
         >,
     > {

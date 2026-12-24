@@ -306,17 +306,14 @@ pub trait ApiService: Send + Sync + Debug {
         _request: crate::media_cards::CardSummaryRequest,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<
-                    Output = RepositoryResult<
-                        crate::media_cards::CardSummaryResponse,
-                    >,
-                > + Send
+            dyn std::future::Future<Output = crate::media_cards::CardReadResult>
+                + Send
                 + 'static,
         >,
     > {
-        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
-            "Card summaries are unavailable".into(),
-        ))))
+        Box::pin(std::future::ready(Err(
+            crate::media_cards::CardReadError::Unavailable,
+        )))
     }
     /// Capture the active login before queuing this read-only personalized Home request.
     fn read_home_layout(

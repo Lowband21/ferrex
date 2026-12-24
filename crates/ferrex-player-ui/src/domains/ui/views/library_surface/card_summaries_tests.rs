@@ -346,7 +346,7 @@ async fn disconnected_scrolling_stops_until_explicit_retry_and_bounds_failure_st
     let flight = cache(&state).flight.clone().unwrap();
     drop(update(
         &mut state,
-        Message::Loaded(flight, Err("disconnected".into())),
+        Message::Loaded(flight, Err(CardReadError::Unavailable)),
     ));
     for page in 1..200 {
         super::super::retained_mut(&mut state)
@@ -397,7 +397,7 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
         &mut state,
         LibraryUiMessage::CardSummaries(Message::Loaded(
             first,
-            Err("disconnected".into()),
+            Err(CardReadError::Unavailable),
         )),
     ));
     assert!(cache(&state).flight.is_none());

@@ -3168,11 +3168,8 @@ impl ApiService for TestApiService {
         request: crate::media_cards::CardSummaryRequest,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<
-                    Output = RepositoryResult<
-                        crate::media_cards::CardSummaryResponse,
-                    >,
-                > + Send
+            dyn std::future::Future<Output = crate::media_cards::CardReadResult>
+                + Send
                 + 'static,
         >,
     > {
@@ -3182,12 +3179,8 @@ impl ApiService for TestApiService {
             .unwrap()
             .home_rows_fixture
             .as_ref()
-            .ok_or_else(|| {
-                RepositoryError::QueryFailed(
-                    "Card summaries are unavailable".into(),
-                )
-            })
-            .and_then(|fixture| fixture.cards(request));
+            .and_then(|fixture| fixture.cards(request).ok())
+            .ok_or(crate::media_cards::CardReadError::Unavailable);
         Box::pin(std::future::ready(result))
     }
 

@@ -723,6 +723,20 @@ impl HttpFixture {
                     "/api/v1/media/cards:resolve" => {
                         let req: ResolveMediaCardsRequest =
                             serde_json::from_value(body).unwrap();
+                        if req
+                            .expected
+                            .as_ref()
+                            .is_some_and(|expected| expected != &stamp)
+                        {
+                            let body=br#"{"error":{"status":409,"message":"media_card_index_changed"}}"#;
+                            write!(socket,"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                            sent.fetch_add(
+                                body.len() as u64,
+                                Ordering::Relaxed,
+                            );
+                            let _ = socket.write_all(body);
+                            continue;
+                        }
                         let items =
                             req.media_ids.into_iter().map(summary).collect();
                         Some(
@@ -960,6 +974,8 @@ fn assert_no_rich(calls: &Calls) {
 }
 #[path = "first_cards_tests.rs"]
 mod first_cards_tests;
+#[path = "jump_tests.rs"]
+mod jump_tests;
 
 #[tokio::test]
 async fn cold_all_prepares_only_the_clicked_identity_in_both_layouts() {
