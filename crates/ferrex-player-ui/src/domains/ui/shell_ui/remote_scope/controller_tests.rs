@@ -3783,7 +3783,7 @@ async fn controller_quit_is_visible_during_connection_and_in_account_settings()
 }
 
 #[tokio::test]
-async fn icon_header_controller_preserves_single_row_and_account_edge() {
+async fn devices_stay_reachable_between_search_and_account_in_the_tv_sidebar() {
     use crate::domains::ui::shell_ui::tenfoot::HeaderTarget;
     use HeaderTarget::{
         Account, Browse, Channels, Collections, Home, NowPlaying, Search,
@@ -3794,23 +3794,24 @@ async fn icon_header_controller_preserves_single_row_and_account_edge() {
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.content_access = None;
     let mut frame = Frame::new(Box::new(state)).await;
-    frame.state.domains.ui.state.size_provider =
-        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
-    frame.size = Size::new(960.0, 800.0);
-    frame.state.window_size = frame.size;
-    // Icon navigation remains a single row; Account is the rightmost target.
-    for width in [960.0, 1280.0, 500.0] {
-        frame.size = Size::new(width, 800.0);
+    for (width, height, scale) in [
+        (960., 800., 1.),
+        (1280., 800., 1.),
+        (500., 800., 1.),
+        (960., 540., 3.),
+    ] {
+        frame.size = Size::new(width, height);
         frame.state.window_size = frame.size;
-        assert!(!crate::domains::ui::views::tenfoot::header_wraps(
-            &frame.state
-        ));
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        frame.state.domains.ui.state.tenfoot_shell.header_focus = Some(Home);
         let measured = frame.measurement();
         let bounds = |target| {
             measured.containers[&Id::from(format!("tenfoot-header:{target:?}"))]
                 .bounds
         };
-        let top_y = bounds(Home).y;
+        let left = bounds(Home).x;
+        let mut bottom = 0.;
         for target in [
             Home,
             Browse,
@@ -3820,23 +3821,23 @@ async fn icon_header_controller_preserves_single_row_and_account_edge() {
             NowPlaying,
             Account,
         ] {
-            assert!((bounds(target).y - top_y).abs() < 0.1);
+            let rect = bounds(target);
+            assert!((rect.x - left).abs() < 0.1 && rect.x >= 0.);
+            assert!(rect.y >= bottom && rect.height > 0.);
+            assert!(rect.x + rect.width <= width && rect.width > 0.);
+            bottom = rect.y + rect.height;
+            assert!(bottom <= height);
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.header_focus,
+                Some(target)
+            );
+            frame.assert_control_visible(&Id::from(format!(
+                "tenfoot-header:{target:?}"
+            )));
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
         }
-        assert!(
-            (bounds(Account).x + bounds(Account).width - width).abs() < 1.0,
-            "Account remains at the right edge"
-        );
-        frame.state.domains.ui.state.tenfoot_shell.header_focus = Some(Search);
-        frame
-            .controller(SpatialAction::Move(SpatialDirection::Right))
-            .await;
-        assert_eq!(
-            frame.state.domains.ui.state.tenfoot_shell.header_focus,
-            Some(NowPlaying)
-        );
-        frame
-            .controller(SpatialAction::Move(SpatialDirection::Right))
-            .await;
         assert_eq!(
             frame.state.domains.ui.state.tenfoot_shell.header_focus,
             Some(Account)
@@ -3846,11 +3847,19 @@ async fn icon_header_controller_preserves_single_row_and_account_edge() {
             .await;
         assert_eq!(
             frame.state.domains.ui.state.tenfoot_shell.header_focus,
-            Some(Account)
+            Some(NowPlaying)
         );
-        frame.assert_control_visible(&Id::from("tenfoot-header:Account"));
+        frame.controller(SpatialAction::Activate).await;
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&Id::from("remote-close"));
+        frame.assert_native_action_visible(&Id::from("party-open"));
+        frame.controller(SpatialAction::Back).await;
+        assert_eq!(
+            frame.state.domains.ui.state.tenfoot_shell.header_focus,
+            Some(NowPlaying)
+        );
         frame
-            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .controller(SpatialAction::Move(SpatialDirection::Right))
             .await;
         assert_eq!(
             frame.state.domains.ui.state.tenfoot_shell.header_focus,
