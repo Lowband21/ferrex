@@ -1607,6 +1607,135 @@ async fn home_rows_view_build_timing_cold() {
     }
 }
 
+/// Exercise the real playback origin and return reducers. The player is
+/// stopped without opening a stream. Delivery of a new Home read is withheld
+/// until after measuring the first frame and its replacement artwork demand.
+#[tokio::test]
+#[ignore = "explicit Home return check, requires a headless renderer"]
+async fn first_display_profile_home_playback_return() {
+    use crate::domains::ui::{
+        library_ui::{LibraryUiMessage, all_libraries},
+        messages::UiMessage,
+        playback_ui::{PlaybackMessage, origin, update_playback_ui},
+        shell_ui::navigation,
+        tabs::TabId,
+        windows::WindowKind,
+    };
+    use ferrex_player_foundation::units::ByteSize;
+    use std::time::Instant;
+    let mut renderer = headless_renderer();
+    for home in [false, true] {
+        for evicted in [false, true] {
+            let (mut state, server) = fixture_before_home_read(
+                |wire| {
+                    six_by_forty(wire);
+                    for row in &mut wire.rows {
+                        row.items.truncate(20);
+                    }
+                },
+                vec![],
+                |state| {
+                    state
+                        .windows
+                        .set(WindowKind::Main, iced::window::Id::unique());
+                    state.window_size = iced::Size::new(1920., 1080.);
+                    state.interface_mode = crate::state::InterfaceMode::Desktop;
+                    state.tab_manager.get_or_create_tab(TabId::Home);
+                    state.tab_manager.set_active_tab(TabId::Home);
+                    navigation::stack(state, &[ViewState::Library]);
+                },
+            )
+            .await;
+            server.join().unwrap();
+            let measure = |state: &mut State, renderer: &mut iced::Renderer| {
+                let (count, mut ui) = build_home(state, renderer);
+                let mut messages = vec![];
+                let _ = ui.update(
+                    &[iced::Event::Window(
+                        iced::window::Event::RedrawRequested(Instant::now()),
+                    )],
+                    iced::mouse::Cursor::Unavailable,
+                    renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut messages,
+                );
+                drop(ui);
+                for message in messages {
+                    if let UiMessage::Library(LibraryUiMessage::HomeRows(
+                        message,
+                    )) = message
+                    {
+                        drop(runtime::update(state, message));
+                    }
+                }
+                count
+            };
+            let before = measure(&mut state, &mut renderer);
+            let requests = image_demands(&state);
+            assert!(before > 0 && !requests.is_empty());
+            drain_images(&state);
+            for req in &requests {
+                state.image_service.mark_loaded(
+                    req,
+                    iced::widget::image::Handle::from_rgba(1, 1, vec![127; 4]),
+                    4,
+                );
+            }
+            let original = visit(&state);
+            origin::capture(&mut state);
+            assert!(state.domains.ui.state.navigation.playing());
+            let attempt =
+                state.domains.player.state.begin_playback_attempt().unwrap();
+            state.domains.ui.state.view = ViewState::Player;
+            assert!(begin(&mut state).is_none());
+            // Playback progress changes while the Home scene is inactive.
+            all_libraries::invalidate(&mut state);
+            let mut renewed = state.content_access.as_deref().cloned().unwrap();
+            renewed.expires_at += chrono::Duration::seconds(10);
+            state.content_access = Some(
+                ferrex_player_api::testing::stubs::api::access_receipt(renewed),
+            );
+            if evicted {
+                let budget = state.image_service.ram_max_bytes();
+                state.image_service.set_ram_max_bytes(ByteSize::ZERO);
+                state
+                    .image_service
+                    .set_ram_max_bytes(ByteSize::from_bytes(budget));
+                assert!(
+                    requests.iter().all(|r| !state.image_service.is_loaded(r))
+                );
+            }
+            state.domains.player.state.reset();
+            let start = Instant::now();
+            drop(update_playback_ui(
+                &mut state,
+                PlaybackMessage::NavigateAfterPlayback { attempt, home },
+            ));
+            assert_eq!(state.domains.ui.state.scope, Scope::Home);
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+            drop(runtime::reconcile(&mut state));
+            assert!(loading(&state));
+            assert_eq!(original, visit(&state));
+            let returned = measure(&mut state, &mut renderer);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            assert!(returned >= before);
+            let resident = requests
+                .iter()
+                .filter(|r| state.image_service.is_loaded(r))
+                .count();
+            let queued = requests
+                .iter()
+                .filter(|r| state.image_service.is_queued(r))
+                .count();
+            assert_eq!(resident + queued, requests.len());
+            assert_eq!(resident, if evicted { 0 } else { requests.len() });
+            println!(
+                "FIRST_DISPLAY playback home={home} evicted={evicted} before={before} returned={returned} retained={resident} reissued={queued} layout_ms={elapsed:.2}"
+            );
+        }
+    }
+}
+
 /// Before/after evidence for the Home row lane. Run in a release-like profile:
 /// `cargo test --profile priority -p ferrex-player-ui home_rows_view_build_timing -- --ignored --nocapture`.
 #[tokio::test]
