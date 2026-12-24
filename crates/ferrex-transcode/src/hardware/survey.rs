@@ -142,11 +142,13 @@ impl Routes {
     /// Tries what was disturbed once more, as soon as nothing else keeps this
     /// machine busy. Ends when nothing is left of that.
     pub async fn explore_in_quiet(&self, known: &Path) {
-        const PAUSE: Duration = Duration::from_secs(600);
+        let mut pause = Duration::from_secs(600);
         while self.survey().is_some_and(|one| one.was_disturbed()) {
-            tokio::time::sleep(PAUSE).await;
+            tokio::time::sleep(pause).await;
             if self.conversions() == 0 && !is_busy().await {
                 self.examine(known, |one| !one.disturbed, PATIENCE).await;
+                // Some machines are never quiet for long enough.
+                pause *= 2;
             }
         }
     }
@@ -455,11 +457,16 @@ impl Surveyor<'_> {
             Some(Outcome::Started { .. }) => true,
             None => false,
         };
-        let disturbed = !self.wait_for_quiet().await;
+        self.wait_for_quiet().await;
         let boot = self.boot.clone();
         let started = Outcome::Started { boot, again };
         self.note(n, task, route, started, false).await;
+        let begun = Clocks::read();
         let speed = self.bench.run(task, route).await;
+        // FFmpeg's own time counts once it has ended. One that was stopped
+        // takes a moment for that.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let disturbed = were_busy_since(begun);
         let speed = speed.map(|speed| (speed * 100.0).round() / 100.0);
         let outcome = match &speed {
             Ok(speed) => Outcome::Speed(*speed),
@@ -470,8 +477,8 @@ impl Surveyor<'_> {
     }
 
     /// Trials, conversions and other programs would slow each other down. A
-    /// server that never rests is measured as it is. Whether this one does.
-    async fn wait_for_quiet(&mut self) -> bool {
+    /// server that never rests is measured as it is.
+    async fn wait_for_quiet(&mut self) {
         const LONGEST: Duration = Duration::from_secs(600);
         const PAUSE: Duration = Duration::from_secs(2);
         let start = Instant::now();
@@ -480,12 +487,11 @@ impl Surveyor<'_> {
         }
         while is_busy().await {
             let Some(left) = self.patience.checked_sub(PAUSE) else {
-                return false;
+                return;
             };
             self.patience = left;
             tokio::time::sleep(PAUSE).await;
         }
-        true
     }
 
     /// Writes an outcome down, for good before anything else happens.
@@ -534,33 +540,61 @@ async fn write(known: &Path, survey: &Survey) {
 /// converts everything.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Whether programs use so much of the processor that a trial would show it.
-/// Only Linux tells.
+/// Whether other programs keep the processor busy right now.
 async fn is_busy() -> bool {
-    const MOMENT: Duration = Duration::from_millis(250);
-    const MUCH: f64 = 0.3;
-    let read = || std::fs::read_to_string("/proc/stat").ok();
-    let before = read();
-    tokio::time::sleep(MOMENT).await;
-    let used = before.zip(read()).and_then(|(one, two)| used(&one, &two));
-    used.is_some_and(|share| share > MUCH)
+    let begun = Clocks::read();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    were_busy_since(begun)
 }
 
-/// The share of the processor in use between two readings of `/proc/stat`.
-fn used(before: &str, after: &str) -> Option<f64> {
-    let times = |text: &str| {
-        let words = text.lines().next()?.strip_prefix("cpu ")?;
+/// Whether other programs have used so much of the processor that a trial
+/// would show it.
+fn were_busy_since(begun: Option<Clocks>) -> bool {
+    const MUCH: f64 = 0.3;
+    let clocks = begun.zip(Clocks::read());
+    let share = clocks.and_then(|(begun, now)| now.others_since(&begun));
+    share.is_some_and(|share| share > MUCH)
+}
+
+/// What the processor has spent its time on. Only Linux tells.
+struct Clocks {
+    all: u64,
+    idle: u64,
+    /// On programs that the server started and that have ended.
+    own: u64,
+}
+
+impl Clocks {
+    fn read() -> Option<Self> {
+        let read = |path| std::fs::read_to_string(path).ok();
+        Self::parse(&read("/proc/stat")?, &read("/proc/self/stat")?)
+    }
+
+    fn parse(machine: &str, server: &str) -> Option<Self> {
+        let words = machine.lines().next()?.strip_prefix("cpu ")?;
         // What is left is time of virtual machines, which counts already.
         let times = words.split_whitespace().take(8).map(str::parse::<u64>);
         let times = times.collect::<Result<Vec<_>, _>>().ok()?;
-        // Idle, or idle until a disk answers.
-        let idle = times.get(3)? + times.get(4)?;
-        Some((idle, times.iter().sum::<u64>()))
-    };
-    let ((idle, all), (idle_now, all_now)) = (times(before)?, times(after)?);
-    let passed = all_now.checked_sub(all).filter(|passed| *passed > 0)?;
-    let idle = idle_now.saturating_sub(idle);
-    Some(1.0 - idle as f64 / passed as f64)
+        // The name before this may have blanks and brackets.
+        let (_, words) = server.rsplit_once(')')?;
+        let own = words.split_whitespace().skip(13).take(2);
+        let own = own.map(str::parse::<u64>).sum::<Result<u64, _>>().ok()?;
+        Some(Self {
+            all: times.iter().sum(),
+            // Idle, or idle until a disk answers.
+            idle: times.get(3)? + times.get(4)?,
+            own,
+        })
+    }
+
+    /// The share of the processor that other programs have used.
+    fn others_since(&self, begun: &Self) -> Option<f64> {
+        let all = self.all.checked_sub(begun.all).filter(|all| *all > 0)?;
+        let idle = self.idle.saturating_sub(begun.idle);
+        let own = self.own.saturating_sub(begun.own);
+        let others = all.saturating_sub(idle).saturating_sub(own);
+        Some(others as f64 / all as f64)
+    }
 }
 
 /// Changes whenever the machine starts.
@@ -678,15 +712,25 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_a_disk_is_no_work() {
-        let before = "cpu  100 0 50 1000 200 0 10 0 70 0\ncpu0 1 2 3";
-        for (after, share) in [
-            ("cpu  130 0 60 1050 210 0 10 0 99 0\n", Some(0.4)),
-            ("cpu  100 0 50 1080 220 0 10 0 70 0\n", Some(0.0)),
-            ("cpu  100 0 50 1000 200 0 10 0 70 0\n", None),
-            ("", None),
+    fn only_the_work_of_other_programs_disturbs() {
+        let clocks = |machine: &str, own: u64| {
+            let server =
+                format!("7 (a) b) S 1 7 7 0 -1 4 9 9 0 0 5 5 {own} 3 20");
+            Clocks::parse(machine, &server)
+        };
+        let begun = "cpu  100 0 50 1000 200 0 10 0 70 0\ncpu0 1 2 3";
+        let begun = clocks(begun, 40).unwrap();
+        for (machine, own, share) in [
+            ("cpu  130 0 60 1050 210 0 10 0 99 0\n", 40, Some(0.4)),
+            ("cpu  130 0 60 1050 210 0 10 0 99 0\n", 65, Some(0.15)),
+            ("cpu  130 0 60 1050 210 0 10 0 99 0\n", 90, Some(0.0)),
+            // It waited for a disk.
+            ("cpu  100 0 50 1080 220 0 10 0 70 0\n", 40, Some(0.0)),
+            ("cpu  100 0 50 1000 200 0 10 0 70 0\n", 40, None),
         ] {
-            assert_eq!(used(before, after), share, "{after}");
+            let now = clocks(machine, own).unwrap();
+            assert_eq!(now.others_since(&begun), share, "{machine}{own}");
         }
+        assert!(clocks("", 40).is_none());
     }
 }
