@@ -2,7 +2,9 @@ use crate::{
     common::focus::ids,
     domains::{
         library::{media_root_browser, types::LibraryFormData},
-        ui::{messages::UiMessage, settings_ui::SettingsUiMessage, theme},
+        ui::{
+            catalog, messages::UiMessage, settings_ui::SettingsUiMessage, theme,
+        },
     },
     infra::design_tokens::SizeProvider,
     state::State,
@@ -37,7 +39,10 @@ pub fn view_library_form<'a>(
     content = content.push(
         column![
             button(text("Back to Libraries").size(sizes.font.caption))
-                .on_press(SettingsUiMessage::HideLibraryForm.into())
+                .on_press_maybe(
+                    (!catalog::registering(state))
+                        .then(|| SettingsUiMessage::HideLibraryForm.into())
+                )
                 .style(theme::Button::Secondary.style()),
             text(if form_data.editing {
                 "Edit library"
@@ -86,102 +91,105 @@ pub fn view_library_form<'a>(
     // Library Name
     form_content = form_content.push(
         column![
-                text("Library Name")
-                    .size(sizes.font.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text_input("Enter library name", &form_data.name)
-                    .on_input(
-                        |s| SettingsUiMessage::UpdateLibraryFormName(s).into()
-                    )
-                    .id(ids::library_form_name())
-                    .padding(sizes.scale(10.0))
-                    .size(sizes.font.body),
-            ]
+            text("Library Name")
+                .size(sizes.font.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+            text_input("Enter library name", &form_data.name)
+                .on_input_maybe((!catalog::registering(state)).then_some(|s| {
+                    SettingsUiMessage::UpdateLibraryFormName(s).into()
+                }))
+                .id(ids::library_form_name())
+                .padding(sizes.scale(10.0))
+                .size(sizes.font.body),
+        ]
         .spacing(sizes.scale(5.0)),
     );
 
-    // Library Type
+    let personal = catalog::personal_form(state);
+    let mut kinds = vec![("Movies", "Movies"), ("TV Shows", "TvShows")];
+    if !form_data.editing && catalog::can_create(state) {
+        kinds.push(("Personal Videos", catalog::PERSONAL));
+    }
     form_content = form_content.push(
         column![
             text("Library Type")
                 .size(sizes.font.caption)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            row![
-                radio(
-                    "Movies",
-                    "Movies",
-                    Some(form_data.library_type.as_str()),
-                    |value| {
-                        SettingsUiMessage::UpdateLibraryFormType(
-                            value.to_string(),
-                        )
-                        .into()
-                    }
+            row(kinds.into_iter().map(|(label, kind)| {
+                container(
+                    radio(
+                        label,
+                        kind,
+                        Some(form_data.library_type.as_str()),
+                        |value| {
+                            SettingsUiMessage::UpdateLibraryFormType(
+                                value.to_string(),
+                            )
+                            .into()
+                        },
+                    )
+                    .text_size(sizes.font.body),
                 )
-                .text_size(sizes.font.body),
-                Space::new().width(Length::Fixed(sizes.scale(30.0))),
-                radio(
-                    "TV Shows",
-                    "TvShows",
-                    Some(form_data.library_type.as_str()),
-                    |value| {
-                        SettingsUiMessage::UpdateLibraryFormType(
-                            value.to_string(),
-                        )
-                        .into()
-                    }
+                .id(format!("library-type-{kind}"))
+                .into()
+            }))
+            .spacing(sizes.scale(24.0))
+            .wrap()
+        ]
+        .spacing(sizes.scale(5.0)),
+    );
+
+    if personal {
+        form_content = form_content.push(catalog::folders(state));
+    } else {
+        // Paths
+        form_content = form_content.push(
+            column![
+                text("Media Paths")
+                    .size(sizes.font.caption)
+                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                text("Enter one or more paths separated by commas")
+                    .size(sizes.font.small)
+                    .color(theme::MediaServerTheme::TEXT_DIMMED),
+                text_input(
+                    "e.g., /media/movies, /mnt/storage/films",
+                    &form_data.paths
                 )
-                .text_size(sizes.font.body),
+                .on_input(
+                    |s| SettingsUiMessage::UpdateLibraryFormPaths(s).into()
+                )
+                .id(ids::library_form_paths())
+                .padding(sizes.scale(10.0))
+                .size(sizes.font.body),
             ]
-            .spacing(sizes.scale(20.0))
-        ]
-        .spacing(sizes.scale(5.0)),
-    );
-
-    // Paths
-    form_content = form_content.push(
-        column![
-            text("Media Paths")
-                .size(sizes.font.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            text("Enter one or more paths separated by commas")
-                .size(sizes.font.small)
-                .color(theme::MediaServerTheme::TEXT_DIMMED),
-            text_input(
-                "e.g., /media/movies, /mnt/storage/films",
-                &form_data.paths
-            )
-            .on_input(|s| SettingsUiMessage::UpdateLibraryFormPaths(s).into())
-            .id(ids::library_form_paths())
-            .padding(sizes.scale(10.0))
-            .size(sizes.font.body),
-        ]
-        .spacing(sizes.scale(5.0)),
-    );
-
-    let root_hint = browser_state
-        .media_root
-        .as_ref()
-        .map(|root| format!("Container root: {}", root))
-        .unwrap_or_else(|| {
-            "Container media root not yet reported by server".into()
-        });
-    let mut root_info = column![
-        text(root_hint)
-            .size(sizes.font.small)
-            .color(theme::MediaServerTheme::TEXT_DIMMED),
-    ]
-    .spacing(sizes.scale(2.0));
-    if browser_state.visible {
-        root_info = root_info.push(
-            text(format!("Browsing: {}", browser_state.display_path))
-                .size(sizes.font.small)
-                .color(theme::MediaServerTheme::TEXT_DIMMED),
+            .spacing(sizes.scale(5.0)),
         );
-    }
-    form_content = form_content.push(
-        row![
-            button(text("Browse Server Media Root").size(sizes.font.caption))
+
+        let root_hint = browser_state
+            .media_root
+            .as_ref()
+            .map(|root| format!("Container root: {}", root))
+            .unwrap_or_else(|| {
+                "Container media root not yet reported by server".into()
+            });
+        let mut root_info = column![
+            text(root_hint)
+                .size(sizes.font.small)
+                .color(theme::MediaServerTheme::TEXT_DIMMED),
+        ]
+        .spacing(sizes.scale(2.0));
+        if browser_state.visible {
+            root_info = root_info.push(
+                text(format!("Browsing: {}", browser_state.display_path))
+                    .size(sizes.font.small)
+                    .color(theme::MediaServerTheme::TEXT_DIMMED),
+            );
+        }
+        form_content = form_content.push(
+            row![
+                button(
+                    text("Browse Server Media Root").size(sizes.font.caption)
+                )
                 .on_press(
                     SettingsUiMessage::LibraryMediaRoot(
                         media_root_browser::Message::Open
@@ -189,15 +197,15 @@ pub fn view_library_form<'a>(
                     .into()
                 )
                 .style(theme::Button::Secondary.style()),
-            Space::new().width(Length::Fixed(sizes.scale(12.0))),
-            root_info.width(Length::Fill),
-        ]
-        .align_y(iced::Alignment::Center)
-        .spacing(sizes.scale(10.0)),
-    );
+                Space::new().width(Length::Fixed(sizes.scale(12.0))),
+                root_info.width(Length::Fill),
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(sizes.scale(10.0)),
+        );
 
-    // Scan Interval
-    form_content = form_content.push(
+        // Scan Interval
+        form_content = form_content.push(
         column![
             text("Automatic Scan Interval (minutes)")
                 .size(sizes.font.caption)
@@ -216,49 +224,53 @@ pub fn view_library_form<'a>(
         .spacing(sizes.scale(5.0)),
     );
 
-    // Enabled checkbox
-    form_content = form_content.push(
-        checkbox(form_data.enabled)
-            .on_toggle(|_| SettingsUiMessage::ToggleLibraryFormEnabled.into())
-            .label("Enabled")
-            .style(theme::Checkbox::style())
-            .spacing(sizes.scale(8.0))
-            .text_size(sizes.font.body),
-    );
-
-    form_content = form_content.push(
-        checkbox(form_data.auto_scan)
-            .on_toggle(|_| SettingsUiMessage::ToggleLibraryFormAutoScan.into())
-            .label("Run automatic maintenance scans")
-            .style(theme::Checkbox::style())
-            .spacing(sizes.scale(8.0))
-            .text_size(sizes.font.body),
-    );
-
-    form_content = form_content.push(
-        checkbox(form_data.watch_for_changes)
-            .on_toggle(|_| {
-                SettingsUiMessage::ToggleLibraryFormWatchForChanges.into()
-            })
-            .label("Watch for filesystem changes")
-            .style(theme::Checkbox::style())
-            .spacing(sizes.scale(8.0))
-            .text_size(sizes.font.body),
-    );
-
-    if !form_data.editing {
+        // Enabled checkbox
         form_content = form_content.push(
-            checkbox(form_data.start_scan)
+            checkbox(form_data.enabled)
                 .on_toggle(|_| {
-                    SettingsUiMessage::ToggleLibraryFormStartScan.into()
+                    SettingsUiMessage::ToggleLibraryFormEnabled.into()
                 })
-                .label("Start scan immediately")
+                .label("Enabled")
                 .style(theme::Checkbox::style())
                 .spacing(sizes.scale(8.0))
                 .text_size(sizes.font.body),
         );
-    }
 
+        form_content = form_content.push(
+            checkbox(form_data.auto_scan)
+                .on_toggle(|_| {
+                    SettingsUiMessage::ToggleLibraryFormAutoScan.into()
+                })
+                .label("Run automatic maintenance scans")
+                .style(theme::Checkbox::style())
+                .spacing(sizes.scale(8.0))
+                .text_size(sizes.font.body),
+        );
+
+        form_content = form_content.push(
+            checkbox(form_data.watch_for_changes)
+                .on_toggle(|_| {
+                    SettingsUiMessage::ToggleLibraryFormWatchForChanges.into()
+                })
+                .label("Watch for filesystem changes")
+                .style(theme::Checkbox::style())
+                .spacing(sizes.scale(8.0))
+                .text_size(sizes.font.body),
+        );
+
+        if !form_data.editing {
+            form_content = form_content.push(
+                checkbox(form_data.start_scan)
+                    .on_toggle(|_| {
+                        SettingsUiMessage::ToggleLibraryFormStartScan.into()
+                    })
+                    .label("Start scan immediately")
+                    .style(theme::Checkbox::style())
+                    .spacing(sizes.scale(8.0))
+                    .text_size(sizes.font.body),
+            );
+        }
+    }
     content = content.push(
         container(form_content.padding(sizes.scale(20.0)))
             .style(theme::Container::Card.style())
@@ -270,7 +282,10 @@ pub fn view_library_form<'a>(
         row![
             Space::new().width(Length::Fill),
             button(text("Cancel").size(sizes.font.caption))
-                .on_press(SettingsUiMessage::HideLibraryForm.into())
+                .on_press_maybe(
+                    (!catalog::registering(state))
+                        .then(|| SettingsUiMessage::HideLibraryForm.into())
+                )
                 .style(theme::Button::Secondary.style()),
             Space::new().width(Length::Fixed(sizes.scale(10.0))),
             button(
@@ -281,7 +296,10 @@ pub fn view_library_form<'a>(
                 })
                 .size(sizes.font.caption)
             )
-            .on_press(SettingsUiMessage::SubmitLibraryForm.into())
+            .on_press_maybe(
+                (!personal || catalog::can_submit(state))
+                    .then(|| SettingsUiMessage::SubmitLibraryForm.into())
+            )
             .style(theme::Button::Primary.style()),
         ]
         .align_y(iced::Alignment::Center),

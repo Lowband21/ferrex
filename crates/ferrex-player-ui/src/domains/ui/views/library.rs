@@ -54,26 +54,6 @@ pub(super) fn no_libraries(state: &State) -> bool {
         && all_libraries::retained(state).error.is_none()
 }
 
-// Keep the existing catalog entry on empty All libraries pages. A
-// filtered query or a single library has its own recovery path.
-fn catalog_action(state: &State) -> Option<Element<'static, UiMessage>> {
-    if state.domains.ui.state.scope != Scope::BrowseAll {
-        return None;
-    }
-    let open = crate::domains::ui::catalog::entry(state)?;
-    let sizes = &state.domains.ui.state.size_provider;
-    Some(recovery_action(
-        sizes,
-        if state.window_size.width < sizes.scale(504.) {
-            "Catalog"
-        } else {
-            "Personal Videos and catalog"
-        },
-        open,
-        "empty-browse-catalog",
-    ))
-}
-
 fn empty_catalogue(state: &State) -> Element<'static, UiMessage> {
     use crate::domains::{
         auth::permissions::StatePermissionExt,
@@ -91,26 +71,18 @@ fn empty_catalogue(state: &State) -> Element<'static, UiMessage> {
             UiMessage::from(SettingsUiMessage::ShowLibraryManagement),
             "library-management-empty",
         );
-        let actions = if let Some(catalog) = catalog_action(state) {
-            row![manage, catalog]
-                .spacing(sizes.spacing.sm)
-                .wrap()
-                .into()
-        } else {
-            manage
-        };
         status_panel(
             sizes,
             "No libraries yet",
-            "Add a library to start browsing movies and series.",
-            Some(actions),
+            "Add a library to start browsing.",
+            Some(manage),
         )
     } else {
         status_panel(
             sizes,
             "No libraries available",
             "Ask your server administrator for access to a library.",
-            catalog_action(state),
+            None,
         )
     }
 }
@@ -143,6 +115,17 @@ fn waiting_for_library(state: &State) -> bool {
     profiling::function
 )]
 pub fn view_library(state: &State) -> Element<'_, UiMessage> {
+    if crate::domains::ui::catalog::visible(state) {
+        return crate::domains::ui::catalog::library_content(state);
+    }
+    if super::super::shell_ui::destinations::awaiting_choice(state) {
+        return status_panel(
+            &state.domains.ui.state.size_provider,
+            "Choose a library",
+            "Select a library in the toolbar to see its videos.",
+            None,
+        );
+    }
     let empty = no_libraries(state);
     if !empty && waiting_for_library(state) {
         library_surface::catalogue_bootstrap::loading(state)
@@ -520,6 +503,16 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
         return library_surface::catalogue_bootstrap::loading(state);
     };
+    // A change of grant can retire a private choice while the previous
+    // indexed tab is still resident. Never project that tab under another ID.
+    if state.domains.ui.state.scope != Scope::Library(tab.library_id) {
+        return status_panel(
+            &state.domains.ui.state.size_provider,
+            "Choose a library",
+            "Select a library in the toolbar to see its titles.",
+            None,
+        );
+    }
     let id = SurfaceId::Library(tab.library_id);
     let mode = library_surface::retained(state).preferences.mode(id);
     let scoped = crate::domains::ui::library_ui::scoped_indices::keys(
@@ -701,7 +694,7 @@ fn empty_browse_results<'a>(
         sizes,
         "No titles available",
         "Titles will appear here when they’re added to your library.",
-        catalog_action(state),
+        None,
     )
 }
 

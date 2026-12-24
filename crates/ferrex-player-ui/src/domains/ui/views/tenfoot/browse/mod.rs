@@ -6,6 +6,7 @@ use super::components::{
     navigation::{self as nav, MenuActions, Scene, Subject, Target},
 };
 use super::content_width;
+use crate::domains::ui::catalog;
 use crate::{
     common::{
         focus::{FocusRect, SpatialAction},
@@ -82,7 +83,6 @@ pub fn current_library(state: &State) -> Option<LibraryId> {
 fn libraries(state: &State) -> Vec<Control> {
     let scale = state.domains.ui.state.size_provider.scale;
     crate::domains::ui::shell_ui::destinations::browse_libraries(state)
-        .into_iter()
         .map(|library| {
             control(
                 "browse-libraries",
@@ -98,9 +98,12 @@ fn libraries(state: &State) -> Vec<Control> {
 fn controls(state: &State, id: LibraryId) -> Vec<Control> {
     let ui = &state.domains.ui.state;
     let scale = ui.size_provider.scale;
-    let mode = library_surface::retained(state)
-        .preferences
-        .mode(SurfaceId::Library(id));
+    let private_mode = catalog::mode(state);
+    let mode = private_mode.unwrap_or_else(|| {
+        library_surface::retained(state)
+            .preferences
+            .mode(SurfaceId::Library(id))
+    });
     let save_ready = crate::domains::ui::library_ui::browse_query_view(state)
         .is_some_and(|query| query.applied.is_some());
     let mut save = control(
@@ -153,7 +156,17 @@ fn controls(state: &State, id: LibraryId) -> Vec<Control> {
     ];
     let sort = controls.remove(0);
     controls.swap(0, 1);
-    controls.push(sort);
+    if private_mode.is_some() {
+        controls.truncate(2);
+        for (control, choice) in
+            controls.iter_mut().zip([ViewMode::Wide, ViewMode::Posters])
+        {
+            control.message =
+                catalog::layout(state, choice).unwrap_or(UiMessage::NoOp);
+        }
+    } else {
+        controls.push(sort);
+    }
     for control in &mut controls {
         if matches!(control.key.entity.as_str(), "wide" | "posters") {
             control.width = 164.0 * scale;
@@ -1081,6 +1094,13 @@ fn content(state: &State) -> Element<'_, UiMessage> {
         ]
         .into();
     }
+    if catalog::visible(state) {
+        let mut body = column![].spacing(8.0 * scale);
+        if inline_toolbar_width(state).is_none() {
+            body = body.push(strip(state, toolbar_controls(state)));
+        }
+        return body.push(catalog::library_content(state)).into();
+    }
     if state.domains.ui.state.show_filter_panel {
         return container(filters(state))
             .padding([24.0 * scale, inset(state, content_width(state))])
@@ -1454,6 +1474,16 @@ pub fn scene(state: &State) -> Scene {
         };
     }
 
+    if catalog::visible(state) {
+        let mut targets = toolbar_targets(state);
+        targets.extend(catalog::browse_targets(state));
+        return Scene {
+            id: "browse:personal".into(),
+            targets,
+            surface: None,
+            modal_close: None,
+        };
+    }
     let Some(id) = current_library(state) else {
         return Scene {
             id: "browse:choose".into(),

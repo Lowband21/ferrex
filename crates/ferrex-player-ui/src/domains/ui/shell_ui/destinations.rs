@@ -26,7 +26,13 @@ use iced::{
 
 use super::{Destination, Scope};
 
-pub(crate) fn browse_libraries(
+pub(crate) struct LibraryChoice<'a> {
+    pub id: LibraryId,
+    pub name: &'a String,
+    pub personal: bool,
+}
+
+fn indexed_libraries(
     state: &State,
 ) -> impl Iterator<Item = &ferrex_core::player_prelude::Library> {
     let grant = crate::common::messages::ContentTaskAuthority::capture(state)
@@ -46,7 +52,36 @@ pub(crate) fn browse_libraries(
         })
 }
 
-/// Resolve the primary Browse intent and old All destinations to a real owner.
+/// One picker for the verified, enabled library types. A private choice
+/// never enters the movie/series repository, query cache or saved preferences.
+pub(crate) fn browse_libraries(
+    state: &State,
+) -> impl Iterator<Item = LibraryChoice<'_>> {
+    let indexed = indexed_libraries(state).map(|row| LibraryChoice {
+        id: row.id,
+        name: &row.name,
+        personal: false,
+    });
+    let personal =
+        crate::domains::ui::catalog::libraries(state).map(|(id, folder)| {
+            LibraryChoice {
+                id,
+                name: &folder.name,
+                personal: true,
+            }
+        });
+    indexed.chain(personal)
+}
+
+pub(crate) fn awaiting_choice(state: &State) -> bool {
+    state.domains.ui.state.scope == Scope::BrowseAll
+        && browse_libraries(state)
+            .next()
+            .is_some_and(|row| row.personal)
+}
+
+/// Resolve Browse to an indexed library until the user has made a choice.
+/// A private-only account lands at the same picker without loading any clips.
 pub(crate) fn browse_destination(state: &State) -> Option<Destination> {
     let remembered = state
         .domains
@@ -58,8 +93,12 @@ pub(crate) fn browse_destination(state: &State) -> Option<Destination> {
             .browse_library);
     let id = remembered
         .filter(|id| browse_libraries(state).any(|library| library.id == *id))
-        .or_else(|| browse_libraries(state).next().map(|library| library.id))?;
-    Some(Destination::Browse(id))
+        .or_else(|| indexed_libraries(state).next().map(|library| library.id));
+    id.map(Destination::Browse).or_else(|| {
+        crate::domains::ui::catalog::libraries(state)
+            .next()
+            .map(|_| Destination::BrowseAll)
+    })
 }
 
 /// Derive primary context without keeping another active route value.
@@ -170,9 +209,17 @@ pub(super) fn select(
     state: &mut State,
     destination: Destination,
 ) -> DomainUpdateResult {
+    // A popup can outlive its grant. Indexed libraries are registered before
+    // their first visit creates a tab. A withdrawn private row has neither.
+    if let Destination::Browse(id) = destination
+        && !state.tab_manager.library_info().contains_key(&id)
+        && !browse_libraries(state).any(|library| library.id == id)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     if destination == Destination::BrowseAll {
         let concrete = browse_destination(state).unwrap_or(Destination::Home);
-        return select(state, concrete);
+        return select_destination(state, concrete);
     }
     select_destination(state, destination)
 }
@@ -189,6 +236,11 @@ fn select_destination(
     state: &mut State,
     destination: Destination,
 ) -> DomainUpdateResult {
+    if let Destination::Browse(id) = destination
+        && let Some(task) = crate::domains::ui::catalog::choose(state, id)
+    {
+        return DomainUpdateResult::task(task);
+    }
     let scope = match destination {
         Destination::Home => Scope::Home,
         Destination::BrowseAll => Scope::BrowseAll,
@@ -251,6 +303,7 @@ fn select_destination(
     let mut events = vec![];
 
     match scope {
+        Scope::BrowseAll if awaiting_choice(state) => {}
         Scope::BrowseAll => {
             crate::domains::ui::library_ui::all_libraries::refresh_all(state);
             use crate::domains::ui::views::library_surface::{

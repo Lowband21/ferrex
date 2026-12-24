@@ -187,6 +187,17 @@ impl NavigationHost {
         }
     }
 
+    /// A withdrawn library cannot be restored by a late playback end or Back.
+    pub(crate) fn retire_library(&mut self, id: LibraryId) {
+        for visual in self.visuals.values_mut() {
+            if visual.scope == Scope::Library(id) {
+                visual.scope = Scope::BrowseAll;
+                visual.current_library = None;
+                visual.media_focus = None;
+            }
+        }
+    }
+
     /// Keep the visuals of the frames `keep` accepts.
     fn forget(&mut self, keep: impl Fn(FrameId) -> bool) {
         self.visuals.retain(|frame, _| keep(*frame));

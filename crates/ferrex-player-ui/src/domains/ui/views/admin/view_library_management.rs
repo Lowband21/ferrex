@@ -13,7 +13,7 @@ use crate::{
     domains::{
         auth::permissions::{self, StatePermissionExt},
         ui::{
-            LibraryMaintenanceAction, messages::UiMessage,
+            LibraryMaintenanceAction, catalog, messages::UiMessage,
             settings_ui::SettingsUiMessage, theme,
             views::admin::view_library_form,
         },
@@ -260,7 +260,10 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     }
 
     // Libraries list
-    if !state.domains.library.state.repo_accessor.is_initialized() {
+    let initialized =
+        state.domains.library.state.repo_accessor.is_initialized();
+    let personal = catalog::management_rows(state, destructive_action_pending);
+    if !initialized && personal.is_empty() {
         content = content.push(
             container(
                 column![
@@ -280,7 +283,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             .center_x(Length::Fill)
             .center_y(Length::Fill),
         );
-    } else {
+    } else if initialized {
         let libraries_list = column(
             state
                 .domains
@@ -298,6 +301,9 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         .spacing(sizes.scale(15.0));
 
         content = content.push(libraries_list);
+    }
+    for card in personal {
+        content = content.push(card);
     }
 
     crate::domains::settings::workspace::track_viewport(

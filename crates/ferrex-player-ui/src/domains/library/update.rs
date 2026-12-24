@@ -635,6 +635,9 @@ pub fn update_library(
         }
 
         LibraryMessage::HideLibraryForm => {
+            if crate::domains::ui::catalog::registering(state) {
+                return DomainUpdateResult::task(Task::none());
+            }
             let task = super::update_handlers::library_management::handle_hide_library_form(state);
             let clear_task =
                 if state.domains.library.state.library_form_data.is_none() {
@@ -657,6 +660,11 @@ pub fn update_library(
         }
 
         LibraryMessage::UpdateLibraryFormType(library_type) => {
+            if let Some(task) =
+                crate::domains::ui::catalog::form_type(state, &library_type)
+            {
+                return DomainUpdateResult::task(task);
+            }
             let task = super::update_handlers::library_management::handle_update_library_form_type(
                 state,
                 library_type,
@@ -709,6 +717,9 @@ pub fn update_library(
         }
 
         LibraryMessage::SubmitLibraryForm => {
+            if crate::domains::ui::catalog::personal_form(state) {
+                return crate::domains::ui::catalog::submit_form(state);
+            }
             let task =
                 super::update_handlers::library_management::handle_submit_library_form(state);
             DomainUpdateResult::task(task.map(DomainMessage::Library))

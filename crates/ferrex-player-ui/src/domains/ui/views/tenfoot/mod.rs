@@ -52,6 +52,11 @@ pub fn route(state: &State) -> Option<Route> {
                     crate::domains::ui::shell_ui::Destination::Browse(id) => {
                         Some(Route::Browse(id))
                     }
+                    crate::domains::ui::shell_ui::Destination::BrowseAll => {
+                        crate::domains::ui::catalog::libraries(state)
+                            .next()
+                            .map(|(id, _)| Route::Browse(id))
+                    }
                     _ => None,
                 })
                 .unwrap_or(Route::Home)

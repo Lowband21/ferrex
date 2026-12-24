@@ -205,23 +205,24 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
     let endpoint = &service.endpoint;
     let observations = work.join("observations");
     fs::create_dir(&observations)?;
-    let mut client = Command::new(test)
-        .args([
-            "--ignored",
-            "--exact",
-            "domains::ui::catalog::tests::desktop_client_catalog_trial",
-            "--nocapture",
-        ])
-        .env("FERREX_TEST_NULL_OUTPUT", "1")
-        .env("FERREX_CATALOG_OBSERVATIONS", &observations)
-        .env_remove("DATABASE_URL")
-        .env_remove("DATABASE_URL_ADMIN")
-        .env("XDG_CONFIG_HOME", work.join("client/config"))
-        .env("XDG_DATA_HOME", work.join("client/data"))
-        .env("XDG_CACHE_HOME", work.join("client/cache"))
-        .env("XDG_STATE_HOME", work.join("client/state"))
-        .stdin(Stdio::piped())
-        .spawn()?;
+    let desktop = |case: &str| {
+        let mut command = Command::new(&test);
+        command
+            .args(["--ignored", "--exact", case, "--nocapture"])
+            .env("FERREX_TEST_NULL_OUTPUT", "1")
+            .env("FERREX_CATALOG_OBSERVATIONS", &observations)
+            .env_remove("DATABASE_URL")
+            .env_remove("DATABASE_URL_ADMIN")
+            .env("XDG_CONFIG_HOME", work.join("client/config"))
+            .env("XDG_DATA_HOME", work.join("client/data"))
+            .env("XDG_CACHE_HOME", work.join("client/cache"))
+            .env("XDG_STATE_HOME", work.join("client/state"))
+            .stdin(Stdio::piped());
+        command
+    };
+    let mut client =
+        desktop("domains::ui::catalog::tests::desktop_client_catalog_trial")
+            .spawn()?;
     // Opaque throwaway logins go only to the child's standard input.
     writeln!(
         client.stdin.take().unwrap(),
@@ -322,6 +323,40 @@ async fn desktop_client_catalog_trial(pool: PgPool) -> Result<()> {
         );
     }
     drop(service);
+
+    // Restart with normal settings and the same data and client profile.
+    // The owner still has permissions but neither the private library nor
+    // its creation type should appear on the new connection.
+    let closed = isolated_server::Running::start(
+        &pool,
+        &root,
+        &_tempdir.path().join("test.env"),
+        &token,
+        false,
+    )
+    .await?;
+    let mut check =
+        desktop("domains::ui::catalog::tests::inactive_personal_libraries")
+            .spawn()?;
+    writeln!(
+        check.stdin.take().unwrap(),
+        "{} {owner} {token}",
+        closed.endpoint
+    )?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = check.try_wait()? {
+            assert!(status.success(), "inactive library check failed");
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            let _ = check.kill();
+            let _ = check.wait();
+            panic!("inactive library check timed out");
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    drop(closed);
     state
         .scan_control()
         .orchestrator()

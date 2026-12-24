@@ -246,7 +246,7 @@ fn playback<'a>(
     } else {
         let s = session?;
         if s.control_only {
-            "Catalog playback".into()
+            "Now playing".into()
         } else if let Some(channel) = &s.channel {
             channel.title.as_str().to_owned()
         } else {
@@ -509,9 +509,7 @@ fn status(state: &State, device: &Device, active: bool) -> String {
                     Rendering::Paused => "Paused",
                     Rendering::Buffering => "Buffering…",
                 };
-                if s.control_only {
-                    "Catalog playback".into()
-                } else if active {
+                if s.control_only || active {
                     label.into()
                 } else {
                     format!("{label} · {}", title(state, &s.item))

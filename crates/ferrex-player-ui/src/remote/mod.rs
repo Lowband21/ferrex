@@ -1201,7 +1201,7 @@ fn execute(state: &mut State, command: Command) -> Task<DomainMessage> {
         state.remote.finish(
             command,
             CommandResult::Err {
-                detail: Text::new("End catalog playback on this device first.")
+                detail: Text::new("End playback on this device first.")
                     .unwrap(),
             },
         );

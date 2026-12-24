@@ -2,16 +2,20 @@
 //! media. Drive rendered controls, the live API and the same in-process mpv
 //! session as desktop, substituting only the output devices.
 use super::*;
+use crate::domains::ui::{
+    settings_ui::SettingsUiMessage,
+    shell_ui::{Destination, UiShellMessage, destinations},
+};
 use crate::{
     domains::player::{messages::PlayerMessage, update::update_player},
     testing::connection as fixture,
 };
-use ferrex_core::player_prelude::{AuthToken, User, UserPermissions};
+use ferrex_core::player_prelude::{AuthToken, User};
 use ferrex_player_playback::contract::PlaybackState;
 use futures::StreamExt;
 use std::collections::VecDeque;
 
-async fn client(endpoint: &str, id: &str, token: &str) -> State {
+async fn signed_in(endpoint: &str, id: &str, token: &str) -> State {
     let mut state = State::new(endpoint.to_owned());
     let id = Uuid::parse_str(id).unwrap();
     let api = state.companion_api.clone();
@@ -43,12 +47,7 @@ async fn client(endpoint: &str, id: &str, token: &str) -> State {
         email: None,
         preferences: Default::default(),
     };
-    let permissions = UserPermissions {
-        user_id: id,
-        roles: vec![],
-        permissions: HashMap::new(),
-        permission_details: None,
-    };
+    let permissions = state.api_service.fetch_my_permissions().await.unwrap();
     use crate::domains::auth::types::{AuthenticationFlow, AuthenticationMode};
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
@@ -70,22 +69,14 @@ async fn client(endpoint: &str, id: &str, token: &str) -> State {
         "verified catalog connection required"
     );
     state.window_size = iced::Size::new(1320., 960.);
-    let open = {
-        let mut ui = iced_test::Simulator::with_size(
-            iced::Settings::default(),
-            state.window_size,
-            crate::view::view(&state, iced::window::Id::unique()),
-        );
-        ui.click(iced_test::selector::id("catalog-open"))
-            .expect("the authenticated desktop header must open the catalog");
-        ui.into_messages()
-            .find_map(|message| match message {
-                DomainMessage::Ui(UiMessage::Catalog(input)) => Some(input),
-                _ => None,
-            })
-            .expect("enabled header action")
-    };
-    send(&mut state, open).await;
+    assert!(libraries(&state).next().is_none());
+    drive(&mut state, Task::none()).await;
+    state
+}
+
+async fn client(endpoint: &str, id: &str, token: &str) -> State {
+    let state = signed_in(endpoint, id, token).await;
+    assert!(surface(&state).session.is_some());
     state
 }
 
@@ -100,13 +91,13 @@ async fn drive(state: &mut State, task: Task<DomainMessage>) {
                 continue;
             };
             let task = match message {
-                DomainMessage::Ui(UiMessage::Catalog(input)) => {
-                    crate::domains::ui::update::update_ui(
-                        state,
-                        UiMessage::Catalog(input),
-                    )
-                    .task
-                }
+                DomainMessage::Ui(input @ (UiMessage::Catalog(_) | UiMessage::Shell(_) | UiMessage::Settings(_) | UiMessage::Library(_))) =>
+                    crate::domains::ui::update::update_ui(state,input).task,
+                DomainMessage::Library(input @ (
+                    crate::domains::library::messages::LibraryMessage::ShowLibraryForm(_) |
+                    crate::domains::library::messages::LibraryMessage::HideLibraryForm |
+                    crate::domains::library::messages::LibraryMessage::SubmitLibraryForm
+                )) => crate::domains::library::update::update_library(state,input).task,
                 DomainMessage::Player(input) => {
                     update_player(state, input).task
                 }
@@ -161,13 +152,29 @@ async fn send(state: &mut State, input: Message) {
 fn surface(state: &State) -> &Surface {
     state.catalog.surface.as_ref().expect("catalog visit")
 }
-fn press(state: &State, label: &'static str) -> Message {
-    let mut simulator = iced_test::Simulator::with_size(
+async fn dispatch(state: &mut State, input: UiMessage) {
+    let task = crate::domains::ui::update::update_ui(state, input).task;
+    drive(state, task).await;
+}
+
+fn press(state: &State, label: &'static str) -> UiMessage {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, views::browse_controls,
+    };
+    let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         state.window_size,
         crate::view::view(state, iced::window::Id::unique()),
     );
-    simulator.click(label).unwrap_or_else(|_| {
+    let found = match label {
+        "browse-library-open"
+        | "browse-library-option-0"
+        | "library-type-PersonalVideos" => {
+            ui.click(iced_test::selector::id(label)).map(|_| ())
+        }
+        _ => ui.click(label).map(|_| ()),
+    };
+    found.unwrap_or_else(|_| {
         panic!(
             "missing {label}, page state {:?}",
             state.catalog.surface.as_ref().map(|s| (
@@ -178,22 +185,206 @@ fn press(state: &State, label: &'static str) -> Message {
             ))
         )
     });
-    simulator
-        .into_messages()
-        .find_map(|m| {
-            if let DomainMessage::Ui(UiMessage::Catalog(input)) = m {
-                Some(input)
-            } else {
-                None
-            }
+    ui.into_messages()
+        .find_map(|message| match message {
+            DomainMessage::Ui(UiMessage::Settings(
+                SettingsUiMessage::Workspace(_),
+            )) => None,
+            DomainMessage::Ui(UiMessage::Library(
+                LibraryUiMessage::BrowseControls(
+                    browse_controls::Message::Measured(_),
+                ),
+            )) => None,
+            DomainMessage::Ui(
+                input @ (UiMessage::Settings(_)
+                | UiMessage::Catalog(_)
+                | UiMessage::Library(_)),
+            ) => Some(input),
+            _ => None,
         })
         .unwrap_or_else(|| panic!("disabled {label}"))
 }
+
 async fn click(state: &mut State, label: &'static str) {
-    eprintln!("Catalog control {label}");
+    eprintln!("Library control {label}");
     let input = press(state, label);
-    send(state, input).await
+    dispatch(state, input).await;
 }
+
+async fn settings(state: &mut State) {
+    dispatch(state, SettingsUiMessage::ShowLibraryManagement.into()).await;
+    assert!(admin(state));
+    assert!(surface(state).page.is_none());
+    assert!(surface(state).detail.is_none());
+}
+
+async fn browse(state: &mut State) {
+    dispatch(
+        state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
+    )
+    .await;
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    let personal: Vec<_> = destinations::browse_libraries(state)
+        .filter(|row| row.personal)
+        .collect();
+    assert_eq!(personal.len(), 1);
+    assert_eq!(personal[0].name, "Personal Videos");
+    if !visible(state) {
+        assert!(destinations::awaiting_choice(state));
+        assert!(surface(state).page.is_none());
+    }
+    click(state, "browse-library-open").await;
+    click(state, "browse-library-option-0").await;
+    assert!(visible(state));
+    assert_eq!(surface(state).page.as_ref().unwrap().titles.len(), 1);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .browse_library
+            .is_none()
+    );
+}
+
+/// A mixed account uses its ordinary tab on entry. A late private
+/// Details action must not reopen that library after switching back.
+async fn switch_libraries(state: &mut State) {
+    let (ordinary, private) = {
+        let mut options = destinations::browse_libraries(state);
+        let ordinary = options.find(|row| !row.personal).unwrap().id;
+        let private = options.find(|row| row.personal).unwrap().id;
+        assert!(!options.any(|row| row.personal));
+        (ordinary, private)
+    };
+    assert!(surface(state).page.is_none());
+    let select =
+        |id| UiShellMessage::SelectDestination(Destination::Browse(id)).into();
+    dispatch(state, select(ordinary)).await;
+    let regular = state.tab_manager.active_tab_id();
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(ordinary));
+    dispatch(state, select(private)).await;
+    assert!(visible(state));
+    assert_eq!(state.tab_manager.active_tab_id(), regular);
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.browse_library,
+        Some(ordinary)
+    );
+    let open = press(state, "Lake");
+    dispatch(state, select(ordinary)).await;
+    dispatch(state, open).await;
+    assert!(!visible(state));
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(ordinary));
+    assert!(surface(state).page.is_none() && surface(state).covers.is_empty());
+    assert!(surface(state).detail.is_none() && state.catalog.pending.is_none());
+}
+
+async fn television(state: &mut State) {
+    use crate::{
+        common::focus::SpatialAction,
+        domains::ui::{
+            shell_ui::tenfoot,
+            views::tenfoot::{browse, components::navigation as nav},
+        },
+        state::InterfaceMode,
+    };
+    state.interface_mode = InterfaceMode::TenFoot;
+    dispatch(
+        state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
+    )
+    .await;
+    assert!(surface(state).page.is_none());
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    let picker = nav::key("browse-picker", "library", "activate");
+    drop(nav::prepare(state));
+    let choices = browse::scene(state);
+    assert!(choices.targets.iter().any(|row| row.node.id == picker));
+    assert!(state.domains.ui.state.tenfoot_library.focus.focus(picker));
+    let activate = || {
+        UiShellMessage::TenFoot(tenfoot::Message::Input(
+            SpatialAction::Activate,
+        ))
+        .into()
+    };
+    dispatch(state, activate()).await;
+    assert!(state.domains.ui.state.tenfoot_shell.browse_library_picker);
+    drop(nav::prepare(state));
+    let options = browse::scene(state);
+    assert_eq!(options.targets.len(), 1);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(options.targets[0].node.id.clone())
+    );
+    dispatch(state, activate()).await;
+    assert!(visible(state));
+    drop(nav::prepare(state));
+    let target = browse::scene(state)
+        .targets
+        .into_iter()
+        .find(|row| row.node.id.region == "browse-video")
+        .unwrap();
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(target.node.id)
+    );
+    dispatch(state, activate()).await;
+    assert_eq!(
+        surface(state).detail.as_ref().unwrap().summary.title,
+        "Lake"
+    );
+    drop(nav::prepare(state));
+    let play = browse::scene(state)
+        .targets
+        .into_iter()
+        .find(|row| row.node.id.entity == "play")
+        .unwrap();
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(play.node.id)
+    );
+    dispatch(state, activate()).await;
+}
+
+/// Drive the existing source and rendition adapters directly. Movies and
+/// series already belong to the ordinary index. A second picker would
+/// duplicate them, and the audio-only test is outside the video picker.
+async fn adapter(state: &mut State, name: &str) {
+    let library = surface(state)
+        .folders
+        .iter()
+        .find(|l| l.name == name)
+        .unwrap()
+        .id
+        .clone();
+    assert!(!libraries(state).any(|(_, f)| f.id == library));
+    let id = LibraryId(Uuid::parse_str(&library).unwrap());
+    state.domains.ui.state.view = ViewState::Library;
+    state.domains.ui.state.scope = Scope::Library(id);
+    state.domains.ui.state.current_library_id = Some(id);
+    let s = state.catalog.surface.as_mut().unwrap();
+    s.reset();
+    let task = s.visit(CatalogRoute::Titles { library }).unwrap();
+    drive(state, task).await;
+}
+
 async fn control(state: &mut State, input: PlayerMessage) {
     let task = update_player(state, input).task;
     drive(state, task).await;
@@ -253,7 +444,14 @@ async fn advance(state: &mut State, video: bool, until_ms: u64) {
 async fn stop(state: &mut State) {
     control(state, PlayerMessage::Pause).await;
     control(state, PlayerMessage::NavigateBack).await;
-    assert!(visible(state), "player did not return to the catalog");
+    assert!(
+        visible(state),
+        "player did not return to the selected library"
+    );
+    assert!(
+        surface(state).detail.is_some(),
+        "lost detail on playback return"
+    );
     assert!(
         state.catalog.pending.is_none(),
         "final position still pending"
@@ -278,6 +476,66 @@ fn displayed_cover(state: &State) -> (u32, u32) {
     (image.width(), image.height())
 }
 
+/// Opening the same installation without the service must leave only the
+/// indexed library choices, even after an owner used it on an earlier run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "driven by the server's desktop_client_catalog_trial"]
+async fn inactive_personal_libraries() {
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    let values = input.split_whitespace().collect::<Vec<_>>();
+    let &[endpoint, owner, token] = values.as_slice() else {
+        panic!("test server required")
+    };
+    assert!(endpoint.starts_with("http://127.0.0.1:"));
+    let mut state = signed_in(endpoint, owner, token).await;
+    assert!(surface(&state).session.is_none());
+    let rejected = surface(&state).id;
+    load_ordinary(&mut state).await;
+    dispatch(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into(),
+    )
+    .await;
+    assert!(!visible(&state));
+    let choices: Vec<_> = destinations::browse_libraries(&state).collect();
+    assert!(choices.iter().any(|row| row.name == "Offline films"));
+    assert!(choices.iter().any(|row| row.name == "Offline TV"));
+    assert!(
+        choices
+            .iter()
+            .all(|row| !row.personal && row.name != "Personal Videos")
+    );
+    settings(&mut state).await;
+    assert!(management_rows(&state, false).is_empty());
+    click(&mut state, "Create Library").await;
+    assert!(state.domains.library.state.library_form_data.is_some());
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            state.window_size,
+            crate::view::view(&state, iced::window::Id::unique()),
+        );
+        assert!(
+            ui.click(iced_test::selector::id("library-type-PersonalVideos"))
+                .is_err()
+        );
+        assert!(
+            ui.click(iced_test::selector::id("library-type-Movies"))
+                .is_ok()
+        );
+    }
+    // A stale event cannot commit a private kind through the movie form.
+    dispatch(
+        &mut state,
+        SettingsUiMessage::UpdateLibraryFormType(PERSONAL.into()).into(),
+    )
+    .await;
+    assert!(!personal_form(&state) && !can_create(&state));
+    assert_eq!(surface(&state).id, rejected);
+    assert!(surface(&state).session.is_none() && !surface(&state).busy);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "driven by the server's desktop_client_catalog_trial"]
 async fn desktop_client_catalog_trial() {
@@ -291,11 +549,37 @@ async fn desktop_client_catalog_trial() {
     };
     assert!(endpoint.starts_with("http://127.0.0.1:"));
     let mut state = client(endpoint, owner, token).await;
-    click(&mut state, "New Personal Videos").await;
+    assert!(!visible(&state) && libraries(&state).next().is_none());
+    settings(&mut state).await;
+    click(&mut state, "Create Library").await;
+    dispatch(
+        &mut state,
+        SettingsUiMessage::UpdateLibraryFormName("Personal Videos".into())
+            .into(),
+    )
+    .await;
+    click(&mut state, "library-type-PersonalVideos").await;
     assert_eq!(surface(&state).sources[0].name, "Family");
     click(&mut state, "Add folder").await;
-    click(&mut state, "Create private library").await;
-    click(&mut state, "Scan folders").await;
+    // Changing settings sections should retain this draft just like Movies.
+    use crate::domains::settings::SettingsSection;
+    for section in [SettingsSection::Display, SettingsSection::Libraries] {
+        dispatch(
+            &mut state,
+            SettingsUiMessage::NavigateToSection(section).into(),
+        )
+        .await;
+        assert_eq!(surface(&state).roots, ["Family"]);
+        assert!(surface(&state).page.is_none());
+    }
+    assert!(can_submit(&state));
+    click(&mut state, "Create Library").await;
+    assert!(state.domains.library.state.library_form_data.is_none());
+    assert!(!visible(&state) && management_rows(&state, false).len() == 1);
+    assert!(surface(&state).page.is_none());
+    click(&mut state, "Start scan").await;
+    assert!(surface(&state).page.is_none());
+    browse(&mut state).await;
     click(&mut state, "Lake").await;
     let (target, old) = cover(&state);
     assert_eq!(displayed_cover(&state), (48, 64));
@@ -303,7 +587,7 @@ async fn desktop_client_catalog_trial() {
     // Recovery in the ordinary player can claim this output after the
     // control was rendered. Do not reset it or mint a private session.
     state.domains.player.state.ordinary_recovery_pending = true;
-    send(&mut state, stale.clone()).await;
+    dispatch(&mut state, stale.clone()).await;
     assert!(state.domains.player.state.ordinary_recovery_pending);
     assert!(state.catalog.pending.is_none());
     state.domains.player.state.ordinary_recovery_pending = false;
@@ -337,18 +621,18 @@ async fn desktop_client_catalog_trial() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     click(&mut state, "Back").await;
-    click(&mut state, "Scan folders").await;
+    settings(&mut state).await;
+    click(&mut state, "Start scan").await;
+    browse(&mut state).await;
     click(&mut state, "Lake").await;
     let rescanned = cover(&state);
     assert_eq!(rescanned.0, updated.0);
     assert_ne!(rescanned.1, updated.1);
     assert_eq!(displayed_cover(&state), (84, 64));
-    send(&mut state, stale).await;
+    dispatch(&mut state, stale).await;
     assert!(state.catalog.pending.is_none());
     let mut second = client(endpoint, owner, independent).await;
-    click(&mut second, "Personal Videos").await;
-    click(&mut second, "Lake").await;
-    click(&mut second, "Play / resume").await;
+    television(&mut second).await;
     let resume = second
         .catalog
         .pending
@@ -371,10 +655,14 @@ async fn desktop_client_catalog_trial() {
             .all(|f| f.id != target.library)
     );
     click(&mut state, "Back").await;
+    settings(&mut state).await;
     click(&mut state, "Manage access").await;
     click(&mut state, "Grant access").await;
     guest = client(endpoint, other, viewer).await;
-    click(&mut guest, "Personal Videos").await;
+    assert!(surface(&guest).controls.owned.is_empty());
+    let private = libraries(&guest).next().unwrap().0;
+    browse(&mut guest).await;
+    assert!(management_rows(&guest, false).is_empty());
     click(&mut guest, "Lake").await;
     click(&mut guest, "Play / resume").await;
     assert!(
@@ -402,10 +690,22 @@ async fn desktop_client_catalog_trial() {
             .session
             .is_none()
     );
-    assert!(guest.catalog.surface.is_none() && guest.catalog.pending.is_none());
-    click(&mut state, "Back").await;
-    click(&mut state, "Back").await;
-    click(&mut state, "Sound").await;
+    assert!(!visible(&guest) && guest.catalog.pending.is_none());
+    assert!(libraries(&guest).next().is_none());
+    assert_ne!(guest.domains.ui.state.scope, Scope::Library(private));
+    // A stale menu activation cannot turn a withdrawn ID into a film tab.
+    dispatch(
+        &mut guest,
+        UiShellMessage::SelectDestination(Destination::Browse(private)).into(),
+    )
+    .await;
+    assert_ne!(guest.domains.ui.state.scope, Scope::Library(private));
+    assert_ne!(
+        guest.domains.ui.state.library_surfaces.browse_library,
+        Some(private)
+    );
+    click(&mut state, "Done").await;
+    adapter(&mut state, "Sound").await;
     click(&mut state, "Piano").await;
     click(&mut state, "Play / resume").await;
     advance(&mut state, false, 3300).await;
@@ -413,7 +713,7 @@ async fn desktop_client_catalog_trial() {
     // Same-title movie and series share their raw UUID. Follow the
     // regular detail handoff for each kind, including the ordered TV path.
     let mut films = client(endpoint, owner, independent).await;
-    click(&mut films, "Offline films").await;
+    adapter(&mut films, "Offline films").await;
     click(&mut films, "Alpha").await;
     let film = &surface(&films).detail.as_ref().unwrap().summary;
     assert_eq!(film.kind, "film.movie");
@@ -425,7 +725,7 @@ async fn desktop_client_catalog_trial() {
     load_ordinary(&mut films).await;
     click(&mut films, "Full details").await;
     assert!(
-        films.catalog.surface.is_none(),
+        !visible(&films),
         "movie handoff failed: {:?}",
         surface(&films).notice
     );
@@ -434,7 +734,8 @@ async fn desktop_client_catalog_trial() {
     );
     let mut tv = client(endpoint, owner, independent).await;
     load_ordinary(&mut tv).await;
-    click(&mut tv, "Offline TV").await;
+    switch_libraries(&mut tv).await;
+    adapter(&mut tv, "Offline TV").await;
     click(&mut tv, "Alpha").await;
     let series = &surface(&tv).detail.as_ref().unwrap().summary;
     assert_eq!(series.kind, "tv.series");
@@ -448,7 +749,7 @@ async fn desktop_client_catalog_trial() {
     let episode_id = episode.target.item.clone();
     click(&mut tv, "Full details").await;
     assert!(
-        tv.catalog.surface.is_none(),
+        !visible(&tv),
         "episode handoff failed: {:?}",
         surface(&tv).notice
     );
@@ -458,7 +759,7 @@ async fn desktop_client_catalog_trial() {
 
     let late = press(&state, "Play / resume");
     fixture::unbind(&mut state);
-    send(&mut state, late).await;
+    dispatch(&mut state, late).await;
     assert!(state.catalog.surface.is_none() && state.catalog.pending.is_none());
 }
 fn surface_mut_for_tick(state: &mut State) {

@@ -39,6 +39,7 @@ pub fn update_shell_ui(
     if state.interface_mode.is_tenfoot()
         && matches!(state.domains.ui.state.view, ViewState::Library)
         && state.domains.ui.state.scope == Scope::BrowseAll
+        && !super::destinations::awaiting_choice(state)
     {
         let destination = super::destinations::browse_destination(state)
             .unwrap_or_else(|| {
@@ -280,8 +281,9 @@ fn update_shell_ui_inner(
         UiShellMessage::RetryBrowseQuery(library_id) => {
             if !matches!(state.domains.ui.state.view, ViewState::Library)
                 || state.domains.ui.state.scope != Scope::Library(library_id)
-                || !super::destinations::browse_libraries(state)
-                    .any(|library| library.id == library_id)
+                || !super::destinations::browse_libraries(state).any(
+                    |library| !library.personal && library.id == library_id,
+                )
             {
                 return DomainUpdateResult::task(Task::none());
             }

@@ -59,7 +59,7 @@ fn update_ui_inner(
         message,
         UiMessage::Shell(super::shell_ui::UiShellMessage::NavigateBack)
     ) {
-        if super::catalog::visible(state) {
+        if super::catalog::handles_back(state) {
             return super::catalog::back(state);
         }
         if state.domains.player.state.catalog_playback

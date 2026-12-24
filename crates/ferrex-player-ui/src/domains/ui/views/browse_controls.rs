@@ -1,6 +1,7 @@
 //! Desktop Browse header. Query and Save owners retain authority.
 pub(crate) mod native;
 use super::{components::primitives, header, library_surface};
+use crate::domains::ui::catalog;
 use crate::{
     common::{
         input_focus,
@@ -12,7 +13,7 @@ use crate::{
         shell_ui::{
             Destination, Scope, UiShellMessage, destinations, update_shell_ui,
         },
-        theme::{self, FerrexTheme},
+        theme::FerrexTheme,
         types::ViewState,
         widgets::{
             keyboard_action::keyboard_action_with_id, sort_dropdown::SortOption,
@@ -94,6 +95,14 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     if !active(state) {
         return DomainUpdateResult::task(Task::none());
     }
+    if (catalog::visible(state) || destinations::awaiting_choice(state))
+        && matches!(
+            m,
+            Message::Toggle(Menu::Filters | Menu::Sort) | Message::Pick(_)
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     match m {
         Message::Measured(height) => {
             library_surface::retained_mut(state).browse_controls.height =
@@ -138,6 +147,12 @@ pub fn update(state: &mut State, m: Message) -> DomainUpdateResult {
     }
 }
 pub(super) fn result_count(state: &State) -> String {
+    if catalog::visible(state) {
+        return "Personal Videos".to_owned();
+    }
+    if destinations::awaiting_choice(state) {
+        return String::new();
+    }
     if super::library::no_libraries(state) {
         return "No libraries".into();
     }
@@ -295,7 +310,9 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
 fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let id = library_surface::current_surface(state).unwrap();
-    let mode = library_surface::retained(state).preferences.mode(id);
+    let mode = catalog::mode(state).unwrap_or_else(|| {
+        library_surface::retained(state).preferences.mode(id)
+    });
     let summary = crate::domains::ui::widgets::library_menu::sort_summary_label(
         state.domains.ui.state.sort_by,
         state.domains.ui.state.sort_order,
@@ -439,7 +456,9 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         let m: UiMessage = if mode == choice {
             UiMessage::NoOp
         } else {
-            LibraryUiMessage::SetViewMode(id, choice).into()
+            catalog::layout(state, choice).unwrap_or_else(|| {
+                LibraryUiMessage::SetViewMode(id, choice).into()
+            })
         };
         let b = keyboard_action_with_id(
             button(
@@ -477,18 +496,21 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         )
         .into()
     }));
-    row![
+    let mut group = row![
         library_picker(state, compact),
-        count_label(state, 14.0 * scale),
-        layout,
-        save,
-        sort,
-        filter
-    ]
-    .spacing(0)
-    .align_y(iced::Alignment::Center)
-    .width(Length::Fill)
-    .into()
+        count_label(state, 14.0 * scale)
+    ];
+    if !destinations::awaiting_choice(state) {
+        group = group.push(layout);
+        if !catalog::visible(state) {
+            group = group.push(save).push(sort).push(filter);
+        }
+    }
+    group
+        .spacing(0)
+        .align_y(iced::Alignment::Center)
+        .width(Length::Fill)
+        .into()
 }
 
 /// Count metadata consumes only the flexible space between the picker and actions.
@@ -532,14 +554,15 @@ pub(super) fn count_label(
 fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let scope = state.domains.ui.state.scope;
+    let choosing = destinations::awaiting_choice(state);
     let label = destinations::browse_libraries(state)
         .find(|library| Some(library.id) == scope.lib_id())
         .map(|library| library.name.as_str())
         .unwrap_or(match scope {
-            Scope::BrowseAll => "All libraries",
+            Scope::BrowseAll if !choosing => "All libraries",
             _ => "Choose library",
         });
-    let display = if compact && matches!(scope, Scope::BrowseAll) {
+    let display = if compact && !choosing && matches!(scope, Scope::BrowseAll) {
         "All"
     } else {
         label

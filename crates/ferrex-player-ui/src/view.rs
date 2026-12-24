@@ -186,10 +186,6 @@ fn view_content(
             .into();
     }
 
-    if crate::domains::ui::catalog::visible(state) {
-        return crate::domains::ui::catalog::view(state);
-    }
-
     // Get the view content. In 10-foot mode, authenticated shell-like
     // views converge on the TV Home surface while detail/player paths keep
     // their dedicated routes.

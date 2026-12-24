@@ -676,17 +676,6 @@ pub(super) fn desktop_primary_parts<'a>(
             width,
         ));
     }
-    navigation = navigation.push(
-        container(header_icon(
-            Icon::Clapperboard,
-            "Personal Videos and catalog",
-            crate::domains::ui::catalog::entry(state),
-            false,
-            scale,
-            width,
-        ))
-        .id("catalog-open"),
-    );
     let mut tools = row![
         header_icon(
             Icon::Search,

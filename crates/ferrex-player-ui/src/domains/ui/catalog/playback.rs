@@ -202,7 +202,7 @@ pub(super) fn start(
         .with_header("Authorization", prepared.local.authorization())
         .with_audio_only(!playback.video)
         .with_title(if playback.video {
-            "Catalog video"
+            "Personal video"
         } else {
             "Audio"
         });
@@ -400,10 +400,11 @@ pub(super) fn revoke(state: &mut State) -> Task<DomainMessage> {
     {
         state.domains.ui.state.toast_manager.push(
             crate::domains::ui::feedback_ui::ToastNotification::warning(
-                "Playback stopped. Refresh the catalog to check access and availability."
+                "Playback stopped. Refresh the library to check access and availability."
             ),Duration::from_secs(6));
     }
     crate::remote::catalog_output(state, false);
+    super::clear_selection(state);
     state.catalog = Default::default();
     let player = &mut state.domains.player.state;
     if player.catalog_playback {
