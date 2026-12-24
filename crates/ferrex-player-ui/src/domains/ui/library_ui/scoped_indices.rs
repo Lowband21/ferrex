@@ -135,13 +135,18 @@ pub(crate) fn start(state: &mut State, id: LibraryId) -> Task<DomainMessage> {
         filters: filters.clone(),
         authority: authority.clone(),
     });
-    let read = state.api_service.catalog_index(AllLibraryIndicesRequest {
-        schema_version: ALL_LIBRARY_INDEX_VERSION,
-        request_id: request,
-        library_id: Some(id),
-        filters,
-        expected: None,
-    });
+    let read = state.api_service.browse_page(
+        AllLibraryIndicesRequest {
+            schema_version: ALL_LIBRARY_INDEX_VERSION,
+            request_id: request,
+            library_id: Some(id),
+            filters,
+            expected: None,
+        },
+        crate::domains::ui::views::library_surface::card_summaries::first_cards(
+            state,
+        ),
+    );
     Task::perform(read, move |result| {
         DomainMessage::Ui(
             LibraryUiMessage::ScopedIndexLoaded(

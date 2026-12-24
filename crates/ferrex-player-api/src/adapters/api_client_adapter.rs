@@ -541,6 +541,24 @@ impl ApiService for ApiClientAdapter {
         Box::pin(self.client.history_session(account_id, server_id))
     }
 
+    fn browse_page(
+        &self,
+        request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest,
+        first_cards: usize,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::catalog_indices::BrowsePage,
+                        crate::catalog_indices::IndexReadError,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(self.client.browse_page(request, first_cards))
+    }
+
     fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>>{
         Box::pin(self.client.catalog_index(request))
     }

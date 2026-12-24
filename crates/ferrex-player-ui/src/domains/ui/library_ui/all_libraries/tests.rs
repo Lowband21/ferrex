@@ -147,7 +147,7 @@ async fn an_index_naming_a_newer_policy_asks_the_lifecycle_to_verify_access_now(
         super::super::LibraryUiMessage::AllLibrariesLoaded(
             request,
             authority,
-            Ok(response),
+            Ok(response.into()),
         ),
     )
     .task;

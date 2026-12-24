@@ -694,23 +694,20 @@ thread_local! {
     /// Test-only witness for the one-demand-per-reducer-tail invariant.
     static ENSURE_BROWSE_CALLS: Cell<usize> = const { Cell::new(0) };
 }
-/// Bound visible/overscan summaries for both server-owned Browse scopes.
-pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
-    #[cfg(test)]
-    ENSURE_BROWSE_CALLS.with(|calls| calls.set(calls.get() + 1));
+fn browse_viewport(
+    state: &State,
+) -> Option<(super::SurfaceGeometry, super::SurfaceState)> {
     if !matches!(state.domains.ui.state.view, ViewState::Library) {
-        return Task::none();
+        return None;
     }
-    let Some(id) = super::current_surface(state) else {
-        return Task::none();
-    };
+    let id = super::current_surface(state)?;
     let mode = super::retained(state).preferences.mode(id);
     if support(state) != Some(true)
         || (!state.interface_mode.is_tenfoot()
             && mode == super::ViewMode::Posters
             && !indexed_browse(state))
     {
-        return Task::none();
+        return None;
     }
     let mut surface = super::retained(state)
         .surfaces
@@ -729,6 +726,82 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         )
     } else {
         super::super::library::geometry(state, mode, state.window_size.width)
+    };
+    Some((geometry, surface))
+}
+
+/// A short prefix helps a cold first viewport only. A retained index or
+/// scroll offset already has its own window, handled by ensure_browse.
+pub(crate) fn first_cards(state: &State) -> usize {
+    if active_stamp(state).is_some() || !indexed_browse(state) {
+        return 0;
+    }
+    let Some((geometry, surface)) = browse_viewport(state) else {
+        return 0;
+    };
+    if surface.scroll_y > 0.0 {
+        return 0;
+    }
+    geometry.visible(MEDIA_CARDS_LIMIT, &surface).len()
+}
+
+/// Only a successfully installed index can own inline cards. Rebuild the
+/// expected identities from its ordered, authorized keys. Ignore an invalid
+/// prefix and let the normal window demand fill any remaining holes.
+pub(crate) fn install_first(
+    state: &mut State,
+    request: Uuid,
+    response: CardSummaryResponse,
+) {
+    if !matches!(state.domains.ui.state.view, ViewState::Library)
+        || !indexed_browse(state)
+    {
+        return;
+    }
+    let applied = match state.domains.ui.state.scope {
+        Scope::BrowseAll => all_libraries::applied(state),
+        Scope::Library(id) => {
+            scoped_indices::applied(state, id).map(AsRef::as_ref)
+        }
+        _ => None,
+    };
+    let Some(applied) = applied.filter(|a| a.request == request) else {
+        return;
+    };
+    let Some(authority) = applied.authority.snapshot.clone() else {
+        return;
+    };
+    let keys = applied
+        .index
+        .movies
+        .iter()
+        .chain(&applied.index.series)
+        .take(response.wire.items.len().min(MEDIA_CARDS_LIMIT));
+    if keys.clone().zip(&response.wire.items).any(|(key, item)| {
+        item.library_id.is_some_and(|id| id != key.library_id)
+    }) {
+        return;
+    }
+    let expected = CardSummaryRequest {
+        authority,
+        wire: ResolveMediaCardsRequest {
+            schema_version: MEDIA_CARDS_VERSION,
+            request_id: request,
+            media_ids: keys.map(|key| key.media_id).collect(),
+            expected: Some(applied.stamp.clone()),
+        },
+    };
+    if expected.validate_response(&response).is_ok() {
+        store(state, response);
+    }
+}
+
+/// Bound visible/overscan summaries for both server-owned Browse scopes.
+pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
+    #[cfg(test)]
+    ENSURE_BROWSE_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let Some((geometry, surface)) = browse_viewport(state) else {
+        return Task::none();
     };
     let ids = match state.domains.ui.state.scope {
         Scope::BrowseAll => all_libraries::applied(state)
@@ -780,6 +853,34 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
     };
     ensure(state, ids)
 }
+fn store(state: &mut State, response: CardSummaryResponse) {
+    let c = cache_mut(state);
+    if c.stamp.as_ref().is_some_and(|s| s != &response.wire.stamp) {
+        c.clear_cards();
+    }
+    c.stamp = Some(response.wire.stamp.clone());
+    c.receipt_fence = response.session_fence;
+    c.error = None;
+    for card in response.wire.items {
+        let bytes = retained_bytes(&card);
+        c.tick.set(c.tick.get().wrapping_add(1));
+        if let Some(old) = c.entries.remove(&card.media_id) {
+            c.bytes -= old.bytes;
+        }
+        c.bytes += bytes;
+        c.entries.insert(
+            card.media_id,
+            Entry {
+                card,
+                stamp: response.wire.stamp.clone(),
+                touched: Cell::new(c.tick.get()),
+                bytes,
+            },
+        );
+    }
+    c.trim();
+}
+
 pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
         Message::CapabilitiesLoaded(request, login, result) => {
@@ -831,36 +932,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
                 Ok(response)
             });
             match result {
-                Ok(response) => {
-                    let c = cache_mut(state);
-                    if c.stamp
-                        .as_ref()
-                        .is_some_and(|s| s != &response.wire.stamp)
-                    {
-                        c.clear_cards();
-                    }
-                    c.stamp = Some(response.wire.stamp.clone());
-                    c.receipt_fence = response.session_fence;
-                    c.error = None;
-                    for card in response.wire.items {
-                        let bytes = retained_bytes(&card);
-                        c.tick.set(c.tick.get().wrapping_add(1));
-                        if let Some(old) = c.entries.remove(&card.media_id) {
-                            c.bytes -= old.bytes;
-                        }
-                        c.bytes += bytes;
-                        c.entries.insert(
-                            card.media_id,
-                            Entry {
-                                card,
-                                stamp: response.wire.stamp.clone(),
-                                touched: Cell::new(c.tick.get()),
-                                bytes,
-                            },
-                        );
-                    }
-                    c.trim();
-                }
+                Ok(response) => store(state, response),
                 Err(_) => {
                     let c = cache_mut(state);
                     c.failed = flight

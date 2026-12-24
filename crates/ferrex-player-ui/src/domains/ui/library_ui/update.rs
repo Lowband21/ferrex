@@ -19,6 +19,35 @@ use crate::{
 use super::query_state;
 use ferrex_core::player_prelude::{SortOrder, UiResolution, UiWatchStatus};
 
+fn loaded_page(
+    state: &mut State,
+    library: Option<ferrex_core::player_prelude::LibraryId>,
+    request: uuid::Uuid,
+    authority: crate::common::messages::ContentTaskAuthority,
+    page: Result<
+        ferrex_player_api::catalog_indices::BrowsePage,
+        ferrex_player_api::catalog_indices::IndexReadError,
+    >,
+) -> DomainUpdateResult {
+    let (result, first) = match page {
+        Ok(page) => (Ok(page.index), page.first_cards),
+        Err(error) => (Err(error), None),
+    };
+    let stale = super::all_libraries::newer_policy(&result, &authority);
+    let loaded = match library {
+        Some(id) => {
+            super::scoped_indices::loaded(state, id, request, authority, result)
+        }
+        None => super::all_libraries::loaded(state, request, authority, result),
+    };
+    if let Some(cards) = first {
+        super::super::views::library_surface::card_summaries::install_first(
+            state, request, cards,
+        );
+    }
+    DomainUpdateResult::task(Task::batch([stale, loaded]))
+}
+
 pub fn update_library_ui(
     state: &mut State,
     message: LibraryUiMessage,
@@ -30,9 +59,7 @@ pub fn update_library_ui(
         LibraryUiMessage::BrowseAction(value) => return super::browse_actions::update(state, value),
         LibraryUiMessage::CatalogueBootstrap(value) => DomainUpdateResult::task(crate::domains::ui::views::library_surface::catalogue_bootstrap::update(state, value)),
         LibraryUiMessage::ScopedIndexLoaded(id, request, authority, result) => {
-            let stale = super::all_libraries::newer_policy(&result, &authority);
-            let loaded = super::scoped_indices::loaded(state, id, request, authority, result);
-            DomainUpdateResult::task(Task::batch([stale, loaded]))
+            loaded_page(state, Some(id), request, authority, result)
         }
         LibraryUiMessage::CardSummaries(value) => {
             let summaries = crate::domains::ui::views::library_surface::card_summaries::update(state, value);
@@ -58,12 +85,7 @@ pub fn update_library_ui(
             DomainUpdateResult::task(super::all_libraries::retry(state))
         }
         LibraryUiMessage::AllLibrariesLoaded(request, authority, result) => {
-            let stale =
-                super::all_libraries::newer_policy(&result, &authority);
-            let loaded = super::all_libraries::loaded(
-                state, request, authority, result,
-            );
-            DomainUpdateResult::task(Task::batch([stale, loaded]))
+            loaded_page(state, None, request, authority, result)
         }
         LibraryUiMessage::BeginBrowseSave => {
             let Some(capture) = query_state::capture_browse_save(state) else {

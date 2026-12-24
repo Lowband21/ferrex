@@ -178,6 +178,13 @@ fn normalized_home_fixture_query(
     }
     Some(query)
 }
+#[derive(Clone, Copy, Debug)]
+enum Prefix {
+    Legacy,
+    Inline,
+    Broken,
+    Oversized,
+}
 struct HttpFixture {
     body_bytes: Arc<AtomicU64>,
     url: String,
@@ -188,6 +195,7 @@ struct HttpFixture {
     list_available: Arc<AtomicBool>,
     access_available: Arc<AtomicBool>,
     preparing: Arc<AtomicBool>,
+    first_cards: Arc<Mutex<Prefix>>,
     rich: Arc<AtomicBool>,
     supported: Arc<AtomicBool>,
     home_supported: Arc<AtomicBool>,
@@ -228,6 +236,8 @@ impl HttpFixture {
         let serve_access = access_available.clone();
         let preparing = Arc::new(AtomicBool::new(false));
         let prepare_once = preparing.clone();
+        let first_cards = Arc::new(Mutex::new(Prefix::Legacy));
+        let send_first = first_cards.clone();
         let rich = Arc::new(AtomicBool::new(false));
         let rich_enabled = rich.clone();
         let supported = Arc::new(AtomicBool::new(true));
@@ -455,6 +465,26 @@ impl HttpFixture {
                     catalog_sequence: catalog_revision.load(Ordering::SeqCst),
                     watch_sequence: watch_revision.load(Ordering::SeqCst),
                 };
+                let summary = |id| {
+                    let media =
+                        movies.iter().find(|m| m.media_id() == id).unwrap();
+                    ResolvedMediaCard {
+                        media_id: id,
+                        library_id: Some(owner(media)),
+                        summary: Some(MediaCardSummary {
+                            title: format!("Distinct summary {id}"),
+                            year: Some(2026),
+                            synopsis: Some(format!(
+                                "Unique synopsis for {id}: 東京 and Unicode retain native shaping."
+                            )),
+                            poster_iid: Some(Uuid::from_u128(80)),
+                            backdrop_iid: Some(Uuid::from_u128(81)),
+                            theme_color: None,
+                            available_seasons: None,
+                            number_of_seasons: None,
+                        }),
+                    }
+                };
                 let response = match path.as_str() {
                     "/api/v1/channels/capabilities" => {
                         let mut capability=serde_json::to_value(ferrex_core::api::types::channels::ChannelCapabilities::default()).unwrap();
@@ -572,81 +602,129 @@ impl HttpFixture {
                             .map(|m| m.media_id)
                             .collect::<Vec<_>>();
                         let observation = BrowseCollectionObservation { query_hash: ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash: ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count: items.len(), authority: ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id: grant.server_id, policy_revision: grant.policy_revision, corpus_revision: grant.corpus_revision } };
-                        Some(
-                            serde_json::to_value(AllLibraryIndicesResponse {
-                                schema_version: 1,
-                                request_id: req.request_id,
-                                stamp,
-                                movies: items
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(i, m)| {
-                                        matches!(m.media_id, MediaID::Movie(_))
-                                            .then_some(i as u32)
-                                    })
-                                    .collect(),
-                                series: items
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(i, m)| {
-                                        matches!(m.media_id, MediaID::Series(_))
-                                            .then_some(i as u32)
-                                    })
-                                    .collect(),
-                                counts: CatalogPartitionCounts {
-                                    movies: CatalogPartitionCount {
-                                        total: items
-                                            .iter()
-                                            .filter(|m| {
-                                                matches!(
-                                                    m.media_id,
-                                                    MediaID::Movie(_)
-                                                )
-                                            })
-                                            .count(),
-                                        matched: items
-                                            .iter()
-                                            .filter(|m| {
-                                                matches!(
-                                                    m.media_id,
-                                                    MediaID::Movie(_)
-                                                )
-                                            })
-                                            .count(),
-                                    },
-                                    series: CatalogPartitionCount {
-                                        total: items
-                                            .iter()
-                                            .filter(|m| {
-                                                matches!(
-                                                    m.media_id,
-                                                    MediaID::Series(_)
-                                                )
-                                            })
-                                            .count(),
-                                        matched: items
-                                            .iter()
-                                            .filter(|m| {
-                                                matches!(
-                                                    m.media_id,
-                                                    MediaID::Series(_)
-                                                )
-                                            })
-                                            .count(),
-                                    },
+                        let index = AllLibraryIndicesResponse {
+                            schema_version: 1,
+                            request_id: req.request_id,
+                            stamp,
+                            movies: items
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, m)| {
+                                    matches!(m.media_id, MediaID::Movie(_))
+                                        .then_some(i as u32)
+                                })
+                                .collect(),
+                            series: items
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, m)| {
+                                    matches!(m.media_id, MediaID::Series(_))
+                                        .then_some(i as u32)
+                                })
+                                .collect(),
+                            counts: CatalogPartitionCounts {
+                                movies: CatalogPartitionCount {
+                                    total: items
+                                        .iter()
+                                        .filter(|m| {
+                                            matches!(
+                                                m.media_id,
+                                                MediaID::Movie(_)
+                                            )
+                                        })
+                                        .count(),
+                                    matched: items
+                                        .iter()
+                                        .filter(|m| {
+                                            matches!(
+                                                m.media_id,
+                                                MediaID::Movie(_)
+                                            )
+                                        })
+                                        .count(),
                                 },
-                                items,
-                                complete: true,
-                                normalized_query: Some(query),
-                                observation: Some(observation),
+                                series: CatalogPartitionCount {
+                                    total: items
+                                        .iter()
+                                        .filter(|m| {
+                                            matches!(
+                                                m.media_id,
+                                                MediaID::Series(_)
+                                            )
+                                        })
+                                        .count(),
+                                    matched: items
+                                        .iter()
+                                        .filter(|m| {
+                                            matches!(
+                                                m.media_id,
+                                                MediaID::Series(_)
+                                            )
+                                        })
+                                        .count(),
+                                },
+                            },
+                            items,
+                            complete: true,
+                            normalized_query: Some(query),
+                            observation: Some(observation),
+                        };
+                        let count = head.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            if !name.eq_ignore_ascii_case(FIRST_CARDS_V1) {
+                                return None;
+                            }
+                            value.trim().parse::<usize>().ok()
+                        });
+                        let prefix = *send_first.lock().unwrap();
+                        if let Some(n) =
+                            count.filter(|_| !matches!(prefix, Prefix::Legacy))
+                        {
+                            assert!((1..=MEDIA_CARDS_LIMIT).contains(&n));
+                            let first_cards = ResolveMediaCardsResponse {
+                                schema_version: MEDIA_CARDS_VERSION,
+                                request_id: index.request_id,
+                                stamp: index.stamp.clone(),
+                                items: index
+                                    .movies
+                                    .iter()
+                                    .chain(&index.series)
+                                    .take(n)
+                                    .map(|&i| {
+                                        summary(
+                                            index.items[i as usize].media_id,
+                                        )
+                                    })
+                                    .collect(),
+                            };
+                            let mut data = serde_json::to_value(BrowsePageV1 {
+                                index,
+                                first_cards,
                             })
-                            .unwrap(),
-                        )
+                            .unwrap();
+                            match prefix {
+                                Prefix::Broken => {
+                                    data["first_cards"] =
+                                        serde_json::json!({"items":123})
+                                }
+                                Prefix::Oversized => {
+                                    data["first_cards"]["items"][0]["summary"]
+                                        ["title"] = "a"
+                                        .repeat(MEDIA_CARDS_MAX_RESPONSE_BYTES)
+                                        .into()
+                                }
+                                _ => {}
+                            }
+                            Some(data)
+                        } else {
+                            Some(serde_json::to_value(index).unwrap())
+                        }
                     }
                     "/api/v1/media/cards:resolve" => {
                         let req: ResolveMediaCardsRequest =
                             serde_json::from_value(body).unwrap();
-                        let items = req.media_ids.into_iter().map(|id| { let media = movies.iter().find(|m| m.media_id() == id).unwrap(); ResolvedMediaCard { media_id: id, library_id: Some(owner(media)), summary: Some(MediaCardSummary { title: format!("Distinct summary {id}"), year: Some(2026), synopsis: Some(format!("Unique synopsis for {id}: 東京 and Unicode retain native shaping.")), poster_iid: Some(Uuid::from_u128(80)), backdrop_iid: Some(Uuid::from_u128(81)), theme_color: None, available_seasons: None, number_of_seasons: None, }) } }).collect();
+                        let items =
+                            req.media_ids.into_iter().map(summary).collect();
                         Some(
                             serde_json::to_value(ResolveMediaCardsResponse {
                                 schema_version: 1,
@@ -721,6 +799,7 @@ impl HttpFixture {
             access_available,
             thread: Some(thread),
             preparing,
+            first_cards,
             rich,
             supported,
             home_supported,
@@ -879,6 +958,9 @@ fn assert_no_rich(calls: &Calls) {
         "passive Wide made a rich request"
     );
 }
+#[path = "first_cards_tests.rs"]
+mod first_cards_tests;
+
 #[tokio::test]
 async fn cold_all_prepares_only_the_clicked_identity_in_both_layouts() {
     for mode in [ViewMode::Wide, ViewMode::Posters] {
@@ -2101,94 +2183,111 @@ async fn first_display_profile_browse() {
     use std::time::Instant;
     for mode in [ViewMode::Posters, ViewMode::Wide] {
         for run in 0..7 {
-            let (mut state, server, libraries) =
-                fixture_with_metadata(4000, 2, 1024).await;
-            metadata(&mut state, libraries).await;
-            capabilities(&mut state).await;
-            library_surface::retained_mut(&mut state).preferences.browse = mode;
-            server.rich.store(true, Ordering::SeqCst);
-            server.calls.lock().unwrap().clear();
-            server.body_bytes.store(0, Ordering::Relaxed);
-            let start = Instant::now();
-            let mut reducer_us = 0;
-            for _ in 0..4 {
-                let tasks = Task::batch([
-                    catalogue_bootstrap::reconcile(&mut state),
-                    card_summaries::ensure_browse(&mut state),
-                    reconcile(&mut state),
-                ]);
-                let responses = startup_outputs(tasks).await;
-                if responses.is_empty() {
-                    break;
+            // Alternate order to put both contracts under the same host load.
+            let mut contracts = [Prefix::Legacy, Prefix::Inline];
+            if run % 2 == 1 {
+                contracts.reverse();
+            }
+            for contract in contracts {
+                let (mut state, server, libraries) =
+                    fixture_with_metadata(4000, 2, 1024).await;
+                metadata(&mut state, libraries).await;
+                capabilities(&mut state).await;
+                library_surface::retained_mut(&mut state).preferences.browse =
+                    mode;
+                *server.first_cards.lock().unwrap() = contract;
+                server.rich.store(true, Ordering::SeqCst);
+                server.calls.lock().unwrap().clear();
+                server.body_bytes.store(0, Ordering::Relaxed);
+                let start = Instant::now();
+                let mut reducer_us = 0;
+                for _ in 0..4 {
+                    let tasks = Task::batch([
+                        catalogue_bootstrap::reconcile(&mut state),
+                        card_summaries::ensure_browse(&mut state),
+                        reconcile(&mut state),
+                    ]);
+                    let responses = startup_outputs(tasks).await;
+                    if responses.is_empty() {
+                        break;
+                    }
+                    let before = Instant::now();
+                    for message in responses {
+                        drop(apply(&mut state, message));
+                    }
+                    reducer_us += before.elapsed().as_micros();
+                    if applied(&state).is_some_and(|index| {
+                        let first = index.index.movies[0];
+                        card_summaries::lookup(
+                            &state,
+                            first.media_id,
+                            Some(first.library_id),
+                        )
+                        .is_some_and(|card| card.summary.is_some())
+                    }) {
+                        break;
+                    }
                 }
-                let before = Instant::now();
-                for message in responses {
-                    drop(apply(&mut state, message));
-                }
-                reducer_us += before.elapsed().as_micros();
-                if applied(&state).is_some_and(|index| {
-                    let first = index.index.movies[0];
+                let ready_ms = start.elapsed().as_secs_f64() * 1000.;
+                let key = applied(&state).unwrap().index.movies[0];
+                assert!(
                     card_summaries::lookup(
                         &state,
-                        first.media_id,
-                        Some(first.library_id),
+                        key.media_id,
+                        Some(key.library_id)
                     )
-                    .is_some_and(|card| card.summary.is_some())
-                }) {
-                    break;
+                    .unwrap()
+                    .summary
+                    .is_some()
+                );
+                let bytes = server.body_bytes.load(Ordering::Relaxed);
+                let (calls, archives) = {
+                    let requests = server.calls.lock().unwrap();
+                    (
+                        requests.len(),
+                        requests
+                            .iter()
+                            .filter(|(path, _)| {
+                                path.ends_with("/movie-batches")
+                                    || path.ends_with("/series-bundles")
+                            })
+                            .count(),
+                    )
+                };
+                assert_eq!(archives, 0);
+                assert_eq!(
+                    calls,
+                    match contract {
+                        Prefix::Inline => 1,
+                        _ => 2,
+                    }
+                );
+                let start = Instant::now();
+                let task = browse_actions::update(
+                    &mut state,
+                    browse_actions::Message::Start(
+                        key,
+                        browse_actions::Action::Details,
+                    ),
+                )
+                .task;
+                if !matches!(
+                    state.domains.ui.state.view,
+                    ViewState::MovieDetail { .. }
+                ) {
+                    let message = output(task).await;
+                    drop(apply(&mut state, message));
                 }
+                assert!(matches!(
+                    state.domains.ui.state.view,
+                    ViewState::MovieDetail { .. }
+                ));
+                println!(
+                    "FIRST_DISPLAY browse {mode:?} run={run} data_ms={ready_ms:.2} reducer_us={reducer_us} requests={calls} archives={archives} bytes={bytes} details_ms={:.2} details_bytes={} contract={contract:?}",
+                    start.elapsed().as_secs_f64() * 1000.,
+                    server.body_bytes.load(Ordering::Relaxed) - bytes
+                );
             }
-            let ready_ms = start.elapsed().as_secs_f64() * 1000.;
-            let key = applied(&state).unwrap().index.movies[0];
-            assert!(
-                card_summaries::lookup(
-                    &state,
-                    key.media_id,
-                    Some(key.library_id)
-                )
-                .unwrap()
-                .summary
-                .is_some()
-            );
-            let bytes = server.body_bytes.load(Ordering::Relaxed);
-            let (calls, archives) = {
-                let requests = server.calls.lock().unwrap();
-                (
-                    requests.len(),
-                    requests
-                        .iter()
-                        .filter(|(path, _)| {
-                            path.ends_with("/movie-batches")
-                                || path.ends_with("/series-bundles")
-                        })
-                        .count(),
-                )
-            };
-            let start = Instant::now();
-            let task = browse_actions::update(
-                &mut state,
-                browse_actions::Message::Start(
-                    key,
-                    browse_actions::Action::Details,
-                ),
-            )
-            .task;
-            if !matches!(
-                state.domains.ui.state.view,
-                ViewState::MovieDetail { .. }
-            ) {
-                let message = output(task).await;
-                drop(apply(&mut state, message));
-            }
-            assert!(matches!(
-                state.domains.ui.state.view,
-                ViewState::MovieDetail { .. }
-            ));
-            println!(
-                "FIRST_DISPLAY browse {mode:?} run={run} data_ms={ready_ms:.2} reducer_us={reducer_us} requests={calls} archives={archives} bytes={bytes} details_ms={:.2} details_bytes={}",
-                start.elapsed().as_secs_f64() * 1000.,
-                server.body_bytes.load(Ordering::Relaxed) - bytes
-            );
         }
     }
 }

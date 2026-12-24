@@ -21,6 +21,7 @@ use ferrex_core::{
             BrowseCollectionObservation, CollectionBrowseQuery,
         },
     },
+    application::lab_selection::canonical_hash_media_ids,
     player_prelude::{MediaID, SortBy, SortOrder},
 };
 use iced::Task;
@@ -199,13 +200,18 @@ fn start(
         filters: filters.clone(),
         authority: authority.clone(),
     });
-    let read = state.api_service.catalog_index(AllLibraryIndicesRequest {
-        library_id: None,
-        schema_version: ALL_LIBRARY_INDEX_VERSION,
-        request_id: request,
-        filters,
-        expected: None,
-    });
+    let read = state.api_service.browse_page(
+        AllLibraryIndicesRequest {
+            library_id: None,
+            schema_version: ALL_LIBRARY_INDEX_VERSION,
+            request_id: request,
+            filters,
+            expected: None,
+        },
+        crate::domains::ui::views::library_surface::card_summaries::first_cards(
+            state,
+        ),
+    );
     Task::perform(read, move |result| {
         DomainMessage::Ui(
             LibraryUiMessage::AllLibrariesLoaded(
@@ -448,8 +454,7 @@ pub(crate) fn validate(
                 .map(|item| item.media_id)
                 .collect::<Vec<_>>();
             let membership_hash =
-                ferrex_core::application::lab_selection::canonical_hash(&ids)
-                    .map_err(|_| invalid())?;
+                canonical_hash_media_ids(&ids).map_err(|_| invalid())?;
             if observation.query_hash != query_hash
                 || observation.ordered_membership_hash != membership_hash
             {

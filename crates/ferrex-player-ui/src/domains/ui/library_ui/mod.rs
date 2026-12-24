@@ -28,7 +28,7 @@ pub enum LibraryUiMessage {
         uuid::Uuid,
         crate::common::messages::ContentTaskAuthority,
         Result<
-            ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
+            ferrex_player_api::catalog_indices::BrowsePage,
             ferrex_player_api::catalog_indices::IndexReadError,
         >,
     ),
@@ -49,7 +49,7 @@ pub enum LibraryUiMessage {
         uuid::Uuid,
         crate::common::messages::ContentTaskAuthority,
         Result<
-            ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
+            ferrex_player_api::catalog_indices::BrowsePage,
             ferrex_player_api::catalog_indices::IndexReadError,
         >,
     ),

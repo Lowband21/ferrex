@@ -233,13 +233,14 @@ impl SurfaceGeometry {
                 as usize)
                 .saturating_sub(1)
                 .min(rows);
-        let end = (((state.scroll_y + state.viewport_height - top).max(0.0)
+        // Apply overscan before clamping to the section. Clamping a
+        // negative bottom first always fetched two Series rows, even
+        // thousands of movies before the Series heading.
+        let end = ((state.scroll_y + state.viewport_height - top)
             / self.row_height)
-            .ceil() as usize
-            + 2)
-        .min(rows)
-        .max(start);
-        start..end
+            .ceil()
+            + 2.0;
+        start..(end.max(0.0) as usize).min(rows).max(start)
     }
     pub fn offset_for(
         &self,

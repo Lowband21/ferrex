@@ -7,6 +7,22 @@ use ferrex_core::api::{routes::v1, types::catalog_indices::*};
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use reqwest::Method;
 
+/// A normal, independently verifiable index and, on supporting servers,
+/// a short set of summaries for its first viewport.
+#[derive(Debug, Clone)]
+pub struct BrowsePage {
+    pub index: AllLibraryIndicesResponse,
+    pub first_cards: Option<crate::media_cards::CardSummaryResponse>,
+}
+impl From<AllLibraryIndicesResponse> for BrowsePage {
+    fn from(index: AllLibraryIndicesResponse) -> Self {
+        Self {
+            index,
+            first_cards: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum IndexReadError {
     Preparing {
@@ -121,6 +137,17 @@ impl ApiClient {
         Output = Result<AllLibraryIndicesResponse, IndexReadError>,
     > + Send
     + 'static {
+        let read = self.browse_page(request, 0);
+        async move { read.await.map(|page| page.index) }
+    }
+
+    pub fn browse_page(
+        &self,
+        request: AllLibraryIndicesRequest,
+        first_cards: usize,
+    ) -> impl std::future::Future<Output = Result<BrowsePage, IndexReadError>>
+    + Send
+    + 'static {
         let lineage = self.capture_native_lineage();
         let client = self.clone();
         async move {
@@ -158,25 +185,22 @@ impl ApiClient {
             }
             let body = serde_json::to_vec(&request)
                 .map_err(|e| IndexReadError::from(e.to_string()))?;
-            // 100k lightweight qualified keys exceed the 1 MiB default used by
-            // small native service responses. Keep this endpoint bounded too.
-            let response: AllLibraryIndicesResponse = client
-                .native_request_bounded(
-                    &lineage,
-                    Method::POST,
-                    v1::libraries::ALL_INDICES,
-                    &[],
-                    Some(&body),
-                    false,
-                    32 * 1024 * 1024,
+            let count = if caps.card_summaries_v1 {
+                first_cards.min(
+                    ferrex_core::api::types::media_cards::MEDIA_CARDS_LIMIT,
                 )
+            } else {
+                0
+            };
+            let page = client
+                .read_page(&lineage, &body, count, &fence)
                 .await
                 .map_err(|e| {
-                    // Any failed read re-probes capabilities next time.
-                    client.index_capabilities.invalidate();
-                    index_error(e, &fence)
-                })?;
-            if response.items.len()
+                // Any failed read re-probes capabilities next time.
+                client.index_capabilities.invalidate();
+                index_error(e, &fence)
+            })?;
+            if page.index.items.len()
                 > caps.max_members.min(ALL_LIBRARY_INDEX_LIMIT)
             {
                 client.index_capabilities.invalidate();
@@ -185,8 +209,70 @@ impl ApiClient {
                     &fence,
                 ));
             }
-            Ok(response)
+            Ok(page)
         }
+    }
+
+    async fn read_page(
+        &self,
+        lineage: &crate::api_client::NativeLineage,
+        body: &[u8],
+        count: usize,
+        fence: &crate::media_cards::CardSessionFence,
+    ) -> Result<BrowsePage, HistoryError> {
+        use crate::{api_client::decode_api_response, history::Delivery};
+        use ferrex_core::api::{
+            ApiResponse, types::media_cards::MEDIA_CARDS_MAX_RESPONSE_BYTES,
+        };
+        // A hint on this one request keeps existing clients, the index
+        // contract and server capability negotiation unchanged. A server
+        // may ignore it. It can never enable a new request or a write.
+        let headers = (count > 0).then(|| (FIRST_CARDS_V1, count.to_string()));
+        let bytes = self
+            .native_request_bytes(
+                lineage,
+                Method::POST,
+                v1::libraries::ALL_INDICES,
+                &[],
+                Some(body),
+                false,
+                32 * 1024 * 1024,
+                "application/json",
+                headers.as_slice(),
+            )
+            .await?;
+        let invalid = || HistoryError::read(HistoryFailure::Protocol);
+        // The wrapper denies unknown fields, so trying it first on a legacy
+        // reply stops at the first key, without buffering a 100k-title index.
+        // Borrow the optional field to enforce its own byte budget BEFORE
+        // deserializing the array. A broken prefix must not lose a valid index.
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PageWithPrefix<'a> {
+            index: AllLibraryIndicesResponse,
+            #[serde(default, borrow)]
+            first_cards: Option<&'a serde_json::value::RawValue>,
+        }
+        let page = if count > 0
+            && let Ok(envelope) = serde_json::from_slice::<
+                ApiResponse<PageWithPrefix<'_>>,
+            >(&bytes)
+        {
+            let PageWithPrefix { index, first_cards } =
+                decode_api_response(envelope).map_err(|_| invalid())?;
+            let first_cards=first_cards
+                .filter(|raw|raw.get().len()<=MEDIA_CARDS_MAX_RESPONSE_BYTES)
+                .and_then(|raw|serde_json::from_str::<ferrex_core::api::types::media_cards::ResolveMediaCardsResponse>(raw.get()).ok())
+                .filter(|wire|(1..=count).contains(&wire.items.len()))
+                .map(|wire|crate::media_cards::CardSummaryResponse{wire,session_fence:Some(fence.clone())});
+            BrowsePage { index, first_cards }
+        } else {
+            let envelope: ApiResponse<AllLibraryIndicesResponse> =
+                serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            decode_api_response(envelope).map_err(|_| invalid())?.into()
+        };
+        self.check_native_lineage(lineage, Delivery::ReadOnly)?;
+        Ok(page)
     }
 }
 

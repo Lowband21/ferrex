@@ -1,4 +1,38 @@
 use super::*;
+
+#[test]
+fn jumping_between_sections_keeps_only_nearby_rows_in_demand() {
+    for mode in [ViewMode::Posters, ViewMode::Wide] {
+        let g = SurfaceGeometry::new(mode, 1300., 1., 205., 335.);
+        let count = g.columns * 600;
+        let movies = SurfaceGeometry::SECTION_HEIGHT;
+        let series = movies * 2. + 600. * g.row_height;
+        let mut surface = SurfaceState {
+            viewport_height: 2. * g.row_height,
+            ..Default::default()
+        };
+        for shift in [None, Some(-1.5), Some(10.), Some(-1.5), None] {
+            surface.scroll_y = shift.map_or(0., |n| series + n * g.row_height);
+            let before = g.section_rows(count, movies, &surface);
+            let after = g.section_rows(count, series, &surface);
+            match shift {
+                None => {
+                    assert!(before.contains(&0));
+                    assert!(after.is_empty());
+                }
+                Some(n) if n > 0. => {
+                    assert!(before.is_empty());
+                    assert!(after.contains(&10));
+                }
+                _ => {
+                    assert!(before.contains(&599));
+                    assert!(after.contains(&0));
+                }
+            }
+            assert!(before.len() + after.len() <= 7);
+        }
+    }
+}
 #[test]
 fn occurrence_anchors_survive_presentation_change_without_collapsing_duplicate_media()
  {
