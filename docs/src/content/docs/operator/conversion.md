@@ -19,7 +19,7 @@ A converted picture has at most 60 frames a second, since few screens show more.
 
 The player says in a few words what it shows. Its info icon tells the details and the reason.
 
-Converting a picture is hard work. Graphics hardware from Intel, AMD, NVIDIA or Apple does it several times faster than a processor, and the server uses it without any settings as soon as it has access. Without graphics hardware the processor does everything. It needs about eight threads for one HD film, and with fewer the picture gets smaller.
+Converting a picture is hard work. Graphics hardware from Intel, AMD, NVIDIA or Apple does it several times faster than a processor, and the server uses it without any settings as soon as it has access. Without graphics hardware the processor does everything. One with eight threads, such as a Core i7-8700K, manages two HD films at a time, or one 4K film that then comes in HD. With a slower one the picture gets smaller.
 
 Nothing converted is stored. The server keeps a few minutes of a film in memory while someone watches it.
 
@@ -44,6 +44,26 @@ Processor with 8 threads
 ```
 
 AV1 is too new for many graphics devices. The processor then reads these films, and the device still does the rest.
+
+### Hardware that was tried
+
+How many times faster than the film each kind of conversion runs. The server measures its own hardware, so this only helps to choose some.
+
+| Hardware | HD to H.264 | HD to HEVC | 4K HDR to 4K HDR | 4K HDR to HD SDR | Interlaced HD |
+| --- | --- | --- | --- | --- | --- |
+| Intel UHD 630 | 15 | 5.6 | 1.3 | 6.7 | 14 |
+| AMD, the graphics inside a Ryzen 9 7950X | 7.4 | 11 | 2.8 | 3.1 | 7.3 |
+| NVIDIA GeForce RTX 4070 Ti | 18 | 17 | 5.9 | 17 | 18 |
+| Apple M2 Pro | 8.7 | 8.2 | 2.3 | 8.3 | 8.3 |
+| Processor with 8 threads, a Core i7-8700K | 10 | – | – | 4.4 | – |
+| Processor with 10 threads, an Apple M2 Pro | 32 | – | – | 11 | – |
+| Processor with 32 threads, a Ryzen 9 7950X | 29 | – | – | 9.8 | – |
+
+A dash means that the server does not test this on a processor. It can still do it.
+
+Some films take longer than this, such as those with HLG colours or with Dolby Vision alone. The server counts that, and makes the picture smaller where it has to.
+
+Newer Intel graphics, Intel Arc, AMD graphics cards and other NVIDIA cards have not been tried. They use the same drivers, and the server tests them before it relies on them.
 
 ## Docker
 
