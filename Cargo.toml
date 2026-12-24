@@ -348,8 +348,15 @@ opt-level = 1
 [profile.priority.package.ferrex-player-app]
 opt-level = 1
 
+# What ships to every client: the desktop players, and the Android and Apple
+# libraries through their own profiles. Thin LTO optimises the crates in
+# parallel; fat LTO merged them all and rebuilt the result on one core after
+# every edit. Measured 2026-12-24: the Windows player compiles in 6 min
+# instead of 9 to 14, the Android connection library after an edit in 2 instead
+# of 16. The desktop player's CPU profiles run as fast as before. The files
+# grow: the Windows installer by 3%, the arm64 Android library by 26%.
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
 opt-level = 3
 debug = false
@@ -395,8 +402,7 @@ panic = "unwind"
 strip = "none"
 
 # The simulator's library runs the Apple suites' tests and never ships: a release
-# builds only the device library, with apple-ffi. It skips fat LTO, which rebuilds
-# the whole library on one core after an edit to any crate in it.
+# builds only the device library, with apple-ffi. It skips LTO altogether.
 [profile.apple-ffi-simulator]
 inherits = "apple-ffi"
 lto = false

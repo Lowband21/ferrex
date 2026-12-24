@@ -235,7 +235,7 @@ def rust_slice(target, triple, env, cache):
 
 
 def slice_profile(triple):
-    """The device library is built as it ships. A simulator library only runs tests, so it skips fat LTO."""
+    """The device library is built as it ships. A simulator library only runs tests, so it skips LTO."""
     return "apple-ffi" if triple == TARGETS[0] else "apple-ffi-simulator"
 
 
