@@ -12,6 +12,7 @@ use ferrex_core::{
             AccountContentPolicy, ContentAccessSnapshot,
             UpdateContentAccessRequest,
         },
+        native_capabilities::{FIRST_HOME_V1, HomeServiceCapabilities},
     },
     domain::{content_access::AuthorizedCorpus, users::user::User},
 };
@@ -28,6 +29,8 @@ pub struct CurrentSnapshotEnvelope {
     response: ApiResponse<ContentAccessSnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lease: Option<VerificationLeaseV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_home_v1: Option<HomeServiceCapabilities>,
 }
 
 #[derive(Serialize)]
@@ -70,10 +73,26 @@ fn snapshot_response(
     snapshot: ContentAccessSnapshot,
     nonce: Option<String>,
     server_now: DateTime<Utc>,
+    headers: &HeaderMap,
 ) -> (HeaderMap, Json<CurrentSnapshotEnvelope>) {
+    // The same middleware and server ID serve both endpoints. An
+    // unsupported or repeated hint leaves the verification body unchanged.
+    let requested = nonce.is_some()
+        && headers
+            .get_all(FIRST_HOME_V1)
+            .iter()
+            .map(HeaderValue::as_bytes)
+            .eq([b"1".as_slice()]);
+    let first_home_v1 = if requested {
+        crate::handlers::native_capabilities::capabilities(snapshot.server_id)
+            .home
+    } else {
+        None
+    };
     (
         no_store(),
         Json(CurrentSnapshotEnvelope {
+            first_home_v1,
             response: ApiResponse::success(snapshot),
             lease: nonce.map(|request_nonce| VerificationLeaseV2 {
                 version: 2,
@@ -95,7 +114,7 @@ pub async fn current_snapshot(
     let nonce = lease_nonce(&headers).map_err(|status| (status, no_store()))?;
     let snapshot = corpus.verification_snapshot(Utc::now());
     // A separate sample after snapshot construction; never derive this from verified_at.
-    Ok(snapshot_response(snapshot, nonce, Utc::now()))
+    Ok(snapshot_response(snapshot, nonce, Utc::now(), &headers))
 }
 
 pub async fn verify_snapshot(
@@ -164,8 +183,12 @@ mod lease_tests {
         let expected =
             serde_json::to_vec(&ApiResponse::success(snapshot.clone()))
                 .unwrap();
-        let (headers, Json(body)) =
-            snapshot_response(snapshot.clone(), None, snapshot.verified_at);
+        let (headers, Json(body)) = snapshot_response(
+            snapshot.clone(),
+            None,
+            snapshot.verified_at,
+            &HeaderMap::new(),
+        );
         assert_eq!(headers[CACHE_CONTROL], "no-store");
         assert_eq!(serde_json::to_vec(&body).unwrap(), expected);
         assert_eq!(lease_nonce(&HeaderMap::new()).unwrap(), None);
@@ -184,6 +207,7 @@ mod lease_tests {
             snapshot.clone(),
             lease_nonce(&request).unwrap(),
             sampled,
+            &request,
         );
         let body = serde_json::to_value(body).unwrap();
         assert_eq!(headers[CACHE_CONTROL], "no-store");
@@ -195,6 +219,41 @@ mod lease_tests {
             body["lease"]["server_now"],
             "2026-10-12T11:58:35.515189624Z"
         );
+    }
+
+    #[test]
+    fn optional_home_features_leave_the_original_snapshot_and_lease_exact() {
+        let snapshot = snapshot();
+        let nonce = Some("0123456789abcdef0123456789abcdef".to_owned());
+        let render = |nonce, flag: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for &v in flag {
+                headers.append(FIRST_HOME_V1, HeaderValue::from_static(v));
+            }
+            let (head, Json(value)) = snapshot_response(
+                snapshot.clone(),
+                nonce,
+                snapshot.verified_at,
+                &headers,
+            );
+            assert_eq!(head[CACHE_CONTROL], "no-store");
+            serde_json::to_value(value).unwrap()
+        };
+        assert_eq!(render(None, &["1"]), render(None, &[]));
+        let plain = render(nonce.clone(), &[]);
+        assert!(plain.get("first_home_v1").is_none());
+        for malformed in [vec!["0"], vec!["2"], vec!["1", "1"], vec!["1,1"]] {
+            assert_eq!(render(nonce.clone(), &malformed), plain);
+        }
+        let mut answer = render(nonce, &["1"]);
+        let offer = answer
+            .as_object_mut()
+            .unwrap()
+            .remove("first_home_v1")
+            .unwrap();
+        assert_eq!(offer["version"], 1);
+        assert_eq!(offer["channel_resume_version"], 1);
+        assert_eq!(answer, plain);
     }
 
     #[test]

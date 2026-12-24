@@ -131,7 +131,36 @@ async fn restricted_account_cannot_read_hidden_libraries_art_watch_or_playback(
         .add_header("authorization", bearer.as_str())
         .await;
     snapshot.assert_status_ok();
+    assert!(snapshot.json::<Value>().get("first_home_v1").is_none());
     let snapshot = snapshot.json::<Value>()["data"].clone();
+    let tagged = server
+        .get("/api/v1/users/me/content-access")
+        .add_header("authorization", bearer.as_str())
+        .add_header("x-ferrex-content-lease", "2")
+        .add_header(
+            "x-ferrex-verification-nonce",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .add_header("ferrex-first-home-v1", "1")
+        .await;
+    tagged.assert_status_ok();
+    let answer = tagged.json::<Value>();
+    let caps = server
+        .get(v1::native::CAPABILITIES)
+        .add_header("authorization", bearer.as_str())
+        .await;
+    caps.assert_status_ok();
+    let capabilities = caps.json::<Value>();
+    assert!(answer["first_home_v1"].is_object());
+    assert_eq!(answer["first_home_v1"], capabilities["data"]["home"]);
+    assert_eq!(
+        answer["data"]["server_id"],
+        capabilities["data"]["server_id"]
+    );
+    assert_eq!(
+        answer["data"]["permitted_library_ids"],
+        snapshot["permitted_library_ids"]
+    );
     server
         .post("/api/v1/users/me/content-access/verify")
         .add_header("authorization", bearer.as_str())

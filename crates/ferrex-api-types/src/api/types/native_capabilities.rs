@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Optional request header for the first personalized Home read. A value
+/// of 1 on a v2 access request asks for the existing Home negotiation
+/// answer alongside the lease. A missing answer requires normal negotiation.
+pub const FIRST_HOME_V1: &str = "ferrex-first-home-v1";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeServiceVersion {
     pub version: u32,

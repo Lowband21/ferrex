@@ -13,7 +13,7 @@ pub async fn get(
 
 /// What this server offers native clients; only the server ID depends on
 /// the account's authority.
-fn capabilities(server_id: Uuid) -> NativeCapabilities {
+pub(crate) fn capabilities(server_id: Uuid) -> NativeCapabilities {
     NativeCapabilities {
         artwork: Some(ArtworkServiceCapabilities {
             version: ferrex_core::api::types::artwork::ARTWORK_VERSION,
