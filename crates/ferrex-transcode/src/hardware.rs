@@ -148,7 +148,7 @@ impl Unit {
         // Decoder, filters and encoder work side by side; the slowest decides.
         let writes = encoding.pixels().written * self.speeds.get(&encoding)?;
         let mut most =
-            (wanted.read / self.reads(wanted)).max(wanted.written / writes);
+            (wanted.read / self.reads()).max(wanted.written / writes);
         let mut filters = Vec::new();
         if wanted.recolours {
             filters.push(Task::Sdr);
@@ -174,17 +174,12 @@ impl Unit {
         Some(most)
     }
 
-    /// Millions of pixels a second that a graphics device reads at least of
-    /// such a film. Trials in HD mostly show how fast its encoder is, and
-    /// those in 4K more of its decoder.
-    fn reads(&self, wanted: Pixels) -> f64 {
-        // NVIDIA's decoders do H.264 and AV1 at 0.6 times the speed of HEVC.
-        const OTHER_THAN_HEVC: f64 = 0.6;
-        let shown = self.speeds.iter().map(|(task, speed)| {
-            let tried = task.pixels();
-            let same = wanted.hevc || !tried.hevc;
-            tried.read * speed * if same { 1.0 } else { OTHER_THAN_HEVC }
-        });
+    /// Millions of pixels a second that a graphics device reads at least.
+    /// Trials in HD mostly show how fast its encoder is, and those in 4K more
+    /// of its decoder.
+    fn reads(&self) -> f64 {
+        let speeds = self.speeds.iter();
+        let shown = speeds.map(|(task, speed)| task.pixels().read * speed);
         shown.fold(0.0, f64::max)
     }
 }
@@ -198,8 +193,6 @@ struct Pixels {
     codec: VideoCodec,
     recolours: bool,
     interlaced: bool,
-    /// Read from HEVC.
-    hevc: bool,
     /// Subtitles are drawn into it.
     drawn: bool,
     /// Nothing but flat colours.
@@ -219,7 +212,6 @@ impl Pixels {
             codec: target.codec,
             recolours: recolours(source, target),
             interlaced: source.interlaced,
-            hevc: source.codec == "hevc",
             drawn: target.burn.is_some(),
             plain: false,
         }
@@ -314,6 +306,11 @@ const ROUTE_RESTS_FOR: Duration = Duration::from_secs(600);
 /// How much of a device all its conversions together may keep busy. The rest
 /// lets a viewer's stream get ahead after a seek.
 const FULL: f64 = 0.8;
+
+/// How busy a film may keep a device with nothing else to do, if it would
+/// otherwise be refused. It gets ahead more slowly then. Real films need less
+/// than the estimate as a rule, and a device that falls behind is found out.
+const ALONE: f64 = 1.1;
 
 impl Routes {
     /// Starts with the processor alone. [`Self::explore`] finds the rest.
@@ -558,8 +555,23 @@ struct Standing {
     strain: f64,
 }
 
+impl Standing {
+    /// Nothing runs on it, and nothing took longer than expected.
+    fn is_free(&self) -> bool {
+        self.busy <= 0.0 && self.strain <= 1.0
+    }
+}
+
 /// Sizes to settle for when a machine is too slow for what is wanted.
 const SMALLER: [(u32, u32); 3] = [(1920, 1080), (1280, 720), (854, 480)];
+
+/// `wanted` and the smaller ones, the largest first.
+fn sizes(wanted: &VideoTarget) -> impl Iterator<Item = VideoTarget> + '_ {
+    let smaller = SMALLER.into_iter();
+    let smaller =
+        smaller.map(move |size| wanted.shrunk(inside(wanted.size(), size)));
+    std::iter::once(wanted.clone()).chain(smaller)
+}
 
 impl Now {
     /// The same machine with nothing else to do.
@@ -589,9 +601,15 @@ impl Now {
         target: &VideoTarget,
     ) -> Option<Route> {
         let costs = self.costs(source, target).collect::<Vec<_>>();
-        let free = costs.iter().find(|(_, load)| *load <= FULL);
-        let least = || costs.iter().min_by(|a, b| a.1.total_cmp(&b.1));
-        free.or_else(least).map(|(route, _)| (*route).clone())
+        let first = costs.iter().find(|(_, load)| *load <= FULL);
+        let alone = costs
+            .iter()
+            .filter(|(one, load)| one.is_free() && *load <= ALONE);
+        let least = |a: &&(_, f64), b: &&(_, f64)| a.1.total_cmp(&b.1);
+        let chosen = first
+            .or_else(|| alone.min_by(least))
+            .or_else(|| costs.iter().min_by(least));
+        chosen.map(|(one, _)| one.unit.route.clone())
     }
 
     /// Routes that can make `target`, and how busy each would then be.
@@ -599,12 +617,12 @@ impl Now {
         &self,
         source: &VideoTrack,
         target: &VideoTarget,
-    ) -> impl Iterator<Item = (&Route, f64)> {
+    ) -> impl Iterator<Item = (&Standing, f64)> {
         let threads = self.routes.0.threads;
         self.units.iter().filter_map(move |one| {
             let features = self.features.as_ref()?;
             let cost = one.unit.cost(features, threads, source, target)?;
-            Some((&one.unit.route, one.busy + cost * one.strain))
+            Some((one, one.busy + cost * one.strain))
         })
     }
 
@@ -614,14 +632,26 @@ impl Now {
         source: &VideoTrack,
         wanted: &VideoTarget,
     ) -> Option<VideoTarget> {
-        let smaller = SMALLER.into_iter();
-        let smaller =
-            smaller.map(|size| wanted.shrunk(inside(wanted.size(), size)));
-        std::iter::once(wanted.clone())
-            .chain(smaller)
-            .find(|target| {
-                self.costs(source, target).any(|(_, load)| load <= FULL)
-            })
+        sizes(wanted).find(|target| {
+            self.costs(source, target).any(|(_, load)| load <= FULL)
+        })
+    }
+
+    /// The least demanding picture, if something that has nothing else to do
+    /// can make it, with little time to spare.
+    fn just_in_time(
+        &self,
+        source: &VideoTrack,
+        wanted: &VideoTarget,
+    ) -> Option<VideoTarget> {
+        let load = |target: &VideoTarget| {
+            let costs = self.costs(source, target);
+            let free = costs.filter(|(one, _)| one.is_free());
+            free.map(|(_, load)| load).min_by(f64::total_cmp)
+        };
+        let all = sizes(wanted).filter_map(|one| Some((load(&one)?, one)));
+        let (load, least) = all.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        (load <= ALONE).then_some(least)
     }
 }
 
@@ -656,7 +686,9 @@ impl Converter for Now {
             let [.., size] = SMALLER;
             Some(wanted.shrunk(inside(wanted.size(), size)))
         };
-        self.in_time(source, wanted).or_else(smallest)
+        self.in_time(source, wanted)
+            .or_else(|| self.just_in_time(source, wanted))
+            .or_else(smallest)
     }
 
     fn convert_alone(
@@ -748,6 +780,14 @@ mod tests {
         .unwrap()
     }
 
+    /// In 4K and HDR, with so many pictures a second.
+    fn fast(codec: &str, rate: u32) -> VideoTrack {
+        VideoTrack {
+            frame_rate: Some(Ratio(rate, 1)),
+            ..film(codec, 3840, "pq")
+        }
+    }
+
     fn target(
         codec: VideoCodec,
         width: u32,
@@ -810,24 +850,55 @@ mod tests {
         let amd = [7.4, 11.3, 2.7, 3.1, 7.3];
         let to_sdr = target(VideoCodec::H264, 1920, Transfer::Sdr);
         let to_hdr = target(VideoCodec::Hevc, 1920, Transfer::Pq);
-        for (speeds, rate, wanted, manages) in [
-            (intel, 60, &to_sdr, true),
-            (intel, 60, &to_hdr, true),
-            (intel, 120, &to_sdr, false),
-            (amd, 60, &to_sdr, false),
+        for (speeds, codec, rate, wanted, manages) in [
+            (intel, "hevc", 60, &to_sdr, true),
+            (intel, "hevc", 60, &to_hdr, true),
+            (intel, "hevc", 240, &to_sdr, false),
+            (amd, "hevc", 60, &to_sdr, true),
+            (amd, "h264", 60, &to_sdr, true),
+            (amd, "hevc", 120, &to_sdr, false),
         ] {
             let tasks = TESTED.iter().map(|one| one.0).zip(speeds);
             let unit = graphics(0, &tasks.collect::<Vec<_>>());
             let routes = routes(4, vec![unit, processor()]);
-            let film = VideoTrack {
-                frame_rate: Some(Ratio(rate, 1)),
-                ..film("hevc", 3840, "pq")
-            };
+            let film = fast(codec, rate);
             let now = routes.now(Path::new("film")).await;
             let made = now.convert(&film, wanted);
             let expected = manages.then(|| wanted.clone());
-            assert_eq!(made, expected, "{speeds:?} at {rate}");
+            assert_eq!(made, expected, "{speeds:?} for {codec} at {rate}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_device_with_nothing_else_to_do_takes_a_heavy_film() {
+        let (easy, heavy) = (film("hevc", 1920, "sdr"), fast("hevc", 60));
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let unit = graphics(0, &TESTED);
+        let routes = routes(4, vec![unit.clone(), processor()]);
+        let features = routes.features().await.unwrap();
+        let path = Path::new("film");
+        let now = async || routes.now(path).await;
+        let begin =
+            |film| routes.begin(1, &features, &unit.route, film, &wanted);
+        let made = now().await.convert(&heavy, &wanted);
+        assert_eq!(made, Some(wanted.clone()));
+        assert_eq!(
+            now().await.choose(&heavy, &wanted),
+            Some(unit.route.clone())
+        );
+
+        // Not at the cost of another viewer.
+        let busy = begin(&easy);
+        assert_eq!(now().await.convert(&heavy, &wanted), None);
+        assert!(now().await.convert_alone(&heavy, &wanted).is_some());
+        drop(busy);
+
+        // Nor again, once it was too slow.
+        let busy = begin(&heavy);
+        busy.fell_behind(0.5, &features, path, &heavy, &wanted);
+        drop(busy);
+        assert_eq!(now().await.convert(&heavy, &wanted), None);
+        assert!(now().await.convert(&easy, &wanted).is_some());
     }
 
     #[tokio::test]

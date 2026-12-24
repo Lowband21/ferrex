@@ -118,7 +118,6 @@ impl Task {
             codec: target.codec,
             recolours: self == Self::Sdr,
             interlaced: self == Self::Interlaced,
-            hevc: self.film().0 == "uhd.mkv",
             drawn: false,
             plain: true,
         }
