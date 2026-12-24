@@ -205,8 +205,7 @@ fn playback_status_overlay_at_scale(
     profiling::all_functions
 )]
 impl PlayerDomainState {
-    /// Build the main player view
-    /// Note: Returns wgpu renderer elements since waylandsink video playback requires GPU acceleration
+    /// Build the video surface and playback controls for the player window.
     pub fn view(
         &self,
         native_host_window: Option<iced::window::Id>,
@@ -306,11 +305,10 @@ impl PlayerDomainState {
             let player_with_notification =
                 iced::widget::Stack::with_children([background.into(), menu]);
 
-            // Wrap with mouse movement detection and release handling for seek bar
-            let interactive = mouse_area(player_with_notification)
-                .on_move(PlayerMessage::MouseMoved)
-                .on_release(PlayerMessage::SeekRelease)
-                .on_exit(PlayerMessage::SeekDragCancelled);
+            let interactive = playback_mouse_area(
+                player_with_notification,
+                self.controls || menu_open,
+            );
 
             container(interactive)
                 .width(Length::Fill)
@@ -441,6 +439,24 @@ impl PlayerDomainState {
                 .style(theme::container_player)
                 .into()
         })
+    }
+}
+
+/// Keep the pointer and transport controls in sync in both player layouts.
+/// MouseArea only supplies the interaction inside its bounds and lets child
+/// widgets (buttons, the seek bar and menus) choose their own cursor.
+pub fn playback_mouse_area<'a, Renderer: iced::advanced::Renderer + 'a>(
+    content: impl Into<Element<'a, PlayerMessage, Theme, Renderer>>,
+    controls_visible: bool,
+) -> Element<'a, PlayerMessage, Theme, Renderer> {
+    let area = mouse_area(content)
+        .on_move(PlayerMessage::MouseMoved)
+        .on_release(PlayerMessage::SeekRelease)
+        .on_exit(PlayerMessage::PointerLeft);
+    if controls_visible {
+        area.into()
+    } else {
+        area.interaction(iced::mouse::Interaction::Hidden).into()
     }
 }
 
@@ -686,6 +702,80 @@ mod tests {
         BufferState, PlaybackCapabilities, PlaybackError, PlaybackErrorKind,
         PlaybackTarget, SessionGeneration,
     };
+
+    #[test]
+    fn hiding_the_pointer_does_not_generate_motion_or_lose_the_next_move() {
+        use iced::{
+            Event, Point,
+            mouse::{Cursor, Event as Mouse, Interaction},
+        };
+        use iced_runtime::user_interface::{Cache, State, UserInterface};
+
+        let size = iced::Size::new(200.0, 120.0);
+        let mut cache = Cache::new();
+        let mut interaction = |visible, event, cursor| {
+            let video = playback_mouse_area(
+                mouse_area(
+                    Space::new().width(Length::Fill).height(Length::Fill),
+                )
+                .on_press(PlayerMessage::VideoClicked),
+                visible,
+            );
+            let mut renderer = ();
+            let mut ui = UserInterface::build(
+                video,
+                size,
+                std::mem::take(&mut cache),
+                &mut renderer,
+            );
+            let mut messages = Vec::new();
+            let (state, _) = ui.update(
+                &[event],
+                cursor,
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            let State::Updated {
+                mouse_interaction, ..
+            } = state
+            else {
+                panic!("unexpected rebuild")
+            };
+            cache = ui.into_cache();
+            (mouse_interaction, messages)
+        };
+        let redraw = || {
+            Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))
+        };
+        let motion = |position| Event::Mouse(Mouse::CursorMoved { position });
+        let at = Point::new(120.0, 60.0);
+        let (active, _) = interaction(true, motion(at), Cursor::Available(at));
+        assert_ne!(active, Interaction::Hidden);
+        let (idle, messages) =
+            interaction(false, redraw(), Cursor::Available(at));
+        assert_eq!(idle, Interaction::Hidden);
+        assert!(messages.is_empty());
+
+        let moved = Point::new(140.0, 60.0);
+        let (_, messages) =
+            interaction(false, motion(moved), Cursor::Available(moved));
+        assert!(
+            matches!(messages.as_slice(), [PlayerMessage::MouseMoved(p)] if *p == moved)
+        );
+        let (restored, _) =
+            interaction(true, redraw(), Cursor::Available(moved));
+        assert_eq!(restored, active);
+        let (outside, messages) = interaction(
+            false,
+            Event::Mouse(Mouse::CursorLeft),
+            Cursor::Unavailable,
+        );
+        assert_eq!(outside, Interaction::None);
+        assert!(matches!(messages.as_slice(), [PlayerMessage::PointerLeft]));
+    }
 
     fn menu_input_fixture() -> Element<'static, PlayerMessage, Theme, ()> {
         menu_input_scene(

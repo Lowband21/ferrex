@@ -96,10 +96,10 @@ nix develop .#ferrex-player --command env SQLX_OFFLINE=true DATABASE_URL="$DATAB
 ### Embedded playback
 
 `ferrex-player-mpv` owns libmpv handles, events and the Vulkan render context.
-Video and controls share the Ferrex window on Wayland and on Apple silicon
-via MoltenVK. Windows support is in development. Renderer failures are reported
-to the active session. A change in display capabilities can switch HDR output
-to SDR within that session.
+Video and controls share a Vulkan surface on Wayland and X11. On Apple silicon
+the player uses MoltenVK. Windows support is in development. The X11 surface
+uses SDR. On displays that report color capabilities, the player can switch
+from HDR to SDR within a session. Renderer failures go to the active session.
 
 Nix and Flatpak enable `mpv-vulkan-composited` and apply the Iced compositor
 patch. The default Rust check exercises playback logic without linking libmpv.

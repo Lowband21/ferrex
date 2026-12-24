@@ -131,6 +131,7 @@ pub enum PlayerMessage {
 
     // UI control
     ShowControls,
+    HideControls,
     ToggleFullscreen,
     DisableFullscreen,
     ToggleSettings,
@@ -143,6 +144,7 @@ pub enum PlayerMessage {
     QueuePage(u32),
     ToggleDiagnostics,
     MouseMoved(iced_core::Point),
+    PointerLeft,
     VideoClicked,
     VideoDoubleClicked,
 
@@ -292,6 +294,7 @@ impl fmt::Debug for PlayerMessage {
 
             // UI control
             PlayerMessage::ShowControls => write!(f, "ShowControls"),
+            PlayerMessage::HideControls => write!(f, "HideControls"),
             PlayerMessage::ToggleFullscreen => write!(f, "ToggleFullscreen"),
             PlayerMessage::DisableFullscreen => write!(f, "DisableFullscreen"),
             PlayerMessage::ToggleSettings => write!(f, "ToggleSettings"),
@@ -308,6 +311,7 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::MouseMoved(point) => {
                 write!(f, "MouseMoved({:?})", point)
             }
+            PlayerMessage::PointerLeft => write!(f, "PointerLeft"),
             PlayerMessage::VideoClicked => write!(f, "VideoClicked"),
             PlayerMessage::VideoDoubleClicked => {
                 write!(f, "VideoDoubleClicked")

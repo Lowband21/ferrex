@@ -42,7 +42,7 @@ Ferrex is for people who host their own libraries and want responsive browsing a
 - Responsive UI across sorting, filtering, and searching large libraries.
 - Animated poster grids that stream in as fast as your GPU can swallow textures.
 - Keyboard driven and animated UI navigation/scrolling.
-- Vulkan playback on Linux with Wayland and AMD RADV, and on Apple silicon via MoltenVK.
+- Vulkan playback on Linux with AMD RADV under Wayland or X11, and on Apple silicon via MoltenVK.
 - Watch progress and resume positions synchronized with your server.
 
 ## Quickstart
@@ -132,7 +132,7 @@ See `ferrexctl --help` for all packaging options.
 
 | Desktop | Embedded mpv support |
 |---|---|
-| Linux | Playback requires Wayland and an AMD GPU using Mesa’s RADV Vulkan driver. |
+| Linux | Playback on Wayland or X11 requires an AMD GPU using Mesa’s RADV Vulkan driver. X11 output is SDR. |
 | macOS on Apple silicon | The app includes MoltenVK and uses the active screen’s extended range when available. See [Mac playback](crates/ferrex-player/README.md#macos-playback). |
 | Windows | Vulkan integration is in progress. [Cross-builds and VM checks](docs/windows-validation.md) are for development. |
 

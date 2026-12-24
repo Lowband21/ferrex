@@ -118,6 +118,7 @@ discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
 default = []
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
+    "iced_winit/x11",
     "dep:x11rb",
     "dep:ash",
     "dep:wgpu",

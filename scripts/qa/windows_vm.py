@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -172,9 +173,28 @@ using System;
 using System.Runtime.InteropServices;
 
 public static class FerrexScene {
+    [StructLayout(LayoutKind.Sequential)]
+    struct CURSORINFO {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hCursor;
+        public int x, y;
+    }
+    const uint CURSOR_SHOWING = 1;
+    const uint CURSOR_SUPPRESSED = 2;
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool GetCursorInfo(ref CURSORINFO info);
+
+    public static bool CursorShowing() {
+        CURSORINFO info = new CURSORINFO();
+        info.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+        if (!GetCursorInfo(ref info)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if ((info.flags & CURSOR_SUPPRESSED) != 0) throw new InvalidOperationException("Windows is suppressing the pointer");
+        return (info.flags & CURSOR_SHOWING) != 0;
+    }
+
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
@@ -241,15 +261,29 @@ function Resize-Window([IntPtr]$window, [int]$width, [int]$height) {
     [FerrexScene]::SetWindowPos($window, [IntPtr]::Zero, 0, 0, $width, $height, 0x0006) | Out-Null
 }
 
+# A guest screenshot can omit the system pointer even when Windows is drawing it.
+function Assert-PlaybackCursor([string]$dir, [bool]$expected, [string]$phase) {
+    $state = Wait-PlayerState $dir { param($s) $s.controls_visible -eq $expected } "controls $phase" 5 1
+    $showing = [FerrexScene]::CursorShowing()
+    Log "cursor $phase controls=$($state.controls_visible) CURSOR_SHOWING=$showing"
+    if ($showing -ne $expected) { throw "cursor $phase expected CURSOR_SHOWING=$expected" }
+}
+
+# A restored desktop can start with CURSOR_SUPPRESSED. SetCursorPos changes the
+# coordinates but leaves that bit set. Send mouse input in absolute screen units.
+function Move-PlaybackPointer([int]$x, [int]$y) {
+    $screen = Get-Screen
+    $dx = [int]($x * 65535 / ($screen.width - 1))
+    $dy = [int]($y * 65535 / ($screen.height - 1))
+    [FerrexScene]::mouse_event(0x8001, $dx, $dy, 0, [UIntPtr]::Zero)  # ABSOLUTE | MOVE
+}
+
 # Move the pointer over the window's video, so the player shows its controls over it.
-function Show-Controls($process) {
+function Show-Controls($process, [int]$offset = 0) {
     $info = Get-WindowInfo $process
     $client = $info.client
     $x = [int](($client[0] + $client[2]) / 2); $y = [int](($client[1] + $client[3]) / 2)
-    [FerrexScene]::SetCursorPos($x - 40, $y) | Out-Null
-    Start-Sleep -Milliseconds 150
-    [FerrexScene]::SetCursorPos($x, $y + 20) | Out-Null
-    Start-Sleep -Milliseconds 600
+    Move-PlaybackPointer ($x + $offset) ($y + 20)
 }
 
 # Rest the pointer over the window for `seconds` as a real mouse rests: its sensor still reports a
@@ -257,16 +291,20 @@ function Show-Controls($process) {
 function Hold-Pointer([int]$seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     $step = 1
+    $hidden = $false
     while ((Get-Date) -lt $deadline) {
         [FerrexScene]::mouse_event(0x0001, $step, 0, 0, [UIntPtr]::Zero)   # MOUSEEVENTF_MOVE
         $step = -$step
         Start-Sleep -Milliseconds 100
+        if (-not [FerrexScene]::CursorShowing()) { $hidden = $true }
+        elseif ($hidden) { throw 'the pointer reappeared without deliberate motion' }
     }
+    if (-not $hidden) { throw 'the pointer stayed visible over idle video' }
 }
 
 # Park the pointer off the window and wait for the controls to hide.
 function Hide-Controls {
-    [FerrexScene]::SetCursorPos(1910, 1070) | Out-Null
+    Move-PlaybackPointer 1910 1070
     Start-Sleep -Seconds 5
 }
 
@@ -326,8 +364,8 @@ def composited_scene(name, scale=100, about=""):
     """The composited player on lavapipe: one playback session held through the harness's mailbox
     while the scene changes the window, each state shot with the controls over the video."""
     log = f"{name}.stderr.log"
-    shots = [f"{name}-{part}" for part in
-             ("play", "controls", "idle", "resized", "maximized", "fullscreen", "restored", "seeked", "tracks")]
+    shots = {part: f"{name}-{part}" for part in
+             ("play", "controls", "idle", "moved", "resized", "maximized", "fullscreen", "restored", "seeked", "tracks")}
     scale_on = f"Set-Scale {scale}\n" if scale != 100 else ""
     scale_off = "Set-Scale 100\n" if scale != 100 else ""
     script = f"""
@@ -342,29 +380,51 @@ $state = Wait-PlayerState $control {{ param($s) $s.playing -and $s.target -match
 $process.Refresh()
 $window = $process.MainWindowHandle
 Hide-Controls
-Checkpoint '{shots[0]}' $process | Out-Null
+Checkpoint '{shots['play']}' $process | Out-Null
 Show-Controls $process
-Checkpoint '{shots[1]}' $process | Out-Null
+Assert-PlaybackCursor $control $true 'with controls'
+Checkpoint '{shots['controls']}' $process | Out-Null
 # The pointer rests over the video: the controls go after their timeout, as a viewer leaves them,
 # even while the mouse keeps reporting a pixel of jitter.
 Hold-Pointer 6
-Checkpoint '{shots[2]}' $process | Out-Null
+Assert-PlaybackCursor $control $false 'idle'
+Checkpoint '{shots['idle']}' $process | Out-Null
+Assert-PlaybackCursor $control $false 'still idle'
+Show-Controls $process 80
+Assert-PlaybackCursor $control $true 'after move'
+Checkpoint '{shots['moved']}' $process | Out-Null
+# Leave and return at exactly the same client pixel. No intervening jitter
+# should be needed to restore the pointer position in the player.
+Start-Sleep -Seconds 5
+Assert-PlaybackCursor $control $false 'before leaving'
+Hide-Controls
+if (-not [FerrexScene]::CursorShowing()) {{ throw 'the cursor stayed hidden outside the window' }}
+Show-Controls $process 80
+Assert-PlaybackCursor $control $true 'on re-entry'
+Start-Sleep -Seconds 5
+Assert-PlaybackCursor $control $false 'idle after re-entry'
 Hide-Controls
 
 $before = (Wait-PlayerState $control {{ param($s) $true }} 'steady' 10 2).surface.extent
 Resize-Window $window 1100 700
 Wait-PlayerState $control {{ param($s) ($s.surface.extent -join 'x') -ne ($before -join 'x') }} 'resized' | Out-Null
-Checkpoint '{shots[3]}' $process | Out-Null
+Checkpoint '{shots['resized']}' $process | Out-Null
 
 Set-WindowState $window maximize
 Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -ge 1800 }} 'maximized' | Out-Null
-Checkpoint '{shots[4]}' $process | Out-Null
+Checkpoint '{shots['maximized']}' $process | Out-Null
 Set-WindowState $window restore
 Wait-PlayerState $control {{ param($s) [int]$s.surface.extent[0] -lt 1800 }} 'restored from maximized' | Out-Null
 
 Send-PlayerCommand $control toggle_fullscreen
 Wait-PlayerState $control {{ param($s) $s.fullscreen -and [int]$s.surface.extent[0] -ge 1900 }} 'fullscreen' | Out-Null
-Checkpoint '{shots[5]}' $process | Out-Null
+Show-Controls $process
+Assert-PlaybackCursor $control $true 'fullscreen with controls'
+Hold-Pointer 6
+Assert-PlaybackCursor $control $false 'fullscreen idle'
+Checkpoint '{shots['fullscreen']}' $process | Out-Null
+Show-Controls $process 80
+Assert-PlaybackCursor $control $true 'fullscreen after move'
 Send-PlayerCommand $control toggle_fullscreen
 Wait-PlayerState $control {{ param($s) -not $s.fullscreen -and [int]$s.surface.extent[0] -lt 1900 }} 'windowed' | Out-Null
 
@@ -372,7 +432,7 @@ Set-WindowState $window minimize
 Start-Sleep -Seconds 2
 Set-WindowState $window restore
 Wait-PlayerState $control {{ param($s) $s.playing }} 'restored from minimized' 30 30 | Out-Null
-Checkpoint '{shots[6]}' $process | Out-Null
+Checkpoint '{shots['restored']}' $process | Out-Null
 
 $position = (Read-PlayerState $control).position_seconds
 Send-PlayerCommand $control seek_forward
@@ -380,14 +440,14 @@ Wait-PlayerState $control {{ param($s) $s.position_seconds -ge $position + 3 }} 
 $position = (Read-PlayerState $control).position_seconds
 Send-PlayerCommand $control seek_backward
 Wait-PlayerState $control {{ param($s) $s.position_seconds -le $position - 2 }} 'seeked back' | Out-Null
-Checkpoint '{shots[7]}' $process | Out-Null
+Checkpoint '{shots['seeked']}' $process | Out-Null
 
 $tracks = Read-PlayerState $control
 Send-PlayerCommand $control cycle_audio
 Wait-PlayerState $control {{ param($s) $s.selected_audio -ne $tracks.selected_audio }} 'audio track changed' | Out-Null
 Send-PlayerCommand $control cycle_subtitle
 Wait-PlayerState $control {{ param($s) $s.selected_subtitle -ne $tracks.selected_subtitle }} 'subtitle track changed' 30 30 | Out-Null
-Checkpoint '{shots[8]}' $process | Out-Null
+Checkpoint '{shots['tracks']}' $process | Out-Null
 
 Send-PlayerCommand $control finish
 if (-not $process.WaitForExit(30000)) {{ throw 'the player did not exit after finish' }}
@@ -401,12 +461,13 @@ if ($process.ExitCode -ne 0) {{ throw "the player exited with $($process.ExitCod
               ("log", log, r"FERREX_SMOKE event=playback_ready .*GpuComposited"),
               ("log", log, r"FERREX_COLOR event=windows_display .*hdr_mode=false"),
               ("log", log, r"FERREX_(HDR_)?SMOKE event=complete status=passed")]
-    for shot in shots:
+    for shot in shots.values():
         checks += [("shot", shot), ("bars", shot, TESTSRC2_BARS)]
-    checks.append(("differs", shots[1], shots[0], "controls"))
-    checks.append(("same", shots[2], shots[0], "controls"))
+    checks.append(("differs", shots["controls"], shots["play"], "controls"))
+    checks.append(("same", shots["idle"], shots["play"], "controls"))
+    checks.append(("differs", shots["moved"], shots["idle"], "controls"))
     if scale != 100:
-        checks.append(("dpi", shots[0], scale * 96 // 100))
+        checks.append(("dpi", shots["play"], scale * 96 // 100))
     return Scene(name=name, about=about, needs=("player", "media"), vulkan=True, helpers=True,
                  script=script, checks=tuple(checks), fetch=(log, f"{name}.stdout.log"))
 
@@ -608,7 +669,8 @@ def bar_colours(png, box):
 
 # The player draws its controls in bands along the top and bottom of the video. A ("differs", A, B,
 # ...) check compares those bands of the window between two shots: one with the controls shown, one
-# without. The video between them keeps moving, so the middle is left out.
+# without. The diagonal stripe in testsrc2 can move through either band.
+BAND_COLUMNS = 64
 BAND_DIFFERENCE = 6.0
 
 
@@ -619,13 +681,16 @@ def lower_band(png, box):
     image = Image.open(io.BytesIO(png)).convert("L")
     bands = []
     for upper, lower in ((top, top + (bottom - top) // 8), (bottom - (bottom - top) // 5, bottom)):
-        bands += list(image.crop((left, upper, right, lower)).resize((64, 12)).getdata())
+        strip = image.crop((left, upper, right, lower)).resize((BAND_COLUMNS, 12))
+        bands.extend(strip.tobytes())
     return bands
 
 
 def band_difference(band, other):
-    """Mean absolute difference between two bands, in grey levels."""
-    return sum(abs(a - b) for a, b in zip(band, other)) / max(1, len(band))
+    """Measure shading across whole rows, ignoring local changes from the moving video."""
+    changes = [abs(a - b) for a, b in zip(band, other)]
+    return statistics.mean(statistics.median(changes[i:i + BAND_COLUMNS])
+                           for i in range(0, len(changes), BAND_COLUMNS))
 
 
 def encode_shot(png, box=None, budget=SHOT_BYTES):

@@ -52,6 +52,7 @@
             patchSha256 = icedFerrexCompositorPatchSha256;
             imageQueuePatch = icedMacImageQueuePatch;
             imageQueuePatchSha256 = icedMacImageQueuePatchSha256;
+            inherit winitVersion winitWindowsCursorPatch;
           };
           rustToolchain = pkgs.callPackage ./nix/dev-toolchain.nix {
             targets = [ "x86_64-pc-windows-gnullvm" ];
@@ -154,7 +155,15 @@
         ./nix/patches/winit-wayland-zero-configure-resize.patch;
       winitWaylandZeroConfigureResizePatchSha256 =
         "2cbc1549d384aaae199008b7c440453c8c902333e6e413e7698a044d7b01f7e1";
-      winitWaylandZeroConfigureResizeVersion = "0.30.13";
+      winitVersion = "0.30.13";
+      winitWindowsCursorPatch =
+        let
+          patch = ./nix/patches/winit-windows-cursor-reentry.patch;
+        in
+        assert nixpkgs.lib.assertMsg
+          (builtins.hashFile "sha256" patch == "fefc53c5eb2f26c5ee0fe27b3dbf2a58f151b28b48646305f8f424486af3fc57")
+          "Ferrex's winit Windows cursor re-entry patch hash drifted";
+        patch;
       winitCratesIoSource =
         "registry+https://github.com/rust-lang/crates.io-index";
 
@@ -393,7 +402,7 @@
                 package: checkout:
                 if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
                   assert nixpkgs.lib.assertMsg
-                    (package.version == winitWaylandZeroConfigureResizeVersion)
+                    (package.version == winitVersion)
                     "Ferrex's winit Wayland resize patch base version no longer matches Cargo.lock";
                   assert nixpkgs.lib.assertMsg
                     ((package.source or "") == winitCratesIoSource)
@@ -465,10 +474,20 @@
                   pinnedGitCheckout packages checkout;
             };
 
-          # The Windows release's vendored dependencies: iced with the custom-compositor seam and
-          # the image-queue patch, as the Windows dev builds take them (nix/windows/iced.nix).
+          # Take the same iced and winit patches as Windows dev builds (nix/windows/iced.nix).
           windowsPlayerCargoVendorDir = craneLibPlayer.vendorCargoDeps {
             inherit src;
+            overrideVendorCargoPackage =
+              package: checkout:
+              if package.name == "winit" then
+                assert nixpkgs.lib.assertMsg
+                  (package.version == winitVersion && (package.source or "") == winitCratesIoSource)
+                  "Ferrex's winit Windows cursor patch base no longer matches Cargo.lock";
+                checkout.overrideAttrs (old: {
+                  patches = (old.patches or [ ]) ++ [ winitWindowsCursorPatch ];
+                })
+              else
+                checkout;
             overrideVendorGitCheckout =
               packages: checkout:
               if nixpkgs.lib.any

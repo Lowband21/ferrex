@@ -86,7 +86,7 @@ Unraid: see [Unraid](/operator/unraid/).
 ## Nix (NixOS)
 
 Use `nix run .#ferrex-player` for the desktop package with embedded mpv.
-Linux playback requires Wayland and an AMD GPU running Mesa’s RADV driver.
+Linux playback on Wayland or X11 requires an AMD GPU running Mesa’s RADV driver.
 The Linux development shell provides the Vulkan library and driver paths.
 The server shell omits these player dependencies.
 

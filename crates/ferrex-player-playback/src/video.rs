@@ -227,7 +227,7 @@ pub fn embedded_playback_ready(
                 _state.mpv_vulkan_compositor.as_ref(),
             )
             .is_none()
-                && packaged_mpv_platform_unavailability().is_none()
+                && packaged_mpv_platform_unavailability(target).is_none()
         })
 }
 
@@ -269,7 +269,7 @@ fn open_playback_session_impl(
     ) {
         return Err(embedded_playback_unavailable(detail));
     }
-    if let Some(detail) = packaged_mpv_platform_unavailability() {
+    if let Some(detail) = packaged_mpv_platform_unavailability(target) {
         return Err(embedded_playback_unavailable(detail));
     }
 
@@ -321,7 +321,7 @@ fn mpv_vulkan_composited_host_unavailability(
             if cfg!(target_os = "windows") {
                 "The embedded Vulkan renderer for Windows is still in development."
             } else if cfg!(target_os = "linux") {
-                "Linux playback requires Wayland and an AMD GPU running Mesa’s RADV Vulkan driver."
+                "Linux playback requires an AMD GPU running Mesa’s RADV Vulkan driver."
             } else {
                 "The Vulkan renderer is not ready. Check the graphics driver and restart Ferrex."
             },
@@ -336,8 +336,11 @@ fn mpv_vulkan_composited_host_unavailability(
 }
 
 #[cfg(target_os = "linux")]
-fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
+fn packaged_mpv_platform_unavailability(
+    target: PlaybackTarget,
+) -> Option<&'static str> {
     mpv_linux_platform_unavailability(
+        target,
         option_env!("FERREX_MPV_X11"),
         std::env::var_os("WAYLAND_DISPLAY").is_some(),
         std::env::var_os("WAYLAND_SOCKET").is_some(),
@@ -346,23 +349,29 @@ fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn packaged_mpv_platform_unavailability() -> Option<&'static str> {
+fn packaged_mpv_platform_unavailability(
+    _target: PlaybackTarget,
+) -> Option<&'static str> {
     None
 }
 
 #[cfg(target_os = "linux")]
 fn mpv_linux_platform_unavailability(
+    target: PlaybackTarget,
     x11_profile: Option<&str>,
     has_wayland_display: bool,
     has_wayland_socket: bool,
     has_x11_display: bool,
 ) -> Option<&'static str> {
-    if x11_profile == Some("disabled")
+    // Composited playback presents through Iced's window on either display
+    // server. Only mpv's own output depends on the packaged X11 driver.
+    if !target.is_mpv_vulkan_composited()
+        && x11_profile == Some("disabled")
         && !has_wayland_display
         && !has_wayland_socket
         && has_x11_display
     {
-        Some("This package requires a Wayland session.")
+        Some("This mpv output requires a Wayland session.")
     } else {
         None
     }
@@ -556,9 +565,20 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn lgpl_package_rejects_x11_only_session_before_starting_mpv() {
+    fn only_mpv_owned_output_needs_the_packaged_x11_driver() {
+        assert_eq!(
+            mpv_linux_platform_unavailability(
+                PlaybackTarget::MPV_VULKAN_COMPOSITED,
+                Some("disabled"),
+                false,
+                false,
+                true,
+            ),
+            None
+        );
         assert!(
             mpv_linux_platform_unavailability(
+                PlaybackTarget::MPV_NATIVE_WINDOW,
                 Some("disabled"),
                 false,
                 false,
@@ -576,6 +596,7 @@ mod tests {
         ] {
             assert_eq!(
                 mpv_linux_platform_unavailability(
+                    PlaybackTarget::MPV_NATIVE_WINDOW,
                     supported.0,
                     supported.1,
                     supported.2,

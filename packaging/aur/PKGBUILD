@@ -2,7 +2,7 @@
 pkgname=ferrex-player-git
 pkgver=0.1.0.alpha.r0.g0000000
 pkgrel=1
-pkgdesc="Ferrex desktop player with embedded mpv on Wayland (AMD RADV)"
+pkgdesc="Ferrex desktop player with embedded mpv on Wayland or X11 (AMD RADV)"
 arch=('x86_64')
 url="https://github.com/Lowband21/ferrex"
 license=('MIT' 'Apache-2.0')
@@ -10,7 +10,7 @@ groups=()
 depends=(
   'gcc-libs' 'glibc' 'libass' 'libdrm' 'libglvnd' 'libpipewire' 'libpulse'
   'libva' 'libxkbcommon' 'lcms2' 'luajit' 'shaderc' 'vulkan-icd-loader'
-  'wayland' 'systemd-libs' 'gnutls'
+  'wayland' 'systemd-libs' 'gnutls' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon-x11'
 )
 optdepends=('vulkan-radeon: required for playback on supported AMD GPUs')
 makedepends=(

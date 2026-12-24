@@ -1067,6 +1067,7 @@ impl SmokeHarness {
             "playback_generation": snapshot.generation.get(),
             "playing": snapshot.is_playing(),
             "paused": snapshot.is_paused(),
+            "controls_visible": state.domains.player.state.controls,
             "position_seconds": snapshot.position.as_secs_f64(),
             "native_hdr": snapshot.capabilities.native_hdr,
             "fullscreen": snapshot.fullscreen,

@@ -25,8 +25,8 @@ finish-args:
   # Expose only the stock Gaming Mode socket; the launcher selects it inside
   # the sandbox without host execution or a user-written environment override.
   - --filesystem=xdg-run/gamescope-0:ro
-  # Gaming Mode needs an app-owned X11 identity for Steam's window-ready list;
-  # the actual application and video remain on the native Wayland surface.
+  # X11 desktop sessions use this for the player. In Gaming Mode only the
+  # Steam window identity needs X11 and the video stays on Wayland.
   - --socket=x11
   - --socket=pulseaudio
   # Persistent cache plus network access are required for authenticated,
@@ -205,7 +205,7 @@ modules:
       - -Dvaapi-x11=disabled
       - -Dvulkan=enabled
       - -Dwayland=enabled
-      # The packaged LGPL renderer requires Wayland. X11 VO is GPL-only.
+      # Iced owns the X11 window. Leave mpv's GPL-only X11 VO disabled.
       - -Dx11=disabled
     post-install:
       - >-
@@ -247,8 +247,7 @@ modules:
       append-path: /app/tools/rust/bin
       env:
         SQLX_OFFLINE: "true"
-        # Compiles the D-023 preflight that rejects X11-only sessions before
-        # starting this LGPL libmpv build, whose X11 VO is intentionally absent.
+        # Keep the preflight for outputs where mpv owns the window.
         FERREX_MPV_X11: "disabled"
         CARGO_HOME: /run/build/ferrex-player/cargo-home
         CARGO_TARGET_DIR: /run/build/ferrex-player/target

@@ -1,0 +1,12 @@
+diff --git a/src/platform_impl/windows/event_loop.rs b/src/platform_impl/windows/event_loop.rs
+--- a/src/platform_impl/windows/event_loop.rs
++++ b/src/platform_impl/windows/event_loop.rs
+@@ -1713,5 +1713,8 @@
+             use crate::event::WindowEvent::CursorLeft;
+             {
+                 let mut w = userdata.window_state_lock();
++                // CursorLeft invalidates the position in clients like Iced. A return
++                // to the same pixel must deliver a fresh CursorMoved with coordinates.
++                w.mouse.last_position = None;
+                 w.mouse.set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false)).ok();
+             }

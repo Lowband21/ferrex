@@ -1668,6 +1668,11 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
+        PlayerMessage::HideControls => {
+            state.hide_controls();
+            DomainUpdateResult::task(Task::none())
+        }
+
         PlayerMessage::ToggleFullscreen => {
             let (native_mpv_fullscreen, composited_mpv) =
                 state.playback_snapshot().map_or((None, false), |snapshot| {
@@ -1777,6 +1782,13 @@ where
             if state.pointer_moved(at) {
                 state.update_controls(true);
             }
+            DomainUpdateResult::task(Task::none())
+        }
+
+        PlayerMessage::PointerLeft => {
+            // Crossing back into the player counts even at the same edge pixel.
+            state.last_pointer = None;
+            cancel_seek_drag(state);
             DomainUpdateResult::task(Task::none())
         }
 
@@ -1948,12 +1960,7 @@ where
         PlayerMessage::CheckControlsVisibility => {
             // Periodically clear notifications and hide controls if idle.
             state.update_track_notification();
-            if state.controls
-                && !state.menu_is_open()
-                && state.controls_time.elapsed() > Duration::from_secs(3)
-            {
-                state.controls = false;
-            }
+            state.hide_idle_controls();
             DomainUpdateResult::task(Task::none())
         }
 
@@ -3175,6 +3182,46 @@ mod tests {
 
         drop(update_player::<RecordingPort>(&mut context, message));
         std::mem::take(&mut *RECORDS.lock().unwrap())
+    }
+
+    #[test]
+    fn resting_pointer_stays_hidden_until_motion_or_reentry() {
+        let _guard = RECORDING_TEST.lock().unwrap();
+        let mut playback = PlayerDomainState::default();
+        let mut ui = TestUi::default();
+        let at = iced_core::Point::new(1.0, 180.0);
+        record_update(&mut playback, &mut ui, PlayerMessage::MouseMoved(at));
+        playback.controls_time = Instant::now() - Duration::from_secs(4);
+        record_update(
+            &mut playback,
+            &mut ui,
+            PlayerMessage::CheckControlsVisibility,
+        );
+        assert!(!playback.controls);
+        for dx in [0.0, 1.0, 2.0, 1.0] {
+            record_update(
+                &mut playback,
+                &mut ui,
+                PlayerMessage::MouseMoved(iced_core::Point::new(
+                    at.x + dx,
+                    at.y,
+                )),
+            );
+            assert!(!playback.controls);
+        }
+        let moved = iced_core::Point::new(at.x, at.y + 40.0);
+        record_update(&mut playback, &mut ui, PlayerMessage::MouseMoved(moved));
+        assert!(playback.controls);
+
+        // Back in TV mode dismisses immediately. A repeat at the same point
+        // is still noise, but leaving and crossing back at that point isn't.
+        record_update(&mut playback, &mut ui, PlayerMessage::HideControls);
+        record_update(&mut playback, &mut ui, PlayerMessage::MouseMoved(moved));
+        assert!(!playback.controls);
+        record_update(&mut playback, &mut ui, PlayerMessage::PointerLeft);
+        assert!(!playback.controls);
+        record_update(&mut playback, &mut ui, PlayerMessage::MouseMoved(moved));
+        assert!(playback.controls);
     }
 
     #[test]
@@ -5412,6 +5459,8 @@ mod tests {
             playback_generation: snapshot.generation,
             test_snapshot: Some(snapshot),
             dragging: true,
+            controls: true,
+            controls_time: Instant::now() - Duration::from_secs(5),
             last_valid_position: 99.0,
             last_seek_position: Some(99.0),
             pending_seek_position: Some(99.9),
@@ -5422,13 +5471,15 @@ mod tests {
         };
         let mut ui = TestUi::default();
         let attempt = state.playback_attempt;
+        record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::CheckControlsVisibility,
+        );
+        assert!(state.controls, "a held seek keeps the controls in use");
         assert!(
-            record_update(
-                &mut state,
-                &mut ui,
-                PlayerMessage::SeekDragCancelled
-            )
-            .is_empty()
+            record_update(&mut state, &mut ui, PlayerMessage::PointerLeft)
+                .is_empty()
         );
         assert!(!state.dragging);
         assert_eq!(state.last_valid_position, 0.0);

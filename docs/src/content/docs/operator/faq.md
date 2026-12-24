@@ -15,7 +15,7 @@ No. **Play**, **Resume** and **Start over** use the copy of mpv embedded in Ferr
 
 ## Where does desktop playback work?
 
-- On Linux, playback currently requires Wayland and an AMD GPU using Mesa’s RADV Vulkan driver. HDR output also depends on the display and compositor.
+- On Linux, playback on Wayland or X11 requires an AMD GPU using Mesa’s RADV Vulkan driver. HDR output requires Wayland and a compatible display and compositor.
 - On Apple silicon, Ferrex includes MoltenVK. PQ and HLG titles use the active screen’s extended range when available. On SDR displays Ferrex tone maps them to SDR.
 - The Windows Vulkan renderer is in development.
 

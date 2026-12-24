@@ -98,7 +98,8 @@ def workspace():
             if SOURCE not in lock:
                 sys.exit("Review the compositor patch against the new Iced revision.")
             lock = lock.replace(f'source = "{SOURCE}"\n', "")
-            if any(name == "winit" for name, _ in patches):
+            # The Windows cross shell also supplies a path-patched winit.
+            if config or any(name == "winit" for name, _ in patches):
                 lock = re.sub(r'(name = "winit"\nversion = "0\.30\.13"\n)source = .*\nchecksum = .*\n',
                               r"\1", lock)
             (work / "Cargo.lock").write_text(lock)

@@ -47,13 +47,14 @@ class Job(unittest.TestCase):
         scenes = [windows_vm.SCENES[name] for name in windows_vm.DEFAULT_SCENES]
         script = windows_vm.job_script(scenes)
         for scene in scenes:
-            self.assertIn(f"Log 'scene {scene.name}'", script)
-        self.assertEqual(script.count("try {\n"), len(scenes))
+            self.assertIn(f"Log 'scene {scene.name}'\ntry {{", script)
+            self.assertIn(f"$failures += '{scene.name}: '", script)
         self.assertIn("--gpu-api=d3d11", script)
         self.assertIn("lvp_icd.x86_64.json", script)
         # lavapipe is registered around the Vulkan scenes only, and removed after each.
-        self.assertEqual(script.count("New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), 2)
-        self.assertEqual(script.count("Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), 2)
+        vulkan_scenes = sum(scene.vulkan for scene in scenes)
+        self.assertEqual(script.count("New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), vulkan_scenes)
+        self.assertEqual(script.count("Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Khronos\\Vulkan\\Drivers'"), vulkan_scenes)
         self.assertIn('"--log-file=$Out\\mpv-d3d11.mpv.log"', script)
         # libplacebo takes a software device only by name: the Vulkan scene asks mpv for lavapipe's.
         self.assertIn("--vulkan-device=help", script)
@@ -103,6 +104,23 @@ class Job(unittest.TestCase):
 
 
 class Shots(unittest.TestCase):
+    def test_control_bands_ignore_the_moving_stripe_but_detect_the_overlay(self):
+        from PIL import Image, ImageDraw
+        image = Image.new("L", (1280, 720), 190)
+
+        def bands():
+            png = io.BytesIO()
+            image.save(png, "PNG")
+            return windows_vm.lower_band(png.getvalue(), (0, 0, *image.size))
+
+        idle = bands()
+        draw = ImageDraw.Draw(image)
+        draw.line((0, 300, 1100, 720, 1280, 640), fill=10, width=24)
+        moving = bands()
+        self.assertLess(windows_vm.band_difference(moving, idle), windows_vm.BAND_DIFFERENCE)
+        draw.rectangle((0, 636, 1279, 719), fill=85)
+        self.assertGreater(windows_vm.band_difference(bands(), moving), windows_vm.BAND_DIFFERENCE)
+
     def test_a_screenshot_is_measured_in_its_box(self):
         from PIL import Image
         image = Image.new("RGB", (160, 90), (0, 0, 0))

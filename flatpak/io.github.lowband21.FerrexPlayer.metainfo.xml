@@ -2,19 +2,19 @@
 <component type="desktop-application">
   <id>io.github.lowband21.FerrexPlayer</id>
   <name>Ferrex Player</name>
-  <summary>Watch your Ferrex library on Wayland with embedded mpv</summary>
+  <summary>Watch your Ferrex library on Wayland or X11 with embedded mpv</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
 
   <description>
     <p>
       Ferrex Player is a native desktop client for Ferrex media server,
-      focused on smooth animated UI, embedded mpv playback on Wayland,
+      focused on smooth animated UI, embedded mpv playback on Wayland and X11,
       and high performance browsing of large media libraries.
     </p>
     <p>Playback currently requires an AMD GPU with the Mesa RADV Vulkan driver.</p>
     <ul>
-      <li>Vulkan video and controls in one window, with HDR on compatible displays</li>
+      <li>Vulkan video and controls in one window, with HDR on compatible Wayland displays</li>
       <li>Animated poster grids with GPU acceleration</li>
       <li>Keyboard-driven navigation with smooth scrolling</li>
       <li>Resume a title at its saved position</li>

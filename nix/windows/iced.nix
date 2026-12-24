@@ -9,6 +9,8 @@
 # A patch in a configuration file wins over the manifest's patch for the same crate and source.
 {
   lib,
+  applyPatches,
+  fetchurl,
   runCommand,
   writeText,
   baseRev,
@@ -16,12 +18,26 @@
   patchSha256,
   imageQueuePatch,
   imageQueuePatchSha256,
+  winitVersion,
+  winitWindowsCursorPatch,
 }:
 assert lib.assertMsg (builtins.hashFile "sha256" patch == patchSha256)
   "Ferrex's Iced custom-compositor patch hash drifted";
 assert lib.assertMsg (builtins.hashFile "sha256" imageQueuePatch == imageQueuePatchSha256)
   "Ferrex's Iced image queue patch hash drifted";
 let
+  # The Windows event loop must send a position on same-pixel re-entry.
+  winit = applyPatches {
+    src = fetchurl {
+      name = "winit-${winitVersion}.tar.gz";
+      url = "https://static.crates.io/crates/winit/winit-${winitVersion}.crate";
+      sha256 = (lib.findFirst
+        (p: p.name == "winit" && p.version == winitVersion)
+        (throw "Review the Windows cursor patch against the new winit version")
+        (builtins.fromTOML (builtins.readFile ../../Cargo.lock)).package).checksum;
+    };
+    patches = [ winitWindowsCursorPatch ];
+  };
   url = "https://github.com/Lowband21/iced-ferrex.git";
   base = builtins.fetchGit {
     inherit url;
@@ -82,6 +98,7 @@ in
     ${table null}
 
     [patch.crates-io]
+    winit = { path = "${winit}" }
     ${table redirected}
 
     [patch."https://github.com/iced-rs/iced.git"]

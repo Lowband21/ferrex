@@ -611,6 +611,7 @@ impl PlayerDomainState {
         self.dragging = false;
         self.last_seek_position = None;
         self.last_mouse_y = None;
+        self.last_pointer = None;
         self.seeking = false;
         self.seek_started_time = None;
         self.available_audio_tracks.clear();
@@ -828,9 +829,21 @@ impl PlayerDomainState {
         if in_use || !self.has_video() || self.menu_is_open() {
             self.controls = true;
             self.controls_time = Instant::now();
-        } else if self.controls
+        } else {
+            self.hide_idle_controls();
+        }
+    }
+
+    pub(crate) fn hide_idle_controls(&mut self) {
+        if self.controls
             && self.controls_time.elapsed() > Duration::from_secs(3)
         {
+            self.hide_controls();
+        }
+    }
+
+    pub(crate) fn hide_controls(&mut self) {
+        if !self.dragging && !self.menu_is_open() {
             self.controls = false;
         }
     }

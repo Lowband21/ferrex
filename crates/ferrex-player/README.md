@@ -149,11 +149,11 @@ cargo test -p ferrex-player-repository -p ferrex-player-library \
 ## Linux playback
 
 The Nix and Flatpak packages use embedded mpv on Vulkan. Linux playback
-currently requires Wayland, an AMD GPU using Mesa’s RADV driver, Vulkan 1.3
-and access to the matching DRM render node. The player renders video and
-Iced controls into the same window. Output depends on the display and compositor.
-SDR tone mapping keeps the same playback session when HDR is unavailable.
-An X11-only session cannot start playback with these packages.
+requires an AMD GPU using Mesa’s RADV driver, Vulkan 1.3 and access to the
+matching DRM render node. On Wayland and X11 the player renders video and
+Iced controls into the same window, without using mpv’s own X11 output.
+HDR on Wayland depends on the display and compositor. X11 uses SDR, with
+tone mapping for HDR video.
 
 To exercise the error screen on a machine without a supported GPU, set
 `FERREX_MPV_VULKAN_SMOKE_MEDIA` to an absolute path to a local video

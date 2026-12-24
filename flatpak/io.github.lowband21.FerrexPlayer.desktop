@@ -1,12 +1,12 @@
 [Desktop Entry]
 Name=Ferrex Player
-Comment=Watch media from your Ferrex server with embedded mpv on Wayland
+Comment=Watch media from your Ferrex server with embedded mpv on Wayland or X11
 GenericName=Media Player
 Exec=ferrex-player
 Icon=io.github.lowband21.FerrexPlayer
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;Player;
-Keywords=media;video;streaming;hdr;wayland;player;
+Keywords=media;video;streaming;hdr;wayland;x11;player;
 StartupNotify=true
 StartupWMClass=ferrex-player

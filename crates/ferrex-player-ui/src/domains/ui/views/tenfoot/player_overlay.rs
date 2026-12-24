@@ -36,7 +36,9 @@ use ferrex_player_playback::{
     contract::{FilmQuality, PlaybackState, TrackId},
     film_panel::{film_details, film_note, quality_scale},
     theme::container_film_note,
-    view::{playback_status_overlay, playback_surface_status},
+    view::{
+        playback_mouse_area, playback_status_overlay, playback_surface_status,
+    },
 };
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Padding, Shadow,
@@ -74,7 +76,6 @@ const COMMAND_IDS: [&str; 8] = [
 #[derive(Debug, Default)]
 struct OverlayRuntime {
     focused: Option<SpatialFocusId>,
-    controls_hidden: bool,
     menu: Option<PlayerMenu>,
     menu_focus: Option<TrackChoice>,
     menu_index: usize,
@@ -82,7 +83,6 @@ struct OverlayRuntime {
 
 static OVERLAY_RUNTIME: Mutex<OverlayRuntime> = Mutex::new(OverlayRuntime {
     focused: None,
-    controls_hidden: false,
     menu: None,
     menu_focus: None,
     menu_index: 0,
@@ -283,7 +283,6 @@ fn dismiss_menu_focus(menu: PlayerMenu) {
     runtime.menu = None;
     runtime.menu_focus = None;
     runtime.focused = Some(menu.opener());
-    runtime.controls_hidden = false;
 }
 
 fn player_viewport_size(state: &State) -> iced::Size {
@@ -665,7 +664,6 @@ impl TenFootPlayerInputSnapshot {
         if self.has_internal_video
             && let Some(menu) = self.menu
         {
-            show_overlay_controls();
             let index = menu_focus(menu, &self.choices, self.selected.as_ref());
             return match action {
                 SpatialAction::Move(direction) => {
@@ -751,12 +749,10 @@ impl TenFootPlayerInputSnapshot {
                 ))
             }
             SpatialAction::Move(direction) => {
-                show_overlay_controls();
                 move_focus(&focusables, direction);
                 player_message(PlayerMessage::ShowControls)
             }
             SpatialAction::Activate => {
-                show_overlay_controls();
                 if !self.overlay_visible {
                     return player_message(PlayerMessage::ShowControls);
                 }
@@ -766,18 +762,15 @@ impl TenFootPlayerInputSnapshot {
             }
             SpatialAction::Back => {
                 if self.overlay_visible {
-                    hide_overlay_controls();
-                    player_message(PlayerMessage::ShowControls)
+                    player_message(PlayerMessage::HideControls)
                 } else {
                     player_message(PlayerMessage::NavigateBack)
                 }
             }
             SpatialAction::Search => {
-                show_overlay_controls();
                 DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
             }
             SpatialAction::Menu => {
-                show_overlay_controls();
                 focus_id(SUBTITLE_ID, &focusables);
                 player_message(PlayerMessage::ToggleSubtitleMenu)
             }
@@ -884,7 +877,8 @@ pub fn view_player(
         if let Some(status) = playback_surface_status(player) {
             layers.push(playback_status_overlay(status));
         }
-        if overlay_controls_visible(player) {
+        let controls_visible = overlay_controls_visible(player);
+        if controls_visible {
             layers.push(overlay(state));
         } else if let Some(note) = player.new_film_note() {
             let scale = state.domains.ui.state.size_provider.scale;
@@ -907,13 +901,10 @@ pub fn view_player(
             layers.push(notification_overlay(&notification.message));
         }
 
-        let stacked: Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> =
-            iced::widget::Stack::with_children(layers).into();
-
-        let interactive = mouse_area(stacked)
-            .on_move(PlayerMessage::MouseMoved)
-            .on_release(PlayerMessage::SeekRelease)
-            .on_exit(PlayerMessage::SeekDragCancelled);
+        let interactive = playback_mouse_area(
+            iced::widget::Stack::with_children(layers),
+            controls_visible,
+        );
 
         return container(interactive)
             .width(Length::Fill)
@@ -1677,27 +1668,13 @@ fn overlay_controls_visible(player: &PlayerDomainState) -> bool {
         return false;
     }
 
-    let mut runtime = overlay_runtime();
     if active_menu(player).is_some() {
-        runtime.controls_hidden = false;
         return true;
     }
+    let mut runtime = overlay_runtime();
     runtime.menu = None;
     runtime.menu_focus = None;
-    if !player.controls {
-        runtime.controls_hidden = false;
-        return false;
-    }
-
-    !runtime.controls_hidden
-}
-
-fn hide_overlay_controls() {
-    overlay_runtime().controls_hidden = true;
-}
-
-fn show_overlay_controls() {
-    overlay_runtime().controls_hidden = false;
+    player.controls
 }
 
 fn play_focus_id() -> SpatialFocusId {
@@ -2553,9 +2530,8 @@ mod tests {
         let visible = completion_snapshot(None, Vec::new());
         assert!(matches!(
             visible.handle_action(SpatialAction::Back),
-            DomainMessage::Player(PlayerMessage::ShowControls)
+            DomainMessage::Player(PlayerMessage::HideControls)
         ));
-        assert!(overlay_runtime().controls_hidden);
         let hidden = TenFootPlayerInputSnapshot {
             overlay_visible: false,
             ..visible
@@ -2569,7 +2545,6 @@ mod tests {
                 DomainMessage::Player(PlayerMessage::SeekRelativeWithoutControls(seconds))
                     if seconds == offset
             ));
-            assert!(overlay_runtime().controls_hidden);
         }
         assert!(matches!(
             hidden.handle_action(SpatialAction::Back),
@@ -2580,7 +2555,6 @@ mod tests {
             hidden.handle_action(SpatialAction::Activate),
             DomainMessage::Player(PlayerMessage::ShowControls)
         ));
-        assert!(!overlay_runtime().controls_hidden);
         let reopened = TenFootPlayerInputSnapshot {
             overlay_visible: true,
             ..hidden

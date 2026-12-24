@@ -332,11 +332,18 @@ def install(args):
             time.sleep(0.5)
         agent = vm.agent()
         deadline = time.monotonic() + args.timeout
+        # Until the first sign-in there is no provisioning agent to report
+        # progress. A slow install can outlast Nix's silent build limit.
+        report_at = started + 120
         pending = b""
         while vm.process.poll() is None:
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if now > deadline:
                 vm.qemu_log()
                 raise Failure(f"Windows did not install and power off within {args.timeout} s")
+            if now >= report_at:
+                say(f"Windows setup after {now - started:.0f} s: {disk.stat().st_size >> 20} MiB disk image")
+                report_at = now + 120
             try:
                 agent.link.settimeout(5)
                 chunk = agent.link.recv(65536)
