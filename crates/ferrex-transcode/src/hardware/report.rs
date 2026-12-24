@@ -41,6 +41,10 @@ impl Display for Examined {
                 (Some(speed), _) => {
                     writeln!(f, "    {task:<18} {speed:.1} times film speed")?;
                 }
+                // Older graphics are like that.
+                (None, Some(_)) if task == Task::Av1 => {
+                    writeln!(f, "    {task:<18} decoded by the processor")?;
+                }
                 (None, Some(why)) => {
                     writeln!(f, "    {task:<18} does not work: {why}")?;
                 }
@@ -59,6 +63,7 @@ impl Display for Task {
             Self::Hdr => "4K HDR to 4K HDR",
             Self::Sdr => "4K HDR to HD SDR",
             Self::Interlaced => "interlaced HD",
+            Self::Av1 => "HD from AV1",
         })
     }
 }

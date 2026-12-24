@@ -136,6 +136,9 @@ impl Unit {
         if source.interlaced {
             tasks.push(Task::Interlaced);
         }
+        if wanted.av1 && self.speeds.contains_key(&Task::Av1) {
+            tasks.push(Task::Av1);
+        }
         // Real films have grain and movement, which trials lack.
         const HARDER: f64 = 1.25;
         let mut most: f64 = 0.0;
@@ -166,6 +169,8 @@ struct Pixels {
     codec: VideoCodec,
     recolours: bool,
     interlaced: bool,
+    /// Read from AV1.
+    av1: bool,
     /// Subtitles are drawn into it.
     drawn: bool,
     /// Nothing but flat colours.
@@ -184,6 +189,7 @@ impl Pixels {
             codec: target.codec,
             recolours: recolours(source, target),
             interlaced: source.interlaced,
+            av1: source.codec == "av1",
             drawn: target.burn.is_some(),
             plain: false,
         }
@@ -601,6 +607,7 @@ mod tests {
             low_power: false,
             colours: Colours::Device,
             deinterlaces: true,
+            av1: false,
         };
         Unit {
             route: Route::Graphics(graphics),
@@ -724,6 +731,28 @@ mod tests {
             let now = routes.now(Path::new("another")).await;
             let made = now.convert(&film, &wanted).unwrap();
             assert_eq!(made.height, height, "{speed}");
+        }
+    }
+
+    #[test]
+    fn graphics_decode_av1_only_if_they_showed_that_they_can() {
+        let wanted = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let decodes = |codec, colours, av1| {
+            let route = Route::Graphics(Graphics {
+                device: Device::Vaapi("/dev/dri/renderD128".into()),
+                low_power: false,
+                colours,
+                deinterlaces: true,
+                av1,
+            });
+            let film = film(codec, 3840, "pq");
+            let recipe = route.recipe(&Features::of(COMMON), &film, &wanted);
+            recipe.input.iter().any(|one| one == "-hwaccel")
+        };
+        for colours in [Colours::Processor, Colours::VulkanDecoded] {
+            assert!(decodes("hevc", colours, false));
+            assert!(!decodes("av1", colours, false));
+            assert!(decodes("av1", colours, true));
         }
     }
 

@@ -3,7 +3,7 @@
 usage: make.py DIRECTORY [FFMPEG]
 
 Each is ten seconds of two rows of eight patches in known colours, above a bar
-that moves to the right. FFmpeg needs libx264 and libx265.
+that moves to the right. FFmpeg needs libx264, libx265 and libsvtav1.
 """
 
 import array
@@ -66,6 +66,7 @@ X265 = (
     "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"
     "L(10000000,1):max-cll=1000,203:info=0"
 )
+AV1 = "-c:v libsvtav1 -preset 4 -crf 35 -g 48"
 
 
 def pq(nits):
@@ -152,6 +153,7 @@ class Film:
 FILMS = (
     Film("hd", 1920, 1080, 24, 8, f"{X264} -preset veryslow -g 48"),
     Film("interlaced", 1920, 1080, 25, 8, f"{X264} -preset slow -g 50"),
+    Film("av1", 1920, 1080, 24, 8, AV1),
     Film("uhd", 3840, 2160, 24, 10, X265),
 )
 

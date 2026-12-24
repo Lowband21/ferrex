@@ -30,6 +30,10 @@ pub struct Graphics {
     pub colours: Colours,
     /// Whether the device removes interlacing itself.
     pub deinterlaces: bool,
+    /// Whether the device decodes AV1. FFmpeg decodes other codecs in memory
+    /// by itself when the device cannot, but fails with this one.
+    #[serde(default)]
+    pub av1: bool,
 }
 
 /// What turns HDR into SDR, and Dolby Vision's own colours into any others.
@@ -97,14 +101,19 @@ impl Graphics {
         if is_unusual(source) || source.interlaced && !self.deinterlaces {
             // Everything but the encoder is the processor's.
             steps.push(software::filters(features, source, target));
-        } else if recolours && self.colours == Colours::VulkanDecoded {
+        } else if recolours
+            && self.colours == Colours::VulkanDecoded
+            && source.codec != "av1"
+        {
             input.extend(words(
                 "-hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan",
             ));
             steps.push(libplacebo(Some(size), target));
             steps.push(format!("hwdownload,format={last}"));
         } else {
-            input.extend(device.decode());
+            if source.codec != "av1" || self.av1 {
+                input.extend(device.decode());
+            }
             // A codec the device does not know is decoded in memory.
             steps.push(format!(
                 "format=nv12|p010le|{},{}",

@@ -238,6 +238,7 @@ impl Surveyor<'_> {
             low_power: false,
             colours: Colours::Processor,
             deinterlaces: false,
+            av1: false,
         };
         let mut speeds = BTreeMap::new();
         let encoders = match found.maker {
@@ -288,8 +289,14 @@ impl Surveyor<'_> {
         });
         let ways = ways.to_vec();
         let smooth = self.best(n, Task::Interlaced, ways, &mut speeds).await;
+        let way = smooth.unwrap_or(way);
+        let newer = Graphics {
+            av1: true,
+            ..way.clone()
+        };
+        let newer = self.best(n, Task::Av1, vec![newer], &mut speeds).await;
         Some(Unit {
-            route: Route::Graphics(smooth.unwrap_or(way)),
+            route: Route::Graphics(newer.unwrap_or(way)),
             speeds,
         })
     }

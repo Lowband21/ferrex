@@ -47,6 +47,8 @@ pub enum Task {
     Sdr,
     /// An interlaced HD picture to H.264.
     Interlaced,
+    /// An HD picture in AV1 to H.264.
+    Av1,
 }
 
 /// Ten seconds each: patches of known colours above a moving bar. They were
@@ -54,17 +56,19 @@ pub enum Task {
 const HD: &[u8] = include_bytes!("films/hd.mkv");
 const UHD: &[u8] = include_bytes!("films/uhd.mkv");
 const INTERLACED: &[u8] = include_bytes!("films/interlaced.mkv");
+const AV1: &[u8] = include_bytes!("films/av1.mkv");
 
 /// A route that takes longer than this is judged by what it made until then.
 const LONGEST: Duration = Duration::from_secs(20);
 
 impl Task {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::H264,
         Self::Hevc,
         Self::Hdr,
         Self::Sdr,
         Self::Interlaced,
+        Self::Av1,
     ];
 
     fn film(self) -> (&'static str, &'static [u8]) {
@@ -72,6 +76,7 @@ impl Task {
             Self::H264 | Self::Hevc => ("hd.mkv", HD),
             Self::Hdr | Self::Sdr => ("uhd.mkv", UHD),
             Self::Interlaced => ("interlaced.mkv", INTERLACED),
+            Self::Av1 => ("av1.mkv", AV1),
         }
     }
 
@@ -80,7 +85,7 @@ impl Task {
         VideoTarget {
             codec: match self {
                 Self::Hevc | Self::Hdr => VideoCodec::Hevc,
-                Self::H264 | Self::Sdr | Self::Interlaced => VideoCodec::H264,
+                _ => VideoCodec::H264,
             },
             width: if hdr { 3840 } else { 1920 },
             height: if hdr { 2160 } else { 1080 },
@@ -112,6 +117,7 @@ impl Task {
             codec: target.codec,
             recolours: self == Self::Sdr,
             interlaced: self == Self::Interlaced,
+            av1: self == Self::Av1,
             drawn: false,
             plain: true,
         }
@@ -421,7 +427,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_processor_passes_every_trial() {
         let (_directory, bench) = bench().await;
-        for task in [Task::H264, Task::Hevc, Task::Sdr, Task::Interlaced] {
+        for task in Task::ALL.into_iter().filter(|one| *one != Task::Hdr) {
             let speed = bench.run(task, &Route::Software).await;
             let speed = speed.unwrap_or_else(|why| panic!("{task:?}: {why}"));
             assert!(speed > 0.0);
