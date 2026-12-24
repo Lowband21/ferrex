@@ -205,6 +205,37 @@ pub(crate) async fn directory(
     )))
 }
 
+/// Access belongs to the authenticated read. The stored definition, its
+/// revision and the wire format of receipts do not change with a grant.
+#[derive(serde::Serialize)]
+struct ChannelRead<T> {
+    #[serde(flatten)]
+    definition: T,
+    access: ChannelAccess,
+}
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", content = "definition", rename_all = "snake_case")]
+enum NegotiatedRead {
+    Finite(ChannelRead<ChannelDefinition>),
+    Personal(ChannelRead<PersonalChannelDefinitionV2>),
+}
+fn channel_id(row: &ChannelDocument) -> Uuid {
+    match row {
+        ChannelDocument::Finite(d) => d.id,
+        ChannelDocument::Personal(d) => d.id,
+    }
+}
+fn with_access(row: ChannelDocument, access: ChannelAccess) -> NegotiatedRead {
+    match row {
+        ChannelDocument::Finite(definition) => {
+            NegotiatedRead::Finite(ChannelRead { definition, access })
+        }
+        ChannelDocument::Personal(definition) => {
+            NegotiatedRead::Personal(ChannelRead { definition, access })
+        }
+    }
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -213,11 +244,31 @@ pub async fn list(
     validate_negotiation(n)?;
     let repo = repo(&state);
     if n.personal_channels_version.is_some() {
-        wire(repo.list_negotiated(user.id, n).await?)
-    } else {
+        let rows = repo.list_negotiated(user.id, n).await?;
+        let ids = rows.iter().map(channel_id).collect::<Vec<_>>();
+        let access = repo.access_for(user.id, &ids).await?;
         wire(
-            repo.list_qualified(user.id, n.collection_source_version)
-                .await?,
+            rows.into_iter()
+                .filter_map(|row| {
+                    access.get(&channel_id(&row)).map(|a| with_access(row, *a))
+                })
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        let rows = repo
+            .list_qualified(user.id, n.collection_source_version)
+            .await?;
+        let ids = rows.iter().map(|d| d.id).collect::<Vec<_>>();
+        let access = repo.access_for(user.id, &ids).await?;
+        wire(
+            rows.into_iter()
+                .filter_map(|definition| {
+                    access.get(&definition.id).map(|a| ChannelRead {
+                        definition,
+                        access: *a,
+                    })
+                })
+                .collect::<Vec<_>>(),
         )
     }
 }
@@ -229,19 +280,26 @@ pub async fn get(
 ) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
     validate_negotiation(n)?;
     let repo = repo(&state);
-    if repo.is_personal_channel(user.id, id).await? {
-        wire(ChannelDocument::Personal(
-            repo.personal_get(user.id, id, n).await?,
-        ))
+    let row = if repo.is_personal_channel(user.id, id).await? {
+        ChannelDocument::Personal(repo.personal_get(user.id, id, n).await?)
     } else {
-        let definition = repo
-            .get_qualified(user.id, id, n.collection_source_version)
-            .await?;
-        if n.personal_channels_version.is_some() {
-            wire(ChannelDocument::Finite(definition))
-        } else {
+        ChannelDocument::Finite(
+            repo.get_qualified(user.id, id, n.collection_source_version)
+                .await?,
+        )
+    };
+    let access = repo
+        .access_for(user.id, &[id])
+        .await?
+        .remove(&id)
+        .ok_or_else(|| AppError::not_found("Channel unavailable"))?;
+    match with_access(row, access) {
+        NegotiatedRead::Finite(definition)
+            if n.personal_channels_version.is_none() =>
+        {
             wire(definition)
         }
+        value => wire(value),
     }
 }
 pub async fn preview(

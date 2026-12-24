@@ -1,4 +1,4 @@
-//! Versioned private channels: authoring has no playback side effects.
+//! Versioned channels: authoring has no playback side effects.
 pub mod collection_source;
 pub mod directory;
 pub mod personal;

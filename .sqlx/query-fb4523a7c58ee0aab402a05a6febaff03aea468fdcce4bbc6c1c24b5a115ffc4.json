@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", last_watched_ms AS \"watched!\" FROM readable_channels\n                   WHERE owner_id=$1 AND last_watched_ms IS NOT NULL AND NOT personal_archived\n                     AND NOT COALESCE((document->'definition'->>'archived')::boolean,false)\n                     AND COALESCE(document->'session'->>'status','') <> 'exhausted'\n                   ORDER BY last_watched_ms DESC, id LIMIT 100",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "watched!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "fb4523a7c58ee0aab402a05a6febaff03aea468fdcce4bbc6c1c24b5a115ffc4"
+}

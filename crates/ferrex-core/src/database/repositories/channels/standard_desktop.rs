@@ -51,7 +51,7 @@ impl PostgresChannelRepository {
             return Err(conflict("channel_home_authority_changed"));
         }
         let values = sqlx::query!(
-            r#"SELECT id, document->>'kind' AS "kind?", document->'definition' AS "definition!",
+            r#"SELECT id AS "id!", document->>'kind' AS "kind?", document->'definition' AS "definition!",
                     document #>> '{session,id}' AS "session_id?",
                     document #>> '{session,revision}' AS "revision?",
                     document #>> '{session,position_ms}' AS "position?",
@@ -60,7 +60,7 @@ impl PostgresChannelRepository {
                        COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview')
                           AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false)
                     ELSE true END AS "readable!"
-               FROM channels WHERE owner_id=$1 AND id=ANY($2)"#,
+               FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)"#,
             current.account_id(),requested_ids,
         ).fetch_all(&mut **tx).await?;
         let mut documents = values
@@ -206,7 +206,7 @@ impl PostgresChannelRepository {
         let watch_revision: Option<i64> = sqlx::query_scalar!(r#"SELECT sequence AS "sequence!" FROM catalog_index_watch_sequence WHERE account_id=$1"#,
             owner).fetch_optional(&mut *tx).await?;
         let values = sqlx::query!(
-            r#"SELECT id,document FROM channels WHERE owner_id=$1 AND id=ANY($2)
+            r#"SELECT id AS "id!",document AS "document!" FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)
                  AND CASE WHEN document->>'kind'='personal' THEN true ELSE
                     content_account_can_read_channel_preview($1,document->'definition'->'preview')
                     AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries') END"#,

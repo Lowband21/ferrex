@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM readable_channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false)) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "27f59a9b5772b6ce6deb9011797b44ce1d302299ed44d220f49ee634b4a553d8"
+}

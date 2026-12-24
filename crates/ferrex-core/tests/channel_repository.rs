@@ -1147,7 +1147,40 @@ async fn collection_dynamic_watch_changes_and_foreign_owner_are_fenced(
             .definition_revision
     );
     assert_eq!(fresh.entries[0].media_id, second);
-    let saved = accept_collection(&repo, user, &fresh).await?;
+    // The shared resume rule contains both a user-bound predicate and a
+    // sort. Both must use the reader, without rewriting the saved rule.
+    let sharing =
+        ferrex_core::database::repositories::sharing::SharingRepository::new(
+            &pool,
+            &ferrex_core::domain::users::rbac::UserPermissions {
+                user_id: user,
+                ..Default::default()
+            },
+        );
+    let settings = sharing.collection(source.0).await?;
+    sharing
+        .set_collection(
+            source.0,
+            ferrex_core::api::types::sharing::SetVisibilityRequest {
+                expected_revision: settings.revision,
+                visibility:
+                    ferrex_core::api::types::sharing::SharingVisibility::Public,
+                shared_user_ids: vec![],
+            },
+        )
+        .await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,20,100,300,300)").bind(outsider).bind(first.as_uuid()).execute(&pool).await?;
+    let theirs = repo
+        .collection_preview(outsider, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(theirs.entries.len(), 1);
+    assert_eq!(theirs.entries[0].media_id, first);
+    assert_eq!(theirs.entries[0].resume_position_ms, 20_000);
+    let current = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(current.entries[0].media_id, second);
+    let saved = accept_collection(&repo, user, &current).await?;
     sqlx::query("UPDATE user_watch_progress SET position=80 WHERE user_id=$1 AND media_uuid=$2").bind(user).bind(second.as_uuid()).execute(&pool).await?;
     let mode = repo.mode(user).await?;
     let session = repo.session(user, saved.id).await?;
@@ -1323,13 +1356,31 @@ async fn collection_coherent_snapshot_and_concurrent_acceptance_use_one_connecti
             tokio::task::yield_now().await;
         }
     }).await??;
-    sqlx::query("DELETE FROM user_watch_progress WHERE user_id=$1")
-        .bind(user)
-        .execute(&pool)
+    // A preview now locks the watch account before the collection. The
+    // competing change must wait behind the preview, so drive it on another
+    // connection and observe the lock before releasing the collection.
+    let mut writer = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
         .await?;
-    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,200,200)").bind(user).bind(second.as_uuid()).execute(&pool).await?;
+    let change = tokio::spawn(async move {
+        sqlx::query("DELETE FROM user_watch_progress WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut *writer)
+            .await?;
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,200,200)").bind(user).bind(second.as_uuid()).execute(&mut *writer).await?;
+        writer.commit().await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3),async {
+        loop {
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')").bind(pid).fetch_one(&pool).await?;
+            if waiting {return Ok::<_,sqlx::Error>(());}
+            tokio::task::yield_now().await;
+        }
+    }).await??;
     lock.commit().await?;
     let old = task.await??;
+    change.await??;
     assert_eq!(
         old.entries.iter().map(|e| e.media_id).collect::<Vec<_>>(),
         vec![first]
@@ -2261,5 +2312,170 @@ async fn finite_retained_resume_keeps_near_end_occurrence_viewing_and_pause_auth
     let completions: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND kind='completion'")
         .bind(user).fetch_one(&pool).await?;
     assert_eq!(completions, 1);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn published_channels_isolate_playback_and_revoke_access_including_replays(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::sharing::{SetVisibilityRequest, SharingVisibility::*},
+        database::repositories::sharing::SharingRepository,
+        domain::users::rbac::{UserPermissions, permissions::USERS_SHARE_WITH},
+    };
+    let author = owner(&pool).await?;
+    let reader = owner(&pool).await?;
+    let other = owner(&pool).await?;
+    let movie = media(&pool, false).await?;
+    let second = media(&pool, false).await?;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let sharing = |user_id| {
+        SharingRepository::new(
+            &pool,
+            &UserPermissions {
+                user_id,
+                permissions: [(USERS_SHARE_WITH.to_string(), true)].into(),
+                ..Default::default()
+            },
+        )
+    };
+    let set =
+        |visibility, expected_revision, shared_user_ids| SetVisibilityRequest {
+            visibility,
+            expected_revision,
+            shared_user_ids,
+        };
+    let publication = sharing(author);
+    let def = create(&channels, author, vec![movie, second]).await?;
+    let id = def.id;
+    let start = ChannelCommand::Start { channel_id: id };
+    let playing = channels
+        .command(
+            author,
+            command(
+                &ChannelMode::default(),
+                &channels.session(author, id).await?,
+                Uuid::now_v7(),
+                start.clone(),
+            ),
+        )
+        .await?;
+    let owner_session = playing.session.unwrap();
+    assert!(owner_session.ticket.is_some());
+    assert_eq!(publication.channel(id).await?.visibility, Private);
+    assert!(sharing(reader).channel(id).await.is_err());
+    assert!(channels.directory(reader).await?.entries.is_empty());
+    let saved = publication
+        .set_channel(id, set(Shared, 1, vec![reader]))
+        .await?;
+    assert_eq!(saved.revision, 2);
+    assert!(
+        publication
+            .set_channel(id, set(Public, 1, vec![]))
+            .await
+            .is_err()
+    );
+    let access = sharing(reader).channel(id).await?;
+    assert!(
+        !access.is_owner
+            && !access.can_share_with_users
+            && access.shared_user_ids.is_empty()
+    );
+    assert!(
+        sharing(reader)
+            .set_channel(id, set(Public, 2, vec![]))
+            .await
+            .is_err()
+    );
+    assert!(channels.session(other, id).await.is_err());
+    assert_eq!(channels.directory(reader).await?.entries[0].id, id);
+    let clean = channels.session(reader, id).await?;
+    assert_eq!(channels.session(reader, id).await?, clean);
+    assert!(clean.ticket.is_none() && !clean.has_started);
+    assert_eq!(clean.position_ms, 0);
+    assert_ne!(clean.id, owner_session.id);
+    assert_ne!(clean.lineup.id, owner_session.lineup.id);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channels WHERE id=$1"
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    let reader_device = Uuid::now_v7();
+    let request =
+        command(&ChannelMode::default(), &clean, reader_device, start);
+    let watching = channels.command(reader, request.clone()).await?;
+    assert_eq!(watching.mode.device_id, Some(reader_device));
+    assert_ne!(watching.directive, playing.directive);
+    assert_eq!(channels.session(author, id).await?, owner_session);
+    assert_eq!(channels.mode(author).await?.mode, playing.mode);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(DISTINCT owner_id) FROM watch_viewings WHERE channel_id=$1").bind(id).fetch_one(&pool).await?,2);
+    let mut revised = def.preview.request.clone();
+    revised.title = "A new title".into();
+    let edit = |preview_id| UpdateChannelRequest {
+        preview_id,
+        command_id: Uuid::now_v7(),
+        expected_revision: 1,
+    };
+    let preview = channels.preview(reader, revised.clone()).await?;
+    assert!(
+        channels
+            .update(reader, id, edit(preview.preview_id))
+            .await
+            .is_err()
+    );
+    assert!(
+        channels
+            .archive(
+                reader,
+                id,
+                ArchiveChannelRequest {
+                    expected_revision: 1,
+                    archived: true
+                }
+            )
+            .await
+            .is_err()
+    );
+    let preview = channels.preview(author, revised).await?;
+    channels
+        .update(author, id, edit(preview.preview_id))
+        .await?;
+    assert_eq!(
+        channels.get(reader, id).await?.preview.request.title,
+        "A new title"
+    );
+    assert_eq!(
+        channels.session(reader, id).await?,
+        watching.session.unwrap()
+    );
+    publication
+        .set_channel(id, set(Shared, 2, vec![other]))
+        .await?;
+    assert!(channels.get(reader, id).await.is_err());
+    assert!(channels.session(reader, id).await.is_err());
+    assert!(channels.command(reader, request).await.is_err());
+    let mode = channels.mode(reader).await?;
+    assert_eq!(mode.mode.active_channel_id, None);
+    assert!(mode.mode.generation > watching.mode.generation);
+    assert!(mode.sessions.is_empty());
+    assert_eq!(channels.list(other).await?.len(), 1);
+    publication.set_channel(id, set(Public, 3, vec![])).await?;
+    let late = owner(&pool).await?;
+    assert_eq!(channels.get(late, id).await?.id, id);
+    assert!(channels.session(reader, id).await?.ticket.is_none());
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(late).execute(&pool).await?;
+    assert!(channels.list(late).await?.is_empty());
+    assert!(sharing(late).channel(id).await.is_err());
+    publication.set_channel(id, set(Private, 4, vec![])).await?;
+    assert!(channels.directory(other).await?.entries.is_empty());
+    assert_eq!(channels.list(author).await?.len(), 1);
     Ok(())
 }

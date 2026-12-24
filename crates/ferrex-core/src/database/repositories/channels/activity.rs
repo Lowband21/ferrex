@@ -121,14 +121,14 @@ impl PostgresChannelRepository {
         let limit = query.limit.unwrap_or(20) as usize;
         let mut tx = self.source_transaction().await?;
         let corpus = corpus_on(&mut tx, owner).await?;
-        let owned: bool = sqlx::query_scalar!(
-            r#"SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2) AS "owned!""#,
+        let readable: bool = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM readable_channels WHERE owner_id=$1 AND id=$2) AS "readable!""#,
             owner,
             channel,
         )
         .fetch_one(&mut *tx)
         .await?;
-        if !owned {
+        if !readable {
             return Err(not_found());
         }
         let (upper, before) = if let Some(cursor) = query.cursor {

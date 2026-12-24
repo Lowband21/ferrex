@@ -87,7 +87,7 @@ impl PostgresCompanionRepository {
             .await?;
         }
         let document: Value = sqlx::query_scalar!(
-            "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+            "SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2",
             actor.owner_id,
             id
         )

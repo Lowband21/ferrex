@@ -171,6 +171,7 @@ pub mod v1 {
         pub const USERS: &str = v1_path!("/sharing/users");
         pub const COLLECTION: &str =
             v1_path!("/collections/{collection_id}/visibility");
+        pub const CHANNEL: &str = v1_path!("/channels/{id}/visibility");
     }
 
     pub mod collections {

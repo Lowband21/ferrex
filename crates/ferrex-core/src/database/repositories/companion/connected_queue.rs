@@ -95,7 +95,7 @@ impl PostgresCompanionRepository {
                 }
                 _ => unreachable!(),
             };
-            let allowed: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false)) AS \"exists!\"",
+            let allowed: bool = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM readable_channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false)) AS \"exists!\"",
                 corpus.account_id(), id, kind).fetch_one(&mut **tx).await?;
             return if allowed {
                 Ok(target.clone())

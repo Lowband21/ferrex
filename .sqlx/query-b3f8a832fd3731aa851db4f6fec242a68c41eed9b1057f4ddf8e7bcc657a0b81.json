@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.document AS \"document!: Value\" FROM channel_modes m JOIN readable_channels c ON c.owner_id=m.owner_id AND c.id::text=m.document->>'active_channel_id' WHERE m.owner_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "document!: Value",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "b3f8a832fd3731aa851db4f6fec242a68c41eed9b1057f4ddf8e7bcc657a0b81"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT artwork AS \"artwork!\" FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "artwork!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "40b6db08a69e90a1cab70f586a98738e77c1d3e767deb4db3e69d9852a7b7a3b"
+}

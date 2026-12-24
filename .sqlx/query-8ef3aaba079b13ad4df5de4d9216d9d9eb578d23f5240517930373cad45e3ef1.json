@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channels SET document=$3,updated_at=now() WHERE owner_id=$1 AND id=$2 AND published_by IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8ef3aaba079b13ad4df5de4d9216d9d9eb578d23f5240517930373cad45e3ef1"
+}

@@ -521,7 +521,7 @@ impl PostgresChannelRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<StoredChannel> {
-        let value: Value = sqlx::query_scalar!("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')='finite'",
+        let value: Value = sqlx::query_scalar!("SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')='finite'",
             owner, id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
         Ok(serde_json::from_value(value)?)
     }
@@ -623,7 +623,7 @@ impl PostgresChannelRepository {
         }
         for id in ids {
             let value: Option<Value> = sqlx::query_scalar!(
-                "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                "SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2",
                 owner,
                 id,
             )

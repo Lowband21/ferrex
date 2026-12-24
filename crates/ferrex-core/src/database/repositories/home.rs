@@ -287,7 +287,7 @@ impl HomeRepository {
         const RESUME_MAX: usize = 10;
         let recent = if resume {
             sqlx::query!(
-                r#"SELECT id, last_watched_ms AS "watched!" FROM channels
+                r#"SELECT id AS "id!", last_watched_ms AS "watched!" FROM readable_channels
                    WHERE owner_id=$1 AND last_watched_ms IS NOT NULL AND NOT personal_archived
                      AND NOT COALESCE((document->'definition'->>'archived')::boolean,false)
                      AND COALESCE(document->'session'->>'status','') <> 'exhausted'

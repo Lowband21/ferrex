@@ -3001,7 +3001,11 @@ impl CollectionRepository for PostgresCollectionRepository {
                     _ => true,
                 }
             }
-            if !visible(&value.predicate, corpus) {
+            if !visible(&value.predicate, corpus)
+                || value.sort.keys.iter().any(|key| {
+                    key.user_id.is_some_and(|id| id != corpus.account_id())
+                })
+            {
                 rule = None;
             }
         }

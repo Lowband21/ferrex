@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT close_unreadable_channels($1,NULL,NULL)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "close_unreadable_channels",
+        "type_info": "Void"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a73a02ec91cb0c7358018197e3029c89fcc88cd9baddbf1df96abc76eec9e285"
+}

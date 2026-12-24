@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM artwork_uploads a WHERE owner_id=$1 AND ((channel_id IS NULL AND collection_id IS NULL AND expires_at<=now()) OR (channel_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=a.channel_id AND c.owner_id=a.owner_id AND c.published_by IS NULL AND artwork_document_references(c.artwork,a.iid))) OR (collection_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM collection_definitions c WHERE c.id=a.collection_id AND c.deleted_at IS NULL AND artwork_document_references(c.artwork->'presentation',a.iid))))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5d4eb4de698e4ee5bc9467d3bfd83e4369cec983360458b0f8397340ea1db93d"
+}

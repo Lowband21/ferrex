@@ -1,4 +1,4 @@
-//! Private durable channels. One owner row lock serializes switches and watch writes.
+//! Channel programmes with independent, account-scoped switches and watch writes.
 mod activity;
 mod collection_source;
 #[cfg(test)]
@@ -8,6 +8,7 @@ mod directory;
 mod independent_selection;
 mod personal;
 mod personal_source;
+pub(super) mod publication;
 mod standard_desktop;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
 use crate::database::repository_ports::content_access::ContentAccessRepository;
@@ -184,6 +185,7 @@ impl PostgresChannelRepository {
         {
             return Err(conflict("channel_receipt_reconcile_required"));
         }
+        publication::check_receipt(tx, current.account_id(), &response).await?;
         let (mode, mut receipt) = if personal {
             let saved: PersonalChannelCommandResponse =
                 serde_json::from_value(response)?;
@@ -637,6 +639,9 @@ impl PostgresChannelRepository {
         source_version: Option<u16>,
     ) -> Result<ChannelDefinition> {
         self.lock_mode(owner, tx).await?;
+        if let Some(id) = id {
+            publication::require_author(tx, owner, id).await?;
+        }
         if let Some(response) = receipt(owner, command_id, &request, tx).await?
         {
             let definition = serde_json::from_value(response)?;
@@ -733,6 +738,7 @@ impl PostgresChannelRepository {
         request: ArchiveChannelRequest,
     ) -> Result<ChannelDefinition> {
         let mode = self.lock_mode(owner, tx).await?;
+        publication::require_author(tx, owner, id).await?;
         if mode.active_channel_id == Some(id) {
             return Err(conflict("exit this channel before archiving it"));
         }
@@ -852,6 +858,9 @@ impl PostgresChannelRepository {
             }
             _ => mode.active_channel_id,
         };
+        if let Some(id) = target {
+            publication::prepare_playback(tx, owner, id).await?;
+        }
         let takeover =
             matches!(request.command, ChannelCommand::TakeOver { .. });
         // Cross-kind ownership is released inside this same transaction; target
@@ -1270,7 +1279,7 @@ impl PostgresChannelRepository {
         tx: Option<&mut Transaction<'_, Postgres>>,
     ) -> Result<Vec<StoredChannel>> {
         let query = sqlx::query_scalar!(
-            r#"SELECT document FROM channels WHERE owner_id=$1 AND COALESCE(document->>'kind','finite')='finite' AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id"#,
+            r#"SELECT document AS "document!" FROM readable_channels WHERE owner_id=$1 AND COALESCE(document->>'kind','finite')='finite' AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id"#,
             owner
         );
         let values = match tx {
@@ -1315,7 +1324,20 @@ impl PostgresChannelRepository {
                 "immutable lineup identity cannot be reused with different contents",
             ));
         }
-        sqlx::query!("INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET document=EXCLUDED.document,updated_at=now() WHERE channels.owner_id=EXCLUDED.owner_id" , stored.definition.id, owner, serde_json::to_value(stored)?).execute(&mut **tx).await?;
+        let document = serde_json::to_value(stored)?;
+        let refresh = sqlx::query_scalar!(
+            r#"INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)
+               ON CONFLICT(owner_id,id) DO UPDATE SET document=EXCLUDED.document,updated_at=now()
+               WHERE channels.published_by IS NULL OR
+                 channels.document #>> '{definition,revision}'=EXCLUDED.document #>> '{definition,revision}'
+               RETURNING (visibility<>'private' AND published_by IS NULL AND
+                 viewer_template #>> '{definition,revision}' IS DISTINCT FROM document #>> '{definition,revision}') AS "refresh!""#,
+            stored.definition.id, owner, &document
+        ).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("channel_authority_changed"))?;
+        if refresh {
+            publication::refresh(tx, owner, stored.definition.id, &document)
+                .await?;
+        }
         Ok(())
     }
 }
@@ -1327,7 +1349,7 @@ async fn ticket_is_current_on(
     channel: Uuid,
     ticket: Value,
 ) -> Result<bool> {
-    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND document #> '{session,ticket}'=$3) AS "current!""#, owner, channel, ticket).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM readable_channels WHERE owner_id=$1 AND id=$2 AND document #> '{session,ticket}'=$3) AS "current!""#, owner, channel, ticket).fetch_one(&mut **tx).await?)
 }
 
 /// An accepted advance is durable occurrence evidence even when a client
@@ -1353,9 +1375,11 @@ async fn receipt(
             if row.request != *request {
                 return Err(conflict("channel_command_id_reused"));
             }
-            row.response
-                .map(Some)
-                .ok_or_else(|| conflict("channel_receipt_reconcile_required"))
+            let response = row.response.ok_or_else(|| {
+                conflict("channel_receipt_reconcile_required")
+            })?;
+            publication::check_receipt(tx, owner, &response).await?;
+            Ok(Some(response))
         }
         None => Ok(None),
     }

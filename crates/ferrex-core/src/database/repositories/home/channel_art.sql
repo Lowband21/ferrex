@@ -3,7 +3,7 @@
 -- No membership evaluation, forecast or automatic artwork lookup is needed.
 WITH selected AS MATERIALIZED (
     SELECT c.id, v.wide, v.art, (v.art->>'iid')::uuid AS iid
-    FROM channels c
+    FROM readable_channels c
     CROSS JOIN LATERAL (VALUES (false,c.artwork->'poster'),(true,c.artwork->'backdrop')) v(wide,art)
     WHERE c.owner_id=$1 AND c.id=ANY($2::uuid[]) AND c.artwork<>'{}'::jsonb
       AND v.art->>'iid' IS NOT NULL AND v.art->>'origin' IN ('selected','uploaded')

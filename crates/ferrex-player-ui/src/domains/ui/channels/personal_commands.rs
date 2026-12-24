@@ -1403,6 +1403,7 @@ mod directory_tests {
 
     fn guide_entry(id: u128) -> wire::ChannelDirectoryEntryV1 {
         wire::ChannelDirectoryEntryV1 {
+            access: None,
             id: Uuid::from_u128(id),
             revision: 5,
             title: format!("Channel {id}"),

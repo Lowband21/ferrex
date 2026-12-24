@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channels SET viewer_template=$3 WHERE owner_id=$1 AND id=$2 AND published_by IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d50ac05803881deb826197685366c18dc2eab1157595e01dfb3ef033f5da09ae"
+}

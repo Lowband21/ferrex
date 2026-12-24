@@ -617,7 +617,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) END AS "director_tmdb_ids?",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
-                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
+                GREATEST(uwp.last_watched, CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at END) AS "last_watched?",
                 ucm.completed_at AS "completed_at?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_watched?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_any_watched?"
@@ -734,7 +734,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) END AS "director_tmdb_ids?",
                 progress.position::double precision AS "watch_position?",
                 progress.duration::double precision AS "watch_duration?",
-                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE activity.last_watched END AS "last_watched?",
+                CASE WHEN ctx.global_watch_ready THEN GREATEST(gw.last_completed_at,activity.progress_last_watched) ELSE activity.last_watched END AS "last_watched?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.watched,false) END AS "global_watched?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.any_watched,false) END AS "global_any_watched?",
                 activity.completed_count AS "completed_count!",
@@ -788,6 +788,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                         WHEN completed_last_watched IS NULL THEN progress_last_watched
                         ELSE GREATEST(progress_last_watched, completed_last_watched)
                     END AS last_watched,
+                    progress_last_watched,
                     in_progress_count,
                     completed_count
                 FROM watched
@@ -913,7 +914,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) END AS "director_tmdb_ids?",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
-                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
+                GREATEST(uwp.last_watched, CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at END) AS "last_watched?",
                 ucm.completed_at AS "completed_at?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_watched?",
                 CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_any_watched?"

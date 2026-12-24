@@ -574,7 +574,7 @@ impl PostgresChannelRepository {
         negotiation_for(&definition.preview.request.source, version)?;
         let value = serde_json::to_value(&definition.preview)?;
         let allowed = sqlx::query_scalar!(
-            r#"SELECT EXISTS(SELECT 1 FROM channels WHERE id=$1 AND owner_id=$2)
+            r#"SELECT EXISTS(SELECT 1 FROM readable_channels WHERE id=$1 AND owner_id=$2)
             AND content_account_can_read_channel_preview($2,$3) AS "allowed!""#,
             definition.id,
             corpus.account_id(),
@@ -689,7 +689,7 @@ impl PostgresChannelRepository {
                 return Err(conflict("exit this channel before archiving it"));
             }
             let value = sqlx::query_scalar!(
-                "SELECT document FROM channels WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+                "SELECT document FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
                 id,
                 owner
             ).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;

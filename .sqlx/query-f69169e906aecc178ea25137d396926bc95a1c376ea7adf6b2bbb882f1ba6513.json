@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sharing_revision,document,viewer_template FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sharing_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "document",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "viewer_template",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f69169e906aecc178ea25137d396926bc95a1c376ea7adf6b2bbb882f1ba6513"
+}

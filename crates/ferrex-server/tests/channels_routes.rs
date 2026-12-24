@@ -1004,3 +1004,115 @@ async fn finite_http_source_timeout_confirms_rollback_before_rejection(
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn channel_visibility_is_owner_only_and_readers_never_see_the_audience(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::repositories::channels::PostgresChannelRepository;
+    use serde_json::Value;
+    let movie =
+        seed_movie(&pool, Uuid::now_v7(), Uuid::now_v7(), 879, "Movie", true)
+            .await?;
+    let (server, state, _temp) = build_server(pool.clone()).await?;
+    let author = authenticated_account(&pool, &state, "publisher").await?;
+    let viewer = authenticated_account(&pool, &state, "viewer").await?;
+    let other = authenticated_account(&pool, &state, "other").await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .preview(
+            author.user_id,
+            ChannelPreviewRequest {
+                title: "Friday night".into(),
+                library_id: LibraryId(Uuid::parse_str(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                )?),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![MediaID::Movie(MovieID(movie))],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let channel = repo
+        .save(
+            author.user_id,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+        )
+        .await?;
+    let item = format!("/api/v1/channels/{}", channel.id);
+    let settings = format!("{item}/visibility");
+    let get = |path: &str, who: &AccountFixture| {
+        server
+            .get(path)
+            .add_header("authorization", bearer(&who.token))
+    };
+    let change = |who: &AccountFixture, value: Value| {
+        server
+            .put(&settings)
+            .add_header("authorization", bearer(&who.token))
+            .json(&value)
+    };
+    get(&settings, &viewer)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let initial = get(&settings, &author).await.json::<Value>();
+    assert_eq!(initial["data"]["visibility"], "private");
+    let selected = json!({"visibility":"shared","expected_revision":1,"shared_user_ids":[viewer.user_id]});
+    change(&author, selected.clone())
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let roles = state.unit_of_work().rbac.get_all_roles().await?;
+    let role = roles.iter().find(|r| r.name == "admin").unwrap();
+    state
+        .unit_of_work()
+        .rbac
+        .assign_user_role(author.user_id, role.id, author.user_id)
+        .await?;
+    change(&author, selected).await.assert_status_ok();
+    let shared = get(&item, &viewer).await.json::<Value>();
+    assert_eq!(
+        shared["data"]["access"],
+        json!({"is_owner":false,"visibility":"shared"})
+    );
+    let list=get("/api/v1/channels?personal_channels_version=1&collection_source_version=1",&viewer).await.json::<Value>();
+    assert_eq!(
+        list["data"][0]["definition"]["access"],
+        shared["data"]["access"]
+    );
+    for path in [
+        &settings,
+        &item,
+        &format!("{item}/session"),
+        &format!("/api/v1/artwork/channel/{}", channel.id),
+    ] {
+        let result = get(path, &viewer).await;
+        result.assert_status_ok();
+        let body = result.json::<Value>().to_string();
+        assert!(
+            !body.contains("shared_user_ids")
+                && !body.contains(&author.user_id.to_string())
+        );
+        get(path, &other).await.assert_status(StatusCode::NOT_FOUND);
+    }
+    let public = json!({"visibility":"public","expected_revision":2});
+    change(&viewer, public.clone())
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    change(&author, public).await.assert_status_ok();
+    get(&item, &other).await.assert_status_ok();
+    change(
+        &author,
+        json!({"visibility":"private","expected_revision":3}),
+    )
+    .await
+    .assert_status_ok();
+    get(&item, &viewer)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    Ok(())
+}

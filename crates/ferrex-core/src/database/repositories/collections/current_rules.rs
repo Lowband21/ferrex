@@ -33,6 +33,13 @@ pub(super) fn reader_rule(
         }
     }
     bind(&mut rule.predicate, reader);
+    // Watch-based sorts carry the same account binding as predicates.
+    // Resolve both in the same scope, including rules with only a sort.
+    for key in &mut rule.sort.keys {
+        if key.user_id.is_some() {
+            key.user_id = Some(reader);
+        }
+    }
     rule
 }
 

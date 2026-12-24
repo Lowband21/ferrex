@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", document->>'kind' AS \"kind?\",\n               document->'definition' AS \"definition!\",\n               document->'session' AS \"session!\", artwork AS \"artwork!\",\n               visibility AS \"visibility!\", published_by IS NULL AS \"owned!\"\n           FROM readable_channels WHERE owner_id=$1 AND CASE\n               WHEN document->>'kind'='personal' THEN true\n               ELSE COALESCE(document->>'kind','finite')='finite'\n                   AND content_account_can_read_channel_preview($1,document->'definition'->'preview')\n                   AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries')\n               END\n           ORDER BY created_at,id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "definition!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "session!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "artwork!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "visibility!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "owned!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "4558575f6117e0a4e3b4a0423647444280d232fa8bc30ac595ad0622b5a28382"
+}

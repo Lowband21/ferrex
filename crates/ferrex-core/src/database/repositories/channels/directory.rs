@@ -108,13 +108,14 @@ async fn directory_on(
     .unwrap_or_default();
 
     // Apply the finite preview and lineup predicates before reading either.
-    // Personal channels are private to the owner. Authorize their sources
+    // Personal sessions belong to the reader. Authorize their sources
     // below and check the committed item against the current catalog.
     let records = sqlx::query!(
-        r#"SELECT id, document->>'kind' AS "kind?",
+        r#"SELECT id AS "id!", document->>'kind' AS "kind?",
                document->'definition' AS "definition!",
-               document->'session' AS "session!", artwork AS "artwork!"
-           FROM channels WHERE owner_id=$1 AND CASE
+               document->'session' AS "session!", artwork AS "artwork!",
+               visibility AS "visibility!", published_by IS NULL AS "owned!"
+           FROM readable_channels WHERE owner_id=$1 AND CASE
                WHEN document->>'kind'='personal' THEN true
                ELSE COALESCE(document->>'kind','finite')='finite'
                    AND content_account_can_read_channel_preview($1,document->'definition'->'preview')
@@ -130,6 +131,10 @@ async fn directory_on(
     let mut series = HashSet::new();
     let mut collections = HashSet::new();
     for record in records {
+        let access = ChannelAccess {
+            visibility: super::super::sharing::visibility(&record.visibility)?,
+            is_owner: record.owned,
+        };
         if record.kind.as_deref() == Some("personal") {
             let definition: PersonalChannelDefinitionV2 =
                 serde_json::from_value(record.definition)?;
@@ -143,7 +148,7 @@ async fn directory_on(
                 &mut series,
                 &mut collections,
             )?;
-            personal.push((definition, session, record.artwork));
+            personal.push((definition, session, record.artwork, access));
         } else {
             let definition: ChannelDefinition =
                 serde_json::from_value(record.definition)?;
@@ -159,7 +164,7 @@ async fn directory_on(
             if let Some(id) = source {
                 collections.insert(id.0);
             }
-            finite.push((definition, session, source, record.artwork));
+            finite.push((definition, session, source, record.artwork, access));
         }
     }
     let (series, collections) =
@@ -167,7 +172,7 @@ async fn directory_on(
 
     // Preserve the existing list order: finite first, then personal, each in
     // creation order. A removed collection disables its retained finite lineup.
-    for (definition, session, source, artwork) in finite {
+    for (definition, session, source, artwork, access) in finite {
         if source.is_none() {
             covers.push(
                 entries.len(),
@@ -185,6 +190,7 @@ async fn directory_on(
             finite_state(&session)
         };
         entries.push(ChannelDirectoryEntryV1 {
+            access: Some(access),
             id: definition.id,
             title: definition.preview.request.title,
             revision: definition.revision,
@@ -196,11 +202,12 @@ async fn directory_on(
             artwork: None,
         });
     }
-    personal
-        .retain(|(d, _, _)| sources_visible(&d.sources, &series, &collections));
+    personal.retain(|(d, _, _, _)| {
+        sources_visible(&d.sources, &series, &collections)
+    });
     let media = personal
         .iter()
-        .filter_map(|(_, s, _)| current(s))
+        .filter_map(|(_, s, _, _)| current(s))
         .map(|item| item.media_id)
         .filter(|media| {
             matches!(media, MediaID::Movie(_) | MediaID::Episode(_))
@@ -209,7 +216,7 @@ async fn directory_on(
         .into_iter()
         .collect::<Vec<_>>();
     let programmes = programme_identities_on(tx, &corpus, &media).await?;
-    for (definition, s, artwork) in personal {
+    for (definition, s, artwork, access) in personal {
         if entries.len() < MAX_COVERS
             && definition.sources.iter().all(|entry| {
                 matches!(entry.source, PersonalChannelSource::Series { .. })
@@ -255,6 +262,7 @@ async fn directory_on(
             }
         };
         entries.push(ChannelDirectoryEntryV1 {
+            access: Some(access),
             id: definition.id,
             title: definition.title,
             revision: definition.revision,

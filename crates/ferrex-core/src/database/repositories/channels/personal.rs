@@ -110,7 +110,7 @@ fn same_evidence(a: &[SourceEvidence], b: &[SourceEvidence]) -> bool {
     }
     a.iter().map(stable).eq(b.iter().map(stable))
 }
-fn empty_session(
+pub(super) fn empty_session(
     definition: &PersonalChannelDefinitionV2,
 ) -> PersonalChannelSessionV2 {
     PersonalChannelSessionV2 {
@@ -250,7 +250,7 @@ impl PostgresChannelRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar!("SELECT COALESCE(document->>'kind','finite')='personal' AS \"personal!\" FROM channels WHERE owner_id=$1 AND id=$2" ,owner,id).fetch_optional(&mut **tx).await?.unwrap_or(false))
+        Ok(sqlx::query_scalar!("SELECT COALESCE(document->>'kind','finite')='personal' AS \"personal!\" FROM readable_channels WHERE owner_id=$1 AND id=$2" ,owner,id).fetch_optional(&mut **tx).await?.unwrap_or(false))
     }
     pub(super) async fn load_personal_on(
         &self,
@@ -258,7 +258,7 @@ impl PostgresChannelRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<StoredPersonal> {
-        let value=sqlx::query_scalar!("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND document->>'kind'='personal'" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
+        let value=sqlx::query_scalar!("SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2 AND document->>'kind'='personal'" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
         let mut stored: StoredPersonal = serde_json::from_value(value)?;
         project_navigation_on(tx, owner, &mut stored).await?;
         Ok(stored)
@@ -270,7 +270,20 @@ impl PostgresChannelRepository {
         stored: &StoredPersonal,
     ) -> Result<()> {
         let def = serde_json::to_value(&stored.definition)?;
-        sqlx::query!("INSERT INTO channels(id,owner_id,document,personal_follow_role,personal_archived) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO UPDATE SET document=EXCLUDED.document,personal_follow_role=EXCLUDED.personal_follow_role,personal_archived=EXCLUDED.personal_archived,updated_at=now() WHERE channels.owner_id=EXCLUDED.owner_id" ,stored.definition.id,owner,serde_json::to_value(stored)?,stored.definition.follow_role.map(|_|"normal_personal"),stored.definition.archived).execute(&mut **tx).await?;
+        let document = serde_json::to_value(stored)?;
+        let refresh = sqlx::query_scalar!(
+            r#"INSERT INTO channels(id,owner_id,document,personal_follow_role,personal_archived) VALUES($1,$2,$3,$4,$5)
+               ON CONFLICT(owner_id,id) DO UPDATE SET document=EXCLUDED.document,personal_follow_role=EXCLUDED.personal_follow_role,personal_archived=EXCLUDED.personal_archived,updated_at=now()
+               WHERE channels.published_by IS NULL OR
+                 channels.document #>> '{definition,revision}'=EXCLUDED.document #>> '{definition,revision}'
+               RETURNING (visibility<>'private' AND published_by IS NULL AND
+                 viewer_template #>> '{definition,revision}' IS DISTINCT FROM document #>> '{definition,revision}') AS "refresh!""#,
+            stored.definition.id, owner, &document, stored.definition.follow_role.map(|_| "normal_personal"), stored.definition.archived
+        ).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("channel_authority_changed"))?;
+        if refresh {
+            publication::refresh(tx, owner, stored.definition.id, &document)
+                .await?;
+        }
         sqlx::query!("INSERT INTO channel_definition_versions(channel_id,revision,owner_id,document) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING" ,stored.definition.id,ledger::signed(stored.definition.revision)?,owner,&def).execute(&mut **tx).await?;
         let accepted=sqlx::query_scalar!("SELECT document FROM channel_definition_versions WHERE channel_id=$1 AND revision=$2 AND owner_id=$3" ,stored.definition.id,ledger::signed(stored.definition.revision)?,owner).fetch_one(&mut **tx).await?;
         if accepted != def {
@@ -366,6 +379,9 @@ impl PostgresChannelRepository {
         .map_err(contract_error)?;
 
         self.lock_mode(owner, tx).await?;
+        if let Some(id) = request.channel_id {
+            publication::require_author(tx, owner, id).await?;
+        }
         let corpus = corpus_on(tx, owner).await?;
         let (sources, notices) =
             resolve_sources_on(self, tx, &corpus, &request.draft.sources, true)
@@ -586,6 +602,9 @@ impl PostgresChannelRepository {
         require_personal(negotiation)?;
 
         self.lock_mode(owner, tx).await?;
+        if let Some(id) = id {
+            publication::require_author(tx, owner, id).await?;
+        }
         let corpus = corpus_on(tx, owner).await?;
         let input = json!({"accept_personal":{"id":id,"preview_id":preview_id,"expected_revision":expected}});
         if let Some(value) = receipt(owner, command_id, &input, tx).await? {
@@ -930,6 +949,7 @@ impl PostgresChannelRepository {
         require_personal(negotiation)?;
 
         let mode = self.lock_mode(owner, tx).await?;
+        publication::require_author(tx, owner, id).await?;
         let mut stored = self.load_personal_on(tx, owner, id).await?;
         if stored.definition.revision != request.expected_revision {
             return Err(conflict("channel_definition_changed"));
@@ -1503,6 +1523,7 @@ impl PostgresChannelRepository {
                 .active_channel_id
                 .ok_or_else(|| conflict("channel_mode_inactive"))?,
         };
+        publication::prepare_playback(tx, owner, target).await?;
         let switching =
             matches!(request.command, PersonalChannelCommand::Switch { .. });
         if mode.active_channel_id.is_some_and(|id| id != target)
@@ -2795,7 +2816,7 @@ impl PostgresChannelRepository {
         owner: Uuid,
         id: Uuid,
     ) -> Result<bool> {
-        Ok(sqlx::query_scalar!("SELECT COALESCE(document->>'kind','finite')='personal' AS \"personal!\" FROM channels WHERE owner_id=$1 AND id=$2" ,owner,id).fetch_optional(&self.pool).await?.unwrap_or(false))
+        Ok(sqlx::query_scalar!("SELECT COALESCE(document->>'kind','finite')='personal' AS \"personal!\" FROM readable_channels WHERE owner_id=$1 AND id=$2" ,owner,id).fetch_optional(&self.pool).await?.unwrap_or(false))
     }
     pub async fn is_personal_preview(
         &self,
@@ -2817,7 +2838,7 @@ impl PostgresChannelRepository {
             .into_iter()
             .map(ChannelDocument::Finite)
             .collect::<Vec<_>>();
-        let ids=sqlx::query_scalar!("SELECT id FROM channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
+        let ids=sqlx::query_scalar!("SELECT id AS \"id!\" FROM readable_channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
         for id in ids {
             match self.personal_get(owner, id, negotiation).await {
                 Ok(definition) => {
@@ -2841,7 +2862,7 @@ impl PostgresChannelRepository {
             .into_iter()
             .map(ChannelSessionDocument::Finite)
             .collect::<Vec<_>>();
-        let ids=sqlx::query_scalar!("SELECT id FROM channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
+        let ids=sqlx::query_scalar!("SELECT id AS \"id!\" FROM readable_channels WHERE owner_id=$1 AND document->>'kind'='personal' ORDER BY created_at,id" ,owner).fetch_all(&self.pool).await?;
         for id in ids {
             match self.personal_session(owner, id, negotiation).await {
                 Ok(session) => {
@@ -2851,7 +2872,7 @@ impl PostgresChannelRepository {
                 Err(error) => return Err(error),
             }
         }
-        let mode = sqlx::query_scalar!(
+        let mut mode: ChannelMode = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1",
             owner
         )
@@ -2860,6 +2881,19 @@ impl PostgresChannelRepository {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
+        if mode.active_channel_id.is_some_and(|id| {
+            !sessions.iter().any(|s| match s {
+                ChannelSessionDocument::Finite(session) => {
+                    session.channel_id == id
+                }
+                ChannelSessionDocument::Personal(session) => {
+                    session.channel_id == id
+                }
+            })
+        }) {
+            mode.active_channel_id = None;
+            mode.device_id = None;
+        }
         Ok(NegotiatedChannelModeResponse { mode, sessions })
     }
     pub async fn follow_series(

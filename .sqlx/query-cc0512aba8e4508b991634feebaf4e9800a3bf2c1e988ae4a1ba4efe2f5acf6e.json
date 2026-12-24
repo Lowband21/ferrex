@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_recipients(channel_id,owner_id,user_id) SELECT $1,$2,unnest($3::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cc0512aba8e4508b991634feebaf4e9800a3bf2c1e988ae4a1ba4efe2f5acf6e"
+}

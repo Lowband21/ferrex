@@ -981,3 +981,64 @@ async fn shelf_visibility_filter_matches_full_detail_authority(
 
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn published_rule_sort_does_not_disclose_the_author(
+    pool: PgPool,
+) -> Result<()> {
+    seed_movie_library(&pool).await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (author, owner_token) =
+        register_user(&server, &state, "sort_owner").await?;
+    let (_, reader_token) =
+        register_user(&server, &state, "sort_reader").await?;
+    let mut request = rule_request(
+        "Watch order",
+        author,
+        CollectionRulePredicate::Field {
+            field: CollectionRuleField::MediaType,
+            operator: CollectionRuleOperator::Equals,
+            value: CollectionRuleValue::MediaType(CollectionMediaKind::Movie),
+        },
+    );
+    request
+        .rule
+        .as_mut()
+        .unwrap()
+        .sort
+        .keys
+        .push(CollectionSortKey {
+            field: CollectionSortField::LastWatchedAt,
+            direction: CollectionSortDirection::Desc,
+            nulls: Default::default(),
+            user_id: Some(author),
+        });
+    let collection = state
+        .unit_of_work()
+        .collections
+        .create_collection(request)
+        .await?;
+    let path =
+        format!("/api/v1/collections/{}", collection.summary.identity.id);
+    for (token, owned) in [(&owner_token, true), (&reader_token, false)] {
+        let response = server
+            .get(&path)
+            .add_header("Authorization", bearer(token))
+            .add_query_param("include_rule", "true")
+            .await;
+        response.assert_status_ok();
+        let body: Value = response.json();
+        let detail = &body["data"]["collection"];
+        if owned {
+            assert_eq!(
+                detail["rule"]["sort"]["keys"][0]["user_id"],
+                json!(author)
+            );
+        } else {
+            assert_eq!(detail["summary"]["title"], "Watch order");
+            assert!(detail["rule"].is_null());
+            assert!(!body.to_string().contains(&author.to_string()));
+        }
+    }
+    Ok(())
+}

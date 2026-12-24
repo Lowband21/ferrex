@@ -49,7 +49,9 @@ impl PostgresArtworkRepository {
         let libraries: Vec<_> =
             corpus.library_ids().iter().map(|id| id.0).collect();
         let value: Option<Value> = match kind {
-            ArtworkEntity::Channel => sqlx::query_scalar!(r#"SELECT artwork AS "artwork!" FROM channels WHERE id=$1 AND owner_id=$2 FOR UPDATE"#, id, corpus.account_id())
+            ArtworkEntity::Channel if write => sqlx::query_scalar!(r#"SELECT artwork AS "artwork!" FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE"#, id, corpus.account_id())
+                .fetch_optional(&mut *connection).await?,
+            ArtworkEntity::Channel => sqlx::query_scalar!(r#"SELECT artwork AS "artwork!" FROM readable_channels WHERE id=$1 AND owner_id=$2"#, id, corpus.account_id())
                 .fetch_optional(&mut *connection).await?,
             ArtworkEntity::Collection => sqlx::query_scalar!(r#"SELECT artwork AS "artwork?" FROM collection_definitions c WHERE id=$1 AND deleted_at IS NULL AND collection_visible_to(c,$2) AND (NOT $4 OR owner_user_id=$2) AND (library_id IS NULL OR library_id=ANY($3)) AND (NOT $4 OR (owner_type='user' AND kind<>'system')) AND (kind<>'system' OR EXISTS(SELECT 1 FROM collection_shelf_placements sp WHERE sp.collection_id=c.id AND (sp.scope_user_id IS NULL OR sp.scope_user_id=$2))) FOR UPDATE"#, id, corpus.account_id(), &libraries, write)
                 .fetch_optional(&mut *connection).await?.map(|v: Option<Value>|v.unwrap_or(json!({}))),
@@ -131,7 +133,7 @@ impl PostgresArtworkRepository {
                 collections.insert(id);
             }
             ArtworkEntity::Channel => {
-                let definition: Option<Value>=sqlx::query_scalar!(r#"SELECT document->'definition' AS "definition!" FROM channels WHERE id=$1 AND owner_id=$2"#, id, corpus.account_id()).fetch_optional(&self.pool).await?;
+                let definition: Option<Value>=sqlx::query_scalar!(r#"SELECT document->'definition' AS "definition!" FROM readable_channels WHERE id=$1 AND owner_id=$2"#, id, corpus.account_id()).fetch_optional(&self.pool).await?;
                 if let Some(definition) = definition {
                     collect_sources(&definition, &mut media, &mut collections);
                 }
@@ -529,9 +531,9 @@ impl PostgresArtworkRepository {
         match kind {
             ArtworkEntity::Channel => {
                 sqlx::query!(
-                    "UPDATE channels SET artwork=$2 WHERE id=$1",
+                    "UPDATE channels SET artwork=$2 WHERE id=$1 AND owner_id=$3 AND published_by IS NULL",
                     id,
-                    &value
+                    &value, account
                 )
                 .execute(&mut *tx)
                 .await?;
@@ -552,7 +554,7 @@ impl PostgresArtworkRepository {
         account: Uuid,
     ) -> Result<()> {
         sqlx::query!("DELETE FROM artwork_commands WHERE owner_id=$1 AND created_at < now()-interval '30 days'", account).execute(&mut *connection).await?;
-        sqlx::query!("DELETE FROM artwork_uploads a WHERE owner_id=$1 AND ((channel_id IS NULL AND collection_id IS NULL AND expires_at<=now()) OR (channel_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=a.channel_id AND artwork_document_references(c.artwork,a.iid))) OR (collection_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM collection_definitions c WHERE c.id=a.collection_id AND c.deleted_at IS NULL AND artwork_document_references(c.artwork->'presentation',a.iid))))", account).execute(connection).await?;
+        sqlx::query!("DELETE FROM artwork_uploads a WHERE owner_id=$1 AND ((channel_id IS NULL AND collection_id IS NULL AND expires_at<=now()) OR (channel_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM channels c WHERE c.id=a.channel_id AND c.owner_id=a.owner_id AND c.published_by IS NULL AND artwork_document_references(c.artwork,a.iid))) OR (collection_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM collection_definitions c WHERE c.id=a.collection_id AND c.deleted_at IS NULL AND artwork_document_references(c.artwork->'presentation',a.iid))))", account).execute(connection).await?;
         Ok(())
     }
 

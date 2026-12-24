@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\",document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)\n                 AND CASE WHEN document->>'kind'='personal' THEN true ELSE\n                    content_account_can_read_channel_preview($1,document->'definition'->'preview')\n                    AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries') END",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "document!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "48a0690858eddfcf29dfa9eb59f016bdcd6c317c3a4597977a0b85bbd29629b7"
+}

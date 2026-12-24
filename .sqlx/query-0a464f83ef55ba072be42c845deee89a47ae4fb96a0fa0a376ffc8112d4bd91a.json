@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM channel_recipients WHERE channel_id=$1 AND owner_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0a464f83ef55ba072be42c845deee89a47ae4fb96a0fa0a376ffc8112d4bd91a"
+}

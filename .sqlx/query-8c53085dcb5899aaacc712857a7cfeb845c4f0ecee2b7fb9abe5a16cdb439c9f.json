@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", document->>'kind' AS \"kind?\", document->'definition' AS \"definition!\",\n                    document #>> '{session,id}' AS \"session_id?\",\n                    document #>> '{session,revision}' AS \"revision?\",\n                    document #>> '{session,position_ms}' AS \"position?\",\n                    document #>> '{session,duration_ms}' AS \"duration?\",\n                    CASE WHEN COALESCE(document->>'kind','finite')='finite' THEN\n                       COALESCE(content_account_can_read_channel_preview($1,document->'definition'->'preview')\n                          AND content_account_can_read_entries($1,document->'session'->'lineup'->'entries'),false)\n                    ELSE true END AS \"readable!\"\n               FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "definition!",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "session_id?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "revision?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "position?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "duration?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "readable!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8c53085dcb5899aaacc712857a7cfeb845c4f0ecee2b7fb9abe5a16cdb439c9f"
+}

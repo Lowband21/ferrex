@@ -2830,3 +2830,128 @@ async fn retained_resume_preserves_near_end_personal_viewing_without_cold_advanc
     }
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn public_personal_channel_uses_the_viewers_own_progress_and_live_source_access(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::sharing::{SetVisibilityRequest, SharingVisibility::*},
+        database::repositories::sharing::SharingRepository,
+        domain::users::rbac::UserPermissions,
+    };
+    let (author, _) = user(&pool).await?;
+    let (viewer, _) = user(&pool).await?;
+    let show = series(&pool, 3).await?;
+    let source = collection(&pool, author, show.media).await?;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    watch
+        .mark_media_watched(
+            author,
+            *show.episodes[0].as_uuid(),
+            VideoMediaType::Episode,
+            None,
+        )
+        .await?;
+    let def = create(
+        &channels,
+        author,
+        vec![
+            entry(
+                PersonalChannelSource::Collection {
+                    collection_id: source,
+                },
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::FromOrdinary),
+            ),
+            standalone(
+                show.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::FromOrdinary),
+            ),
+        ],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let start = PersonalChannelCommand::Start { channel_id: def.id };
+    let own =
+        cmd(&channels, author, Uuid::now_v7(), &def, start.clone()).await?;
+    assert_eq!(own.directive.unwrap().ticket.media_id, show.episodes[1]);
+    let sharing = SharingRepository::new(
+        &pool,
+        &UserPermissions {
+            user_id: author,
+            ..Default::default()
+        },
+    );
+    let set = |visibility, expected_revision| SetVisibilityRequest {
+        visibility,
+        expected_revision,
+        shared_user_ids: vec![],
+    };
+    sharing.set_channel(def.id, set(Public, 1)).await?;
+    assert!(
+        channels
+            .personal_get(viewer, def.id, negotiation())
+            .await
+            .is_err()
+    );
+    assert!(channels.directory(viewer).await?.entries.is_empty());
+    let settings = sharing.collection(source.0).await?;
+    let readable = sharing
+        .set_collection(source.0, set(Public, settings.revision))
+        .await?;
+    let visible = channels.personal_get(viewer, def.id, negotiation()).await?;
+    assert_eq!(visible.follow_role, None);
+    assert_eq!(channels.directory(viewer).await?.entries[0].id, def.id);
+    let clean = channels
+        .personal_session(viewer, def.id, negotiation())
+        .await?;
+    assert_ne!(clean.id, own.session.as_ref().unwrap().id);
+    assert!(clean.current_turn.is_none() && clean.ticket.is_none());
+    let played =
+        cmd(&channels, viewer, Uuid::now_v7(), &visible, start).await?;
+    assert_eq!(played.directive.unwrap().ticket.media_id, show.episodes[0]);
+    let count:i64=sqlx::query_scalar("SELECT count(DISTINCT cursor_id) FROM channel_shared_cursors WHERE channel_id=$1").bind(def.id).fetch_one(&pool).await?;
+    assert_eq!(count, 2);
+    assert!(
+        channels
+            .personal_preview(
+                viewer,
+                PersonalChannelPreviewRequest {
+                    channel_id: Some(def.id),
+                    expected_definition_revision: Some(def.revision),
+                    draft: draft(&def)
+                },
+                negotiation()
+            )
+            .await
+            .is_err()
+    );
+    sharing
+        .set_collection(source.0, set(Private, readable.revision))
+        .await?;
+    assert!(
+        channels
+            .personal_session(viewer, def.id, negotiation())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        channels
+            .mode_negotiated(viewer, negotiation())
+            .await?
+            .mode
+            .active_channel_id,
+        None
+    );
+    assert_eq!(
+        channels.mode_negotiated(author, negotiation()).await?.mode,
+        own.mode
+    );
+    Ok(())
+}

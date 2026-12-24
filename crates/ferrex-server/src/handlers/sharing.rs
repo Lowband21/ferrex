@@ -60,3 +60,25 @@ pub async fn set_collection(
     let repo = SharingRepository::new(state.postgres().pool(), &permissions);
     Ok(private(repo.set_collection(id, request).await?))
 }
+
+pub async fn channel(
+    State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
+    Path(id): Path<Uuid>,
+) -> Result<PrivateJson<SharingSettings>, AppError> {
+    let repo = SharingRepository::new(state.postgres().pool(), &permissions);
+    Ok(private(repo.channel(id).await?))
+}
+
+pub async fn set_channel(
+    State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<SetVisibilityRequest>,
+) -> Result<PrivateJson<SharingSettings>, AppError> {
+    if request.visibility == SharingVisibility::Shared {
+        require_sharing(&permissions)?;
+    }
+    let repo = SharingRepository::new(state.postgres().pool(), &permissions);
+    Ok(private(repo.set_channel(id, request).await?))
+}

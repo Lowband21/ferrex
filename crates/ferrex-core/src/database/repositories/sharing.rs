@@ -19,6 +19,15 @@ fn missing() -> MediaError {
     MediaError::NotFound("Sharing settings unavailable".into())
 }
 
+pub(super) fn visibility(value: &str) -> Result<SharingVisibility> {
+    match value {
+        "private" => Ok(SharingVisibility::Private),
+        "public" => Ok(SharingVisibility::Public),
+        "shared" => Ok(SharingVisibility::Shared),
+        _ => Err(missing()),
+    }
+}
+
 impl SharingRepository {
     pub fn new(pool: &PgPool, permissions: &UserPermissions) -> Self {
         Self {
@@ -50,12 +59,7 @@ impl SharingRepository {
         is_owner: bool,
         recipients: Vec<Uuid>,
     ) -> Result<SharingSettings> {
-        let visibility = match visibility {
-            "private" => SharingVisibility::Private,
-            "public" => SharingVisibility::Public,
-            "shared" => SharingVisibility::Shared,
-            _ => return Err(missing()),
-        };
+        let visibility = self::visibility(visibility)?;
         let can_share_with_users = is_owner && self.can_share;
         Ok(SharingSettings {
             visibility,
@@ -158,6 +162,59 @@ impl SharingRepository {
                 id,&request.shared_user_ids)
                 .execute(&mut *tx).await?;
         }
+        tx.commit().await?;
+        self.settings(visibility, updated, true, request.shared_user_ids)
+    }
+}
+
+impl SharingRepository {
+    pub async fn channel(&self, id: Uuid) -> Result<SharingSettings> {
+        let row = sqlx::query!(
+            r#"SELECT c.visibility AS "visibility!",c.sharing_revision AS "revision!",
+                 c.published_by IS NULL AS "owned!",
+                 CASE WHEN c.published_by IS NULL AND $3 AND c.visibility='shared'
+                    THEN ARRAY(SELECT r.user_id FROM channel_recipients r JOIN users u ON u.id=r.user_id
+                               WHERE r.channel_id=c.id AND u.is_active ORDER BY r.user_id)
+                    ELSE ARRAY[]::uuid[] END AS "recipients!"
+               FROM readable_channels c WHERE c.id=$1 AND c.owner_id=$2"#,
+            id,self.account,self.can_share
+        ).fetch_optional(&self.pool).await?.ok_or_else(missing)?;
+        self.settings(&row.visibility, row.revision, row.owned, row.recipients)
+    }
+
+    pub async fn set_channel(
+        &self,
+        id: Uuid,
+        request: SetVisibilityRequest,
+    ) -> Result<SharingSettings> {
+        use super::channels::publication;
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query!(
+            "SELECT sharing_revision,document,viewer_template FROM channels WHERE id=$1 AND owner_id=$2 AND published_by IS NULL FOR UPDATE",
+            id,self.account
+        ).fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
+        self.validate(&mut tx, row.sharing_revision, &request)
+            .await?;
+        let visibility = request.visibility.as_str();
+        let template = match (request.visibility, row.viewer_template) {
+            (SharingVisibility::Private, _) => None,
+            (_, Some(template)) => Some(template),
+            (_, None) => Some(publication::viewer_template(&row.document)?),
+        };
+        let updated = sqlx::query_scalar!(
+            "UPDATE channels SET visibility=$3,sharing_revision=sharing_revision+1,viewer_template=$4
+             WHERE id=$1 AND owner_id=$2 AND published_by IS NULL RETURNING sharing_revision",
+            id,self.account,visibility,template.as_ref()
+        ).fetch_one(&mut *tx).await?;
+        sqlx::query!("DELETE FROM channel_recipients WHERE channel_id=$1 AND owner_id=$2",id,self.account)
+            .execute(&mut *tx).await?;
+        if request.visibility == SharingVisibility::Shared {
+            sqlx::query!("INSERT INTO channel_recipients(channel_id,owner_id,user_id) SELECT $1,$2,unnest($3::uuid[])",
+                id,self.account,&request.shared_user_ids)
+                .execute(&mut *tx).await?;
+        }
+        publication::sync_viewers(&mut tx, self.account, id, template.as_ref())
+            .await?;
         tx.commit().await?;
         self.settings(visibility, updated, true, request.shared_user_ids)
     }

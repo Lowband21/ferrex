@@ -1,10 +1,42 @@
-# Private channels
+# Channels
 
 Channels are optional. Reading, previewing and saving do not start playback or write watch progress. Ordinary collection and browse/play APIs are unchanged. Channel playback starts only after an explicit acknowledged start/resume command.
 
+## Visibility and playback
+
+New channels and existing programmes start private. The owner can change
+visibility without replacing a definition, creating a viewing session or
+changing anyone's watch history. Readers can play a channel. Only its owner
+can change its programming, artwork, archive status and audience.
+
+- `GET /api/v1/channels/{id}/visibility` returns the saved audience and its
+  own revision. Use that revision for audience changes, independently of
+  programming and playback revisions.
+- `PUT /api/v1/channels/{id}/visibility` uses the same
+  [visibility request](collections-api.md#user-collection-visibility) as
+  collections. Private and Public clear the selection. Shared replaces it
+  with one or more other active accounts. Listing people and saving a Shared
+  selection both require `users:share_with`.
+- The directory and list/detail definitions include `access` with
+  `visibility` and `is_owner`. For a negotiated definition, look inside
+  `definition`. Neither field identifies a server account. An inaccessible
+  channel is omitted from lists and returns 404 on direct lookup.
+
+Public includes future accounts on this server. Each viewer must have the
+necessary library grants. A finite channel publishes its accepted lineup.
+Its original authoring inputs, source evidence, resume points and diagnostic
+messages stay private. A personal channel re-evaluates live sources with
+the reader's access and watch state. Make each source collection available
+to that reader as well.
+
+Each account has its own cursor, playback tickets, watch history and device
+control. Opening another person's channel creates no stored playback state.
+Removing a viewer or archiving the channel ends that viewer's active mode.
+Saved progress remains theirs if the owner grants access again.
+
 ## Programme review in the clients
 
-A guide row identifies a private channel. Opening it reads the definition and
+A guide row identifies a channel the account can access. Opening it reads the definition and
 the saved viewing session, then resolves the referenced titles within the
 current account's library grant. A current occurrence takes priority over a
 preview. The guide can show a saved position without claiming a player is
@@ -79,7 +111,7 @@ uncertain outcome still needs its original receipt or an authoritative read.
 Authenticated routes use the normal `ApiResponse<T>` envelope and `ferrex_api_types::api::types::channels` DTOs. Owner identity comes exclusively from authentication.
 
 - `GET /api/v1/channels/capabilities` describes supported limits. First version supports repeat `stop`, selected-channel-only advancement, one active device, explicit takeover (`takeover_supported: true`), and device-local channel handoff.
-- `GET /api/v1/channels` and `GET /api/v1/channels/{id}` read private definitions.
+- `GET /api/v1/channels` and `GET /api/v1/channels/{id}` read definitions available to this account.
 - `POST /api/v1/channels/preview` accepts a `ChannelPreviewRequest` with a title, primary `library_id`, optional `additional_library_ids`, source and policy. Sources are typed media IDs, executable collection filters or a server-validated proposal.
 - `POST /api/v1/channels` accepts `{preview_id, command_id}`. The stored owner-bound preview expires after 30 minutes. Save copies its exact accepted concrete lineup; availability changes require another preview rather than silently substituting content. Identical request retries return the original result; reusing a command ID with changed payload is a conflict.
 - `PUT /api/v1/channels/{id}` accepts `{preview_id, command_id, expected_revision}`. It changes the definition while an existing session remains pinned. Explicit Start of an inactive channel can adopt a newer definition, guarded by `expected_definition_revision`; Resume keeps its saved lineup.

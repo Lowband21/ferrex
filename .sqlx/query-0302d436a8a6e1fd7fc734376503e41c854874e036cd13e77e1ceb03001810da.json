@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2 AND document->>'kind'='personal'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "document!",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0302d436a8a6e1fd7fc734376503e41c854874e036cd13e77e1ceb03001810da"
+}

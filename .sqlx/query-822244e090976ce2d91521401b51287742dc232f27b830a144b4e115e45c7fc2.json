@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channels SET artwork=$2 WHERE id=$1 AND owner_id=$3 AND published_by IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "822244e090976ce2d91521401b51287742dc232f27b830a144b4e115e45c7fc2"
+}

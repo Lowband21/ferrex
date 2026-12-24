@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", visibility AS \"visibility!\", published_by IS NULL AS \"owned!\"\n                FROM readable_channels WHERE owner_id=$1 AND id=ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "visibility!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "owned!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "d35aba2e07e43a0a861fdc6d262c013e091e7232560e1bbaebc2d54a1b41f5d5"
+}

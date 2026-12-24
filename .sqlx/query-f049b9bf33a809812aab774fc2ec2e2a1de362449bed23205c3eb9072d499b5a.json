@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channels SET visibility=$3,sharing_revision=sharing_revision+1,viewer_template=$4\n             WHERE id=$1 AND owner_id=$2 AND published_by IS NULL RETURNING sharing_revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sharing_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f049b9bf33a809812aab774fc2ec2e2a1de362449bed23205c3eb9072d499b5a"
+}

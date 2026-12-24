@@ -205,7 +205,7 @@ impl PostgresCompanionRepository {
         if let Some(selection) = &selection {
             let target_channel = match selection.request.target { crate::database::repositories::channels::continuation::StartChannelTarget::Finite { channel_id } | crate::database::repositories::channels::continuation::StartChannelTarget::Personal { channel_id } => channel_id };
             let doc: Value = sqlx::query_scalar!(
-                "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                "SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2",
                 actor.owner_id,
                 target_channel
             )
@@ -321,7 +321,7 @@ impl PostgresCompanionRepository {
             let target_channel = match selection.request.target { crate::database::repositories::channels::continuation::StartChannelTarget::Finite { channel_id } | crate::database::repositories::channels::continuation::StartChannelTarget::Personal { channel_id } => channel_id };
             if target_channel == source_channel {
                 let doc: Value = sqlx::query_scalar!(
-                    "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
+                    "SELECT document AS \"document!\" FROM readable_channels WHERE owner_id=$1 AND id=$2",
                     actor.owner_id,
                     target_channel
                 )

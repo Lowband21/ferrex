@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH publication AS (\n                SELECT owner_id FROM channels\n                WHERE id=$2 AND owner_id<>$1 AND published_by IS NULL AND visibility<>'private'\n                FOR SHARE NOWAIT\n           )\n           INSERT INTO channels(id,owner_id,published_by,document)\n           SELECT v.id,v.owner_id,v.published_by,v.document FROM readable_channels v\n             JOIN publication p ON p.owner_id=v.published_by\n           WHERE v.owner_id=$1 AND v.id=$2\n           ON CONFLICT(owner_id,id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7af8bf893e09229d36231a404b77fdfb993292c44fe33e184bcd6bc8ab70c097"
+}

@@ -239,6 +239,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::discovery::RESUME, get(discovery::get_resume_handler))
         .route(v1::sharing::USERS, get(sharing::users))
         .route(v1::sharing::COLLECTION, get(sharing::collection).put(sharing::set_collection))
+        .route(v1::sharing::CHANNEL, get(sharing::channel).put(sharing::set_channel))
         // Optional channel endpoints, behind the same authentication layer.
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))

@@ -38,8 +38,17 @@ pub struct ChannelDirectoryV1 {
     pub entries: Vec<ChannelDirectoryEntryV1>,
 }
 
+/// Publication status contains no account identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAccess {
+    pub visibility: crate::api::types::sharing::SharingVisibility,
+    pub is_owner: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelDirectoryEntryV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<ChannelAccess>,
     pub id: Uuid,
     pub title: String,
     pub revision: u64,
