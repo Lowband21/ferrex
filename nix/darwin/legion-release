@@ -34,11 +34,9 @@ build() {
 # Nothing refers to a build's inputs once it is done, so the workstation's next Nix clean-up
 # deletes them. The build after that fetched about a thousand small packages, nearly all of them
 # crates, back from the Mac one at a time, five seconds each: 84 minutes before it compiled
-# anything. This link in the worker's own folder keeps the newest build's inputs; the next
-# build replaces it.
-inputs=${XDG_CACHE_HOME:-$HOME/.cache}/ferrex-player-macos-inputs
-mkdir -p "${inputs%/*}"
-build --out-link "$inputs" "$player.bin.inputDerivation" > /dev/null
+# anything. This link keeps the newest build's inputs. It is in the checkout, which stays as it
+# is until the next Mac player build; the worker's home goes whenever the queue trims its cache.
+build --out-link build/ferrex-player-macos-inputs "$player.bin.inputDerivation" > /dev/null
 
 player=$(build --no-link "$player")
 bundle=$(build --no-link .#packages.aarch64-darwin.ferrex-player-macos-zip)
