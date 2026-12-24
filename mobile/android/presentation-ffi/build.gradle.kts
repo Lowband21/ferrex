@@ -9,6 +9,7 @@ val pinnedNdk = Regex("\"ndk\": \"([^\"]+)\"").find(nativeConfig)!!.groupValues[
 val nativeNdk = providers.environmentVariable("ANDROID_NDK_HOME")
     .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
     .orElse(provider { android.sdkDirectory.resolve("ndk/$pinnedNdk").absolutePath })
+val abis: List<String> by rootProject.extra
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 val generated = layout.buildDirectory.dir("generated")
 val hostLib = generated.map { it.dir("hostLib") }
@@ -23,10 +24,10 @@ val lane = providers.gradleProperty("ferrex.lane").orElse(provider { repoRoot.as
 
 fun rustCommand(mode: String): List<String> {
     val script = layout.projectDirectory.file("scripts/build-rust.py").asFile.absolutePath
-    val out = generated.get().asFile.absolutePath
+    val command = listOf("python3", script, mode, "--out", generated.get().asFile.absolutePath, "--abis", abis.joinToString(","))
     return when {
-        heavyRoot.isPresent -> listOf("python3", script, mode, "--out", out, "--guard", heavyRoot.get(), "--owner", lane.get())
-        rustBuild.orNull == "direct" -> listOf("python3", script, mode, "--out", out, "--direct")
+        heavyRoot.isPresent -> command + listOf("--guard", heavyRoot.get(), "--owner", lane.get())
+        rustBuild.orNull == "direct" -> command + "--direct"
         else -> throw GradleException(
             "Rust presentation build needs -Pferrex.heavyRoot=<dir with run-heavy.py> (local) or -Pferrex.rustBuild=direct (CI)",
         )
@@ -58,6 +59,7 @@ val buildPresentationHost by tasks.registering(Exec::class) {
 val buildPresentationAndroid by tasks.registering(Exec::class) {
     description = "Builds the presentation cdylib for every packaged Android ABI with cargo-ndk."
     rustInputs()
+    inputs.property("abis", abis)
     inputs.property("ndkPath", nativeNdk)
     outputs.dir(jniLibs)
     doFirst {

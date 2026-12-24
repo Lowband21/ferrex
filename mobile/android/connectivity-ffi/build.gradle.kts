@@ -9,6 +9,7 @@ val pinnedNdk = Regex("\"ndk\": \"([^\"]+)\"").find(nativeConfig)!!.groupValues[
 val nativeNdk = providers.environmentVariable("ANDROID_NDK_HOME")
     .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
     .orElse(provider { android.sdkDirectory.resolve("ndk/$pinnedNdk").absolutePath })
+val abis: List<String> by rootProject.extra
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 val generated = layout.buildDirectory.dir("generated")
 val hostLib = generated.map { it.dir("hostLib") }
@@ -20,7 +21,7 @@ val rustBuild = providers.gradleProperty("ferrex.rustBuild")
 fun rustCommand(mode: String): List<String> {
     require(rustBuild.orNull == "direct") { "Run Android builds through ferrex-dev check (-Pferrex.rustBuild=direct)." }
     return listOf("python3", layout.projectDirectory.file("scripts/build-rust.py").asFile.absolutePath,
-        mode, "--out", generated.get().asFile.absolutePath)
+        mode, "--out", generated.get().asFile.absolutePath, "--abis", abis.joinToString(","))
 }
 
 fun Exec.rustInputs() {
@@ -48,6 +49,7 @@ val buildConnectivityHost by tasks.registering(Exec::class) {
 val buildConnectivityAndroid by tasks.registering(Exec::class) {
     description = "Builds the connectivity cdylib for every packaged Android ABI with cargo-ndk."
     rustInputs()
+    inputs.property("abis", abis)
     inputs.property("ndkPath", nativeNdk)
     outputs.dir(jniLibs)
     doFirst {

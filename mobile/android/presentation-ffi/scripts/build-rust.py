@@ -2,7 +2,7 @@
 """Build the shared presentation FFI for Android and for host JVM unit tests.
 
 Modes:
-  android  cargo-ndk cdylibs per ABI into <out>/jniLibs/<abi>/ (16 KB aligned)
+  android  cargo-ndk cdylibs per ABI (--abis) into <out>/jniLibs/<abi>/ (16 KB aligned)
   host     unstripped host cdylib into <out>/hostLib/ and uniffi Kotlin into <out>/uniffi/kotlin/
 
 Outer layer (local): --guard HEAVY_ROOT --owner LANE re-runs this script inside
@@ -89,25 +89,26 @@ def payload_error(abi: str, library: Path, readelf: Path):
     return None
 
 
-def build_android(out: Path):
+def build_android(out: Path, abis):
     ndk = Path(os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_ROOT") or "")
     properties = (ndk / "source.properties").read_text() if (ndk / "source.properties").is_file() else ""
     if not re.search(r"Pkg.Revision\s*=\s*" + re.escape(PINNED_NDK) + r"\s*$", properties, re.M):
         raise SystemExit(f"Set ANDROID_NDK_HOME to Android NDK {PINNED_NDK}")
     readelf = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
     env = dict(os.environ, ANDROID_NDK_HOME=str(ndk))
-    for _, (triple, _, _) in ABIS.items():
+    for abi in abis:
+        triple = ABIS[abi][0]
         # 16 KB pages for 64-bit devices; harmless and uniform for 32-bit ABIs.
         key = "CARGO_TARGET_" + triple.upper().replace("-", "_") + "_RUSTFLAGS"
         env[key] = (env.get(key, "") + " -C link-arg=-Wl,-z,max-page-size=16384").strip()
     args = ["cargo", "ndk"]
-    for abi in ABIS:
+    for abi in abis:
         args += ["-t", abi]
     args += ["-P", MIN_SDK, "rustc", "--locked", "-p", "ferrex-presentation-ffi", "--lib",
              "--crate-type", "cdylib", "--profile", "android-ffi"]
     run(args, cwd=REPO, env=env)
-    for abi, (triple, _, _) in ABIS.items():
-        built = target_dir() / triple / "android-ffi" / LIBRARY
+    for abi in abis:
+        built = target_dir() / ABIS[abi][0] / "android-ffi" / LIBRARY
         destination = out / "jniLibs" / abi / LIBRARY
         error = payload_error(abi, built, readelf)
         if error:
@@ -137,13 +138,16 @@ def build_host(out: Path):
         raise SystemExit("uniffi-bindgen produced no Kotlin bindings")
 
 
-def inside(mode: str, out: Path):
+def inside(mode: str, out: Path, abis):
     # Only this pipeline writes here. An unrelated cargo build in the queue's
     # shared target must not replace artifacts without updating our identity.
     os.environ["CARGO_TARGET_DIR"] = str(target_dir().resolve() / "presentation-ffi-native")
     stamp, identity = prepare_inputs(mode)
     out.mkdir(parents=True, exist_ok=True)
-    {"android": build_android, "host": build_host}[mode](out)
+    if mode == "android":
+        build_android(out, abis)
+    else:
+        build_host(out)
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
 
@@ -153,7 +157,7 @@ def guarded(args):
     command = [sys.executable, str(heavy / "run-heavy.py"), "--owner", args.owner, "--independent", "--",
                "nix", "develop", f"path:{REPO}", "--command", "python3",
                str(heavy / "in-build-env.py"), "python3", str(Path(__file__).resolve()),
-               "--inside", args.mode, "--out", str(args.out)]
+               "--inside", args.mode, "--out", str(args.out), "--abis", ",".join(args.abis)]
     deadline = time.monotonic() + 20 * 60
     delay = 15
     while True:
@@ -172,6 +176,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", nargs="?", choices=["android", "host"])
     parser.add_argument("--out", type=Path, required=True, help="Gradle's generated output directory")
+    parser.add_argument("--abis", type=lambda value: value.split(","), default=list(ABIS),
+                        help="android: the processor types to build, comma-separated (all by default)")
     parser.add_argument("--guard", help="ferrex-build directory holding run-heavy.py and in-build-env.py")
     parser.add_argument("--owner", help="lane name recorded by the guard")
     parser.add_argument("--direct", action="store_true", help="CI: run without the local guard")
@@ -179,9 +185,9 @@ def main():
     args = parser.parse_args()
     args.out = args.out.resolve()
     if args.inside:
-        inside(args.inside, args.out)
+        inside(args.inside, args.out, args.abis)
     elif args.direct:
-        inside(args.mode, args.out)
+        inside(args.mode, args.out, args.abis)
     elif args.guard and args.owner and args.mode:
         sys.exit(guarded(args))
     else:

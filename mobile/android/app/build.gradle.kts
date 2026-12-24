@@ -7,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val abis: List<String> by rootProject.extra
+
 fun localOrEnv(key: String): String? =
     providers.gradleProperty(key).orNull
         ?: providers.environmentVariable(key).orNull
@@ -27,9 +29,9 @@ android {
         // ferrexVersionCode is that version's rank, so it only ever increases.
         versionCode = providers.gradleProperty("ferrexVersionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("ferrexVersionName").orElse("0.1.0").get()
-        // The ABIs every native module ships (decoder-ffmpeg, presentation FFI). JNA's AAR
-        // also carries legacy armeabi/mips libraries, which would otherwise be packaged.
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
+        // The processor types every native module is built for. JNA's AAR carries more,
+        // which would otherwise be packaged.
+        ndk { abiFilters += abis }
     }
 
     flavorDimensions += "device"

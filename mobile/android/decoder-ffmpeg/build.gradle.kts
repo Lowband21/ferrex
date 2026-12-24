@@ -8,6 +8,7 @@ val pinnedNdk = Regex("\"ndk\": \"([^\"]+)\"").find(nativeConfig)!!.groupValues[
 val nativeNdk = providers.environmentVariable("ANDROID_NDK_HOME")
     .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
     .orElse(provider { android.sdkDirectory.resolve("ndk/$pinnedNdk").absolutePath })
+val abis: List<String> by rootProject.extra
 val generatedJni = layout.buildDirectory.dir("generated/jniLibs")
 check(libs.versions.media3.get() == pinnedMedia3) {
     "Update the vendored FFmpeg extension with the Media3 dependency; their versions must match."
@@ -19,10 +20,11 @@ val buildAudioNative by tasks.registering(Exec::class) {
     }
     inputs.files("native-config.json", "scripts/build-native.py")
     inputs.dir("src/main/jni")
+    inputs.property("abis", abis)
     inputs.property("ndkPath", nativeNdk)
     outputs.dir(generatedJni)
     doFirst {
-        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(),
+        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(), "--abis", abis.joinToString(","),
             "--build-dir", layout.buildDirectory.get().asFile.absolutePath)
     }
 }
@@ -32,7 +34,7 @@ val buildAudioNative by tasks.registering(Exec::class) {
 val verifyAudioNative by tasks.registering(Exec::class) {
     dependsOn(buildAudioNative)
     doFirst {
-        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(),
+        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(), "--abis", abis.joinToString(","),
             "--build-dir", layout.buildDirectory.get().asFile.absolutePath, "--verify-only")
     }
 }

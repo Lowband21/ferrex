@@ -51,9 +51,11 @@ def main():
     parser.add_argument("--ndk", required=True, type=Path)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build",
         help="Gradle's actual decoder build directory, including native cache and generated JNI outputs")
+    parser.add_argument("--abis", type=lambda value: value.split(","), default=CONFIG["abis"],
+        help="The processor types to build or verify, comma-separated (all configured ones by default)")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--verify-only", action="store_true",
-        help="Validate every configured JNI payload and fingerprint without downloading or building")
+        help="Validate every selected JNI payload and fingerprint without downloading or building")
     args = parser.parse_args()
     ndk = args.ndk.resolve()
     properties = (ndk / "source.properties").read_text()
@@ -74,12 +76,12 @@ def main():
         fingerprint.update(file.read_bytes())
     fingerprint.update(str(ndk).encode())
     key = fingerprint.hexdigest()
-    payloads = {abi: payload_error(abi, generated / abi, key, tools) for abi in CONFIG["abis"]}
+    payloads = {abi: payload_error(abi, generated / abi, key, tools) for abi in args.abis}
     if args.verify_only:
         for abi, error in payloads.items():
             if error:
                 raise SystemExit(f"FFmpeg audio {abi}: {error} in {generated / abi}")
-        print(f"Verified {len(CONFIG['abis'])} FFmpeg JNI payloads in {generated}", flush=True)
+        print(f"Verified {len(payloads)} FFmpeg JNI payloads in {generated}", flush=True)
         return
     if not any(payloads.values()):
         print(f"FFmpeg audio: {len(payloads)} matching cached ABI payloads in {generated}", flush=True)
@@ -120,7 +122,7 @@ def main():
         f"--ar={tools / 'llvm-ar'}", f"--ranlib={tools / 'llvm-ranlib'}",
         f"--nm={tools / 'llvm-nm'}", f"--strip={tools / 'llvm-strip'}",
     ] + [f"--enable-decoder={decoder}" for decoder in CONFIG["decoders"]]
-    for abi in CONFIG["abis"]:
+    for abi in args.abis:
         arch, cpu, target = TARGETS[abi]
         output = generated / abi
         stamp = output / ".build-key"

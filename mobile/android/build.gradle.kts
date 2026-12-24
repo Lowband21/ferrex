@@ -5,3 +5,12 @@ plugins {
     alias(libs.plugins.kotlin.compose) apply false
     alias(libs.plugins.kotlin.serialization) apply false
 }
+
+// The processor types this build is for. A released APK runs on ARM devices only: x86 and x86_64,
+// for emulators and a few Chromebooks, were nearly half of the download. Every other build keeps
+// all four: debug and benchmark APKs also run on emulators, and Google Play sends each device
+// only its own part of the bundle.
+val releasedApk = Regex("(:app:)?assemble(Mobile|Tv)?Release")
+val requested: List<String> = gradle.startParameter.taskNames
+extra["abis"] = listOf("arm64-v8a", "armeabi-v7a") +
+    if (requested.isNotEmpty() && requested.all(releasedApk::matches)) listOf() else listOf("x86", "x86_64")

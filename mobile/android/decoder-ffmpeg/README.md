@@ -20,7 +20,8 @@ upgrading Media3.
 No experimental FFmpeg video renderer is bundled.
 
 `native-config.json` pins FFmpeg **6.1.6**, its official source checksum, Android
-NDK **28.2.13676358**, API 28 and all four ABIs. `preBuild` invokes
+NDK **28.2.13676358**, API 28 and all four ABIs. A released APK is built for the
+two ARM ones only (`../build.gradle.kts`). `preBuild` invokes
 `scripts/build-native.py` to download and verify the source and build static
 audio-only libraries into one JNI library per ABI. It includes DTS/DTS-HD
 (`dca`, including XLL), AC-3, E-AC-3/JOC, TrueHD/MLP, AAC, FLAC, ALAC, Opus,
