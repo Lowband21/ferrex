@@ -115,6 +115,8 @@ impl Task {
         Pixels {
             read: rate * if self.film().0 == "uhd.mkv" { uhd } else { hd },
             written: rate * f64::from(width) * f64::from(height) / 1e6,
+            pictures: rate,
+            av1: self == Self::Av1,
             codec: target.codec,
             recolours: self == Self::Sdr,
             interlaced: self == Self::Interlaced,

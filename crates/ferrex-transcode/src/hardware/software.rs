@@ -28,29 +28,42 @@ pub(super) fn makes(
     features.has(encoder) && colours
 }
 
-/// Threads of a common server processor that a conversion keeps busy. Measured
-/// on a fast one and doubled: what each part costs grows with its pixels.
+/// Threads of a slow server processor that a conversion keeps busy. What each
+/// part costs grows with its pixels, and was measured with films on faster
+/// ones.
 pub(super) fn threads(features: &Features, work: Pixels) -> f64 {
-    // Grain and movement are most of the work of both codecs.
-    let (decoder, encoder) = if work.plain { (0.6, 0.12) } else { (1.0, 1.0) };
-    let mut cost = work.read * 0.016 * decoder;
+    // Grain and movement are most of the work of a codec.
+    let plain = if work.plain { 0.22 } else { 1.0 };
+    let codec = match work.codec {
+        VideoCodec::H264 => 0.052,
+        VideoCodec::Hevc => 0.09,
+    };
+    threads_to_read(work)
+        + threads_to_filter(features, work)
+        + work.written * codec * plain
+}
+
+/// Those of them that read the film.
+pub(super) fn threads_to_read(work: Pixels) -> f64 {
+    let plain = if work.plain { 0.6 } else { 1.0 };
+    let codec = if work.av1 { 0.032 } else { 0.016 };
+    work.read * codec * plain
+}
+
+/// Those that change its size and colours and what else is wanted.
+pub(super) fn threads_to_filter(features: &Features, work: Pixels) -> f64 {
+    let mut cost = 0.0;
     if work.recolours {
-        let filter = if features.has("tonemapx") { 0.01 } else { 0.08 };
+        let filter = if features.has("tonemapx") { 0.02 } else { 0.16 };
         cost += work.written * filter;
     }
     if work.interlaced {
-        cost += work.read * 0.012;
+        cost += work.read * 0.024;
     }
     if work.drawn {
-        cost += work.written * 0.005;
+        cost += work.written * 0.01;
     }
-    cost += work.written
-        * encoder
-        * match work.codec {
-            VideoCodec::H264 => 0.026,
-            VideoCodec::Hevc => 0.06,
-        };
-    cost * 2.0
+    cost
 }
 
 pub(super) fn recipe(

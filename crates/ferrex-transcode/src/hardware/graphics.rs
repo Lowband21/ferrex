@@ -9,8 +9,8 @@
 //! takes the whole screen down.
 
 use super::{
-    Recipe, burn, colours, curve, devices::Device, rate, recolours, software,
-    words,
+    Pixels, Recipe, burn, colours, curve, devices::Device, rate, recolours,
+    software, words,
 };
 use crate::{
     plan::{VideoCodec, VideoTarget},
@@ -82,6 +82,48 @@ impl Graphics {
         }
     }
 
+    /// Whether the processor changes the colours of a film, though the device
+    /// showed in its trial that it can.
+    pub(super) fn hands_over(
+        &self,
+        source: &VideoTrack,
+        target: &VideoTarget,
+    ) -> bool {
+        recolours(source, target) && self.colours_for(source) != self.colours
+    }
+
+    /// Seconds that each picture takes longer than one in a trial, whatever
+    /// its size. Measured on Intel's UHD 630.
+    pub(super) fn delay(&self, source: &VideoTrack) -> f64 {
+        let dolby = source.needs_dolby_vision();
+        if self.colours == Colours::OpenCl && dolby {
+            0.014
+        } else {
+            0.0
+        }
+    }
+
+    /// Threads of the processor that do for a film what the device cannot.
+    pub(super) fn leaves(
+        &self,
+        features: &Features,
+        source: &VideoTrack,
+        work: Pixels,
+    ) -> f64 {
+        if is_unusual(source) {
+            software::threads_to_read(work)
+                + software::threads_to_filter(features, work)
+        } else if self.decodes(source) {
+            0.0
+        } else {
+            software::threads_to_read(work)
+        }
+    }
+
+    fn decodes(&self, source: &VideoTrack) -> bool {
+        source.codec != "av1" || self.av1
+    }
+
     pub(super) fn recipe(
         &self,
         features: &Features,
@@ -111,7 +153,7 @@ impl Graphics {
             steps.push(libplacebo(Some(size), target));
             steps.push(format!("hwdownload,format={last}"));
         } else {
-            if source.codec != "av1" || self.av1 {
+            if self.decodes(source) {
                 input.extend(device.decode());
             }
             // A codec the device does not know is decoded in memory.

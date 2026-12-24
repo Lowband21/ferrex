@@ -106,7 +106,7 @@ impl Unit {
     fn cost(
         &self,
         features: &Features,
-        threads: usize,
+        processor: Processor,
         source: &VideoTrack,
         target: &VideoTarget,
     ) -> Option<f64> {
@@ -119,15 +119,25 @@ impl Unit {
             (VideoCodec::Hevc, 8) => Task::Hevc,
             (VideoCodec::Hevc, _) => Task::Hdr,
         };
-        self.share(features, threads, encoding, wanted)
+        let mut share = self.share(features, processor, encoding, wanted)?;
+        if let Route::Graphics(device) = &self.route {
+            // What its trials did not show.
+            share += wanted.pictures * device.delay(source);
+            let threads = device.leaves(features, source, wanted);
+            share = share.max(threads / processor.able);
+            if device.hands_over(source, target) {
+                share = share.max(wanted.written / processor.between());
+            }
+        }
+        Some(share)
     }
 
     /// The same for a picture of so much work that is encoded as in
-    /// `encoding`.
+    /// `encoding`, as far as trials show it.
     fn share(
         &self,
         features: &Features,
-        threads: usize,
+        processor: Processor,
         encoding: Task,
         wanted: Pixels,
     ) -> Option<f64> {
@@ -142,7 +152,7 @@ impl Unit {
                 Some(speed) => {
                     threads_for(wanted) / threads_for(task.pixels()) / speed
                 }
-                None => threads_for(wanted) / threads as f64,
+                None => threads_for(wanted) / processor.threads as f64,
             });
         }
         // Decoder, filters and encoder work side by side; the slowest decides.
@@ -166,10 +176,7 @@ impl Unit {
         const HARDER: f64 = 1.25;
         most *= HARDER;
         if wanted.drawn {
-            // One thread of the processor does most of that. A machine with
-            // many has faster ones.
-            let able = (threads as f64 * 16.0).min(250.0);
-            most = most.max(wanted.written / able);
+            most = most.max(wanted.written / processor.between());
         }
         Some(most)
     }
@@ -184,12 +191,52 @@ impl Unit {
     }
 }
 
+/// The processor, as the helper of a graphics device.
+#[derive(Debug, Clone, Copy)]
+struct Processor {
+    threads: usize,
+    /// How many threads it is worth at least, as [`software::threads`] counts
+    /// them.
+    able: f64,
+}
+
+impl Processor {
+    /// Its own trials show how fast it is.
+    fn of<'a>(
+        mut units: impl Iterator<Item = &'a Unit>,
+        features: &Features,
+        threads: usize,
+    ) -> Self {
+        let tried = units.find(|unit| unit.route == Route::Software);
+        let speeds = tried.into_iter().flat_map(|unit| &unit.speeds);
+        let shown = speeds.map(|(task, speed)| {
+            software::threads(features, task.pixels()) * speed
+        });
+        Self {
+            threads,
+            able: shown.reduce(f64::max).unwrap_or(threads as f64),
+        }
+    }
+
+    /// Millions of pixels a second that it can change on their way between two
+    /// parts of the device. One thread does most of that, and a machine with
+    /// many has faster ones.
+    fn between(self) -> f64 {
+        let usual = (self.threads as f64 * 16.0).min(250.0);
+        usual.max(self.able * 10.0)
+    }
+}
+
 /// What makes one conversion more work than another.
 #[derive(Debug, Clone, Copy)]
 struct Pixels {
     /// Millions a second.
     read: f64,
     written: f64,
+    /// Whole pictures written a second.
+    pictures: f64,
+    /// Read from AV1.
+    av1: bool,
     codec: VideoCodec,
     recolours: bool,
     interlaced: bool,
@@ -209,6 +256,8 @@ impl Pixels {
         Self {
             read: million(source.width, source.height) * rate,
             written: million(target.width, target.height) * kept,
+            pictures: kept,
+            av1: source.codec == "av1",
             codec: target.codec,
             recolours: recolours(source, target),
             interlaced: source.interlaced,
@@ -453,10 +502,11 @@ impl Routes {
         target: &VideoTarget,
     ) -> Busy {
         let mut state = self.state();
-        let unit = state.units.iter().find(|unit| unit.route == *route);
-        let cost = unit.and_then(|unit| {
-            unit.cost(features, self.0.threads, source, target)
-        });
+        let mut units = state.units.iter();
+        let processor = Processor::of(units.clone(), features, self.0.threads);
+        let unit = units.find(|unit| unit.route == *route);
+        let cost = unit
+            .and_then(|unit| unit.cost(features, processor, source, target));
         let share = cost.unwrap_or(1.0) * state.strain(route);
         let number = state.next;
         state.next += 1;
@@ -618,10 +668,15 @@ impl Now {
         source: &VideoTrack,
         target: &VideoTarget,
     ) -> impl Iterator<Item = (&Standing, f64)> {
+        let units = self.units.iter().map(|one| &one.unit);
         let threads = self.routes.0.threads;
+        let known = self.features.as_deref();
+        let known = known.map(|features| {
+            (features, Processor::of(units, features, threads))
+        });
         self.units.iter().filter_map(move |one| {
-            let features = self.features.as_ref()?;
-            let cost = one.unit.cost(features, threads, source, target)?;
+            let (features, processor) = known?;
+            let cost = one.unit.cost(features, processor, source, target)?;
             Some((one, one.busy + cost * one.strain))
         })
     }
@@ -726,10 +781,15 @@ fn rate(target: &VideoTarget) -> impl Iterator<Item = String> {
 mod tests {
     use super::*;
     use devices::Device;
-    use ferrex_model::playback::{facts::Ratio, plan::Quality};
+    use ferrex_model::playback::{
+        facts::{DolbyVision, Ratio},
+        plan::Quality,
+    };
 
     /// What a common build of FFmpeg has.
     const COMMON: &str = "libx264 libx265 zscale tonemap";
+    /// And the build that Ferrex's packages bring.
+    const PACKAGED: &str = "libx264 libx265 tonemapx";
     const TESTED: [(Task, f64); 5] = [
         (Task::H264, 8.0),
         (Task::Hevc, 6.0),
@@ -739,9 +799,13 @@ mod tests {
     ];
 
     fn routes(threads: usize, units: Vec<Unit>) -> Routes {
+        routes_with(COMMON, threads, units)
+    }
+
+    fn routes_with(features: &str, threads: usize, units: Vec<Unit>) -> Routes {
         Routes(Arc::new(Inner {
             tools: Tools::new("ffmpeg", "ffprobe"),
-            features: OnceCell::from(Arc::new(Features::of(COMMON))),
+            features: OnceCell::from(Arc::new(Features::of(features))),
             threads,
             state: Mutex::new(State {
                 units,
@@ -866,6 +930,59 @@ mod tests {
             let made = now.convert(&film, wanted);
             let expected = manages.then(|| wanted.clone());
             assert_eq!(made, expected, "{speeds:?} for {codec} at {rate}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_part_of_a_conversion_is_too_slow_for_its_film() {
+        let graphics = |colours, speeds: [f64; 5]| {
+            let tasks = TESTED.iter().map(|one| one.0).zip(speeds);
+            let mut device = graphics(0, &tasks.collect::<Vec<_>>());
+            if let Route::Graphics(one) = &mut device.route {
+                one.colours = colours;
+            }
+            device
+        };
+        let software = |h264, sdr| Unit {
+            speeds: [(Task::H264, h264), (Task::Sdr, sdr)].into(),
+            ..processor()
+        };
+        // Intel's Core i7-8700K with its UHD 630, and Apple's M2 Pro.
+        let uhd = graphics(Colours::OpenCl, [14.8, 5.6, 1.3, 6.7, 13.6]);
+        let intel = [uhd, software(10.2, 4.4)];
+        let pro = graphics(Colours::Device, [8.7, 8.2, 2.3, 8.3, 8.3]);
+        let apple = [pro, software(32.3, 10.5)];
+        let dolby = VideoTrack {
+            dolby_vision: Some(DolbyVision {
+                profile: 5,
+                level: 6,
+                compatibility: 0,
+                enhancement_layer: false,
+            }),
+            ..film("hevc", 3840, "sdr")
+        };
+        let turned = VideoTrack {
+            rotation: 90,
+            ..fast("hevc", 60)
+        };
+        let wanted = target(VideoCodec::H264, 3840, Transfer::Sdr);
+        for (threads, units, film, height) in [
+            (8, &intel[1..], film("hevc", 3840, "pq"), Some(1080)),
+            (8, &intel, film("hevc", 3840, "pq"), Some(2160)),
+            // Intel's driver takes longer for these colours.
+            (8, &intel, dolby, Some(1080)),
+            // The processor changes these, and Apple's is much faster.
+            (8, &intel, film("hevc", 3840, "hlg"), Some(1080)),
+            (10, &apple, film("hevc", 3840, "hlg"), Some(2160)),
+            // The processor reads these, and turns the last one as well.
+            (8, &intel, film("av1", 3840, "pq"), Some(2160)),
+            (8, &intel, fast("av1", 120), None),
+            (8, &intel, turned, Some(1080)),
+        ] {
+            let routes = routes_with(PACKAGED, threads, units.to_vec());
+            let now = routes.now(Path::new("film")).await;
+            let made = now.convert(&film, &wanted).map(|one| one.height);
+            assert_eq!(made, height, "{units:?} {film:?}");
         }
     }
 

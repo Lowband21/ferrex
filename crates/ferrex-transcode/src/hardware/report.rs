@@ -1,8 +1,8 @@
 //! What a survey found, in words for whoever runs the server.
 
 use super::{
-    Attempt, Examined, FULL, Outcome, Pixels, Route, Routes, State, Subject,
-    Survey, Task, Unit,
+    Attempt, Examined, FULL, Outcome, Pixels, Processor, Route, Routes, State,
+    Subject, Survey, Task, Unit,
     devices::{Device, Found, Maker, Problem},
     streams,
 };
@@ -107,13 +107,14 @@ impl Routes {
             return 0;
         };
         let state = self.state();
+        let units = state.units.iter();
+        let processor = Processor::of(units, features, self.0.threads);
         let film = Pixels {
             plain: false,
             ..Task::H264.pixels()
         };
         let room = |unit: &Unit| {
-            let threads = self.0.threads;
-            let share = unit.share(features, threads, Task::H264, film)?;
+            let share = unit.share(features, processor, Task::H264, film)?;
             let films = (FULL / share / state.strain(&unit.route)) as u32;
             Some(match &unit.route {
                 // Its cheaper cards refuse more.
