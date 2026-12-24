@@ -21,6 +21,7 @@ public final class BrowseStore {
     /// Search, when a service is injected; without one Search shows the unavailable state.
     public let search: MediaSearchModel?
     var features: LiveFeatureData?
+    @ObservationIgnored weak var catalogPlayer: PlayerController?
     /// The bound authority; nil while signed out or while the session is not ready.
     public private(set) var authority: Authority?
     /// The account and server Browse's state belongs to; kept through a

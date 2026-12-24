@@ -100,6 +100,13 @@ final class NativeSessionTraffic {
 }
 
 extension NativeAuthorityOwner {
+    /// An authenticated reader reported a change of the permitted library
+    /// set. Only a report for this exact ready identity can trigger a check.
+    public func recheckAccess(for identity: NativeSessionIdentity) {
+        guard session.state.identity == identity, let fence = readyFence() else { return }
+        driver?.send(.accessStale(epoch: fence.generation.epoch))
+    }
+
     /// Sends one request through the verified session's route, with the
     /// session's bearer. Works the same for an HTTPS server and the direct bridge.
     ///

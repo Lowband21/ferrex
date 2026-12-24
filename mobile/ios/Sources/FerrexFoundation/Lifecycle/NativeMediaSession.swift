@@ -86,6 +86,7 @@ public final class NativeMediaSession {
     private let observers = NativeNotificationSubscriptions()
     private var commands: [(MPRemoteCommand, Any)] = []
     private var title = ""
+    var audioOnly = false
     private let remoteGate = MediaCommandGate()
     /// The last published facts: what a toggle or a skip acts on, and whether
     /// an interruption stopped media that was playing.
@@ -132,25 +133,7 @@ public final class NativeMediaSession {
                 host.routeChanged(reason)
             }
             observe(AVAudioSession.mediaServicesWereResetNotification) { host, _ in host.mediaServicesReset() }
-            let center = MPRemoteCommandCenter.shared()
-            register(center.playCommand) { _ in RemoteCommand.play }
-            register(center.pauseCommand) { _ in RemoteCommand.pause }
-            register(center.togglePlayPauseCommand) { _ in RemoteCommand.toggle }
-            center.skipBackwardCommand.preferredIntervals = [NSNumber(value: Self.skipBackwardSeconds)]
-            register(center.skipBackwardCommand) { event in
-                guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
-                return RemoteCommand.skip(seconds: -skip.interval)
-            }
-            center.skipForwardCommand.preferredIntervals = [NSNumber(value: Self.skipForwardSeconds)]
-            register(center.skipForwardCommand) { event in
-                guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
-                return RemoteCommand.skip(seconds: skip.interval)
-            }
-            register(center.changePlaybackPositionCommand) { event in
-                guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
-                      seconds.isFinite, seconds >= 0 else { return nil }
-                return RemoteCommand.seek(seconds: seconds)
-            }
+            registerRemoteCommands()
         }
         let attempt = generation
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
@@ -172,6 +155,34 @@ public final class NativeMediaSession {
             MainActor.assumeIsolated { if let self { action(self, payload) } }
         })
     }
+    func registerRemoteCommands() {
+        guard commands.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        register(center.playCommand) { _ in RemoteCommand.play }
+        register(center.pauseCommand) { _ in RemoteCommand.pause }
+        register(center.togglePlayPauseCommand) { _ in RemoteCommand.toggle }
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: Self.skipBackwardSeconds)]
+        register(center.skipBackwardCommand) { event in
+            guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
+            return RemoteCommand.skip(seconds: -skip.interval)
+        }
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: Self.skipForwardSeconds)]
+        register(center.skipForwardCommand) { event in
+            guard let skip = event as? MPSkipIntervalCommandEvent else { return nil }
+            return RemoteCommand.skip(seconds: skip.interval)
+        }
+        register(center.changePlaybackPositionCommand) { event in
+            guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+                  seconds.isFinite, seconds >= 0 else { return nil }
+            return RemoteCommand.seek(seconds: seconds)
+        }
+    }
+
+    func removeRemoteCommands() {
+        for (command, token) in commands { command.removeTarget(token) }
+        commands.removeAll()
+    }
+
     private func register(_ remote: MPRemoteCommand,
                           _ resolve: @escaping @Sendable (MPRemoteCommandEvent) -> RemoteCommand?) {
         remote.isEnabled = false
@@ -420,7 +431,7 @@ public final class NativeMediaSession {
         nowPlayingAnchor = (HostClock.sample().continuousUS, positionUS, durationUS, rate)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            MPNowPlayingInfoPropertyMediaType: audioOnly ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionUS) / 1_000_000,
             MPNowPlayingInfoPropertyPlaybackRate: rate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
@@ -434,8 +445,7 @@ public final class NativeMediaSession {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         observers.cancel()
-        for (command, token) in commands { command.removeTarget(token) }
-        commands.removeAll()
+        removeRemoteCommands()
         releaseAudio()
     }
 }

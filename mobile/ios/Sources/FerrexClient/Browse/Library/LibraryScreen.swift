@@ -7,6 +7,7 @@ struct LibraryScreen: View {
     let store: BrowseStore
     let navigator: any BrowseNavigator
     @State private var sheet: LibrarySheet?
+    @State private var catalogShown = false
 
     enum LibrarySheet: String, Identifiable {
         case chooser, editor, status
@@ -17,6 +18,19 @@ struct LibraryScreen: View {
         let model = store.library
         VStack(spacing: 0) {
             LibraryHeader(model: model) { sheet = $0 }
+            if let features = store.features {
+                Button { catalogShown = true } label: {
+                    Label("Personal Videos & catalog", systemImage: "film.stack")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(features.session == nil)
+                .accessibilityIdentifier("catalog.open")
+                .fullScreenCover(isPresented: $catalogShown) {
+                    CatalogHost(store: store, features: features, navigator: navigator) { catalogShown = false }
+                }
+            }
             LibraryContent(store: store, navigator: navigator)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -81,6 +81,8 @@ public final class NativeAuthorityOwner {
     var lifetime: NativeResourceLifetime?
     private var cachePermit: ScopedContentCache.Permit?
     private var currentMedia: UUID?
+    private var catalogMedia: NativeMediaSession?
+
     /// The request whose item is loaded (`currentMedia` is its file).
     private var currentRequest: NativePlaybackRequest?
     /// Includes the final engine observation after the item is released.
@@ -530,6 +532,7 @@ public final class NativeAuthorityOwner {
     /// kept, parked at its position, and Play loads it again once permits are
     /// bound again. `keepingItem` is false when the session itself ends.
     private func revoke(retireConnection: Bool, keepingItem: Bool = true) {
+        releaseCatalogMedia()
         let interrupted = keepingItem && !endingSession ? interruptedItem() : nil
         if interrupted != nil { reportProgress() }
         lifetime?.revoke()
@@ -1171,6 +1174,7 @@ public final class NativeAuthorityOwner {
     /// Closes the player: the loaded or parked item is released after a last
     /// checkpoint, and the session, its route and caches stay.
     public func stopPlayback() {
+        releaseCatalogMedia()
         checkpoint()
         reportProgress(.stop)
         endFilm()
@@ -1978,6 +1982,7 @@ public final class NativeAuthorityOwner {
             // Refused before anything loads; the session is untouched.
             throw PlaybackTransportError.proxyIsolationUnavailable
         }
+        releaseCatalogMedia()
         if !continuing { reportProgress(.stop) }
         let film: NativeFilm
         if continuing || sameFilm, let same = self.film, same.file == request.file { film = same }
@@ -2979,6 +2984,48 @@ public final class NativeAuthorityOwner {
     /// Returns once every checkpoint taken so far has been written or dropped.
     func checkpointsWritten() async {
         await checkpointTask?.value
+    }
+}
+#endif
+
+#if os(iOS)
+extension NativeAuthorityOwner {
+    /// A catalog resource has its own observer and position writer. Keep the
+    /// ordinary engine, parked item and journal untouched. Retire this media
+    /// session synchronously with the owner or before ordinary playback.
+    public func bindCatalogMedia(_ proposed: NativeMediaSession, for identity: NativeSessionIdentity,
+                                 until deadline: UInt64, video: Bool) throws {
+        let now = HostClock.sample().continuousUS
+        guard session.state.identity == identity, nativelyVerified, let verifiedDeadline,
+              currentMedia == nil, loading == nil, parked == nil, requested == nil, media.routeUserCommand == nil,
+              (catalogMedia == nil || catalogMedia === proposed),
+              min(verifiedDeadline, deadline) > now else { throw NativeRequestError.stale }
+        if catalogMedia == nil {
+            try proposed.start(observeSystemEvents: platformEvents)
+            media.removeRemoteCommands()
+            proposed.onMediaServicesReset = { [weak proposed] in proposed?.revoke() }
+            catalogMedia = proposed
+        }
+        // A bounded range proves the particular part is still admitted.
+        // It can shorten the verified session's deadline, never extend it.
+        proposed.audioOnly = !video
+        proposed.authorize(title: video ? "Personal video" : "Audio",
+                           validUntilContinuousUS: min(verifiedDeadline, deadline, now + 7_000_000))
+    }
+
+    public func activateCatalogAudio(_ current: NativeMediaSession) -> Bool {
+        nativelyVerified && catalogMedia === current && current.activateForPlayback()
+    }
+
+    public func endCatalogMedia(_ current: NativeMediaSession) {
+        if catalogMedia === current { releaseCatalogMedia() }
+    }
+
+    private func releaseCatalogMedia() {
+        guard let ending = catalogMedia else { return }
+        catalogMedia = nil
+        ending.stop()
+        if platformEvents && !stopping { media.registerRemoteCommands() }
     }
 }
 #endif

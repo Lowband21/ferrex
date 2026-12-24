@@ -80,6 +80,47 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertEqual(evidence.leakedAccountHeaders, 0)
     }
 
+    func testCatalogCommandsEndWithTheResourceLeaseAndCannotCrossAnAccountSwitch() async throws {
+        let (owner, fixture) = try await signedInOwner(nil)
+        defer { owner.stop() }
+        let alice = try XCTUnwrap(owner.session.state.identity)
+        let player = AVPlayer()
+        var commands = [NativeMediaSession.Command]()
+        let output = NativeMediaSession(player: player, command: { commands.append($0) }, observation: { _ in })
+        let other = NativeMediaSession(player: AVPlayer(), command: { _ in }, observation: { _ in })
+        func deadline() -> UInt64 { HostClock.sample().continuousUS + 5_000_000 }
+
+        XCTAssertThrowsError(try owner.bindCatalogMedia(output, for: alice, until: 0, video: true))
+        try owner.bindCatalogMedia(output, for: alice, until: deadline(), video: true)
+        XCTAssertThrowsError(try owner.bindCatalogMedia(other, for: alice, until: deadline(), video: true))
+        player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        output.perform(.pause)
+        output.perform(.seek(seconds: 3))
+        output.perform(.play)
+        XCTAssertEqual(commands, [.pause, .seek(seconds: 3), .play])
+
+        // Shorten the resource lease while the login is still valid. A local
+        // pause cannot keep a buffered frame or authorize a later command.
+        try owner.bindCatalogMedia(output, for: alice, until: HostClock.sample().continuousUS + 150_000, video: true)
+        try await eventually { player.currentItem == nil }
+        output.perform(.play)
+        XCTAssertEqual(commands.count, 3)
+        XCTAssertTrue(owner.canBrowse)
+        owner.endCatalogMedia(output)
+
+        try owner.bindCatalogMedia(output, for: alice, until: deadline(), video: false)
+        XCTAssertTrue(output.audioOnly)
+        player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        try await signIn(owner, as: "bob")
+        XCTAssertNil(player.currentItem)
+        output.perform(.play)
+        XCTAssertEqual(commands.count, 3)
+        XCTAssertThrowsError(try owner.bindCatalogMedia(output, for: alice, until: deadline(), video: false))
+        XCTAssertTrue(fixture.begins.isEmpty)
+        XCTAssertTrue(fixture.progressWrites.isEmpty)
+        XCTAssertEqual(fixture.tickets, 0)
+    }
+
     func testRefusedActivationDoesNotSaveTheUnplayedResumeSeek() async throws {
         // A 45 s checkpoint here would be a resumable position on next open.
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))

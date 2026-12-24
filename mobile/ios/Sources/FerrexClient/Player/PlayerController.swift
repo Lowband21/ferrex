@@ -158,6 +158,28 @@ final class PlayerController: DetailPlaybackRequesting, ShellPlaybackSlot {
 
     // MARK: Play
 
+    /// A catalog stream cannot replace a room, channel or pending ordinary play.
+    var acceptsCatalogStart: Bool {
+        !busy && party?.room == nil && party?.checking != true && authority != nil
+    }
+
+    /// A film plan is a reference to this player's normal file and watch ledger.
+    /// Resolve it again through Detail and reject a different target or file.
+    func playCatalogTitle(_ route: BrowseDetailRoute, file: String, caller: CallerToken,
+                          current: @MainActor () -> Bool) async -> Bool {
+        guard acceptsCatalogStart, let records, current(),
+              case .loaded(let record, let freshness) = await records.record(for: route.item),
+              acceptsCatalogStart, current() else { return false }
+        let plan = DetailPagePlanner.plan(DetailPlanInput(item: route.item, record: record,
+            freshness: freshness, readiness: readiness.readiness))
+        guard let value = plan.targets.item, value.subject.media == route.item.media,
+              value.subject.kind == route.item.kind, value.subject.library == route.item.library,
+              value.subject.file.id == file else { return false }
+        play(DetailPlayRequest(target: value.target, subject: value.subject, start: .saved,
+                               mpv: false, caller: caller, title: value.title))
+        return true
+    }
+
     func play(_ request: DetailPlayRequest) {
         if party?.offer(request) == true { return }
         party?.retire()

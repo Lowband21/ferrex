@@ -143,6 +143,7 @@ public final class ClientAppModel {
         }
         connection = SessionConnectionIndicator(session: session)
         rootStack = AccountRootStack(account: account)
+        browse?.catalogPlayer = player
         shell.playback = player
         shell.connection = connection
         shell.rootStack = rootStack
