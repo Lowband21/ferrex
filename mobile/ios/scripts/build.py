@@ -16,6 +16,7 @@ keys each suite's native evidence on the same split, so both must change togethe
 Every step prints an `apple_phase` line with its duration; provenance keeps them as `phases`.
 client-test and apple-test keep their Xcode build state for the suite's next job; see warm_xcode.py.
 With mobile/ios/trial.txt they only try the simulator tests it names; see trial.py.
+apple-test leaves out the real-time playback tests while playback code is unchanged; see playback_tests.py.
 """
 import argparse
 import atexit
@@ -37,6 +38,7 @@ from local_engine import stage_fixture_archive
 from project import CLIENT_BUNDLE_ID, generate as generate_project
 from release_archive import package as package_release, release_version
 from fixture_decoders import generate as generate_fixture_decoders
+import playback_tests
 import simulator_signing
 import trial
 from warm_xcode import WarmXcode
@@ -590,7 +592,7 @@ def main():
         return release(args, out, target, library_sha256, stage, tools, revision, cache)
     if args.mode in CLIENT_MODES:
         return client(args, out, target, library_sha256, stage, tools, revision, cache)
-    kept = None
+    kept = playback = None
     if args.mode == "host-tests":
         # Linux Swift execution is a supplemental ABI/fixture check, not Apple acceptance.
         manifest = stage / "Package.swift"
@@ -632,6 +634,9 @@ def main():
                     "CODE_SIGNING_ALLOWED=NO", "build")
             verify_clock_privacy(out, "device", derived=derived)
         if args.mode == "apple-test":
+            # A trial runs what it names, and a fresh build relies on nothing kept.
+            records = cache if kept and not args.trial else None
+            playback = playback_tests.decide(records, tools, ROOT)
             try:
                 with phase("simulator boot"):
                     boot_simulator(args.simulator)
@@ -639,13 +644,15 @@ def main():
                     simulator_tests(out / "SimulatorTests.log", "FerrexFoundationTests", args.trial, kept, *common,
                                     "-destination", "platform=iOS Simulator,id=" + args.simulator,
                                     "-destination-timeout", "600", "-derivedDataPath", derived / "simulator",
-                                    "-resultBundlePath", out / "SimulatorTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS)
+                                    "-resultBundlePath", out / "SimulatorTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS,
+                                    *playback_tests.arguments(playback, "FerrexFoundationTests"))
                 verify_clock_privacy(out, "simulator", derived=derived)
                 simulator_signing.verify(derived / "simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
             finally:
                 # Finish the simulator's writes before the controller requests a
                 # clean guest shutdown. A shutdown failure must not become a pass.
                 run("xcrun", "simctl", "shutdown", args.simulator, timeout=60)
+            playback_tests.passed(playback, records, revision)
         if kept:
             kept.finish()
     manifest = {"schema": 1, "commit": revision, "mode": args.mode, "tools": tools,
@@ -653,7 +660,7 @@ def main():
                 "deployment_target": "17.0", "rust_targets": list(triples) if args.mode in ("apple", "apple-test") else [],
                 "simulator_only": args.simulator_only, "rust_cache": cache.report() if cache else None,
                 "suite": suite, "phases": PHASES,
-                "xcode_state": kept.report if kept else None,
+                "xcode_state": kept.report if kept else None, "playback_tests": playback,
                 "files": hashes(out), "simulator_tests_run": args.mode == "apple-test", "physical_tests_run": False, "host_swift_tests_run": args.mode == "host-tests", "signed": False,
                 "simulator_ad_hoc_signed": args.mode == "apple-test"}
     (out / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

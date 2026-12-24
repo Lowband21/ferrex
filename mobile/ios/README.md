@@ -93,6 +93,23 @@ tests pass, and run the suite.
 A suite that fails names its failed tests in its last lines, as the file takes them.
 A test that runs for five minutes is ended, and the others still run.
 
+### Playback tests
+
+Seven of `apple-test`'s classes play media in real time and take most of its test time
+(8 of 9 minutes on 24 December 2026). It runs them when playback code has changed since
+they last passed on this Mac, and at least once a day (`scripts/playback_tests.py`).
+Otherwise it leaves them out: its `apple_playback_tests` line and `provenance.json` name
+the commit they passed on. Every other test always runs.
+
+Playback code is all this suite builds from `mobile/ios`, plus the library's Rust files
+with `playback`, `play_intent`, `track_selection`, `connection_lifecycle` or `access_lease`
+in their path. Other code can still break playback, which the daily run finds. So when
+these tests fail on a change that has nothing to do with playback, look at what landed
+since the `last_pass` in that line. To run them for your own change, name them in a
+[trial](#trial-runs).
+
+`native_acceptance.py`, `--xcode-state fresh` and `--rust-cache refresh` always run them.
+
 ### Rust output cache
 
 The worker checks every job out into a new directory, so Cargo considers every
