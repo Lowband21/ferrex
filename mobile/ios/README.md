@@ -74,6 +74,25 @@ Mac's simulator slice and skips the device slice and device build. Its
 provenance says `simulator_only: true`; it is never acceptance or release
 evidence, and `native_acceptance.py` does not use it.
 
+### Trial runs
+
+A suite keeps the Mac busy for 5 to 12 minutes, and the Mac runs one job at a time.
+To try a few tests first, name them in `mobile/ios/trial.txt` in a scratch commit, one
+`Class` or `Class/testName` a line, and check that commit:
+
+```sh
+jj new -m trial && echo LibraryBrowseModelTests > mobile/ios/trial.txt
+legion-queue check --native apple-client   # apple-engineering for tests under Tests/
+```
+
+The check then builds for the simulator only and runs just those tests (`scripts/trial.py`).
+It says how each went and always ends as failed: only the whole suite is evidence, and
+a change that still has the file cannot land. Abandon the scratch commit once the
+tests pass, and run the suite.
+
+A suite that fails names its failed tests in its last lines, as the file takes them.
+A test that runs for five minutes is ended, and the others still run.
+
 ### Rust output cache
 
 The worker checks every job out into a new directory, so Cargo considers every

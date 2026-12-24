@@ -15,6 +15,7 @@ engineering app and tests, the engineering modes the product client. The landing
 keys each suite's native evidence on the same split, so both must change together.
 Every step prints an `apple_phase` line with its duration; provenance keeps them as `phases`.
 client-test and apple-test keep their Xcode build state for the suite's next job; see warm_xcode.py.
+With mobile/ios/trial.txt they only try the simulator tests it names; see trial.py.
 """
 import argparse
 import atexit
@@ -37,6 +38,7 @@ from project import CLIENT_BUNDLE_ID, generate as generate_project
 from release_archive import package as package_release, release_version
 from fixture_decoders import generate as generate_fixture_decoders
 import simulator_signing
+import trial
 from warm_xcode import WarmXcode
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -349,6 +351,24 @@ def run_logged(log, *args):
         raise subprocess.CalledProcessError(status, [str(a) for a in args])
 
 
+def simulator_tests(log, target, names, kept, *command):
+    """Run a suite's simulator tests, or only the ones a trial names.
+
+    Returns only when the whole suite passed. A failure ends the job with the failed tests' names,
+    and a trial always ends it: it leaves the Xcode state for the next job, but it is no evidence.
+    """
+    try:
+        run_logged(log, *command, *trial.TIME_LIMIT, *trial.arguments(target, names), "test")
+        if not names:
+            return
+    except subprocess.CalledProcessError:
+        pass
+    text = log.read_text(errors="replace")
+    if names and kept and trial.started(text):
+        kept.finish()
+    raise SystemExit(trial.result(text, names))
+
+
 def client_tests_report(out, stage):
     """Every AppTests case passed exactly once: no failure, skip or missing case.
 
@@ -384,9 +404,9 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
     client: unsigned generic-device build of FerrexApp (device Rust slice only).
     client-test: simulator build and test of FerrexClientTests into its own
     ClientTests.xcresult, with only this Mac's simulator slice. --device-build
-    also runs the unsigned device build first, in the same job.
+    also runs the unsigned device build first, in the same job, unless it is a trial.
     """
-    device = args.mode == "client" or args.device_build
+    device = args.mode == "client" or (args.device_build and not args.trial)
     simulator = args.mode == "client-test"
     triples = ((TARGETS[0],) if device else ()) + ((simulator_triple(),) if simulator else ())
     tools.update(xcode=output("xcodebuild", "-version"), swift=output("swift", "--version"),
@@ -407,9 +427,10 @@ def client(args, out, target, library_sha256, stage, tools, revision, cache=None
             with phase("simulator boot"):
                 boot_simulator(args.simulator)
             with phase("simulator build and test"):
-                run_logged(out / "ClientTests.log", *common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                           "-destination-timeout", "600", "-derivedDataPath", derived / "simulator",
-                           "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS, "test")
+                simulator_tests(out / "ClientTests.log", "FerrexClientTests", args.trial, kept, *common,
+                                "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                                "-destination-timeout", "600", "-derivedDataPath", derived / "simulator",
+                                "-resultBundlePath", out / "ClientTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS)
             verify_clock_privacy(out, "simulator", product=CLIENT_APP, derived=derived)
             simulator_signing.verify(derived / "simulator/Build/Products/Debug-iphonesimulator" / (CLIENT_APP + ".app"), out)
         finally:
@@ -526,6 +547,7 @@ def main():
     if args.xcode_state == "keep" and not may_keep:
         parser.error("--xcode-state keep applies to client-test and apple-test, without --simulator-only or media fixtures")
     args.xcode_state = args.xcode_state or ("keep" if may_keep else "fresh")
+    args.trial = trial.tests() if args.mode in ("client-test", "apple-test") else None
     policy = args.rust_cache or ("refresh" if args.mode == "release" else "use")
     if args.mode in CLIENT_MODES and args.media_fixtures:
         parser.error("media fixtures belong to the engineering apple-test")
@@ -591,9 +613,9 @@ def main():
                      iphonesimulator=output("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"))
         # Debug builds only the active architecture (project.py), so the tests
         # need just this Mac's simulator slice: the simulator-only loop builds
-        # only that, apple-test the device slice too. `apple` keeps the
-        # universal simulator slice for its XCFramework.
-        if args.simulator_only:
+        # only that, as does a trial, apple-test the device slice too. `apple`
+        # keeps the universal simulator slice for its XCFramework.
+        if args.simulator_only or args.trial:
             triples = (simulator_triple(),)
         elif args.mode == "apple-test":
             triples = (TARGETS[0], simulator_triple())
@@ -604,7 +626,7 @@ def main():
         project = package_dir / "FerrexEngineering.xcodeproj"
         common = ("xcodebuild", "-project", project, "-scheme", "FerrexEngineering", "-configuration", "Debug",
                   "-clonedSourcePackagesDirPath", packages, *BUILD_SETTINGS)
-        if not args.simulator_only:
+        if TARGETS[0] in triples:
             with phase("device build"):
                 run(*common, "-destination", "generic/platform=iOS", "-derivedDataPath", derived / "device",
                     "CODE_SIGNING_ALLOWED=NO", "build")
@@ -614,10 +636,10 @@ def main():
                 with phase("simulator boot"):
                     boot_simulator(args.simulator)
                 with phase("simulator build and test"):
-                    run(*common, "-destination", "platform=iOS Simulator,id=" + args.simulator,
-                        "-destination-timeout", "600",
-                        "-derivedDataPath", derived / "simulator", "-resultBundlePath", out / "SimulatorTests.xcresult",
-                        *simulator_signing.XCODEBUILD_SETTINGS, "test")
+                    simulator_tests(out / "SimulatorTests.log", "FerrexFoundationTests", args.trial, kept, *common,
+                                    "-destination", "platform=iOS Simulator,id=" + args.simulator,
+                                    "-destination-timeout", "600", "-derivedDataPath", derived / "simulator",
+                                    "-resultBundlePath", out / "SimulatorTests.xcresult", *simulator_signing.XCODEBUILD_SETTINGS)
                 verify_clock_privacy(out, "simulator", derived=derived)
                 simulator_signing.verify(derived / "simulator/Build/Products/Debug-iphonesimulator/FerrexEngineering.app", out)
             finally:
