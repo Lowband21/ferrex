@@ -541,43 +541,38 @@ pub fn view_episode_detail(
     }
     prioritize_metadata_items(&mut metadata);
 
-    let mut model =
-        DetailPageModel::new(DetailContentKind::Episode, episode_title.clone())
-            .with_eyebrow("Episode Details")
-            .with_subtitle(format!(
-                "{} · {}",
-                state
-                    .domains
-                    .ui
-                    .state
-                    .repo_accessor
-                    .get_series_yoke(&MediaID::Series(SeriesID(
-                        episode.series_id.0
-                    )))
-                    .ok()
-                    .map(|series| series.get().title.to_string())
-                    .unwrap_or_else(|| "Series".into()),
-                episode_code
-            ))
-            .with_hero_art(DetailArtwork::still(
-                episode_uuid,
-                still_iid,
-                format!("{episode_title} still"),
-            ));
-    model.metadata = metadata;
     let parent_series = SeriesID(episode.series_id.0);
     let parent_season = SeasonID(episode.season_id.0);
+    let series_title = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_series_yoke(&MediaID::Series(parent_series))
+        .ok()
+        .map(|series| series.get().title.to_string())
+        .unwrap_or_else(|| "Series".into());
+    let (heading, subtitle) = if state.interface_mode.is_tenfoot() {
+        (
+            episode_title.clone(),
+            format!("{series_title} · {episode_code}"),
+        )
+    } else {
+        // The episode code already leads the metadata row on desktop.
+        (episode_heading(&episode_title), series_title.clone())
+    };
+    let mut model = DetailPageModel::new(DetailContentKind::Episode, heading)
+        .with_eyebrow("Episode Details")
+        .with_subtitle(subtitle)
+        .with_hero_art(DetailArtwork::still(
+            episode_uuid,
+            still_iid,
+            format!("{episode_title} still"),
+        ));
+    model.metadata = metadata;
     let parents = detail_page::DetailParents {
         series: play_intent::MediaKey(parent_series.to_uuid()),
-        series_title: state
-            .domains
-            .ui
-            .state
-            .repo_accessor
-            .get_series_yoke(&MediaID::Series(parent_series))
-            .ok()
-            .map(|s| s.get().title.to_string())
-            .unwrap_or_else(|| "Series".into()),
+        series_title,
         season: play_intent::MediaKey(parent_season.to_uuid()),
         season_number: u32::from(u16::from(episode.details.season_number)),
         episode: Some(play_intent::MediaKey(episode_uuid)),
@@ -600,8 +595,8 @@ pub fn view_episode_detail(
         .collect();
     let playback_target = EpisodePlaybackTarget {
         id: *episode_id,
-        series_id: SeriesID(episode.series_id.0),
-        season_id: SeasonID(episode.season_id.0),
+        series_id: parent_series,
+        season_id: parent_season,
         label: format!("{episode_code} · {episode_title}"),
     };
     let (actions, context) = tv_actions(TvActionInput::new(
@@ -640,20 +635,19 @@ pub fn view_episode_detail(
         ));
     }
 
-    let season_id = SeasonID(episode.season_id.0);
     match state
         .domains
         .ui
         .state
         .repo_accessor
-        .get_season_episodes(&season_id)
+        .get_season_episodes(&parent_season)
     {
         Ok(episodes) if episodes.is_empty() => {
             model.sections.push(episode_siblings_empty_state());
         }
         Ok(episodes) => {
             let mut rail = episode_siblings_relationship_rail(
-                season_id,
+                parent_season,
                 *episode_id,
                 &episodes,
             );
@@ -666,7 +660,7 @@ pub fn view_episode_detail(
             log::warn!(
                 "[TV] Failed to fetch sibling episodes for episode {} in season {}: {:?}",
                 episode_uuid,
-                season_id,
+                parent_season,
                 error
             );
             model.sections.push(warning_notice(
@@ -962,6 +956,21 @@ fn episode_siblings_empty_state() -> DetailSection {
                 .into(),
         icon: None,
     })
+}
+
+// Keep a short episode or part number with the preceding word when the
+// heading wraps. Preserve the original title for navigation and playback.
+fn episode_heading(title: &str) -> String {
+    match title.rsplit_once(' ') {
+        Some((prefix, number))
+            if !prefix.is_empty()
+                && (1..=3).contains(&number.len())
+                && number.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            format!("{prefix}\u{a0}{number}")
+        }
+        _ => title.to_owned(),
+    }
 }
 
 fn episode_sibling_title(episode: &EpisodeReference) -> String {
