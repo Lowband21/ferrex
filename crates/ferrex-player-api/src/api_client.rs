@@ -3405,6 +3405,8 @@ mod tests {
             let head = "HTTP/1.1 206 Partial Content\r\n\
                         content-length: 8388608\r\n\r\n";
             socket.write_all(head.as_bytes()).await.unwrap();
+            // Far less than the two seconds the client waits, since a busy
+            // computer adds to it.
             tokio::time::sleep(Duration::from_millis(900)).await;
             // Half a megabyte a second.
             let mut pace = tokio::time::interval(Duration::from_millis(62));
@@ -3417,12 +3419,14 @@ mod tests {
         });
         let client = ApiClient::new("http://127.0.0.1".into());
         let url = url.parse().unwrap();
-        let second = Duration::from_secs(1);
-        let measured = client.measure(url, Vec::new(), 8 << 20, second);
+        let within = Duration::from_secs(2);
+        let measured = client.measure(url, Vec::new(), 8 << 20, within);
         let (bytes, ms) = measured.await.unwrap();
         server.abort();
         let speed = bytes * 8000 / ms.max(1);
         assert!((2_000_000..6_000_000).contains(&speed), "{speed} b/s");
+        // The wait at the start took nothing from the two seconds.
+        assert!(ms >= 1200, "{ms} ms");
     }
 
     #[tokio::test]
