@@ -234,9 +234,22 @@ fn transition(state: &mut State, id: SurfaceId, mode: ViewMode) -> f64 {
 fn browse_modes_and_scopes_scale_profile() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
+    // Resolve the same fonts as the desktop before timing native layout.
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        Vec::new(),
+    );
+    let settings = Program::settings(&program);
+    {
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        for font in settings.fonts {
+            fonts.load_font(font);
+        }
+    }
     let mut renderer = executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.),
+        settings.default_font,
+        settings.default_text_size,
         None,
     ))
     .unwrap();
