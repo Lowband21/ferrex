@@ -7,9 +7,18 @@ use serde_json::{Value, json};
 const FILM: &str = "00000000-0000-0000-0000-000000000051";
 const HERE: Duration = Duration::from_secs(600);
 
-/// Held by every test that depends on the size this computer can play.
-pub(crate) static SIZE: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
+/// Held by every test that depends on the size this computer can play. One
+/// that fails keeps it, since nothing is dropped then.
+pub(crate) fn size() -> tokio::sync::MutexGuard<'static, ()> {
+    static SIZE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    for _ in 0..600 {
+        if let Ok(guard) = SIZE.try_lock() {
+            return guard;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("another test has failed")
+}
 
 /// The answer that mpv is to play the original, or the stream of this name.
 /// The film has three soundtracks.
@@ -93,14 +102,18 @@ pub(crate) fn says(status: u16, media_error: Option<&str>) -> FilmReply {
     }
 }
 
+/// From another server each time, though all have the same address: what a film
+/// shows and what the viewer chooses holds for the next one from its server.
 pub(crate) async fn opened(
     api: &TestApiService,
     answer: FilmReply,
 ) -> Result<PlaybackSource, String> {
-    opened_from("https://ferrex.example/", api, answer).await
+    static SERVERS: AtomicUsize = AtomicUsize::new(0);
+    let server = SERVERS.fetch_add(1, Ordering::Relaxed);
+    let server = format!("https://ferrex.example/{server}/..");
+    opened_from(&server, api, answer).await
 }
 
-/// What is known about the connection holds for one server.
 pub(crate) async fn opened_from(
     server: &str,
     api: &TestApiService,
@@ -164,7 +177,7 @@ fn next(verdict: Verdict) -> PlaybackSource {
 
 #[tokio::test]
 async fn a_film_opens_in_the_form_the_server_names() {
-    let _size = SIZE.lock().await;
+    let _size = size();
     let api = api();
     let files = json!([{
         "choice": {"file": "film.de.srt"},
@@ -256,7 +269,7 @@ async fn an_early_end_is_one_unless_the_server_had_a_part_in_it() {
 
 #[tokio::test(start_paused = true)]
 async fn what_mpv_gives_up_on_comes_in_another_form() {
-    let _size = SIZE.lock().await;
+    let _size = size();
     let api = api();
     let source = opened(&api, plays(None, json!([]))).await.unwrap();
     api.show_film([Some(says(206, None))]);
@@ -340,7 +353,7 @@ async fn what_mpv_is_not_admitted_to_does_not_play() {
     api.answer_film_requests([plays(Some("a"), json!([]))]);
     let verdict = settled(&source, Doubt::Quality).await;
     assert_eq!(verdict, Verdict::GiveUp(None));
-    let playback = lock(&film.film.playback);
+    let playback = lock(&film.film.playback).clone();
     assert_eq!(playback.plays().unwrap().stream, None);
     assert_eq!(playback.quality(), FilmQuality::Auto);
 }
@@ -434,7 +447,7 @@ async fn a_slow_connection_gets_less_of_the_film_until_it_recovers() {
 
 #[tokio::test(start_paused = true)]
 async fn a_slow_computer_gets_a_smaller_picture_once() {
-    let _size = SIZE.lock().await;
+    let _size = size();
     let width = |api: &TestApiService| {
         let video = &asked(api)["device"]["players"][0]["video"][0];
         video["max_width"].as_u64().unwrap()

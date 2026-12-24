@@ -7,7 +7,7 @@ use crate::{
     companion_receiver::{NativeAction, ReceiverRejection},
     contract::{DurationDelta, FilmQuality},
     film::tests::{
-        SIZE, draws, opened, opened_from, plays, refuses, says, weighs,
+        draws, opened, opened_from, plays, refuses, says, size, weighs,
     },
 };
 use ferrex_core::api::types::playback_defaults::{
@@ -303,7 +303,7 @@ async fn a_film_ends_at_its_end_or_when_the_server_has_no_more_of_it() {
 
 #[tokio::test(start_paused = true)]
 async fn the_viewer_learns_why_nothing_helps() {
-    let _size = SIZE.lock().await;
+    let _size = size();
     let api = api();
     let sentence = "This device cannot play this video";
     let offline = "The media library appears to be offline. Retry once its \
