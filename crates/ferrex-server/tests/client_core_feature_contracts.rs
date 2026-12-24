@@ -15,7 +15,7 @@ use ferrex_core::{
     },
 };
 use ferrex_server::handlers::users::{
-    auth::{device_handlers, device_validation, user_preferences},
+    auth::{device_handlers, user_preferences},
     role_handlers::{RoleWithPermissions, RolesResponse},
     security_settings_handlers::{
         DeviceTrustPolicyResponse, PinPolicyResponse, SecuritySettingsResponse,
@@ -140,16 +140,22 @@ fn current_profile_devices_and_sign_ins_use_the_handlers_wire_types() {
         )
         .unwrap();
     assert_eq!(allocated.as_deref(), Some("TV"));
-    let revoke: device_handlers::RevokeDeviceRequest = payload(
+    let revoke: device_handlers::DeviceTarget = payload(
         client
             .change_device(DeviceAction::Revoke, &device, None)
             .unwrap(),
     );
-    let trust: device_validation::RevokeDeviceRequest = payload(
+    let trust: device_handlers::DeviceTarget = payload(
         client
             .change_device(DeviceAction::ForgetTrust, &device, None)
             .unwrap(),
     );
+    let removal: device_handlers::DeviceTarget = payload(
+        client
+            .change_device(DeviceAction::Remove, &device, None)
+            .unwrap(),
+    );
+    assert_eq!(removal.device_id, id(0xd3));
     assert_eq!(revoke.device_id, id(0xd3));
     assert_eq!(trust.device_id, id(0xd3));
     let sessions = [UserSession {

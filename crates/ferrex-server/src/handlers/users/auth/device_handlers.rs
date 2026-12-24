@@ -21,8 +21,8 @@ use ferrex_core::{
                     DeviceSession, DeviceSessionClientMetadata, DeviceStatus,
                 },
                 services::{
-                    AuthEventContext, AuthenticationError, DeviceTrustError,
-                    PinManagementError, TokenBundle,
+                    AuthEventContext, AuthenticationError, DeviceAccessChange,
+                    DeviceTrustError, PinManagementError, TokenBundle,
                 },
                 value_objects::{DeviceFingerprint, PinPolicy},
             },
@@ -140,7 +140,8 @@ pub struct SetPinRequest {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RevokeDeviceRequest {
+pub struct DeviceTarget {
+    /// Server registration UUID from the account device list.
     pub device_id: Uuid,
 }
 
@@ -455,7 +456,7 @@ pub async fn set_device_pin(
     facade
         .set_device_pin(
             user.id,
-            session.device_fingerprint(),
+            request.device_id,
             request.client_proof,
             &policy,
             trust_duration(&security_settings.device_trust_policy),
@@ -529,30 +530,38 @@ pub async fn list_user_devices(
 pub async fn revoke_device(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Json(request): Json<RevokeDeviceRequest>,
+    Extension(actor): Extension<super::middleware::ValidatedAuthSessionContext>,
+    Json(request): Json<DeviceTarget>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    let facade = state.auth_facade().clone();
-    let session = facade
-        .get_device_by_id(request.device_id)
-        .await
-        .map_err(map_facade_error)?;
-
-    if session.user_id() != user.id {
-        return Err(AppError::forbidden(
-            "Device not owned by user".to_string(),
-        ));
-    }
-
-    facade
-        .revoke_device(
+    state
+        .auth_service()
+        .change_device_access(
             user.id,
-            session.device_fingerprint(),
-            Some("user_initiated".to_string()),
-            None,
+            actor.session_id,
+            request.device_id,
+            DeviceAccessChange::Revoke,
         )
         .await
-        .map_err(map_facade_error)?;
+        .map_err(map_core_auth_error)?;
+    Ok(Json(ApiResponse::success(())))
+}
 
+pub async fn remove_device(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(actor): Extension<super::middleware::ValidatedAuthSessionContext>,
+    Json(request): Json<DeviceTarget>,
+) -> AppResult<Json<ApiResponse<()>>> {
+    state
+        .auth_service()
+        .change_device_access(
+            user.id,
+            actor.session_id,
+            request.device_id,
+            DeviceAccessChange::Remove,
+        )
+        .await
+        .map_err(map_core_auth_error)?;
     Ok(Json(ApiResponse::success(())))
 }
 
@@ -596,7 +605,7 @@ pub async fn remove_device_pin(
     facade
         .clear_device_pin(
             user.id,
-            session.device_fingerprint(),
+            request.device_id,
             &request.current_proof,
             security_settings.device_trust_policy.pin_max_attempts,
             None,
@@ -651,7 +660,7 @@ pub async fn change_device_pin(
     facade
         .rotate_device_pin(
             user.id,
-            session.device_fingerprint(),
+            request.device_id,
             &request.current_proof,
             request.new_proof,
             &policy,
@@ -722,6 +731,9 @@ pub(super) fn generate_device_fingerprint(
     device_info: &DeviceInfo,
     headers: &HeaderMap,
 ) -> Result<DeviceFingerprint, String> {
+    if device_info.device_id.is_nil() {
+        return Err("A device ID is required".into());
+    }
     let user_agent = headers
         .get("user-agent")
         .and_then(|h| h.to_str().ok())

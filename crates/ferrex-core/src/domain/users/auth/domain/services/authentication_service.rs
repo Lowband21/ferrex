@@ -5,7 +5,12 @@ pub use playback_credential::PlaybackCredential;
 #[path = "device_enrollment.rs"]
 mod device_enrollment;
 #[cfg(feature = "database")]
+#[path = "device_management.rs"]
+mod device_management;
+#[cfg(feature = "database")]
 pub use device_enrollment::{EnrollmentActor, EnrollmentError};
+#[cfg(feature = "database")]
+pub use device_management::DeviceAccessChange;
 #[cfg(feature = "database")]
 #[path = "tv_authorization.rs"]
 mod tv_authorization;
@@ -1773,77 +1778,37 @@ impl AuthenticationService {
                 .find_by_user_and_fingerprint(user_id, device_fingerprint)
                 .await?
                 .ok_or(AuthenticationError::DeviceNotFound)?;
-            let client_device_id = device
-                .metadata()
-                .get("device_id")
-                .and_then(|value| value.as_str())
-                .and_then(|value| Uuid::parse_str(value).ok());
-            let result = service
-                .revoke_device_inner(
-                    user_id,
-                    device_fingerprint,
-                    reason,
-                    context,
-                )
-                .await;
-            if result.is_ok() {
-                let mut tx = transaction
-                    .lock()
-                    .await
-                    .take()
-                    .expect("active auth transaction");
-                let channels = crate::database::repositories::channels::PostgresChannelRepository::new(pool.clone());
-                if let Some(client_device_id) = client_device_id {
-                    channels
-                        .release_device_in_transaction(
-                            tx.transaction_mut(),
-                            user_id,
-                            client_device_id,
-                        )
-                        .await
-                        .map_err(anyhow::Error::from)?;
-                    // DeviceSession::save already revokes its auth rows. The
-                    // later session-store update may return no changed rows, so
-                    // retain this known device notice in the same transaction.
-                    // CommittedAuthTransaction publishes only after COMMIT.
-                    tx.notices.push(super::AuthDeviceRevocation {
-                        account: user_id,
-                        client: client_device_id,
-                    });
-                } else {
-                    // Legacy registrations lack the client UUID. Conservatively
-                    // pause/fence account channel mode without revoking another
-                    // device's auth or deleting its saved cursor.
-                    channels
-                        .release_user_in_transaction(
-                            tx.transaction_mut(),
-                            user_id,
-                        )
-                        .await
-                        .map_err(anyhow::Error::from)?;
-                }
-                tx.commit().await.map_err(anyhow::Error::from)?;
-            }
-            return result;
+            device_management::DeviceRegistry::new(
+                pool,
+                &transaction,
+                &service,
+            )
+            .revoke(device, reason, context)
+            .await?;
+            transaction
+                .lock()
+                .await
+                .take()
+                .expect("active auth transaction")
+                .commit()
+                .await
+                .map_err(anyhow::Error::from)?;
+            return Ok(());
         }
-        self.revoke_device_inner(user_id, device_fingerprint, reason, context)
-            .await
-    }
-
-    async fn revoke_device_inner(
-        &self,
-        user_id: Uuid,
-        device_fingerprint: &DeviceFingerprint,
-        reason: Option<String>,
-        context: Option<AuthEventContext>,
-    ) -> Result<(), AuthenticationError> {
-        // Find the device session
-        let mut session = self
+        let device = self
             .session_repo
             .find_by_user_and_fingerprint(user_id, device_fingerprint)
             .await?
             .ok_or(AuthenticationError::DeviceNotFound)?;
+        self.revoke_device_inner(device, reason, context).await
+    }
 
+    async fn revoke_device_inner(
+        &self,
+        mut session: DeviceSession,
+        reason: Option<String>,
+        context: Option<AuthEventContext>,
+    ) -> Result<(), AuthenticationError> {
         session
             .revoke()
             .map_err(|_| AuthenticationError::InvalidCredentials)?;

@@ -34,7 +34,7 @@ async fn defaults_and_renames_are_unique_and_stale_login_cannot_undo_rename(
         DeviceSession::new(user, fingerprint("first"), "Living room".into());
     let second =
         DeviceSession::new(user, fingerprint("second"), "Living room".into());
-    tokio::try_join!(repo.save(&first), repo.save(&second))?;
+    tokio::try_join!(repo.insert(&first), repo.insert(&second))?;
     let mut names: Vec<String> = sqlx::query_scalar(
         "SELECT device_name FROM auth_device_sessions WHERE user_id=$1",
     )

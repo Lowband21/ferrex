@@ -513,6 +513,24 @@ async fn check_devices(
         .context("other registration")?;
     assert_eq!(unchanged.name, "Living room");
     assert!(unchanged.remembered && !unchanged.revoked);
+
+    let remove = DeviceAction::Remove;
+    let request = account.change_device(remove, &target, None)?;
+    assert_eq!(send(server, other, request.clone()).await.status, 403);
+    let a = send(server, auth, request).await;
+    account.changed_device(
+        remove,
+        &target,
+        None,
+        a.status,
+        a.retry.as_deref(),
+        &a.body,
+    )?;
+    let a = send(server, auth, account.devices()?).await;
+    let rows =
+        account.decode_devices(&ids, a.status, a.retry.as_deref(), &a.body)?;
+    assert!(!rows.iter().any(|row| row.id == target));
+    assert!(rows.iter().any(|row| row.current && row.remembered));
     Ok(())
 }
 

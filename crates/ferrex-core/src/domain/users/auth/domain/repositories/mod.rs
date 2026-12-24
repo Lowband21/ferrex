@@ -39,6 +39,12 @@ pub trait DeviceSessionRepository: Send + Sync {
         &self,
         user_id: Uuid,
     ) -> Result<Vec<DeviceSession>>;
+    /// Only a new registration may allocate a name and create a row.
+    async fn insert(&self, session: &DeviceSession) -> Result<()> {
+        self.save(session).await?;
+        Ok(())
+    }
+    /// Update an existing registration. Stale writes must not recreate it.
     async fn save(&self, session: &DeviceSession) -> Result<Option<Uuid>>;
     async fn exists_by_fingerprint(
         &self,

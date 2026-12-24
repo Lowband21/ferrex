@@ -758,3 +758,32 @@ async fn polling_replay_retention_and_capacity_do_not_issue(
     ));
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn approved_tv_reclaims_its_revoked_name_with_a_fresh_registration(
+    pool: PgPool,
+) -> Result<()> {
+    let (service, crypto) = service(pool.clone())?;
+    let actor = owner(&pool, &crypto).await?;
+    let id = Uuid::now_v7();
+    let key = SigningKey::from_bytes(&[9; 32]);
+    let original = sign_in_as(&service, actor, key.clone(), id, "1").await?;
+    service
+        .change_device_access(
+            actor.user_id,
+            actor.session_id,
+            original,
+            DeviceAccessChange::Revoke,
+        )
+        .await?;
+    let returned = sign_in_as(&service, actor, key, id, "2").await?;
+    assert_ne!(original, returned);
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, device_name, status::text FROM auth_device_sessions WHERE user_id=$1"
+    ).bind(actor.user_id).fetch_all(&pool).await?;
+    assert_eq!(
+        rows,
+        vec![(returned, "Fixture TV".into(), "pending".into())]
+    );
+    Ok(())
+}

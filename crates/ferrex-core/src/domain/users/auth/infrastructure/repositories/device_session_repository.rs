@@ -192,6 +192,8 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             ) sess ON TRUE
             WHERE ds.user_id = $1
               AND ds.device_fingerprint = $2
+            ORDER BY ds.revoked_at IS NULL DESC, ds.created_at DESC, ds.id DESC
+            LIMIT 1
             "#,
             user_id,
             fingerprint.as_str()
@@ -265,22 +267,89 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             .collect()
     }
 
+    async fn insert(&self, session: &DeviceSession) -> Result<()> {
+        self.persist(session, true).await?;
+        Ok(())
+    }
+
     async fn save(&self, session: &DeviceSession) -> Result<Option<Uuid>> {
+        self.persist(session, false).await
+    }
+
+    async fn exists_by_fingerprint(
+        &self,
+        fingerprint: &DeviceFingerprint,
+    ) -> Result<bool> {
+        let exists = sqlx::query!(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM auth_device_sessions
+                WHERE device_fingerprint = $1
+                  AND status = 'trusted'::auth_device_status
+                  AND revoked_at IS NULL
+                  AND (trusted_until IS NULL OR trusted_until > NOW())
+            ) AS "exists!"
+            "#,
+            fingerprint.as_str()
+        )
+        .fetch_one(&mut *self.pool.acquire().await?)
+        .await?;
+
+        Ok(exists.exists)
+    }
+
+    async fn pin_status_by_fingerprint(
+        &self,
+        fingerprint: &DeviceFingerprint,
+    ) -> Result<Vec<DevicePinStatus>> {
+        let rows = sqlx::query!(
+            r#"
+            SELECT
+                ds.user_id,
+                COALESCE((uc.pin_hash IS NOT NULL), false) AS "has_pin!"
+            FROM auth_device_sessions ds
+            INNER JOIN user_credentials uc ON uc.user_id = ds.user_id
+            WHERE ds.device_fingerprint = $1
+              AND ds.status = 'trusted'::auth_device_status
+              AND ds.revoked_at IS NULL
+              AND (ds.trusted_until IS NULL OR ds.trusted_until > NOW())
+            "#,
+            fingerprint.as_str()
+        )
+        .fetch_all(&mut *self.pool.acquire().await?)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| DevicePinStatus {
+                user_id: row.user_id,
+                has_pin: row.has_pin,
+            })
+            .collect())
+    }
+}
+
+impl PostgresDeviceSessionRepository {
+    async fn persist(
+        &self,
+        session: &DeviceSession,
+        registering: bool,
+    ) -> Result<Option<Uuid>> {
         let status = status_to_db(session.status());
         let failed_attempts: i16 = session.failed_attempts().into();
         let metadata = session.metadata().clone();
-        // Display name allocation serializes within this auth transaction by account. They
-        // never participate in hub decisions or per-frame traffic.
         let mut connection = self.pool.acquire().await?;
         let mut names = sqlx::Connection::begin(&mut *connection).await?;
-        sqlx::query!(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
-            session.user_id().to_string(),
-        )
-        .execute(&mut *names)
-        .await?;
+        lock_device_names(&mut names, session.user_id()).await?;
         let stored: Option<String> = sqlx::query_scalar!("SELECT device_name FROM auth_device_sessions WHERE id=$1 AND user_id=$2",
             session.id(), session.user_id()).fetch_optional(&mut *names).await?;
+        // Removal and registration take this same lock. No stale PIN, activity
+        // or trust write may use the upsert below to bring a removed row back.
+        anyhow::ensure!(
+            registering == stored.is_none(),
+            "device registration changed"
+        );
         let name = match stored {
             Some(name) => name, // A later login or stale aggregate cannot undo a rename.
             None => {
@@ -493,61 +562,6 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
         Ok(persisted_session_id)
     }
 
-    async fn exists_by_fingerprint(
-        &self,
-        fingerprint: &DeviceFingerprint,
-    ) -> Result<bool> {
-        let exists = sqlx::query!(
-            r#"
-            SELECT EXISTS(
-                SELECT 1
-                FROM auth_device_sessions
-                WHERE device_fingerprint = $1
-                  AND status = 'trusted'::auth_device_status
-                  AND revoked_at IS NULL
-                  AND (trusted_until IS NULL OR trusted_until > NOW())
-            ) AS "exists!"
-            "#,
-            fingerprint.as_str()
-        )
-        .fetch_one(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(exists.exists)
-    }
-
-    async fn pin_status_by_fingerprint(
-        &self,
-        fingerprint: &DeviceFingerprint,
-    ) -> Result<Vec<DevicePinStatus>> {
-        let rows = sqlx::query!(
-            r#"
-            SELECT
-                ds.user_id,
-                COALESCE((uc.pin_hash IS NOT NULL), false) AS "has_pin!"
-            FROM auth_device_sessions ds
-            INNER JOIN user_credentials uc ON uc.user_id = ds.user_id
-            WHERE ds.device_fingerprint = $1
-              AND ds.status = 'trusted'::auth_device_status
-              AND ds.revoked_at IS NULL
-              AND (ds.trusted_until IS NULL OR ds.trusted_until > NOW())
-            "#,
-            fingerprint.as_str()
-        )
-        .fetch_all(&mut *self.pool.acquire().await?)
-        .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(|row| DevicePinStatus {
-                user_id: row.user_id,
-                has_pin: row.has_pin,
-            })
-            .collect())
-    }
-}
-
-impl PostgresDeviceSessionRepository {
     fn hydrate_session(
         &self,
         row: DeviceSessionRecord,
@@ -667,6 +681,120 @@ fn status_to_db(
     }
 }
 
+pub(crate) async fn lock_device_names(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+) -> Result<()> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        user.to_string(),
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Caller holds the account and name locks. Foreign keys discard credentials,
+/// challenges and enrollment records while retaining the account's audit trail.
+pub(crate) async fn delete_registration(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    device: Uuid,
+) -> Result<()> {
+    // An audit event can reference both the device and one of its sessions
+    // (in particular, on self-removal). Clear the session link first so the
+    // two ON DELETE SET NULL actions cannot invalidate one another.
+    sqlx::query!(
+        "DELETE FROM auth_sessions WHERE user_id=$1 AND device_session_id=$2",
+        user,
+        device,
+    )
+    .execute(&mut *connection)
+    .await?;
+    let deleted = sqlx::query!(
+        "DELETE FROM auth_device_sessions WHERE user_id=$1 AND id=$2",
+        user,
+        device,
+    )
+    .execute(connection)
+    .await?;
+    anyhow::ensure!(
+        deleted.rows_affected() == 1,
+        "device registration changed"
+    );
+    Ok(())
+}
+
+pub(crate) fn device_name_base(proposed: &str) -> String {
+    let base = proposed
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect::<String>();
+    if base.is_empty() {
+        "Ferrex device".to_owned()
+    } else {
+        base
+    }
+}
+
+pub(crate) struct NameClaim {
+    pub previous: Uuid,
+    pub current: Option<Uuid>,
+}
+
+/// Find only this client's possible registrations. Never load every device's
+/// session and key material just to check for a name collision at sign-in.
+pub(crate) async fn matching_name(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    client: Uuid,
+    fingerprint: &DeviceFingerprint,
+    proposed: &str,
+) -> Result<Option<NameClaim>> {
+    lock_device_names(connection, user).await?;
+    let candidates = sqlx::query!(
+        r#"SELECT id, device_name,
+                  (device_fingerprint=$2 AND revoked_at IS NULL) AS "current!"
+           FROM auth_device_sessions
+           WHERE user_id=$1 AND (device_fingerprint=$2 OR metadata->>'device_id'=$3)
+           ORDER BY revoked_at IS NULL DESC, created_at DESC, id DESC"#,
+        user,
+        fingerprint.as_str(),
+        client.to_string(),
+    )
+    .fetch_all(connection)
+    .await?;
+    let base = device_name_base(proposed).to_lowercase();
+    let current = candidates.iter().find(|row| row.current);
+    // An ordinary sign-in keeps its existing name, including a user rename.
+    // Older versions could leave the same device with both "TV" and "TV (2)".
+    if let Some(row) = current
+        && !numbered_name(&row.device_name, &base)
+    {
+        return Ok(None);
+    }
+    Ok(candidates
+        .iter()
+        .find(|row| row.device_name.to_lowercase() == base)
+        .map(|row| NameClaim {
+            previous: row.id,
+            current: current.map(|c| c.id),
+        }))
+}
+
+fn numbered_name(name: &str, base: &str) -> bool {
+    name.to_lowercase()
+        .strip_prefix(base)
+        .and_then(|s| s.strip_prefix(" ("))
+        .and_then(|s| s.strip_suffix(')'))
+        .is_some_and(|s| {
+            !s.starts_with(['0', '+'])
+                && s.parse::<usize>().is_ok_and(|n| n >= 2)
+        })
+}
+
 /// Allocate display-only names under the account lock used by save and rename.
 async fn available_name(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -674,17 +802,7 @@ async fn available_name(
     device: Uuid,
     proposed: &str,
 ) -> Result<String> {
-    let base = proposed
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect::<String>();
-    let base = if base.is_empty() {
-        "Ferrex device".to_owned()
-    } else {
-        base
-    };
+    let base = device_name_base(proposed);
     let existing: Vec<String> = sqlx::query_scalar!("SELECT device_name FROM auth_device_sessions WHERE user_id=$1 AND id<>$2",
         user, device).fetch_all(&mut **tx).await?;
     let mut name = base.clone();
@@ -709,12 +827,7 @@ pub async fn rename_device(
     proposed: &str,
 ) -> Result<Option<(Option<Uuid>, String)>> {
     let mut tx = pool.begin().await?;
-    sqlx::query!(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
-        user.to_string(),
-    )
-    .execute(&mut *tx)
-    .await?;
+    lock_device_names(&mut tx, user).await?;
     let metadata: Option<Value> = sqlx::query_scalar!(
         "SELECT metadata FROM auth_device_sessions WHERE user_id=$1 AND id=$2",
         user,
@@ -725,13 +838,23 @@ pub async fn rename_device(
     let Some(metadata) = metadata else {
         return Ok(None);
     };
-    let name = available_name(&mut tx, user, device, proposed).await?;
-    sqlx::query!("UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2",
-        user, device, &name).execute(&mut *tx).await?;
+    let name = rename_registration(&mut tx, user, device, proposed).await?;
     tx.commit().await?;
     let client = metadata
         .get("device_id")
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok());
     Ok(Some((client, name)))
+}
+
+pub(crate) async fn rename_registration(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: Uuid,
+    device: Uuid,
+    proposed: &str,
+) -> Result<String> {
+    let name = available_name(tx, user, device, proposed).await?;
+    sqlx::query!("UPDATE auth_device_sessions SET device_name=$3, updated_at=NOW() WHERE user_id=$1 AND id=$2",
+        user, device, &name).execute(&mut **tx).await?;
+    Ok(name)
 }

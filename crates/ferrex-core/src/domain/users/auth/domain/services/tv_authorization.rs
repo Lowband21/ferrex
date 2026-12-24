@@ -720,6 +720,36 @@ impl AuthenticationService {
         }
         let old = service.tv_admit(owner, &r).await?;
         let d = device(&r)?;
+        let metadata = DeviceSessionClientMetadata {
+            platform: Some(d.platform.as_ref().to_owned()),
+            app_version: Some(d.app_version.clone()),
+            hardware_id: d.hardware_id.clone(),
+            device_public_key: Some(d.public_key.clone()),
+            device_key_alg: Some("ed25519".into()),
+            trusted_until: d.remember_device.then(|| now + trust_duration),
+            auto_login_enabled: Some(d.remember_device),
+            metadata: Some(
+                serde_json::json!({"device_id":d.device_id,"remember_device":d.remember_device}),
+            ),
+            ..Default::default()
+        };
+        let fingerprint = DeviceFingerprint::from_hash(r.fingerprint.clone())
+            .map_err(|_| TvAuthError::Invalid)?;
+        super::device_management::DeviceRegistry::new(
+            self.tv_pool()?,
+            &tx,
+            &service,
+        )
+        .replace_matching(
+            owner,
+            // An approved TV can keep its keyed record across User-Agent updates.
+            old.as_ref()
+                .map(DeviceSession::device_fingerprint)
+                .unwrap_or(&fingerprint),
+            &d.device_name,
+            &metadata,
+        )
+        .await?;
         let device_id = if let Some(old) = old {
             old.id()
         } else {
@@ -730,24 +760,10 @@ impl AuthenticationService {
                 service.session_store.clone(),
                 service.refresh_repo.clone(),
             );
-            let metadata = DeviceSessionClientMetadata {
-                platform: Some(d.platform.as_ref().to_owned()),
-                app_version: Some(d.app_version.clone()),
-                hardware_id: d.hardware_id.clone(),
-                device_public_key: Some(d.public_key.clone()),
-                device_key_alg: Some("ed25519".into()),
-                trusted_until: d.remember_device.then(|| now + trust_duration),
-                auto_login_enabled: Some(d.remember_device),
-                metadata: Some(
-                    serde_json::json!({"device_id":d.device_id,"remember_device":d.remember_device}),
-                ),
-                ..Default::default()
-            };
             trust
                 .register_device_with_metadata(
                     owner,
-                    DeviceFingerprint::from_hash(r.fingerprint.clone())
-                        .map_err(|_| TvAuthError::Invalid)?,
+                    fingerprint,
                     d.device_name,
                     metadata,
                     Some(context),

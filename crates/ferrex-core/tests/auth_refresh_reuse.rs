@@ -222,7 +222,7 @@ async fn seed_device(
     let device =
         DeviceSession::new(user_id, fingerprint, "isolated fixture".to_owned());
     PostgresDeviceSessionRepository::new(pool.clone(), crypto)
-        .save(&device)
+        .insert(&device)
         .await?;
     Ok(device.id())
 }

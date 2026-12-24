@@ -19,6 +19,8 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 mod common;
+#[path = "device_auth_contract/removal.rs"]
+mod removal;
 use common::build_test_app_with_hooks;
 
 const USER_AGENT: &str = "FerrexAndroid/1.0 (Android TV)";
@@ -293,6 +295,7 @@ async fn assert_pin_viewer_bootstrap(
         v1::users::COLLECTION,
         v1::auth::device::SET_PIN,
         v1::auth::device::REVOKE,
+        v1::auth::device::REMOVE,
         v1::libraries::COLLECTION,
         v1::admin::dev::RESET_DATABASE,
         v1::home::ATTACH,

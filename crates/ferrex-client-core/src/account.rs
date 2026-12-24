@@ -106,8 +106,7 @@ pub struct SignInRecord {
     pub ip_address: Option<String>,
 }
 
-/// Device actions are deliberately distinct. Neither form of removal
-/// implies the other.
+/// Changes to a specific account device registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceAction {
     /// Change the display label.
@@ -116,6 +115,8 @@ pub enum DeviceAction {
     Revoke,
     /// Remove remembered sign-in.
     ForgetTrust,
+    /// End access and release this registration's name.
+    Remove,
 }
 
 // These endpoint-specific response types live in ferrex-server or
@@ -486,7 +487,8 @@ impl AccountClient {
             .iter()
             .map(|s| id(s).map_err(|_| Refusal::Malformed))
             .collect::<Result<HashSet<_>, _>>()?;
-        rows.into_iter()
+        let devices = rows
+            .into_iter()
             .map(|r| {
                 if r.user_id != self.account {
                     return Err(Refusal::Forbidden);
@@ -517,7 +519,13 @@ impl AccountClient {
                     current: r.id == self.device,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        // The two reads can straddle a device change. Never confirm removal
+        // from a list that still names the missing registration as trusted.
+        if !trusted.is_subset(&ids) {
+            return Err(Refusal::Malformed);
+        }
+        Ok(devices)
     }
 
     /// A device identifier is never interpolated into the path.
@@ -550,6 +558,9 @@ impl AccountClient {
             (DeviceAction::ForgetTrust, None) => {
                 (FeatureMethod::Post, device::REVOKE_TRUST)
             }
+            (DeviceAction::Remove, None) => {
+                (FeatureMethod::Post, device::REMOVE)
+            }
             _ => return Err(Error::Invalid),
         };
         request(method, path).with_body(&Change {
@@ -558,7 +569,7 @@ impl AccountClient {
         })
     }
 
-    /// Return the allocated label for a rename and None for revocations.
+    /// Return the allocated label for a rename and None for other changes.
     /// Confirm effects with a fresh read of this same registration.
     pub fn changed_device(
         &self,

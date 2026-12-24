@@ -58,11 +58,6 @@ pub struct TrustedDevice {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RevokeDeviceRequest {
-    pub device_id: Uuid,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct ExtendTrustRequest {
     pub device_id: Option<Uuid>,
     pub days: Option<i64>,
@@ -106,36 +101,6 @@ pub async fn validate_device_trust(
 
     info!(user_id = %user.id, device_id = %device_id, trusted = status.is_trusted);
     Ok(Json(ApiResponse::success(status)))
-}
-
-pub async fn revoke_device_trust(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Json(request): Json<RevokeDeviceRequest>,
-) -> AppResult<Json<ApiResponse<()>>> {
-    let facade = state.auth_facade().clone();
-    let session = facade
-        .get_device_by_id(request.device_id)
-        .await
-        .map_err(map_facade_error)?;
-
-    if session.user_id() != user.id {
-        return Err(AppError::forbidden(
-            "Device not registered for this user".to_string(),
-        ));
-    }
-
-    facade
-        .revoke_device(
-            user.id,
-            session.device_fingerprint(),
-            Some("user_initiated".to_string()),
-            None,
-        )
-        .await
-        .map_err(map_facade_error)?;
-
-    Ok(Json(ApiResponse::success(())))
 }
 
 pub async fn list_trusted_devices(

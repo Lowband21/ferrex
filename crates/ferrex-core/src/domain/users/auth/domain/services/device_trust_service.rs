@@ -311,7 +311,7 @@ impl DeviceTrustService {
             metadata,
         );
         let events = session.take_events();
-        self.session_repo.save(&session).await?;
+        self.session_repo.insert(&session).await?;
         self.publish_events(events, &context).await?;
         Ok(session)
     }

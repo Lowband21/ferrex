@@ -271,7 +271,21 @@ fn rename_receipts_match_the_allocated_label_of_the_requested_device() {
     assert_eq!(rename(&long, &allocated).unwrap(), Some(allocated));
     assert!(rename(&long, &long).is_err());
     assert!(rename(&"é".repeat(129), &"é".repeat(120)).is_err());
-    for action in [DeviceAction::Revoke, DeviceAction::ForgetTrust] {
+    assert!(
+        client(false)
+            .change_device(DeviceAction::Remove, &target, None)
+            .is_err()
+    );
+    assert!(
+        account
+            .change_device(DeviceAction::Remove, &target, Some("other"))
+            .is_err()
+    );
+    for action in [
+        DeviceAction::Revoke,
+        DeviceAction::ForgetTrust,
+        DeviceAction::Remove,
+    ] {
         assert_eq!(
             account.changed_device(
                 action,
@@ -303,6 +317,11 @@ fn device_and_session_answers_must_belong_to_the_user() {
     };
     let view = read(&row).unwrap();
     assert!(view[0].remembered && !view[0].current);
+    assert!(
+        client
+            .decode_devices(&trusted, 200, None, &success(json!([])))
+            .is_err()
+    );
     assert!(!format!("{view:?}").contains("not-for-projection"));
     row.user_id = id(8);
     assert!(read(&row).is_err());

@@ -56,6 +56,7 @@ pub enum DeviceAction {
     Rename,
     Revoke,
     ForgetTrust,
+    Remove,
 }
 
 /// One login, with the server registration and verified scope.

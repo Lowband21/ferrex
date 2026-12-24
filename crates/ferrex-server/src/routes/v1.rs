@@ -170,6 +170,10 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             post(auth::device_handlers::revoke_device),
         )
         .route(
+            v1::auth::device::REMOVE,
+            post(auth::device_handlers::remove_device),
+        )
+        .route(
             v1::auth::device::STATUS,
             get(auth::device_handlers::check_device_status),
         )
@@ -180,7 +184,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         .route(
             v1::auth::device::REVOKE_TRUST,
-            post(auth::device_validation::revoke_device_trust),
+            post(auth::device_handlers::revoke_device),
         )
         .route(
             v1::auth::device::LIST_TRUSTED,

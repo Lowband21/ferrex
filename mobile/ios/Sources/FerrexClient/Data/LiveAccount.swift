@@ -75,7 +75,7 @@ struct AccountContext {
 
     func changeDevice(_ id: String, action: DeviceAction, name: String? = nil) async throws {
         guard let row = try await deviceRows().first(where: { $0.id == id }),
-              action == .rename || !row.revoked,
+              action == .rename || action == .remove || !row.revoked,
               action != .forgetTrust || row.remembered else { throw AccountPageError.refused }
         let request = try client.changeDevice(action: action, target: id, name: name)
         let allocatedName = try await change(request) { client, a in
@@ -94,6 +94,8 @@ struct AccountContext {
             guard actual?.revoked != false else { throw AccountPageError.uncertain }
         case .forgetTrust:
             guard actual?.remembered != true else { throw AccountPageError.uncertain }
+        case .remove:
+            guard actual == nil else { throw AccountPageError.uncertain }
         }
     }
 
@@ -175,6 +177,10 @@ extension LiveFeatureData: AccountServiceSource, AccountProfileSource, AccountDe
 
     func removeAccess(device id: String) async throws {
         try await AccountContext(features: self).changeDevice(id, action: .revoke)
+    }
+
+    func removeDevice(device id: String) async throws {
+        try await AccountContext(features: self).changeDevice(id, action: .remove)
     }
 
     func forgetTrust(device id: String) async throws {

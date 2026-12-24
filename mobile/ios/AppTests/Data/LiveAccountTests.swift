@@ -117,6 +117,58 @@ final class LiveAccountTests: XCTestCase {
     }
 
     @MainActor
+    func testPermanentRemovalNeedsTheRegistrationToDisappearAndCannotReplayAMissingTarget() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let id = LibraryFixtures.id(0xd3)
+        let source = fixture.data.features
+        let client = try AccountContext(features: source).client
+        let trustPath = try String(client.trusted().path.dropFirst())
+        let listPath = try String(client.devices().path.dropFirst())
+        let removePath = "api/v1/auth/device/remove"
+        let empty = json(#"{"status":"success","data":[]}"#)
+        let object = try JSONSerialization.jsonObject(with: ClientCoreCorpus.accountDevices.body)
+        var root = try XCTUnwrap(object as? [String: Any])
+        var rows = try XCTUnwrap(root["data"] as? [[String: Any]])
+        let index = try XCTUnwrap(rows.firstIndex { $0["id"] as? String == id })
+        rows[index]["status"] = "revoked"
+        root["data"] = rows
+        let revoked = NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: root))
+        rows.remove(at: index)
+        root["data"] = rows
+        let removed = NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: root))
+        fixture.json.answer(trustPath, empty)
+        fixture.json.answer(listPath, revoked, revoked, revoked, removed)
+        fixture.json.answer(removePath, json(#"{"status":"success","data":null}"#))
+        do {
+            try await source.removeDevice(device: id)
+            XCTFail("Revocation alone cannot confirm removal")
+        } catch AccountPageError.uncertain {}
+        try await source.removeDevice(device: id)
+        do {
+            try await source.removeDevice(device: id)
+            XCTFail("A missing registration must not be removed again")
+        } catch AccountPageError.refused {}
+        XCTAssertEqual(fixture.json.requests.filter { $0.path == removePath }.map(\.method), [.post, .post])
+    }
+
+    @MainActor
+    func testRemovalOfCurrentRegistrationDoesNotReadWithTheRetiredSession() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        let source = fixture.data.features
+        let client = try AccountContext(features: source).client
+        let trust = try String(client.trusted().path.dropFirst())
+        let list = try String(client.devices().path.dropFirst())
+        let remove = "api/v1/auth/device/remove"
+        fixture.json.answer(trust, json(#"{"status":"success","data":[]}"#))
+        fixture.json.answer(list, corpus: ClientCoreCorpus.accountDevices)
+        fixture.json.answer(remove, json(#"{"status":"success","data":null}"#))
+        try await source.removeDevice(device: LibraryFixtures.id(0xd2))
+        XCTAssertEqual(fixture.json.paths(), [trust, list, remove])
+    }
+
+    @MainActor
     func testDeviceTrustUsesExactRegistrationAndDoesNotWriteForAMissingTarget() async throws {
         let fixture = CorpusDataFixture()
         await fixture.ready()

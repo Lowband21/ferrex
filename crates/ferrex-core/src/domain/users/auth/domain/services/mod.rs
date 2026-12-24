@@ -56,7 +56,9 @@ pub use authentication_service::{
 };
 
 #[cfg(feature = "database")]
-pub use authentication_service::{EnrollmentActor, EnrollmentError};
+pub use authentication_service::{
+    DeviceAccessChange, EnrollmentActor, EnrollmentError,
+};
 
 mod revocations;
 pub use revocations::{AuthDeviceRevocation, AuthRevocations};

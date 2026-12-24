@@ -97,6 +97,7 @@ pub mod v1 {
             pub const REMOVE_PIN: &str = v1_path!("/auth/device/pin/remove");
             pub const LIST: &str = v1_path!("/auth/device/list");
             pub const REVOKE: &str = v1_path!("/auth/device/revoke");
+            pub const REMOVE: &str = v1_path!("/auth/device/remove");
             pub const VALIDATE_TRUST: &str = v1_path!("/auth/device/validate");
             pub const REVOKE_TRUST: &str =
                 v1_path!("/auth/device/revoke-trust");

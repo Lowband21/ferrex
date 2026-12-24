@@ -253,50 +253,30 @@ impl AuthApplicationFacade {
         Ok((true, users, pin_map))
     }
 
-    pub async fn revoke_device(
-        &self,
-        user_id: Uuid,
-        fingerprint: &DeviceFingerprint,
-        reason: Option<String>,
-        context: Option<AuthEventContext>,
-    ) -> Result<(), AuthFacadeError> {
-        self.auth_service
-            .revoke_device_with_context(user_id, fingerprint, reason, context)
-            .await
-            .map_err(|error| match error {
-                AuthenticationError::DeviceNotFound => {
-                    AuthFacadeError::DeviceTrust(
-                        DeviceTrustError::DeviceNotFound,
-                    )
-                }
-                AuthenticationError::InvalidCredentials => {
-                    AuthFacadeError::DeviceTrust(
-                        DeviceTrustError::DeviceRevoked,
-                    )
-                }
-                error => AuthFacadeError::Authentication(error),
-            })?;
-
-        Ok(())
-    }
-
     pub async fn set_device_pin(
         &self,
         user_id: Uuid,
-        fingerprint: &DeviceFingerprint,
+        registration: Uuid,
         new_pin: String,
         policy: &PinPolicy,
         trust_duration: Duration,
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthFacadeError> {
-        self.pin_management_service
-            .set_pin_with_policy(
+        self.auth_service
+            .change_registered_pin(
                 user_id,
-                fingerprint,
-                new_pin,
-                policy,
-                trust_duration,
-                context,
+                registration,
+                |pins, fingerprint| async move {
+                    pins.set_pin_with_policy(
+                        user_id,
+                        &fingerprint,
+                        new_pin,
+                        policy,
+                        trust_duration,
+                        context,
+                    )
+                    .await
+                },
             )
             .await?;
         Ok(())
@@ -360,7 +340,7 @@ impl AuthApplicationFacade {
     pub async fn rotate_device_pin(
         &self,
         user_id: Uuid,
-        fingerprint: &DeviceFingerprint,
+        registration: Uuid,
         current_pin: &str,
         new_pin: String,
         policy: &PinPolicy,
@@ -369,17 +349,24 @@ impl AuthApplicationFacade {
         trust_duration: Duration,
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthFacadeError> {
-        self.pin_management_service
-            .rotate_pin_with_policy(
+        self.auth_service
+            .change_registered_pin(
                 user_id,
-                fingerprint,
-                current_pin,
-                new_pin,
-                policy,
-                max_attempts,
-                lockout_duration,
-                trust_duration,
-                context,
+                registration,
+                |pins, fingerprint| async move {
+                    pins.rotate_pin_with_policy(
+                        user_id,
+                        &fingerprint,
+                        current_pin,
+                        new_pin,
+                        policy,
+                        max_attempts,
+                        lockout_duration,
+                        trust_duration,
+                        context,
+                    )
+                    .await
+                },
             )
             .await?;
         Ok(())
@@ -388,13 +375,26 @@ impl AuthApplicationFacade {
     pub async fn clear_device_pin(
         &self,
         user_id: Uuid,
-        fingerprint: &DeviceFingerprint,
+        registration: Uuid,
         current_pin: &str,
         max_attempts: u8,
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthFacadeError> {
-        self.pin_management_service
-            .clear_pin(user_id, fingerprint, current_pin, max_attempts, context)
+        self.auth_service
+            .change_registered_pin(
+                user_id,
+                registration,
+                |pins, fingerprint| async move {
+                    pins.clear_pin(
+                        user_id,
+                        &fingerprint,
+                        current_pin,
+                        max_attempts,
+                        context,
+                    )
+                    .await
+                },
+            )
             .await?;
         Ok(())
     }

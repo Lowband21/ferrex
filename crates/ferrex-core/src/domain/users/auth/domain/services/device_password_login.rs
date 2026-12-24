@@ -1,3 +1,5 @@
+#[cfg(feature = "database")]
+use super::device_management::DeviceRegistry;
 use super::{AuthenticationError, AuthenticationService, TokenBundle};
 use crate::domain::users::auth::domain::{
     aggregates::{DeviceSession, DeviceSessionClientMetadata},
@@ -29,7 +31,7 @@ impl AuthenticationService {
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), DevicePasswordLoginError> {
         #[cfg(feature = "database")]
-        if self.transaction_pool.is_some() {
+        if let Some(pool) = self.transaction_pool.as_ref() {
             let user = self
                 .user_repo
                 .find_by_username(username)
@@ -40,6 +42,7 @@ impl AuthenticationService {
                 self.begin_user_transaction(user.user_id()).await?;
             let result = service
                 .device_password_login_inner(
+                    Some(DeviceRegistry::new(pool, &transaction, &service)),
                     username,
                     password,
                     fingerprint,
@@ -71,6 +74,8 @@ impl AuthenticationService {
             return result;
         }
         self.device_password_login_inner(
+            #[cfg(feature = "database")]
+            None,
             username,
             password,
             fingerprint,
@@ -85,6 +90,7 @@ impl AuthenticationService {
     #[allow(clippy::too_many_arguments)]
     async fn device_password_login_inner(
         &self,
+        #[cfg(feature = "database")] registry: Option<DeviceRegistry<'_>>,
         username: &str,
         password: &str,
         fingerprint: DeviceFingerprint,
@@ -94,6 +100,17 @@ impl AuthenticationService {
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), DevicePasswordLoginError> {
         let user = self.authenticate_user(username, password).await?;
+        #[cfg(feature = "database")]
+        if let Some(registry) = registry {
+            registry
+                .replace_matching(
+                    user.user_id(),
+                    &fingerprint,
+                    &device_name,
+                    &metadata,
+                )
+                .await?;
+        }
         let events = self.event_repo.clone().ok_or_else(|| {
             AuthenticationError::DatabaseError(anyhow::anyhow!(
                 "device login requires auth event repository"
