@@ -91,6 +91,9 @@ environment. Swift edits and Cargo.lock changes outside the closure reuse it.
 
 - An entry is stored only when Cargo's dep-info shows the build read no
   checkout file outside the key, and is SHA-256 checked on every use.
+- The device slice is built as it ships, with the `apple-ffi` profile. A simulator
+  slice only runs tests and never ships, so it uses `apple-ffi-simulator`: the same
+  profile without fat LTO, which rebuilds the whole library on one core.
 - `release` always compiles from source (and replaces entries). `--rust-cache off`
   disables the cache, `--rust-cache refresh` rebuilds and replaces entries.
 - Location: `$FERREX_APPLE_CACHE_DIR`, else `ferrex-apple-cache` beside

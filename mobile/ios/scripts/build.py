@@ -234,9 +234,15 @@ def rust_slice(target, triple, env, cache):
         return _rust_slice(target, triple, env, cache)
 
 
+def slice_profile(triple):
+    """The device library is built as it ships. A simulator library only runs tests, so it skips fat LTO."""
+    return "apple-ffi" if triple == TARGETS[0] else "apple-ffi-simulator"
+
+
 def _rust_slice(target, triple, env, cache):
+    profile = slice_profile(triple)
     command = ["cargo", "rustc", "--locked", "-p", "ferrex-apple-ffi", "--lib", "--crate-type", "staticlib",
-               "--profile", "apple-ffi", "--target", triple, "--", "--print", "native-static-libs"]
+               "--profile", profile, "--target", triple, "--", "--print", "native-static-libs"]
     key = cache and cache.key("slice", env, command=command)
     entry = cache and cache.load("slice", key, triple=triple)
     if entry:
@@ -248,7 +254,7 @@ def _rust_slice(target, triple, env, cache):
     lines = re.findall(r"native-static-libs: (.+)", built.stdout)
     if not lines:
         raise SystemExit("Rust did not report its required Apple native link dependencies")
-    library = target / triple / "apple-ffi" / LIBRARY
+    library = target / triple / profile / LIBRARY
     if cache:
         # Before any Swift compiles, so a Swift failure still leaves the slice reusable.
         cache.save("slice", key, {LIBRARY: library}, {"native_static_libs": lines[-1]},

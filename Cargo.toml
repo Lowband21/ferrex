@@ -394,6 +394,14 @@ inherits = "release"
 panic = "unwind"
 strip = "none"
 
+# The simulator's library runs the Apple suites' tests and never ships: a release
+# builds only the device library, with apple-ffi. It skips fat LTO, which rebuilds
+# the whole library on one core after an edit to any crate in it.
+[profile.apple-ffi-simulator]
+inherits = "apple-ffi"
+lto = false
+codegen-units = 16
+
 # Android strips symbols but keeps .dynsym for JNA. Apple retains archive symbols.
 [profile.android-ffi]
 inherits = "release"
