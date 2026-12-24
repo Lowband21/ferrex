@@ -508,6 +508,21 @@ fn a_picture_too_large_or_fast_for_a_decoder_is_shrunk_to_fit() {
 }
 
 #[test]
+fn the_reason_is_what_the_closest_decoder_lacks() {
+    let mut phone = basic();
+    let small = json!({"codec": "hevc", "max_width": 1920, "max_height": 1080,
+        "bit_depth": 10});
+    let old = json!({"codec": "hevc", "max_width": 3840, "max_height": 2160});
+    for decoder in [small, old] {
+        let decoder = serde_json::from_value(decoder).unwrap();
+        phone.players[0].video.push(decoder);
+    }
+    let kinds = kinds(&answer(&film(uhd), &asks(phone)));
+    assert!(kinds.contains(&ReasonKind::VideoSize), "{kinds:?}");
+    assert!(!kinds.contains(&ReasonKind::BitDepth), "{kinds:?}");
+}
+
+#[test]
 fn needed_subtitles_are_shown_by_the_cheapest_means() {
     let image = film(|facts| {
         uhd(facts);

@@ -83,8 +83,8 @@ class FilmOpeningTest {
             .body(body.toResponseBody()).build()
     }.build()
 
-    private fun film(device: suspend () -> FilmDevice = { FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }) =
-        FilmOpening(FilmPlaybackHandle(media), { nowMs }, device).also { film ->
+    private fun film(device: suspend (Map<String, Double>) -> FilmDevice = { FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }) =
+        FilmOpening(FilmPlaybackHandle(media), { nowMs }, device = device).also { film ->
             film.calls = { client.newCall(it.toHttp("https://ferrex.example/".toHttpUrl())) }
         }
 
@@ -370,6 +370,64 @@ class FilmOpeningTest {
         advanceUntilIdle()
         assertEquals("What plays is still the original", "00000000-0000-4000-8000-000000000511", body(2).getValue("replaces").jsonPrimitive.content)
         assertTrue(controller.prepared.film!!.stream != null)
+    }
+
+    @Test fun aDecoderThatIsTooSlowGetsASmallerPictureWhileTheFilmPlaysOn() = runTest {
+        answer(200, fixture("original"))
+        val described = mutableListOf<Set<String>>()
+        val film = film { limits -> described += limits.keys; FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }
+        val controller = controller(film)
+        val picture = DecodedPicture("hevc", 3840, 2160, 24.0)
+        controller.prepare()
+        assertFalse("Nothing plays yet", controller.onStruggle(picture))
+        advanceUntilIdle()
+        val before = controller.state.value
+
+        // This server makes no smaller one. Slow is better than not at all.
+        answers.clear(); answer(422, """{"status":"error","error":"This device cannot play 3840x2160"}"""); answer(200, fixture("original"))
+        assertTrue(controller.onStruggle(picture))
+        advanceUntilIdle()
+        assertEquals(before, controller.state.value)
+        assertEquals(listOf(emptySet<String>(), setOf("hevc", "h264"), emptySet()), described)
+        assertTrue(controller.onStruggle(picture))
+        advanceUntilIdle()
+        assertEquals("It was asked for that", 3, requests.size)
+
+        answers.clear(); answer(200, fixture("converted"))
+        place = 60_000
+        assertTrue(controller.onStruggle(picture.copy(codec = "av1")))
+        assertEquals("What plays goes on", before, controller.state.value)
+        advanceUntilIdle()
+        assertEquals("true", body(3).getValue("still_playing").jsonPrimitive.content)
+        assertEquals(60_000L, controller.prepared.startPositionMs)
+        assertTrue(controller.prepared.film!!.stream != null)
+
+        val next = film.next(media).also { it.calls = film.calls }
+        controller(next).prepare()
+        advanceUntilIdle()
+        assertEquals("The next film knows", setOf("hevc", "h264", "av1"), described.last())
+    }
+
+    @Test fun whoChoosesTheOriginalByHandGetsItFromASlowDecoderToo() = runTest {
+        answer(200, fixture("converted"))
+        val described = mutableListOf<Set<String>>()
+        val film = film { limits -> described += limits.keys; FilmDevice(emptyList(), FilmScreen(1920u, 1080u), 2u) }
+        val controller = controller(film)
+        controller.prepare()
+        advanceUntilIdle()
+        val picture = DecodedPicture("h264", 1920, 1080, 60.0)
+        controller.onStruggle(picture)
+        advanceUntilIdle()
+        assertEquals(setOf("h264"), described.last())
+
+        answers.clear(); answer(200, fixture("original"))
+        controller.choose(FilmQuality.ORIGINAL) { error("It comes") }
+        advanceUntilIdle()
+        assertNull(controller.prepared.film!!.stream)
+        assertEquals(emptySet<String>(), described.last())
+        controller.onStruggle(picture)
+        advanceUntilIdle()
+        assertEquals(3, requests.size)
     }
 
     /** Says for [seconds] that the film does not come fast enough, or that it plays. */

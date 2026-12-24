@@ -55,7 +55,18 @@ pub(super) fn names(known: &str, name: &str) -> bool {
     known == name || known == "*"
 }
 
-/// The decoders that take `picture`, and what the last of the others lacks.
+/// What [`problem`] looks for, in its order. The later it finds something, the
+/// closer the decoder comes to what a picture needs.
+const LOOKS_FOR: [ReasonKind; 6] = [
+    ReasonKind::Chroma,
+    ReasonKind::BitDepth,
+    ReasonKind::VideoProfile,
+    ReasonKind::VideoSize,
+    ReasonKind::FrameRate,
+    ReasonKind::BitRate,
+];
+
+/// The decoders that take `picture`, and what the closest of the others lacks.
 fn decoders<'p>(
     player: &'p Player,
     picture: Picture<'_>,
@@ -69,10 +80,12 @@ fn decoders<'p>(
         .video
         .iter()
         .filter(|support| names(&support.codec, picture.codec));
+    let found = |one: &Reason| LOOKS_FOR.iter().position(|at| *at == one.kind);
     for support in same_codec {
         match problem(support, picture) {
             None => fitting.push(support),
-            Some(reason) => lacking = reason,
+            Some(one) if found(&one) >= found(&lacking) => lacking = one,
+            Some(_) => {}
         }
     }
     (fitting, lacking)

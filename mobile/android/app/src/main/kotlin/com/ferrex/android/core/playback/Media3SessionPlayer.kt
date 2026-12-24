@@ -73,6 +73,8 @@ internal interface SessionPlayer {
         fun subtitlesShown(choice: FilmSubtitleChoice?): Boolean = true
         /** About once a second. */
         fun loading(loading: FilmLoading) {}
+        /** The decoder leaves out most of [picture]. False when nobody can do something about it now. */
+        fun struggles(picture: DecodedPicture): Boolean = true
     }
 }
 
@@ -118,6 +120,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var visible = true
     private var videoReadiness = VideoReadiness()
     private var standstill = Standstill()
+    private var pace = PicturePace()
+    private var struggled = false
     private var droppedFrames = 0
     private var lastDiagnosticMs = 0L
     private val watchdog = object : Runnable {
@@ -212,6 +216,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         renderingObserved = false
         firstVideoFrame = false; audioAdvancing = false; hasVideo = false
         videoReadiness = VideoReadiness(); standstill = Standstill(); droppedFrames = 0
+        pace = PicturePace(); struggled = false
         // Before the reset, so a stall this retry cuts short still reports what it received.
         SystemClock.elapsedRealtime().let { stalls.prepared(it, stallProbe(it)) }
         telemetry.reset()
@@ -420,8 +425,21 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 waiting = sample.buffering && !recoveringAudio, positionMs = positionMs.toULong(),
                 loadedMs = media3.bufferedPosition.coerceAtLeast(0).toULong(), received = network.bytes.toULong(),
                 pace = (media3.playbackParameters.speed * 100).roundToInt().toUInt()))
+            samplePace(now)
             PlaybackDiagnosticLog.debug("PlaybackSample", "positionMs=$positionMs bufferedAheadMs=${sample.bufferedAheadMs} loading=${sample.loading} buffering=${sample.buffering} wanted=${sample.wanted} droppedFrames=$droppedFrames bytes=${network.bytes} throughputBitsPerSecond=${sample.throughputBps} byteRateBytesPerSecond=${sample.throughputBps / 8} bitrateBps=${sample.bitrateBps} surface=$surface firstVideoFrame=$firstVideoFrame")
         }
+    }
+    private fun samplePace(now: Long) {
+        val pictures = media3.videoDecoderCounters?.apply { ensureUpdated() }
+        val step = PicturePacePolicy.reduce(pace, now,
+            playing = media3.isPlaying && surface && visible && media3.playbackParameters.speed <= 1f,
+            shown = pictures?.renderedOutputBufferCount ?: 0, missed = pictures?.droppedBufferCount ?: 0)
+        pace = step.state
+        val format = media3.videoFormat
+        if (film == null || struggled || step.tooFast == null || format == null) return
+        // Files often do not say how fast they are.
+        val rate = format.frameRate.takeIf { it > 0 }?.toDouble() ?: step.tooFast
+        struggled = callbacks?.struggles(DecodedPicture(format.filmCodec() ?: return, format.width, format.height, rate)) == true
     }
     override fun release() {
         // Both owner shutdown and disposal may retire the same player. Media3's

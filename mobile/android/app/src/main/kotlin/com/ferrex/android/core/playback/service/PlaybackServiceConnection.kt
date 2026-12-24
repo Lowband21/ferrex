@@ -27,6 +27,7 @@ internal object PlaybackServiceConnection {
         appContext = app
         this.dependencies = dependencies
         val device = AndroidFilmDevice(app)
+        val limits = DecoderLimits()
         return PlaybackSessionHost(
             bind = dependencies::bind,
             changes = combine(dependencies.sessions, dependencies.authorities) { session, authority -> session to authority },
@@ -38,7 +39,7 @@ internal object PlaybackServiceConnection {
             openFilm = { route, before ->
                 runCatching {
                     before?.next(route.targetMediaId)
-                        ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId), android.os.SystemClock::elapsedRealtime, device::describe)
+                        ?: FilmOpening(FilmPlaybackHandle(route.targetMediaId), android.os.SystemClock::elapsedRealtime, limits, device::describe)
                 }.getOrNull()
             },
             allowed = MobileDataLimit(app).allowed,

@@ -6,6 +6,7 @@ import androidx.media3.common.MimeTypes
 import com.ferrex.connectivity.FilmHdr
 import com.ferrex.connectivity.FilmVideoSupport
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +30,28 @@ class AndroidFilmDeviceTest {
         assertEquals(listOf(Triple(7680, 4320, 24.0), Triple(4096, 2160, 120.0)), large.sizes())
         assertTrue(large.all { it.bitDepth.toInt() == 10 })
         assertTrue(decoder(MimeTypes.VIDEO_VP8, takes = { _, _, _ -> false }).support(tv = true).isEmpty())
+    }
+
+    @Test fun aDecoderThatWasTooSlowIsReportedWithHalfOfThatWork() {
+        val decoders = listOf(
+            decoder(MimeTypes.VIDEO_H264, takes = upTo(3840, 2160, 60.0)),
+            decoder(MimeTypes.VIDEO_H265, CodecProfileLevel.HEVCProfileMain10, takes = upTo(3840, 2160, 60.0)),
+            decoder(MimeTypes.VIDEO_DOLBY_VISION, CodecProfileLevel.DolbyVisionProfileDvheSt, takes = upTo(3840, 2160, 60.0)),
+            decoder(MimeTypes.VIDEO_AV1, takes = upTo(3840, 2160, 60.0)))
+        val limits = DecoderLimits()
+        fun sizes(codec: String) = decoders.flatMap { it.support(tv = true, limits.known) }.filter { it.codec == codec }.sizes().distinct()
+        val most = Triple(3840, 2160, 60.0)
+        assertEquals(listOf(most, most, most), listOf("h264", "hevc", "av1").map { sizes(it).single() })
+
+        assertTrue(limits.lower(DecodedPicture("hevc", 3840, 2160, 24.0)))
+        assertEquals("Dolby Vision is HEVC as well", listOf(Triple(2560, 1440, 25.0)), sizes("hevc"))
+        assertEquals("No larger than that in H.264, but all of HD", listOf(Triple(2560, 1440, 30.0), Triple(1920, 1080, 60.0)), sizes("h264"))
+        assertEquals(listOf(most), sizes("av1"))
+        assertFalse("Known already", limits.lower(DecodedPicture("hevc", 3840, 2160, 60.0)))
+
+        assertTrue(limits.lower(DecodedPicture("hevc", 1920, 1080, 24.0)))
+        assertEquals(listOf(Triple(1280, 720, 25.0), Triple(720, 576, 60.0)), sizes("hevc"))
+        assertEquals("What it plays in time stays", Triple(1920, 1080, 60.0), sizes("h264").last())
     }
 
     @Test fun aProcessorIsNotTrustedWithEverythingItsDecoderTakes() {

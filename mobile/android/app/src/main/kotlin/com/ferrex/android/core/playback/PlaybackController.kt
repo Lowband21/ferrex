@@ -156,6 +156,16 @@ class PlaybackController(
         }
     }
 
+    /**
+     * The device does not show [picture] in time. The film plays on until the server has a smaller one. False while
+     * something else is on its way.
+     */
+    internal fun onStruggle(picture: DecodedPicture): Boolean {
+        if (!plays) return false
+        if (film?.struggles(picture) == true) change()
+        return true
+    }
+
     /** Nothing else is to play any more. Whether a [change] was on its way. */
     fun stay(): Boolean {
         if (_state.value !is PlaybackPlayerState.Ready || workJob?.isActive != true) return false

@@ -587,6 +587,8 @@ internal class PlaybackSessionHost(
                 override fun loading(loading: com.ferrex.connectivity.FilmLoading) {
                     if (accepts(id) && !transferSuspended && !audioDecoderRecoveryPending) controller.onLoading(loading, player::measure)
                 }
+                override fun struggles(picture: DecodedPicture): Boolean =
+                    accepts(id) && !transferSuspended && !audioDecoderRecoveryPending && controller.onStruggle(picture)
                 override fun subtitlesShown(choice: com.ferrex.connectivity.FilmSubtitleChoice?): Boolean {
                     val opening = film?.takeIf { accepts(id) } ?: return true
                     when (opening.choose(choice)) {

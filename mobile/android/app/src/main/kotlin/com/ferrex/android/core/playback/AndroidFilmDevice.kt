@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.view.Display
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioCapabilities
@@ -23,6 +24,7 @@ import com.ferrex.connectivity.FilmSubtitleFormat
 import com.ferrex.connectivity.FilmVideoSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /** Asks Android what this device can play. [filmDevice] says it in the server's terms. */
 internal class AndroidFilmDevice(private val context: Context) {
@@ -30,16 +32,21 @@ internal class AndroidFilmDevice(private val context: Context) {
     private val tv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
 
     /** They stay the same while the app runs. Screens and speakers come and go. */
-    private val video by lazy {
-        val decoders = VIDEO_CODECS.keys.plus(MimeTypes.VIDEO_DOLBY_VISION).flatMap(::decoders)
+    private val decoders by lazy {
+        val all = VIDEO_CODECS.keys.plus(MimeTypes.VIDEO_DOLBY_VISION).flatMap(::decodersFor)
         // Every device has this one. Without it Android did not answer, which must not pass for an answer.
-        check(decoders.any { it.mimeType == MimeTypes.VIDEO_H264 }) { "Android names no video decoders" }
-        decoders.flatMap { it.support(tv) }.distinctBy {
-            listOf(it.codec, it.profiles, it.maxWidth, it.maxHeight, it.maxFrameRate, it.bitDepth, it.dolbyVision.toList())
-        }
+        check(all.any { it.mimeType == MimeTypes.VIDEO_H264 }) { "Android names no video decoders" }
+        all
     }
+    private val video = ConcurrentHashMap<Map<String, Double>, List<FilmVideoSupport>>()
 
-    suspend fun describe(): FilmDevice = withContext(Dispatchers.Default) {
+    /** What this device can play within [limits], see [DecoderLimits]. */
+    suspend fun describe(limits: Map<String, Double>): FilmDevice = withContext(Dispatchers.Default) {
+        val video = video.getOrPut(limits) {
+            decoders.flatMap { it.support(tv, limits) }.distinctBy {
+                listOf(it.codec, it.profiles, it.maxWidth, it.maxHeight, it.maxFrameRate, it.bitDepth, it.dolbyVision.toList())
+            }
+        }
         val size = Util.getCurrentDisplayModeSize(context)
         val receiver = AudioCapabilities.getCapabilities(context,
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), null)
@@ -48,7 +55,7 @@ internal class AndroidFilmDevice(private val context: Context) {
             channels = sound.channels(), tv = tv))
     }
 
-    private fun decoders(mimeType: String) = MediaCodecUtil.getDecoderInfos(mimeType, false, false).map { decoder ->
+    private fun decodersFor(mimeType: String) = MediaCodecUtil.getDecoderInfos(mimeType, false, false).map { decoder ->
         VideoDecoder(mimeType, decoder.softwareOnly, decoder.profileLevels.map { it.profile }.toSet(),
             decoder::isVideoSizeAndRateSupportedV21)
     }
@@ -123,13 +130,24 @@ private val RECEIVER_CODECS = mapOf(
     "dts" to listOf(C.ENCODING_DTS, C.ENCODING_DTS_HD), "truehd" to listOf(C.ENCODING_DOLBY_TRUEHD),
 )
 
+/** The server's name for the codec of a picture. */
+internal fun Format.filmCodec(): String? = VIDEO_CODECS[sampleMimeType] ?: when {
+    sampleMimeType != MimeTypes.VIDEO_DOLBY_VISION -> null
+    codecs.orEmpty().startsWith("dav1") -> "av1"
+    codecs.orEmpty().startsWith("dva") -> "h264"
+    else -> "hevc"
+}
+
 /** Several where a smaller picture can come so much faster that the largest one alone would hide it. */
-internal fun VideoDecoder.support(tv: Boolean): List<FilmVideoSupport> {
+internal fun VideoDecoder.support(tv: Boolean, limits: Map<String, Double> = emptyMap()): List<FilmVideoSupport> {
+    val codecs = VIDEO_CODECS[mimeType]?.let(::listOf) ?: profiles.mapNotNull { DOLBY_VISION[it]?.first }
+    val most = codecs.mapNotNull(limits::get).minOrNull() ?: Double.MAX_VALUE
     val sizes = mutableListOf<Triple<Int, Int, Double>>()
     for ((width, height) in SIZES) {
         // A processor decodes less than it says, and the one in a TV much less.
         if (softwareOnly && height > (if (tv) 720 else 1080)) continue
-        val rate = RATES.takeWhile { (!softwareOnly || it <= 30) && takes(width, height, it) }.lastOrNull() ?: continue
+        val rate = RATES.takeWhile { (!softwareOnly || it <= 30) && width * height * it <= most && takes(width, height, it) }
+            .lastOrNull() ?: continue
         if (sizes.none { (w, h, r) -> w * h * r >= width * height * rate }) sizes += Triple(width, height, rate)
     }
     fun describe(codec: String, tenBit: Boolean, dolbyVision: List<Int> = emptyList()) = sizes.map { (width, height, rate) ->

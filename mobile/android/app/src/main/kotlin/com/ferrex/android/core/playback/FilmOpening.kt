@@ -57,7 +57,9 @@ class FilmOpening internal constructor(
     private val film: FilmPlaybackHandle,
     /** Milliseconds that never go back. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    private val device: suspend () -> FilmDevice,
+    private val limits: DecoderLimits = DecoderLimits(),
+    /** What it can play within these limits. */
+    private val device: suspend (Map<String, Double>) -> FilmDevice,
 ) : AbstractCoroutineContextElement(FilmOpening) {
     companion object Key : CoroutineContext.Key<FilmOpening>
 
@@ -85,7 +87,7 @@ class FilmOpening internal constructor(
     internal val busy: Boolean get() = film.busy()
 
     /** Another film, opened after this one. What this one showed about the connection still holds. */
-    internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, device)
+    internal fun next(media: String) = FilmOpening(film.next(clock().toULong(), media), clock, limits, device)
 
     /** On the main thread, where the player and its tracks live. */
     internal fun begin() { languages = tracks().languages() }
@@ -121,9 +123,16 @@ class FilmOpening internal constructor(
         }
     }
 
-    /** Null when nothing usable came back. */
     private suspend fun ask(positionMs: Long): FilmReply? {
-        val request = try { film.request(device(), languages, positionMs.coerceAtLeast(0).toULong()) }
+        val known = limits.known
+        val reply = ask(positionMs, known)
+        // Nobody makes a smaller one. Slow is better than not at all.
+        return if (reply?.status == 422 && known.isNotEmpty()) ask(positionMs, emptyMap()) else reply
+    }
+
+    /** Null when nothing usable came back. */
+    private suspend fun ask(positionMs: Long, limits: Map<String, Double>): FilmReply? {
+        val request = try { film.request(device(limits), languages, positionMs.coerceAtLeast(0).toULong()) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 PlaybackDiagnosticLog.warn(FILM_TAG, "The device could not be described: ${failure.javaClass.simpleName}")
@@ -156,6 +165,13 @@ class FilmOpening internal constructor(
     /** This device is on another network now. */
     internal fun moved() = film.moved()
 
+    /** This device does not show [picture] in time. Whether to ask again how to play the film. */
+    internal fun struggles(picture: DecodedPicture): Boolean {
+        PlaybackDiagnosticLog.warn(FILM_TAG, "The decoder is too slow for $picture")
+        // Whoever chose the original by hand wants it all the same.
+        return film.scale(null, null, null).chosen != FilmQuality.ORIGINAL && limits.lower(picture)
+    }
+
     /**
      * The viewer sees other subtitles, null for some that the server did not name. Whether only another stream has
      * them. Null where nothing changes.
@@ -167,7 +183,10 @@ class FilmOpening internal constructor(
     }
 
     /** The viewer chose how much of the film to get. Whether that takes another request. */
-    internal fun choose(quality: FilmQuality): Boolean = film.chooseQuality(quality)
+    internal fun choose(quality: FilmQuality): Boolean {
+        if (quality == FilmQuality.ORIGINAL) limits.forget()
+        return film.chooseQuality(quality)
+    }
 
     /** What a viewer should know about how the film plays, in a few words. Null for the original. */
     internal fun note(): String? = film.note()
