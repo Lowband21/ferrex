@@ -561,17 +561,16 @@ fn collection_card<'a>(
     summary: &'a CollectionSummary,
     state: &'a State,
 ) -> Element<'a, UiMessage> {
-    use crate::domains::ui::artwork::{self, Entity, Variant};
+    use crate::domains::ui::artwork;
     let sizes = &state.domains.ui.state.size_provider;
     let fonts = &sizes.font;
     let scale = sizes.scale;
     iced::widget::responsive(move |bounds| {
         let narrow = bounds.width < 560.0 * scale;
         let art_width = (if narrow { 80.0 } else { 120.0 }) * scale;
-        let art = artwork::entity_image(
+        let art = artwork::collection_cover(
             state,
-            Entity::Collection(summary.identity.id.0),
-            Variant::Poster,
+            summary,
             summary.artwork.poster_iid.or(summary.artwork.backdrop_iid),
             art_width,
             art_width * 1.5,

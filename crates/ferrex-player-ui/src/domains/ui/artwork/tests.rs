@@ -247,6 +247,80 @@ fn clean_artwork_cannot_prepare_a_new_save_for_any_saved_origin() {
 }
 
 #[tokio::test]
+async fn directory_covers_respect_authorized_empty_and_cross_slot_artwork() {
+    use crate::domains::ui::{collections, shell_ui::Scope};
+    use ferrex_core::api::types::artwork::{
+        ArtworkImageCategory, ArtworkImageSource,
+    };
+    use ferrex_model::{ImageRequest, ImageSize};
+    let (mut state, id, _) = collections::hydration::tests::fixture(0).await;
+    state.domains.ui.state.view = ViewState::Library;
+    state.domains.ui.state.scope = Scope::Home;
+    drop(synchronize(&mut state));
+    assert!(!state.domains.ui.state.artwork.negotiating);
+    state.domains.ui.state.scope = Scope::Collections;
+    drop(synchronize(&mut state));
+    assert!(state.domains.ui.state.artwork.negotiating);
+    crate::infra::service_registry::init_registry(state.image_service.clone());
+    let mut row = collections::collections_tab(&state)
+        .unwrap()
+        .summary(id)
+        .unwrap()
+        .clone();
+    let old = Uuid::new_v4();
+    let current = Uuid::new_v4();
+    let presentation = ArtworkPresentation {
+        poster: Some(ArtworkVariant {
+            iid: old,
+            origin: ArtworkOrigin::Uploaded,
+            crop: ArtworkCrop::default(),
+            image_source: Some(ArtworkImageSource::AttachedBlob),
+        }),
+        ..Default::default()
+    };
+    state
+        .domains
+        .ui
+        .state
+        .artwork
+        .presentations
+        .insert(Entity::Collection(id.0), presentation);
+    let render =
+        |row: &ferrex_core::api::types::collections::CollectionSummary| {
+            drop(collection_cover(&state, row, Some(old), 120., 180.));
+        };
+    row.artwork.presentation = Some(ArtworkPresentation::default());
+    render(&row);
+    assert_eq!(
+        state.image_service.queue_len(),
+        0,
+        "empty wins over both cached and legacy art"
+    );
+    row.artwork.presentation.as_mut().unwrap().poster = Some(ArtworkVariant {
+        iid: current,
+        origin: ArtworkOrigin::Automatic,
+        crop: ArtworkCrop::default(),
+        image_source: Some(ArtworkImageSource::Catalog {
+            category: ArtworkImageCategory::Backdrop,
+        }),
+    });
+    render(&row);
+    assert_eq!(
+        state.image_service.get_next_request(),
+        Some(ImageRequest::new(
+            current,
+            ArtworkImageCategory::Backdrop.image_size()
+        ))
+    );
+    row.artwork.presentation = None;
+    render(&row);
+    assert_eq!(
+        state.image_service.get_next_request(),
+        Some(ImageRequest::new(old, ImageSize::poster()))
+    );
+}
+
+#[tokio::test]
 async fn artwork_selection_crop_and_reset_save_only_changed_intent() {
     let (mut state, _, _) =
         super::super::collections::hydration::tests::fixture(0).await;

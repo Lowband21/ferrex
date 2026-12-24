@@ -268,10 +268,9 @@ fn directory_card<'a>(
     // Mount only in the existing virtualized card cohort. Channel/collection
     // identity uses its authorized presentation revision/crop, independently
     // of the programme images used by member cards below.
-    let image = crate::domains::ui::artwork::entity_image(
+    let image = crate::domains::ui::artwork::collection_cover(
         state,
-        crate::domains::ui::artwork::Entity::Collection(summary.identity.id.0),
-        crate::domains::ui::artwork::Variant::Poster,
+        summary,
         summary.artwork.poster_iid,
         art_height * 2.0 / 3.0,
         art_height,

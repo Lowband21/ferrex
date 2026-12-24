@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 use uuid::Uuid;
-pub(crate) use view::card_image;
+pub(crate) use view::{card_image, collection_cover};
 pub use view::{editor_view, entity_image, entry};
 
 #[derive(
@@ -263,18 +263,37 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
     {
         state.domains.ui.state.artwork = ArtworkState::default();
     }
+    let route = match state.domains.ui.state.view {
+        ViewState::CollectionDetail { collection_id } => {
+            Some(Entity::Collection(collection_id.0))
+        }
+        ViewState::Channels => channel_route(state),
+        _ => None,
+    };
+    let ui = &state.domains.ui.state;
+    let directory = matches!(ui.view, ViewState::Library)
+        && ui.scope == super::shell_ui::Scope::Collections;
+    let channels = matches!(ui.view, ViewState::Channels);
+    let art = &mut state.domains.ui.state.artwork;
+    if art.route != route {
+        if let Some(old) = art.route {
+            art.presentations.remove(&old);
+            art.failed.remove(&old);
+        }
+        if let Some(entity) = route {
+            art.presentations.remove(&entity);
+            art.failed.remove(&entity);
+        }
+        art.route = route;
+    }
+    // Home has its own authorized overrides. Keep retained tabs from
+    // fetching covers on unrelated routes or during sign-in.
+    if !directory && !channels && route.is_none() {
+        return Task::none();
+    }
     let Some(authority) = ContentTaskAuthority::capture(state) else {
         return Task::none();
     };
-    let active = matches!(
-        state.domains.ui.state.view,
-        ViewState::CollectionDetail { .. }
-            | ViewState::Library
-            | ViewState::Channels
-    );
-    if !active {
-        return Task::none();
-    }
     let art = &mut state.domains.ui.state.artwork;
     art.authority.get_or_insert(authority);
     if !art.negotiated && !art.negotiating {
@@ -290,25 +309,19 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let mut entities = vec![];
-    let route = match state.domains.ui.state.view {
-        ViewState::CollectionDetail { collection_id } => {
-            Some(Entity::Collection(collection_id.0))
-        }
-        ViewState::Channels => channel_route(state),
-        _ => None,
-    };
     // Give the visible board an artwork slot ahead of background guide cards.
     entities.extend(route);
-    if let Some(tab) = super::collections::collections_tab(state) {
+    if directory && let Some(tab) = super::collections::collections_tab(state) {
+        // Even an empty presentation is a complete answer. Older servers
+        // may supply only an IID. Only those rows need individual reads.
         entities.extend(
             tab.summaries
                 .iter()
+                .filter(|s| s.artwork.presentation.is_none())
                 .map(|s| Entity::Collection(s.identity.id.0)),
         );
     }
-    // Home already has authorized channel overrides. Visiting Library after
-    // the channel directory must not re-read every saved channel's artwork.
-    if matches!(state.domains.ui.state.view, ViewState::Channels) {
+    if channels {
         let channels = &state.domains.ui.state.channels;
         entities.extend(
             channels
@@ -321,17 +334,6 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
             .extend(channels.definitions.iter().map(|s| Entity::Channel(s.id)));
     }
     let art = &mut state.domains.ui.state.artwork;
-    if art.route != route {
-        if let Some(old) = art.route {
-            art.presentations.remove(&old);
-            art.failed.remove(&old);
-        }
-        if let Some(entity) = route {
-            art.presentations.remove(&entity);
-            art.failed.remove(&entity);
-        }
-        art.route = route;
-    }
     let generation = art.generation;
     let mut tasks = vec![];
     for entity in entities {

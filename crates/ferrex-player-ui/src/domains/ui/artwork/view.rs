@@ -96,6 +96,34 @@ fn control<'a>(
         button.into()
     }
 }
+/// The current page carries authorized selections, crops and source
+/// categories. A cached detail read can predate a directory refresh.
+pub(crate) fn collection_cover<'a>(
+    state: &'a State,
+    summary: &ferrex_core::api::types::collections::CollectionSummary,
+    fallback: Option<Uuid>,
+    width: f32,
+    height: f32,
+) -> Element<'a, UiMessage> {
+    let presentation = summary.artwork.presentation.as_ref().or_else(|| {
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .presentations
+            .get(&Entity::Collection(summary.identity.id.0))
+    });
+    presentation_image(
+        state,
+        presentation,
+        Variant::Poster,
+        fallback,
+        width,
+        height,
+    )
+}
+
 pub fn entity_image<'a>(
     state: &'a State,
     entity: Entity,
@@ -106,6 +134,17 @@ pub fn entity_image<'a>(
 ) -> Element<'a, UiMessage> {
     let presentation =
         state.domains.ui.state.artwork.presentations.get(&entity);
+    presentation_image(state, presentation, variant, fallback, width, height)
+}
+
+fn presentation_image<'a>(
+    state: &State,
+    presentation: Option<&ArtworkPresentation>,
+    variant: Variant,
+    fallback: Option<Uuid>,
+    width: f32,
+    height: f32,
+) -> Element<'a, UiMessage> {
     let selected = presentation.and_then(|p| variants(p)[variant.index()]);
     // A current authorized null wins over stale legacy metadata.
     let iid = if presentation.is_some() {
