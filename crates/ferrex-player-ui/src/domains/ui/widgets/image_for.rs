@@ -387,6 +387,29 @@ impl ImageFor {
         self
     }
 
+    // A one-shot hint is consumed on a cache lookup. Explicit desktop
+    // timing must win on that frame as well as on subsequent redraws.
+    fn display_animation(
+        &self,
+        hint: Option<FirstDisplayHint>,
+    ) -> AnimationBehavior {
+        if self.animation_config.is_some()
+            || self.animation
+                == AnimationBehavior::constant(PosterAnimationType::None)
+        {
+            return self.animation;
+        }
+        match hint {
+            Some(FirstDisplayHint::FlipOnce) => {
+                AnimationBehavior::flip_then_fade()
+            }
+            Some(FirstDisplayHint::FastThenSlow) => {
+                AnimationBehavior::default()
+            }
+            None => self.animation,
+        }
+    }
+
     /// Disable animation
     pub fn no_animation(mut self) -> Self {
         self.animation = AnimationBehavior::constant(PosterAnimationType::None);
@@ -591,6 +614,51 @@ mod tests {
         let reduced = opted_in.reduce_motion(true);
         assert!(reduced.is_hovered);
         assert!(!reduced.hover_scale_enabled);
+    }
+
+    #[test]
+    fn desktop_poster_timing_survives_first_lookup_and_reduced_motion_wins() {
+        use std::time::{Duration, Instant};
+        let runtime = crate::infra::runtime_config::RuntimeConfig {
+            animation_texture_fade_initial_ms: Some(73),
+            animation_texture_fade_ms: Some(280),
+            ..Default::default()
+        };
+        let image = ImageFor::new(Uuid::nil())
+            .with_animation_config(&runtime.animation_config());
+        for hint in [
+            Some(FirstDisplayHint::FlipOnce),
+            Some(FirstDisplayHint::FastThenSlow),
+            None,
+        ] {
+            let behavior = image.display_animation(hint);
+            assert_eq!(
+                behavior.select(Some(Instant::now())),
+                PosterAnimationType::Fade {
+                    duration: Duration::from_millis(73)
+                }
+            );
+            assert_eq!(
+                behavior.select(None),
+                PosterAnimationType::Fade {
+                    duration: Duration::from_millis(280)
+                }
+            );
+        }
+        let still = image.reduce_motion(true);
+        assert_eq!(
+            still
+                .display_animation(Some(FirstDisplayHint::FlipOnce))
+                .select(Some(Instant::now())),
+            PosterAnimationType::None
+        );
+        let ordinary = ImageFor::new(Uuid::nil());
+        assert!(matches!(
+            ordinary
+                .display_animation(Some(FirstDisplayHint::FlipOnce))
+                .select(Some(Instant::now())),
+            PosterAnimationType::Flip { .. }
+        ));
     }
 
     #[test]
@@ -864,24 +932,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         instance_hash,
                     });
 
-                    // Explicitly stationary artwork must not inherit the image
-                    // service's first-display flip.
-                    let animation_behavior = match hint {
-                        _ if image.animation
-                            == AnimationBehavior::constant(
-                                PosterAnimationType::None,
-                            ) =>
-                        {
-                            image.animation
-                        }
-                        Some(FirstDisplayHint::FlipOnce) => {
-                            AnimationBehavior::flip_then_fade()
-                        }
-                        Some(FirstDisplayHint::FastThenSlow) => {
-                            AnimationBehavior::fade_slow_then_quick()
-                        }
-                        None => image.animation,
-                    };
+                    let animation_behavior = image.display_animation(hint);
 
                     let instance_key = poster_instance_key(&image);
 

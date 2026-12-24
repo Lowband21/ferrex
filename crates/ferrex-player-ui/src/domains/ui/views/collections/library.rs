@@ -798,6 +798,7 @@ fn collection_member_poster<'a>(
         .tight_bounds()
         .priority(priority)
         .hover_scale_enabled(false)
+        .with_animation_config(&state.runtime_config.animation_config())
         .reduce_motion(state.domains.settings.display.reduce_poster_motion)
         .is_hovered(hovered);
     let mut front = true;

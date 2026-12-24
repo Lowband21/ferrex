@@ -12,6 +12,7 @@ use crate::infra::{
 };
 use ferrex_player_metadata::constants::memory_usage;
 use ferrex_player_playback::SeekAmounts;
+use ferrex_player_settings::sections::display::state::DEFAULT_INITIAL_POSTER_FADE_MS;
 
 /// Easing function type for animations
 #[derive(
@@ -299,7 +300,7 @@ impl RuntimeConfig {
 
     pub fn animation_texture_fade_initial_ms(&self) -> u64 {
         self.animation_texture_fade_initial_ms
-            .unwrap_or(animation::TEXTURE_FADE_INITIAL_DURATION_MS)
+            .unwrap_or(DEFAULT_INITIAL_POSTER_FADE_MS)
     }
 
     pub fn animation_texture_fade_ms(&self) -> u64 {

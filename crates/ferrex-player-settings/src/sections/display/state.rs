@@ -7,6 +7,8 @@ use ferrex_model::PosterSize;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SCROLLBAR_SCROLLER_MIN_LENGTH_PX: f32 = 24.0;
+/// Fade after the first desktop poster upload. The repeat fade has its own setting.
+pub const DEFAULT_INITIAL_POSTER_FADE_MS: u64 = 120;
 
 fn default_grid_poster_gap() -> f32 {
     15.0
@@ -73,7 +75,7 @@ pub struct DisplayState {
     pub animation_hover_scale: f32,
     /// Default animation duration in ms (default: 600)
     pub animation_default_duration_ms: u64,
-    /// Initial texture fade duration in ms (default: 600)
+    /// Initial desktop poster fade duration in ms.
     pub animation_texture_fade_initial_ms: u64,
     /// Texture fade duration in ms (default: 400)
     pub animation_texture_fade_ms: u64,
@@ -122,7 +124,7 @@ impl Default for DisplayState {
             // Animation (matches constants::layout::animation defaults)
             animation_hover_scale: 1.05,
             animation_default_duration_ms: 600,
-            animation_texture_fade_initial_ms: 600,
+            animation_texture_fade_initial_ms: DEFAULT_INITIAL_POSTER_FADE_MS,
             animation_texture_fade_ms: 400,
 
             // Poster Quality

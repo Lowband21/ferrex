@@ -23,9 +23,8 @@ use crate::{
         },
     },
     infra::{
-        constants::grid as grid_constants,
-        design_tokens::SurfaceTokens,
-        shader_widgets::poster::{PosterFace, animation::AnimationBehavior},
+        constants::grid as grid_constants, design_tokens::SurfaceTokens,
+        shader_widgets::poster::PosterFace,
     },
     state::State,
 };
@@ -505,7 +504,7 @@ fn source_media_card<'a>(
             }))
             .display_size(width, height)
             .radius(layout.corner_radius)
-            .animation_behavior(AnimationBehavior::default())
+            .with_animation_config(&state.runtime_config.animation_config())
             .tight_bounds()
             .placeholder(if matches!(item.media_id, MediaID::Movie(_)) {
                 lucide_icons::Icon::Film

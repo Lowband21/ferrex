@@ -840,10 +840,12 @@ fn poster_card<'a>(
         crate::domains::ui::menu::DesktopMenu::new(state, instance.clone());
     let image = image.desktop_menu(menu.selected);
     let grid = layout.geometry;
-    let art =
-        image_with_hover(image.tight_bounds().reduce_motion(
-            state.domains.settings.display.reduce_poster_motion,
-        ));
+    let art = image_with_hover(
+        image
+            .tight_bounds()
+            .with_animation_config(&state.runtime_config.animation_config())
+            .reduce_motion(state.domains.settings.display.reduce_poster_motion),
+    );
     // Movie and series IDs can coincide on an All grid. Indexed cards
     // already carry the library and typed media ID used for menu actions.
     let target =

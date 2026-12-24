@@ -327,7 +327,7 @@ impl AnimationBehavior {
         Self::flip_then_fade_with(&AnimationConfig::default())
     }
 
-    /// Slower on first view, then back to the normal quick fade.
+    /// Use the configured first and repeat fades independently.
     pub fn fade_slow_then_quick_with(config: &AnimationConfig) -> Self {
         Self::first_then(
             PosterAnimationType::Fade {
@@ -339,7 +339,7 @@ impl AnimationBehavior {
         )
     }
 
-    /// Slower on first view, then back to the normal quick fade.
+    /// Use the configured first and repeat fades independently.
     pub fn fade_slow_then_quick() -> Self {
         Self::fade_slow_then_quick_with(&AnimationConfig::default())
     }
