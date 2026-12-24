@@ -3,7 +3,7 @@
 use super::VideoCodec;
 use ferrex_model::playback::{
     device::Screen,
-    facts::{Transfer, VideoTrack},
+    facts::{Ratio, Transfer, VideoTrack},
     plan::{LEAST_BIT_RATE, Limits, Quality},
 };
 
@@ -43,6 +43,14 @@ pub(super) fn for_screen(picture: (u32, u32), screen: Screen) -> (u32, u32) {
     inside(picture, (long.max(1280), short.max(720)))
 }
 
+/// The pictures a second worth encoding. Few screens show more than 60, so a
+/// film with more keeps every second one, or every third, and so on.
+pub(super) fn frame_rate(film: Ratio) -> Ratio {
+    // Some files state a little more than the 60 they mean.
+    let share = (film.value() / 61.0).ceil() as u32;
+    Ratio(film.0, film.1.saturating_mul(share))
+}
+
 /// Bits per second at which an encoded picture is hard to tell from the
 /// original.
 pub(super) fn full_rate(
@@ -55,7 +63,8 @@ pub(super) fn full_rate(
     let pixels = f64::from(width) * f64::from(height);
     // Encoders spend fewer bits on each pixel of a larger picture, and a
     // doubled frame rate needs about half as much again.
-    let frames = track.frames_per_second().unwrap_or(25.0).clamp(10.0, 120.0);
+    let frames = track.frame_rate.map(|rate| frame_rate(rate).value());
+    let frames = frames.unwrap_or(25.0).max(10.0);
     let hd = 1920.0 * 1080.0;
     let mut rate =
         13_000_000.0 * (pixels / hd).powf(0.75) * (frames / 24.0).powf(0.6);

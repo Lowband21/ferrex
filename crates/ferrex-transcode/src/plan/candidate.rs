@@ -352,6 +352,7 @@ impl Context<'_> {
             size => size,
         };
         let size = ladder::inside(size, server.largest());
+        let frame_rate = video.frame_rate.map(ladder::frame_rate);
         let mut targets = Vec::new();
         let mut add = |codec: VideoCodec, transfer, bit_depth| {
             let fitting = fit::largest(
@@ -359,7 +360,7 @@ impl Context<'_> {
                 codec.name(),
                 bit_depth,
                 size,
-                video.frames_per_second(),
+                frame_rate.map(|rate| rate.value()),
             );
             let Some((size, most)) = fitting else {
                 return;
@@ -370,7 +371,7 @@ impl Context<'_> {
                 height: size.1,
                 transfer,
                 bit_depth,
-                frame_rate: video.frame_rate,
+                frame_rate,
                 bit_rate: self
                     .rate(codec, size, transfer)
                     .min(most.unwrap_or(u64::MAX)),

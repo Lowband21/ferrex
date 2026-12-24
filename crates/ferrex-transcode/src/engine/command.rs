@@ -228,10 +228,16 @@ impl Job<'_> {
                     command.args(["-itsoffset", &start]);
                     command.arg("-i").arg(local_file(path));
                 }
+                let film_has = track.frames_per_second().unwrap_or(0.0);
+                let fewer = target.frame_rate;
+                let fewer = fewer.filter(|one| one.value() < film_has * 0.9);
+                let fewer =
+                    fewer.map(|one| format!("fps={}/{},", one.0, one.1));
                 // Both `trim` and the encoder would round times to a unit of
                 // their own, which can be as long as a picture.
                 let filter = format!(
-                    "settb=AVTB,trim=start={:.4},{}{}",
+                    "{}settb=AVTB,trim=start={:.4},{}{}",
+                    fewer.unwrap_or_default(),
                     edge - EARLY,
                     colours::complete(track),
                     recipe.filter

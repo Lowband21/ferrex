@@ -15,6 +15,8 @@ Ferrex plays a film as it is wherever it can. When a device cannot play a file, 
 | An HDR screen | Converts the picture to SDR | HDR |
 | A fast enough connection | Sends a smaller picture until the connection recovers | Detail |
 
+A converted picture has at most 60 frames a second, since few screens show more.
+
 The player says in a few words what it shows. Its info icon tells the details and the reason.
 
 Converting a picture is hard work. Graphics hardware from Intel, AMD, NVIDIA or Apple does it several times faster than a processor, and the server uses it without any settings as soon as it has access. Without graphics hardware the processor does everything. It needs about eight threads for one HD film, and with fewer the picture gets smaller.

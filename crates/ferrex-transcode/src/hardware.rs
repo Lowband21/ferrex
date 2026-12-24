@@ -145,27 +145,26 @@ impl Unit {
                 None => threads_for(wanted) / threads as f64,
             });
         }
-        let mut tasks = vec![encoding];
+        // Decoder, filters and encoder work side by side; the slowest decides.
+        let writes = encoding.pixels().written * self.speeds.get(&encoding)?;
+        let mut most =
+            (wanted.read / self.reads(wanted)).max(wanted.written / writes);
+        let mut filters = Vec::new();
         if wanted.recolours {
-            tasks.push(Task::Sdr);
+            filters.push(Task::Sdr);
         }
         if wanted.interlaced {
-            tasks.push(Task::Interlaced);
+            filters.push(Task::Interlaced);
         }
-        if wanted.av1 && self.speeds.contains_key(&Task::Av1) {
-            tasks.push(Task::Av1);
+        for task in filters {
+            let tried = task.pixels();
+            let work =
+                (wanted.read / tried.read).max(wanted.written / tried.written);
+            most = most.max(work / self.speeds.get(&task)?);
         }
         // Real films have grain and movement, which trials lack.
         const HARDER: f64 = 1.25;
-        let mut most: f64 = 0.0;
-        for task in tasks {
-            let speed = self.speeds.get(&task)?;
-            let tried = task.pixels();
-            // Decoder and encoder work side by side; the slower one decides.
-            let share =
-                (wanted.read / tried.read).max(wanted.written / tried.written);
-            most = most.max(share / speed * HARDER);
-        }
+        most *= HARDER;
         if wanted.drawn {
             // One thread of the processor does most of that. A machine with
             // many has faster ones.
@@ -173,6 +172,20 @@ impl Unit {
             most = most.max(wanted.written / able);
         }
         Some(most)
+    }
+
+    /// Millions of pixels a second that a graphics device reads at least of
+    /// such a film. Trials in HD mostly show how fast its encoder is, and
+    /// those in 4K more of its decoder.
+    fn reads(&self, wanted: Pixels) -> f64 {
+        // NVIDIA's decoders do H.264 and AV1 at 0.6 times the speed of HEVC.
+        const OTHER_THAN_HEVC: f64 = 0.6;
+        let shown = self.speeds.iter().map(|(task, speed)| {
+            let tried = task.pixels();
+            let same = wanted.hevc || !tried.hevc;
+            tried.read * speed * if same { 1.0 } else { OTHER_THAN_HEVC }
+        });
+        shown.fold(0.0, f64::max)
     }
 }
 
@@ -185,8 +198,8 @@ struct Pixels {
     codec: VideoCodec,
     recolours: bool,
     interlaced: bool,
-    /// Read from AV1.
-    av1: bool,
+    /// Read from HEVC.
+    hevc: bool,
     /// Subtitles are drawn into it.
     drawn: bool,
     /// Nothing but flat colours.
@@ -196,16 +209,17 @@ struct Pixels {
 impl Pixels {
     fn of(source: &VideoTrack, target: &VideoTarget) -> Self {
         let rate = source.frames_per_second().unwrap_or(25.0);
+        let kept = target.frame_rate.map_or(rate, |one| one.value().min(rate));
         let million = |width: u32, height: u32| {
-            f64::from(width) * f64::from(height) * rate / 1e6
+            f64::from(width) * f64::from(height) / 1e6
         };
         Self {
-            read: million(source.width, source.height),
-            written: million(target.width, target.height),
+            read: million(source.width, source.height) * rate,
+            written: million(target.width, target.height) * kept,
             codec: target.codec,
             recolours: recolours(source, target),
             interlaced: source.interlaced,
-            av1: source.codec == "av1",
+            hevc: source.codec == "hevc",
             drawn: target.burn.is_some(),
             plain: false,
         }
@@ -680,7 +694,7 @@ fn rate(target: &VideoTarget) -> impl Iterator<Item = String> {
 mod tests {
     use super::*;
     use devices::Device;
-    use ferrex_model::playback::plan::Quality;
+    use ferrex_model::playback::{facts::Ratio, plan::Quality};
 
     /// What a common build of FFmpeg has.
     const COMMON: &str = "libx264 libx265 zscale tonemap";
@@ -786,6 +800,33 @@ mod tests {
             let now = now.now(Path::new("film")).await;
             let made = now.convert(&film, &wanted).map(|one| one.height);
             assert_eq!(made, height, "{threads} threads, {}", film.width);
+        }
+    }
+
+    #[tokio::test]
+    async fn trials_in_4k_show_how_fast_a_device_reads() {
+        // Of Intel's UHD 630 and of a small AMD device.
+        let intel = [14.8, 5.6, 1.3, 6.7, 13.6];
+        let amd = [7.4, 11.3, 2.7, 3.1, 7.3];
+        let to_sdr = target(VideoCodec::H264, 1920, Transfer::Sdr);
+        let to_hdr = target(VideoCodec::Hevc, 1920, Transfer::Pq);
+        for (speeds, rate, wanted, manages) in [
+            (intel, 60, &to_sdr, true),
+            (intel, 60, &to_hdr, true),
+            (intel, 120, &to_sdr, false),
+            (amd, 60, &to_sdr, false),
+        ] {
+            let tasks = TESTED.iter().map(|one| one.0).zip(speeds);
+            let unit = graphics(0, &tasks.collect::<Vec<_>>());
+            let routes = routes(4, vec![unit, processor()]);
+            let film = VideoTrack {
+                frame_rate: Some(Ratio(rate, 1)),
+                ..film("hevc", 3840, "pq")
+            };
+            let now = routes.now(Path::new("film")).await;
+            let made = now.convert(&film, wanted);
+            let expected = manages.then(|| wanted.clone());
+            assert_eq!(made, expected, "{speeds:?} at {rate}");
         }
     }
 

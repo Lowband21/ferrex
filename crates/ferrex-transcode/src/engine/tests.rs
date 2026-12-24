@@ -17,7 +17,7 @@ use crate::{
 };
 use bytes::Bytes;
 use ferrex_model::playback::{
-    facts::{DolbyVision, Transfer},
+    facts::{DolbyVision, Ratio, Transfer},
     plan::SubtitleChoice,
 };
 use std::{
@@ -708,7 +708,8 @@ async fn a_recording_starts_where_it_is_told_to() {
 }
 
 /// Old files: times counted in pictures, sound at other rates, and pictures
-/// that begin a little after the film.
+/// that begin a little after the film. And one with twice as many pictures as
+/// are kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn odd_rates_and_starts_do_not_move_anything() {
     let directory = tempfile::tempdir().unwrap();
@@ -720,6 +721,7 @@ async fn odd_rates_and_starts_do_not_move_anything() {
         ("ntsc.avi", "30000/1001", 32_000, &old, 900),
         ("hires.mkv", "25", 96_000, &plain, 750),
         ("late.mkv", "24000/1001", 44_100, &plain, 720),
+        ("fast.mkv", "96000/1001", 48_000, &plain, 1439),
     ] {
         let path = directory.path().join(name);
         let film = Film {
@@ -746,8 +748,11 @@ async fn odd_rates_and_starts_do_not_move_anything() {
         let now = now().await;
         let tools = tools();
         let found = inspect(&tools, &path, Effort::Thorough).await.unwrap();
-        let h264 =
-            || open(&path, &found, &now, small(VideoCodec::H264), Some(STEREO));
+        let mut target = small(VideoCodec::H264);
+        if let ("fast.mkv", VideoForm::Encode(one)) = (name, &mut target) {
+            one.frame_rate = Ratio::new(48_000, 1001);
+        }
+        let h264 = || open(&path, &found, &now, target.clone(), Some(STEREO));
         let [seen, heard] = every_start(name, h264).await;
         assert!(count(&seen).abs_diff(pictures) <= 1, "{name}");
         // MP3 fills up its last block.

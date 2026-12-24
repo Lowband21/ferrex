@@ -474,6 +474,14 @@ fn a_picture_too_large_or_fast_for_a_decoder_is_shrunk_to_fit() {
     assert_eq!(kinds(&plan), [ReasonKind::FrameRate]);
     let target = encoded(&plan);
     assert_eq!((target.width, target.height), (1356, 762));
+    // It gets no smaller for the slow motion of a phone. Three of four
+    // pictures are left out instead.
+    let slow = film(|facts| facts.video[0].frame_rate = Ratio::new(240, 1));
+    let target = encoded(&answer(&slow, &asks(basic()))).clone();
+    assert_eq!(
+        (target.frame_rate, target.height),
+        (Ratio::new(240, 4), 762)
+    );
 
     // Its H.264 decoder stops at 1080p, but HEVC fills the screen.
     let mut television = basic();
