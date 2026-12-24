@@ -573,6 +573,7 @@ public final class AdministrationListPage {
 
     /// Android `permissionLabel`: "users:manage_roles" reads "Users manage roles".
     public static func permissionLabel(_ name: String) -> String {
+        if name == "users:share_with" { return "Share with specific users" }
         let spaced = name.replacingOccurrences(of: ":", with: " ").replacingOccurrences(of: "_", with: " ")
         return spaced.prefix(1).uppercased() + spaced.dropFirst()
     }

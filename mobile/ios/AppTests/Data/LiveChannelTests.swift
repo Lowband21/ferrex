@@ -41,6 +41,39 @@ final class LiveChannelTests: XCTestCase {
     }
 
     @MainActor
+    func testReceivedChannelCanOpenButCannotSendAnArchiveCommand() async throws {
+        let fixture = CorpusDataFixture()
+        await fixture.ready()
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: ClientCoreCorpus.channelDirectory.body) as? [String: Any])
+        var rows = try XCTUnwrap(envelope["data"] as? [[String: Any]])
+        var first = try XCTUnwrap(rows[0]["definition"] as? [String: Any])
+        first["access"] = ["visibility": "shared", "is_owner": false]
+        rows[0]["definition"] = first
+        envelope["data"] = rows
+        fixture.json.answer(root + "/capabilities", corpus: ClientCoreCorpus.channelCapabilities)
+        fixture.json.answer(root, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        fixture.json.answer(mode, NativeResponse(status: 404))
+        fixture.data.makeRequestID = { LibraryFixtures.id(0xbeef) }
+        let features = fixture.data.features
+        let directory = try await features.channels(in: XCTUnwrap(fixture.data.featureSession))
+        let card = try XCTUnwrap(directory.cards.first)
+        XCTAssertEqual(directory.access[card.id]?.visibility, .shared)
+        XCTAssertFalse(directory.canEdit(card))
+        XCTAssertTrue(directory.canEdit(directory.cards[1]))
+        envelope["data"] = rows[0]
+        fixture.json.answer(root + "/" + card.id, NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: envelope)))
+        fixture.json.answer(resolve, corpus: ClientCoreCorpus.movieReference)
+        let opened = try await features.channel(card, from: directory)
+        XCTAssertEqual(opened?.rows.first?.route?.item.media, id(0x110))
+        let before = fixture.json.paths()
+        do {
+            _ = try await features.archiveChannel(card, from: directory)
+            XCTFail("A viewer cannot archive the owner's programme")
+        } catch ChannelDeliveryError.changed {}
+        XCTAssertEqual(fixture.json.paths(), before)
+    }
+
+    @MainActor
     func testChannelArtChecksTheCurrentGrantAndNeverRetriesALostAcknowledgement() async throws {
         let fixture = CorpusDataFixture()
         let directory = try await load(fixture)

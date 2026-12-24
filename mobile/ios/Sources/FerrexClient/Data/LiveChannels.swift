@@ -11,6 +11,13 @@ struct ChannelDirectory: Sendable {
     let client: ChannelClientHandle
     let cards: [ChannelCard]
     let mode: ChannelModeView?
+    var access: [String: SharingAccess] = [:]
+
+    /// Earlier servers returned only channels the viewer owned. A managed
+    /// action must still target the same card from this guide visit.
+    func canEdit(_ card: ChannelCard) -> Bool {
+        cards.contains(card) && access[card.id]?.isOwner != false
+    }
 }
 
 struct ChannelRow: Sendable, Identifiable, Equatable {
@@ -108,7 +115,10 @@ extension LiveFeatureData {
     func channels(in session: FeatureSession) async throws -> ChannelDirectory {
         let data = try current(session)
         let client = try await guideClient(in: session)
-        let cards = try await channelCards(client, in: session)
+        let (cards, access) = try await data.feature(client.directory(), in: session) { answer in
+            let cards = try client.cards(status: answer.status, retryAfter: answer.retryAfter, body: answer.body)
+            return (cards, try SharingAccess.channels(answer.body))
+        }
         guard let device = data.verifiedIdentity?.deviceID.uuidString.lowercased() else { throw NativeRequestError.stale }
         let mode: ChannelModeView?
         do {
@@ -119,7 +129,7 @@ extension LiveFeatureData {
             mode = nil
         }
         try data.requireCurrent(session)
-        return ChannelDirectory(session: session, client: client, cards: cards, mode: mode)
+        return ChannelDirectory(session: session, client: client, cards: cards, mode: mode, access: access)
     }
 
     func channelHistory(_ card: ChannelCard, from directory: ChannelDirectory, cursor: String?) async throws -> ChannelHistory {
@@ -306,7 +316,7 @@ extension LiveFeatureData {
                         replacing card: ChannelCard) async throws -> ChannelConfirmation {
         let data = try current(directory.session)
         guard directory.session.fullAccess, !data.repository.state.libraryAccessRefused,
-              !card.archived, !card.unavailable, directory.cards.contains(card) else { throw ChannelDeliveryError.changed }
+              !card.archived, !card.unavailable, directory.canEdit(card) else { throw ChannelDeliveryError.changed }
         let draft = try saved.preview(grant: directory.session.grant, base: card.base, title: title)
         return try await channelPreview(draft, in: directory.session)
     }
@@ -314,7 +324,7 @@ extension LiveFeatureData {
     func previewChannel(title: String, collection: CollectionHeader, from directory: ChannelDirectory,
                         replacing: ChannelCard? = nil, limit: UInt16? = nil) async throws -> ChannelConfirmation {
         let client = directory.client
-        guard collection.owned, replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
+        guard collection.visibility != nil, replacing.map({ directory.canEdit($0) }) ?? true else { throw ChannelDeliveryError.refused }
         let draft = try client.collection(title: title, collection: collection.id, limit: limit ?? client.support().maxEntries,
                                           base: replacing?.base)
         return try await channelPreview(draft, in: directory.session)
@@ -324,7 +334,7 @@ extension LiveFeatureData {
                         replacing: ChannelCard?, limit: UInt16) async throws -> ChannelConfirmation {
         let data = try current(directory.session)
         guard !data.repository.state.libraryAccessRefused,
-              replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
+              replacing.map({ directory.canEdit($0) }) ?? true else { throw ChannelDeliveryError.refused }
         let draft = try directory.client.filtered(title: title, filter: filter, limit: limit, base: replacing?.base)
         return try await channelPreview(draft, in: directory.session)
     }
@@ -332,7 +342,7 @@ extension LiveFeatureData {
     func previewChannel(title: String, items: [ItemKey], from directory: ChannelDirectory,
                         replacing: ChannelCard? = nil, limit: UInt16? = nil) async throws -> ChannelConfirmation {
         let session = directory.session
-        guard session.fullAccess, (1...50).contains(items.count), replacing.map({ directory.cards.contains($0) }) ?? true else {
+        guard session.fullAccess, (1...50).contains(items.count), replacing.map({ directory.canEdit($0) }) ?? true else {
             throw ChannelDeliveryError.refused
         }
         let client = directory.client
@@ -347,7 +357,7 @@ extension LiveFeatureData {
 
     func previewChannel(title: String, schedule: ChannelSchedule, from directory: ChannelDirectory,
                         replacing: ChannelCard? = nil, edits: [ChannelEpisodeEdit] = []) async throws -> ChannelConfirmation {
-        guard replacing.map({ directory.cards.contains($0) }) ?? true else { throw ChannelDeliveryError.refused }
+        guard replacing.map({ directory.canEdit($0) }) ?? true else { throw ChannelDeliveryError.refused }
         let draft: ChannelDraftHandle
         if !edits.isEmpty || (directory.client.extras().episodes && schedule.sources.contains { $0.progress != .ordinary }) {
             draft = try directory.client.chooseEpisodes(title: title, schedule: schedule, base: replacing?.base, edits: edits)
@@ -380,7 +390,7 @@ extension LiveFeatureData {
     }
 
     func archiveChannel(_ card: ChannelCard, from directory: ChannelDirectory) async throws -> ChannelChange {
-        guard directory.cards.contains(card) else { throw ChannelDeliveryError.changed }
+        guard directory.canEdit(card) else { throw ChannelDeliveryError.changed }
         let command = try directory.client.archive(base: card.base, archived: !card.archived)
         return try await submitChannel(command, in: directory.session)
     }
@@ -438,7 +448,7 @@ extension LiveFeatureData {
         if !Task.isCancelled, visit.client.support().collections, sources.contains(where: { $0.kind == .collection }),
            let headers = try? await directory(in: session) {
             for source in sources where source.kind == .collection {
-                names[source.sourceId] = headers.first { $0.id == source.target && $0.owned && $0.personal }?.title
+                names[source.sourceId] = headers.first { $0.id == source.target && $0.visibility != nil }?.title
             }
         }
         guard !Task.isCancelled, (try? current(session)) != nil else { return [:] }

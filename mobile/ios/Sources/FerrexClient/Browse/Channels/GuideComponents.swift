@@ -178,6 +178,7 @@ struct GuideRow: View {
     let mode: ChannelModeView?
     var visit: UUID? = nil
     var programme: String? = nil
+    var access: SharingAccess? = nil
     let open: () -> Void
     let archive: () -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -206,6 +207,10 @@ struct GuideRow: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(card.kindText).font(.caption.weight(.medium)).foregroundStyle(GuideInk.accent)
                         Text(card.title).font(.headline).foregroundStyle(ShellPalette.text)
+                        if let access, access.visibility != .owner {
+                            Text(access.isOwner ? access.visibility.name : "\(access.visibility.name) · View only")
+                                .font(.caption).foregroundStyle(GuideInk.quiet)
+                        }
                         if let note { Text(note).font(.subheadline).foregroundStyle(GuideInk.quiet) }
                         if !card.archived, !card.unavailable, let saved, saved.item != nil,
                            saved.phase == .paused || saved.phase == .playing {
@@ -224,7 +229,7 @@ struct GuideRow: View {
             .accessibilityHint(card.archived ? "Restore channel" : "Open programme")
             if card.archived {
                 Button("Restore", action: archive).disabled(card.unavailable)
-            } else {
+            } else if access?.isOwner != false {
                 Menu {
                     Button("Open channel", systemImage: "rectangle.stack", action: open).disabled(card.unavailable)
                     if mode?.active == card.id {

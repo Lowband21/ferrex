@@ -309,7 +309,7 @@ final class ChannelEditorModel {
             do {
                 let headers = try await features.directory(in: session)
                 try data.requireCurrent(session)
-                collections = headers.filter { $0.owned && $0.personal }
+                collections = headers.filter { $0.visibility != nil }
                 collectionsFailed = false
                 for source in sources where source.kind == .collection {
                     names[source.sourceId] = collections.first { $0.id == source.target }?.title

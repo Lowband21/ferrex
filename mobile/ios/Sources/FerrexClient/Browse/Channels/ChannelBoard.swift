@@ -56,6 +56,8 @@ struct ChannelBoard: View {
     @State private var supplement: GuideSupplement?
 
     private var card: ChannelCard { selection.detail.card }
+    private var access: SharingAccess? { directory.access[card.id] }
+    private var isOwner: Bool { access?.isOwner != false }
     private var display: GuideProgramme { GuideProgramme(selection, at: now) }
     private var session: ChannelSessionView? { selection.programme?.session }
     private var active: Bool { directory.mode?.active == card.id }
@@ -189,6 +191,7 @@ struct ChannelBoard: View {
         if session?.phase == .exhausted { return "You reached the end of this lineup." }
         if session?.phase == .needsAttention { return "Refresh to check the titles this channel can play." }
         if display.needsForecast { return "Refresh for a new preview of upcoming turns." }
+        if card.kind == .personal && !isOwner { return "New episodes join automatically." }
         return card.kind == .personal ? "New episodes join automatically. Edit sources to add more to watch." :
             "There are no playable titles in this lineup."
     }
@@ -235,6 +238,14 @@ struct ChannelBoard: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if isOwner {
+                VisibilityButton(features: features, session: directory.session, item: .channel(card.id),
+                                 title: card.title, current: access?.visibility, changed: refresh)
+                    .disabled(busy)
+            } else if let access {
+                Label("\(access.visibility.name) · View only", systemImage: "person.2")
+                    .font(.callout).foregroundStyle(GuideInk.quiet)
+            }
             if let schedule = selection.detail.schedule {
                 Text("Schedule").font(.headline).accessibilityAddTraits(.isHeader)
                 Text(schedule.subtitle).foregroundStyle(GuideInk.quiet)
@@ -242,17 +253,19 @@ struct ChannelBoard: View {
                     GuideScheduleSources(features: features, directory: directory, sources: schedule.sources)
                         .id("\(directory.visit)-\(card.id)-\(card.revision)")
                 }
-                if card.following, schedule.sources.contains(where: { $0.kind == .series && $0.progress == .ordinary }) {
+                if isOwner, card.following, schedule.sources.contains(where: { $0.kind == .series && $0.progress == .ordinary }) {
                     Text("To stop following a series, edit the sources. Remove each copy that uses normal viewing progress and save.").font(.callout).foregroundStyle(GuideInk.quiet)
                 }
-                Button("Edit sources & schedule", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
-            } else if selection.detail.lineup != nil || selection.savedSource != nil {
+                if isOwner {
+                    Button("Edit sources & schedule", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
+                }
+            } else if isOwner && (selection.detail.lineup != nil || selection.savedSource != nil) {
                 Button("Edit saved lineup", systemImage: "slider.horizontal.3", action: edit).disabled(busy)
             } else {
                 Label("This channel uses saved programming. Its source settings are read-only here.",
                       systemImage: "lock").font(.callout).foregroundStyle(GuideInk.quiet)
             }
-            if !card.archived, !card.unavailable, let art, art.visit == directory.visit, art.service != nil {
+            if isOwner, !card.archived, !card.unavailable, let art, art.visit == directory.visit, art.service != nil {
                 Button("Edit artwork", systemImage: "photo.on.rectangle.angled") {
                     art.editing = true
                     coverEditor = true

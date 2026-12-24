@@ -52,7 +52,13 @@ private struct CollectionList: View {
                             guard let id = BrowseID(row.id), features.session == session else { return }
                             navigator.openCollection(id, title: row.title, caller: navigator.caller, leaving: nil)
                         } label: {
-                            Label(row.title, systemImage: "square.stack")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(row.title, systemImage: "square.stack")
+                                if let value = row.visibility, let audience = ItemVisibility(rawValue: value), audience != .owner {
+                                    Text(row.owned ? audience.name : "\(audience.name) · View only")
+                                        .font(.caption).foregroundStyle(ShellPalette.muted)
+                                }
+                            }
                         }
                         .listRowBackground(ShellPalette.bar)
                     }
@@ -60,6 +66,15 @@ private struct CollectionList: View {
             case .members(let header, let rows):
                 List {
                     Section(header.title) {
+                        if let value = header.visibility, let audience = ItemVisibility(rawValue: value) {
+                            if header.owned, session.fullAccess {
+                                VisibilityButton(features: features, session: session, item: .collection(header.id),
+                                                 title: header.title, current: audience, changed: features.didSaveCollection)
+                            } else if !header.owned {
+                                Label("\(audience.name) · View only", systemImage: "person.2")
+                                    .font(.callout).foregroundStyle(ShellPalette.muted)
+                            }
+                        }
                         if header.owned, features.canSaveCollections {
                             Button("Edit collection") {
                                 guard features.session == session else { return }

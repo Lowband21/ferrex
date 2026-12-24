@@ -545,7 +545,7 @@ private struct ChannelCollectionPicker: View {
     var body: some View {
         List {
             if model.collections.isEmpty {
-                Text(model.collectionsFailed ? "Collections couldn’t be loaded." : "No private collections available.")
+                Text(model.collectionsFailed ? "Collections couldn’t be loaded." : "No collections available.")
                 Button("Refresh collections", action: retry)
             }
             ForEach(model.collections.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }, id: \.id) { header in

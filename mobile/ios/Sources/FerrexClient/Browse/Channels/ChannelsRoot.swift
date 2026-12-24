@@ -268,7 +268,7 @@ private struct ChannelList: View {
             }
         }
         ForEach(matching, id: \.id) { card in
-            GuideRow(card: card, mode: directory.mode, visit: directory.visit, programme: titles[card.id], open: { open(card, from: directory) }, archive: {
+            GuideRow(card: card, mode: directory.mode, visit: directory.visit, programme: titles[card.id], access: directory.access[card.id], open: { open(card, from: directory) }, archive: {
                 if draft?.replacing?.id == card.id { message = "Finish editing this channel before archiving it." }
                 else { archive = card }
             })
@@ -384,6 +384,7 @@ private struct ChannelList: View {
 
     private func begin(_ intent: ChannelEditorIntent) {
         guard let directory, !busy, features.session == session else { return }
+        if case .editing(let item) = intent, !directory.canEdit(item.detail.card) { return }
         if let draft {
             guard case .editing(let item) = intent, draft.replacing?.id == item.detail.card.id else {
                 message = "Continue or discard your draft in Channels before editing another channel."

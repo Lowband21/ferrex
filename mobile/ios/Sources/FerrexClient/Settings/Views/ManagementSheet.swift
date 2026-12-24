@@ -65,6 +65,10 @@ struct ManagementSheet: View {
         let account = "@\(form.username)"
         return switch action {
         case .control(let run, _): "\(form.library?.settings.name ?? run.library) · \(run.id)"
+        case .permission("users:share_with", true):
+            "Allow \(account) to see other active users’ names and choose who can access their collections and channels."
+        case .permission("users:share_with", false):
+            "Hide the people picker for \(account). Existing selections stay in effect until the owner changes visibility."
         case .permission(let name, _): "\(account) · \(name)"
         case .end(let row): "\(account) · \(row.deviceName ?? "Unknown device") · \(row.id)"
         case .removeUser: "\(account) will be deleted. This cannot be undone."
@@ -119,7 +123,7 @@ struct ManagementSheet: View {
                         Button("Grant") { confirmation = .permission(permission.name, true) }
                         Button("Deny") { confirmation = .permission(permission.name, false) }
                     } label: {
-                        LabeledContent(permission.name, value: access.granted.contains(permission.name) ? "Granted" :
+                        LabeledContent(permission.name == "users:share_with" ? AdministrationListPage.permissionLabel(permission.name) : permission.name, value: access.granted.contains(permission.name) ? "Granted" :
                                        (access.denied.contains(permission.name) ? "Denied" : "Not set"))
                     }
                 }
