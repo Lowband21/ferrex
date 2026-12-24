@@ -7,7 +7,10 @@
 use ferrex_core::{
     api::{
         routes::{utils::replace_param, v1},
-        types::collections::*,
+        types::{
+            collections::*,
+            native_capabilities::{FIRST_HOME_V1, HomeServiceCapabilities},
+        },
     },
     player_prelude::{
         ApiResponse, AuthToken, AuthenticatedDevice, ConfirmClaimRequest,
@@ -141,6 +144,29 @@ enum Reachability {
 
 type ContentAccessReceipt = crate::content_access::ContentAccessReceipt;
 
+#[derive(Default)]
+struct AccessPublication {
+    current: Option<(u64, ContentAccessReceipt)>,
+    first_home: Option<FirstHomeOffer>,
+}
+
+impl AccessPublication {
+    fn receipt(&self, generation: u64) -> Option<&ContentAccessReceipt> {
+        let (login, receipt) = self.current.as_ref()?;
+        (*login == generation
+            && receipt.is_current(crate::content_access::now()))
+        .then_some(receipt)
+    }
+}
+
+/// One optional protocol answer for the exact verification response. It
+/// cannot authorize a read. Only the lifecycle publishes a usable receipt.
+struct FirstHomeOffer {
+    generation: u64,
+    snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot,
+    home: HomeServiceCapabilities,
+}
+
 /// API client with authentication support
 #[derive(Clone)]
 pub struct ApiClient {
@@ -161,7 +187,7 @@ pub struct ApiClient {
     session_generation: Arc<AtomicU64>,
     /// The connection lifecycle's verified receipt and the login it was
     /// verified for (D6). Every other reader of content access takes it here.
-    verified: Arc<parking_lot::RwLock<Option<(u64, ContentAccessReceipt)>>>,
+    verified: Arc<parking_lot::RwLock<AccessPublication>>,
     /// The connection lifecycle's epoch, stamped on every signal below.
     connection_epoch: Arc<AtomicU64>,
     /// Counts token publications: a 401 report names the token it answered.
@@ -297,7 +323,7 @@ impl ApiClient {
             refresh_callback: Arc::new(parking_lot::RwLock::new(None)),
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
-            verified: Arc::new(parking_lot::RwLock::new(None)),
+            verified: Default::default(),
             connection_epoch: Arc::new(AtomicU64::new(0)),
             token_revision: Arc::new(AtomicU64::new(0)),
             signals: tokio::sync::broadcast::channel(64).0,
@@ -401,6 +427,7 @@ impl ApiClient {
     /// Construct the replacement only through the ordinary application factory.
     pub fn retire_endpoint(&self) {
         self.retired.store(true, Ordering::SeqCst);
+        self.verified.write().first_home = None;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
     }
@@ -1018,6 +1045,7 @@ impl ApiClient {
         self.invalidate_companion_sessions();
         self.index_capabilities.invalidate();
         self.guide_capabilities.invalidate();
+        self.verified.write().first_home = None;
         *store = if self.is_retired() { None } else { token };
     }
 
@@ -2268,6 +2296,7 @@ impl ApiClient {
     > {
         use crate::content_access::{CONTENT_ACCESS_PATH, LeaseRequest};
         use ferrex_presentation::connection_lifecycle::ConnectionFailure;
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let token = self
             .get_token()
             .await
@@ -2277,6 +2306,10 @@ impl ApiClient {
             .get(self.build_url(CONTENT_ACCESS_PATH))
             .bearer_auth(&token.access_token)
             .header(reqwest::header::CACHE_CONTROL, "no-cache, no-store");
+        let first = self.verified.read().receipt(generation).is_none();
+        if first {
+            request = request.header(FIRST_HOME_V1, "1");
+        }
         let lease = LeaseRequest::begin(nonce);
         for (name, value) in lease.headers() {
             request = request.header(name, value);
@@ -2295,7 +2328,7 @@ impl ApiClient {
             .bytes()
             .await
             .map_err(|_| ConnectionFailure::Network)?;
-        let reply = lease
+        let (reply, home) = lease
             .decode(&body)
             .map_err(|_| ConnectionFailure::Invalid)?;
         if self
@@ -2304,7 +2337,39 @@ impl ApiClient {
         {
             return Err(ConnectionFailure::Invalid);
         }
+        if first && token.user_id == Some(reply.snapshot.account_id) {
+            let mut publication = self.verified.write();
+            if !self.is_retired()
+                && self.session_generation.load(Ordering::SeqCst) == generation
+            {
+                publication.first_home = home.map(|home| FirstHomeOffer {
+                    generation,
+                    snapshot: reply.snapshot.clone(),
+                    home,
+                });
+            }
+        }
         Ok(reply)
+    }
+
+    pub(crate) fn take_first_home(
+        &self,
+        lineage: &NativeLineage,
+        authority: &ContentAccessReceipt,
+    ) -> Option<HomeServiceCapabilities> {
+        self.check_native_lineage(lineage, crate::history::Delivery::ReadOnly)
+            .ok()?;
+        let mut publication = self.verified.write();
+        if publication.receipt(lineage.generation())? != authority {
+            return None;
+        }
+        publication
+            .first_home
+            .take_if(|offer| {
+                offer.generation == lineage.generation()
+                    && &offer.snapshot == authority.snapshot()
+            })
+            .map(|offer| offer.home)
     }
 
     /// The connection lifecycle's `ProbeServer` (D6): the unauthenticated
@@ -2347,11 +2412,22 @@ impl ApiClient {
         receipt: Option<ContentAccessReceipt>,
     ) {
         let generation = self.session_generation.load(Ordering::SeqCst);
-        *self.verified.write() = receipt
+        let mut publication = self.verified.write();
+        publication.current = receipt
             .filter(|r| {
                 self.expected_server_id.is_none_or(|id| id == r.server_id)
             })
             .map(|receipt| (generation, receipt));
+        // A withdrawal or replacement retires the offer even if the old
+        // snapshot subsequently becomes available again.
+        if publication.first_home.as_ref().is_some_and(|offer| {
+            publication.current.as_ref().is_none_or(|(login, grant)| {
+                offer.generation != *login
+                    || &offer.snapshot != grant.snapshot()
+            })
+        }) {
+            publication.first_home = None;
+        }
     }
 
     /// The lifecycle's current receipt for this login. Nothing is requested.
@@ -2420,14 +2496,7 @@ impl ApiClient {
         if self.is_retired() {
             return None;
         }
-        self.verified
-            .read()
-            .as_ref()
-            .filter(|(login, receipt)| {
-                *login == generation
-                    && receipt.is_current(crate::content_access::now())
-            })
-            .map(|(_, receipt)| receipt.clone())
+        self.verified.read().receipt(generation).cloned()
     }
 
     /// The current token's publication: every token set or refreshed counts

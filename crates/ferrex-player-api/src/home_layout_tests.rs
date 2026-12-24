@@ -468,6 +468,7 @@ fn home_sequence_server(
     let url = format!("http://{}", listener.local_addr().unwrap());
     let thread = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
+        let mut verifying_login = true;
         for (body, path) in replies {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut socket = loop {
@@ -503,6 +504,15 @@ fn home_sequence_server(
                     .contains("authorization: bearer captured\r\n")
             );
             assert!(!request.to_ascii_lowercase().contains("content-length:"));
+            if path == crate::content_access::CONTENT_ACCESS_PATH {
+                let lower = request.to_ascii_lowercase();
+                assert_eq!(
+                    lower.contains("ferrex-first-home-v1: 1\r\n"),
+                    verifying_login
+                );
+                verifying_login = false;
+                assert!(lower.contains("x-ferrex-content-lease: 2\r\n"));
+            }
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
             let _ = socket.write_all(&body);
         }
@@ -1662,6 +1672,136 @@ async fn native_capabilities_choose_one_home_evaluation_for_new_and_legacy_serve
             serde_json::to_value(response.wire.rows).unwrap(),
             serde_json::to_value(expected.rows).unwrap()
         );
+        server.join().unwrap();
+    }
+}
+
+/// Negotiate through real verification and Home requests. Only publication
+/// of the exact accepted receipt can enable the single-use shortcut.
+#[tokio::test]
+async fn first_home_offer_requires_a_published_match_and_is_consumed_once() {
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+    const RENEW: &str = "fedcba9876543210fedcba9876543210";
+    for case in [
+        "match",
+        "legacy",
+        "unknown",
+        "malformed",
+        "wrong_echo",
+        "unpublished",
+        "replaced",
+        "new_login",
+        "withdrawn",
+        "restored",
+        "no_lease",
+        "future_resume",
+    ] {
+        let mut read = request().negotiate_sources();
+        let mut access = serde_json::json!({
+            "status":"success","data":read.authority.snapshot(),
+            "lease":{"version":2,"request_nonce":NONCE,"server_now":read.authority.verified_at},
+            "first_home_v1":{"version":1,"channel_resume_version":1,"row_sources":ferrex_core::domain::home::source_support(true)}
+        });
+        match case {
+            "legacy" => {
+                access.as_object_mut().unwrap().remove("first_home_v1");
+            }
+            "no_lease" => {
+                access.as_object_mut().unwrap().remove("lease");
+            }
+            "future_resume" => {
+                access["first_home_v1"]["channel_resume_version"] = 2.into()
+            }
+            "unknown" => access["first_home_v1"]["version"] = 88.into(),
+            "malformed" => {
+                access["first_home_v1"]["row_sources"] = false.into()
+            }
+            "wrong_echo" => {
+                access["lease"]["request_nonce"] =
+                    "1123456789abcdef0123456789abcdef".into()
+            }
+            _ => {}
+        }
+        let account = read.authority.account_id;
+        let mut replies = vec![(
+            serde_json::to_vec(&access).unwrap(),
+            crate::content_access::CONTENT_ACCESS_PATH.into(),
+        )];
+        if case == "match" {
+            let url = concat!(
+                "/api/v1/home?include_hidden=true&limit=20",
+                "&sources_version=2&channel_resume_version=1"
+            );
+            replies.push((body(sources_v2_wire(&read)), url.into()));
+            // The next periodic verification must not request the offer
+            // again, or trust a server that sends it anyway.
+            let mut unsolicited = access.clone();
+            unsolicited["lease"]["request_nonce"] = RENEW.into();
+            replies.push((
+                serde_json::to_vec(&unsolicited).unwrap(),
+                crate::content_access::CONTENT_ACCESS_PATH.into(),
+            ));
+        }
+        if case == "replaced" {
+            let mut snapshot = read.authority.snapshot().clone();
+            snapshot.policy_revision += 1;
+            read.authority =
+                crate::testing::stubs::api::access_receipt(snapshot);
+        }
+        let legacy = serde_json::json!({
+            "status":"success",
+            "data":{"schema_version":1, "server_id":read.authority.server_id, "home":{"version":1}}
+        });
+        replies.push((
+            serde_json::to_vec(&legacy).unwrap(),
+            "/api/v1/native-capabilities".into(),
+        ));
+        let mut fallback = wire(&read);
+        fallback.authority.policy_revision = read.authority.policy_revision;
+        replies.push((
+            body(fallback),
+            "/api/v1/home?include_hidden=true&limit=20".into(),
+        ));
+        let (url, server) = home_sequence_server(replies);
+        let client = ApiClient::new(url);
+        client.set_token(Some(token(account, "captured"))).await;
+        let reply = client
+            .verify_content_access(NONCE.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply.snapshot).unwrap(),
+            access["data"]
+        );
+        if case == "new_login" {
+            client.set_token(Some(token(account, "captured"))).await;
+        }
+        if case == "withdrawn" {
+            client.publish_content_access(None);
+        }
+        if case == "restored" {
+            let mut changed = read.authority.snapshot().clone();
+            changed.corpus_revision += 1;
+            client.publish_content_access(Some(
+                crate::testing::stubs::api::access_receipt(changed),
+            ));
+        }
+        if case != "unpublished" {
+            client.publish_content_access(Some(read.authority.clone()));
+        }
+        if case == "match" {
+            let current = client.read_home_layout(read.clone()).await.unwrap();
+            assert_eq!(current.wire.schema_version, 2);
+            client
+                .verify_content_access(RENEW.to_owned())
+                .await
+                .unwrap();
+        }
+        let reply = client
+            .read_home_layout(read)
+            .await
+            .unwrap_or_else(|_| panic!("ordinary read after {case}"));
+        assert_eq!(reply.wire.schema_version, 1);
         server.join().unwrap();
     }
 }

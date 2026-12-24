@@ -3,7 +3,10 @@ mod write;
 use crate::{ApiClient, history::Delivery, media_cards::CardSessionFence};
 pub use ferrex_core::api::types::home::HomeResponse;
 use ferrex_core::{
-    api::types::{discovery::DiscoveryMediaType, home::*},
+    api::types::{
+        discovery::DiscoveryMediaType, home::*,
+        native_capabilities::NativeCapabilities,
+    },
     domain::{
         content_access::ContentAccessSnapshot,
         home::{CHANNELS_ROW, MAX_HOME_ROWS, MAX_SOURCE_HOME_ROWS},
@@ -285,9 +288,9 @@ fn invalid() -> RepositoryError {
     )
 }
 impl ApiClient {
-    /// Capture before polling. With source negotiation, two bounded GETs
-    /// (native capabilities, then Home) share one deadline; no refresh, retry,
-    /// redirect or mutation.
+    /// Capture before polling. Use the verified login's optional first Home
+    /// advertisement once. Otherwise the capabilities and Home GETs share one
+    /// deadline. No refresh, retry, redirect or mutation.
     pub fn read_home_layout(
         &self,
         mut request: HomeLayoutReadRequest,
@@ -311,20 +314,35 @@ impl ApiClient {
             let deadline = tokio::time::Instant::now()
                 + Duration::from_secs(HOME_LAYOUT_DEADLINE_SECONDS);
             if request.negotiate_sources {
-                let capabilities: ferrex_core::api::types::native_capabilities::NativeCapabilities =
-                    tokio::time::timeout_at(deadline, client.personal_request_bounded(
-                        &lineage, reqwest::Method::GET, ferrex_core::api::routes::v1::native::CAPABILITIES,
-                        &[], None, false, HOME_LAYOUT_MAX_RESPONSE_BYTES,
-                    )).await.map_err(|_| invalid())?.map_err(|_| invalid())?;
-                if capabilities.schema_version != 1
-                    || capabilities.server_id != request.authority.server_id
+                let home = if let Some(home) =
+                    client.take_first_home(&lineage, &request.authority)
                 {
-                    return Err(invalid());
-                }
-                let home = capabilities
-                    .home
-                    .filter(|home| home.version == 1)
-                    .ok_or_else(invalid)?;
+                    home
+                } else {
+                    let negotiate = client.personal_request_bounded(
+                        &lineage,
+                        reqwest::Method::GET,
+                        ferrex_core::api::routes::v1::native::CAPABILITIES,
+                        &[],
+                        None,
+                        false,
+                        HOME_LAYOUT_MAX_RESPONSE_BYTES,
+                    );
+                    let capabilities: NativeCapabilities =
+                        tokio::time::timeout_at(deadline, negotiate)
+                            .await
+                            .map_err(|_| invalid())?
+                            .map_err(|_| invalid())?;
+                    if capabilities.schema_version != 1
+                        || capabilities.server_id != request.authority.server_id
+                    {
+                        return Err(invalid());
+                    }
+                    capabilities
+                        .home
+                        .filter(|home| home.version == 1)
+                        .ok_or_else(invalid)?
+                };
                 request.sources_v2 = home
                     .row_sources
                     .as_ref()

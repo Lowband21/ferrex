@@ -9,7 +9,8 @@
 
 use crate::api_client::decode_api_response;
 use ferrex_core::{
-    api::types::ApiResponse, domain::content_access::ContentAccessSnapshot,
+    api::types::{ApiResponse, native_capabilities::HomeServiceCapabilities},
+    domain::content_access::ContentAccessSnapshot,
 };
 use ferrex_player_foundation::host_clock;
 use ferrex_presentation::{
@@ -95,7 +96,8 @@ impl LeaseRequest {
     pub(crate) fn decode(
         &self,
         body: &[u8],
-    ) -> Result<VerifyReply, LeaseError> {
+    ) -> Result<(VerifyReply, Option<HomeServiceCapabilities>), LeaseError>
+    {
         let decode =
             |error: serde_json::Error| LeaseError::Decode(error.to_string());
         let mut value: serde_json::Value =
@@ -114,15 +116,42 @@ impl LeaseRequest {
                 }
             }
         };
+        // An unrecognized optional feature must have no effect on the
+        // lifecycle's verdict. Only correlate it with this request here.
+        let echoed = matches!(
+            &lease,
+            LeaseReply::Lease { version: 2, request_nonce, .. }
+                if request_nonce == &self.nonce
+        );
+        let home = if echoed {
+            value
+                .as_object_mut()
+                .and_then(|o| o.remove("first_home_v1"))
+                .and_then(|v| {
+                    serde_json::from_value::<HomeServiceCapabilities>(v).ok()
+                })
+                .filter(|h| {
+                    h.version == 1
+                        && h.row_sources
+                            .as_ref()
+                            .is_some_and(|r| r.supports_sources_v2())
+                        && matches!(h.channel_resume_version, None | Some(1))
+                })
+        } else {
+            None
+        };
         let envelope: ApiResponse<ContentAccessSnapshot> =
             serde_json::from_value(value).map_err(decode)?;
         let snapshot = decode_api_response(envelope)
             .map_err(|error| LeaseError::Decode(error.to_string()))?;
-        Ok(VerifyReply {
-            snapshot,
-            lease,
-            started_mono_us: self.started_mono_us,
-        })
+        Ok((
+            VerifyReply {
+                snapshot,
+                lease,
+                started_mono_us: self.started_mono_us,
+            },
+            home,
+        ))
     }
 }
 
