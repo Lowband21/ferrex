@@ -78,7 +78,6 @@ use ferrex_core::{
         ManualReorderCollectionItemsResponse, RefreshCollectionRuleRequest,
         UpdateCollectionRequest, UpdateCollectionResponse,
     },
-    domain::users::rbac::{permissions, roles},
     query::types::SearchField,
 };
 use ferrex_model::{Media, MediaID};
@@ -2761,8 +2760,7 @@ pub fn is_manual_collection(summary: &CollectionSummary) -> bool {
         && summary.timestamps.archived_at.is_none()
 }
 
-/// UI affordance gate matching the collection Save destination's owner/admin
-/// policy. Server authorization remains authoritative for every mutation.
+/// Only owners can edit a manual collection. The server checks every write.
 pub fn can_edit_collection(state: &State, summary: &CollectionSummary) -> bool {
     if !is_manual_collection(summary)
         || !state.is_authenticated
@@ -2781,16 +2779,8 @@ pub fn can_edit_collection(state: &State, summary: &CollectionSummary) -> bool {
     if p.user_id != user.id {
         return false;
     }
-    p.has_role(roles::ADMIN)
-        || p.has_all_permissions(&[
-            permissions::USERS_READ,
-            permissions::USERS_CREATE,
-            permissions::USERS_UPDATE,
-            permissions::USERS_DELETE,
-            permissions::USERS_MANAGE_ROLES,
-        ])
-        || (summary.owner.owner_type == CollectionOwnerType::User
-            && summary.owner.user_id == Some(user.id))
+    summary.owner.owner_type == CollectionOwnerType::User
+        && summary.owner.user_id == Some(user.id)
 }
 
 fn is_manual_collection_in_state(

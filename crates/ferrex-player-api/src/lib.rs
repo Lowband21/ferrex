@@ -62,6 +62,7 @@ pub mod home_layout;
 
 /// Captured, capability-gated entity artwork transport.
 pub mod artwork;
+pub mod sharing;
 
 /// Login-scoped administration with explicit readback and no write replay.
 pub mod admin;

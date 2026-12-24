@@ -445,7 +445,8 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
     }
     let personal = &state.domains.ui.state.channels.personal;
     let personal_channel = |id| {
-        personal.limits.is_some()
+        personal.guide.can_edit(id)
+            && personal.limits.is_some()
             && personal
                 .channels
                 .iter()
@@ -458,7 +459,8 @@ pub fn editor_available(state: &State, target: EditorTarget) -> bool {
                 collections::can_edit_collection(state, summary)
             }),
         EditorTarget::Channel(id) => {
-            personal_channel(id) || finite_available(state, id)
+            personal_channel(id)
+                || (personal.guide.can_edit(id) && finite_available(state, id))
         }
         EditorTarget::ChannelSettings(id) => personal_channel(id),
         EditorTarget::ChannelSource {
@@ -1515,6 +1517,16 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 );
             }
             if crate::domains::ui::channels::player_recovery_visible(state) {
+                return super::remote_scope::input(state, action)
+                    .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            }
+            if super::super::sharing::remote_scene(state).is_some() {
+                if action == SpatialAction::Back {
+                    return super::super::sharing::update(
+                        state,
+                        super::super::sharing::Message::Close,
+                    );
+                }
                 return super::remote_scope::input(state, action)
                     .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
             }

@@ -264,14 +264,43 @@ fn collection_artwork_controls<'a>(
             art_height * scale,
         ));
     }
+    let owner = artwork::can_edit_collection(state, &detail.summary);
+    let enabled = owner && workspace.is_none_or(|w| !w.is_editing());
+    if owner && !state.interface_mode.is_tenfoot() {
+        controls =
+            controls.push(crate::domains::ui::sharing::collection_entry(
+                state,
+                id.0,
+                &detail.summary.title,
+                detail.summary.visibility,
+                enabled,
+            ));
+    }
+    if !owner
+        && detail.summary.owner.owner_type
+            == ferrex_core::api::types::collections::CollectionOwnerType::User
+        && matches!(
+            detail.summary.visibility,
+            CollectionVisibility::Shared | CollectionVisibility::Public
+        )
+    {
+        controls = controls.push(
+            text(format!(
+                "{} · View only",
+                visibility_label(detail.summary.visibility)
+            ))
+            .size(state.domains.ui.state.size_provider.font.caption)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
     controls
         .push(artwork::entry(
             state,
             identity,
             &detail.summary.title,
-            artwork::can_edit_collection(state, &detail.summary)
-                && workspace.is_none_or(|w| !w.is_editing()),
+            enabled,
         ))
+        .wrap()
         .into()
 }
 

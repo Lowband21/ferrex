@@ -122,7 +122,9 @@ pub(super) fn view<'a>(
     let mut content = column![nav.wrap()]
         .spacing(c.scale(18.))
         .width(Length::Fill);
-    if narrow {
+    if !state.guide.can_edit(id) {
+        content = content.push(heading);
+    } else if narrow {
         content = content.push(heading).push(edit);
     } else {
         content = content.push(heading.push(edit));
@@ -190,12 +192,16 @@ fn schedule<'a>(
     let mut content = column![
         c.label("Sources", 20.),
         c.muted(
-            "Each source gets a turn. Open one to change how it plays.",
+            if state.guide.can_edit(board.channel_id) {
+                "Each source gets a turn. Open one to change how it plays."
+            } else {
+                "Each source gets a turn."
+            },
             15.
         )
     ]
     .spacing(c.scale(10.));
-    if board.sources.is_empty() {
+    if state.guide.can_edit(board.channel_id) && board.sources.is_empty() {
         content = content.push(c.muted(
             "Use Edit sources & schedule to add a series or collection.",
             15.,
@@ -225,7 +231,7 @@ fn schedule<'a>(
                 channel_id: board.channel_id,
                 source_id: source.id,
             },
-            true,
+            state.guide.can_edit(board.channel_id),
         ));
     }
     if let Some(saved) = super::episodes::saved(state, c, board) {
@@ -552,6 +558,8 @@ fn spotlight<'a>(
                     false,
                 ));
         }
+    } else if board.sources.is_empty() && !state.guide.can_edit(id) {
+        body = body.push(c.label("No sources yet", 21.));
     } else if board.sources.is_empty() {
         body = body
             .push(c.label("Add a source to start watching", 21.))

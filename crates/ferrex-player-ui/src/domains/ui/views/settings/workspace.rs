@@ -663,7 +663,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                             .is_some_and(|p| p.has_permission(name));
                         c = c.push(
                             column![
-                                text(name.to_owned()).size(fonts.body),
+                                text(if name == "users:share_with" {
+                                    "Share with specific users".to_owned()
+                                } else {
+                                    name.to_owned()
+                                })
+                                .size(fonts.body),
                                 text(
                                     p["description"]
                                         .as_str()
@@ -973,6 +978,8 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         },
         Action::Delete(_) => "Permanently delete this account and its watch progress. This cannot be undone.".to_owned(),
         Action::RevokeSession(_) => "End this session’s access. Other sessions stay signed in.".to_owned(),
+        Action::Override(permission,true) if permission=="users:share_with" => "Allow this account to see other active users’ names and choose who can access their collections and channels.".into(),
+        Action::Override(permission,false) if permission=="users:share_with" => "Hide the user picker for this account. Existing choices stay in effect until the owner changes visibility.".into(),
         Action::Override(permission, true) => format!("Allow “{permission}” for this account, even if its roles do not grant it."),
         Action::Override(permission, false) => format!("Deny “{permission}” for this account, even if its roles grant it."),
         Action::RevokeDevice(id, trust) => device_consequence(&w.loaded, *id, *trust),

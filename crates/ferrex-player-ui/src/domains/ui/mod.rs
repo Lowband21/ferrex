@@ -23,6 +23,7 @@ pub mod playback_ui;
 pub mod scroll_manager;
 pub mod search_surface;
 pub mod settings_ui;
+pub mod sharing;
 pub mod shell_ui;
 pub mod tabs;
 pub mod theme;
@@ -95,6 +96,7 @@ pub struct UIDomainState {
     pub channels: channels::ChannelsState,
     pub bulk_watch: bulk_watch::BulkWatchState,
     pub artwork: artwork::ArtworkState,
+    pub sharing: Option<sharing::Editor>,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,
     pub search_sessions: search_sessions::Sessions,

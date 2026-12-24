@@ -1,4 +1,4 @@
-//! The collection endpoint takes a private collection ID, title and policy.
+//! The collection endpoint takes a visible collection ID, title and policy.
 //! Its resolved library set belongs to the returned evidence. A selected
 //! collection is local to a single editor visit until Preview and Save.
 use super::*;
@@ -64,7 +64,6 @@ fn load(
                             .min(MAX_COLLECTION_PAGE_LIMIT),
                     },
                     include_item_counts: true,
-                    visibility: Some(CollectionVisibility::Private),
                     ..ListCollectionsRequest::default()
                 })
                 .await
@@ -73,10 +72,15 @@ fn load(
                 .collections
                 .into_iter()
                 .filter(|row| {
-                    row.visibility == CollectionVisibility::Private
-                        && row.kind != CollectionKind::System
+                    (match row.visibility {
+                        CollectionVisibility::Private => {
+                            row.owner.user_id == Some(owner)
+                        }
+                        CollectionVisibility::Shared
+                        | CollectionVisibility::Public => true,
+                        CollectionVisibility::System => false,
+                    }) && row.kind != CollectionKind::System
                         && row.owner.owner_type == CollectionOwnerType::User
-                        && row.owner.user_id == Some(owner)
                         && row.timestamps.archived_at.is_none()
                         && !row.identity.id.0.is_nil()
                 })
@@ -312,7 +316,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     .wrap();
     let mut body=column![
         header,
-        c.muted("Use one of your private collections. The lineup is fixed when saved. Review the order again to include later changes.",15.),
+        c.muted("Choose a collection you can access. The lineup is fixed when saved. Review the order again to include later changes.",15.),
         tv::input(c,tv::Field::Collection(visit),!s.busy,text_input("Find a collection",&p.query).on_input(move|value|ChannelsMessage::Collection(Message::Query(visit,value)).into())
             .padding(c.scale(10.)).size(c.scale(16.)))
     ].spacing(c.scale(14.)).width(Length::Fill);
@@ -365,7 +369,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
             false,
         ));
     } else if matches == 0 {
-        body=body.push(c.muted(if query.is_empty(){"No private collections yet. You can add individual titles or use filters."}else{"No matching collections. Try another name."},15.));
+        body=body.push(c.muted(if query.is_empty(){"No available collections yet. You can add individual titles or use filters."}else{"No matching collections. Try another name."},15.));
     }
     let inner = container(body)
         .width(Length::Fill)

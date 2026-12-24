@@ -306,7 +306,11 @@ fn view_content(
         content
     };
 
-    let content = if state.interface_mode.is_tenfoot() {
+    let content = if let Some(editor) =
+        crate::domains::ui::shell_ui::remote_scope::visibility(state)
+    {
+        editor
+    } else if state.interface_mode.is_tenfoot() {
         match state.domains.ui.state.view {
             ViewState::Search(_) => {
                 crate::domains::ui::shell_ui::remote_scope::search(

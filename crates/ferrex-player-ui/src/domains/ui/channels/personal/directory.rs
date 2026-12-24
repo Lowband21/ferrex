@@ -90,6 +90,15 @@ fn details(row: &ChannelRow, facts: Option<&Facts>) -> String {
             (false, false) => "titles",
         };
         title.push_str(&format!("  ·  {} {label}", f.count));
+        if let Some(access) = f.access {
+            title.push_str("  ·  ");
+            title.push_str(crate::domains::ui::sharing::label(
+                access.visibility,
+            ));
+            if !access.is_owner {
+                title.push_str(" · View only");
+            }
+        }
         if !row.archived
             && let Some(note) = f.note
         {
@@ -401,7 +410,7 @@ fn creation<'a>(
             choices = choices.push(starter(
                 c,
                 "Lineup from a collection",
-                "Start with a private collection and review the play order.",
+                "Start with a collection and review the play order.",
                 send(Action::CollectionLineup),
                 !s.busy,
             ));

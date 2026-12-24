@@ -351,7 +351,7 @@ impl Frame {
 }
 
 #[tokio::test]
-async fn private_collection_picker_retries_within_the_editor_and_can_restore_the_manual_order()
+async fn visible_collection_picker_retries_within_the_editor_and_can_restore_the_manual_order()
  {
     use super::super::lineup::collection::Message as Picker;
     use ferrex_core::api::types::collections::*;
@@ -371,20 +371,23 @@ async fn private_collection_picker_retries_within_the_editor_and_can_restore_the
         .collections
         .pop()
         .unwrap();
-    let private = CollectionId::new();
+    let owned = CollectionId::new();
+    let shared = CollectionId::new();
+    let public = CollectionId::new();
     for (id, account, visibility) in [
-        (private, owner, CollectionVisibility::Private),
-        (CollectionId::new(), owner, CollectionVisibility::Shared),
+        (owned, Some(owner), CollectionVisibility::Private),
+        (shared, None, CollectionVisibility::Shared),
+        (public, None, CollectionVisibility::Public),
         (
             CollectionId::new(),
-            uuid::Uuid::new_v4(),
+            Some(uuid::Uuid::new_v4()),
             CollectionVisibility::Private,
         ),
     ] {
         let mut summary = source.clone();
         summary.identity = CollectionIdentity::for_id(id);
         summary.owner = CollectionOwner {
-            user_id: Some(account),
+            user_id: account,
             owner_type: CollectionOwnerType::User,
             ..Default::default()
         };
@@ -435,7 +438,7 @@ async fn private_collection_picker_retries_within_the_editor_and_can_restore_the
                 (0, Picker::Begin(_))
                 | (1, Picker::More(_))
                 | (3, Picker::Undo(_)) => true,
-                (2, Picker::Use(_, id)) => *id == private,
+                (2, Picker::Use(_, id)) => *id == shared,
                 _ => false,
             })
             .unwrap_or_else(|| {
@@ -444,16 +447,23 @@ async fn private_collection_picker_retries_within_the_editor_and_can_restore_the
                 )
             });
         if step == 2 {
+            let choices = available
+                .iter()
+                .filter_map(|(_, action)| {
+                    if let Picker::Use(_, id) = action {
+                        Some(*id)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<std::collections::HashSet<_>>();
             assert_eq!(
-                available
-                    .iter()
-                    .filter(|(_, action)| matches!(action, Picker::Use(..)))
-                    .count(),
-                1
+                choices,
+                std::collections::HashSet::from([owned, shared, public])
             );
         } else if step == 3 {
             assert!(
-                matches!(frame.state.domains.ui.state.channels.draft.as_ref().unwrap().request().unwrap().source,ferrex_core::api::types::channels::ChannelSource::Collection{collection_id} if collection_id==private)
+                matches!(frame.state.domains.ui.state.channels.draft.as_ref().unwrap().request().unwrap().source,ferrex_core::api::types::channels::ChannelSource::Collection{collection_id} if collection_id==shared)
             );
         }
         frame.drain(input_focus::main(target.clone())).await;

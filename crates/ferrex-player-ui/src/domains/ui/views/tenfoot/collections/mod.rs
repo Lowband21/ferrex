@@ -575,6 +575,23 @@ fn toolbar_actions(
             order == value,
         ));
     }
+    if let Some(summary) = tab.and_then(|t| t.summary(id))
+        && crate::domains::ui::artwork::can_edit_collection(state, summary)
+        && !tab
+            .and_then(|t| t.workspaces.get(&id))
+            .is_some_and(|ws| ws.is_editing())
+    {
+        actions.push((
+            nav::key("collection-controls", id.to_string(), "visibility"),
+            "Visibility".into(),
+            crate::domains::ui::sharing::Message::Open(
+                ferrex_player_api::sharing::SharingTarget::Collection(id.0),
+                summary.title.clone(),
+            )
+            .into(),
+            false,
+        ));
+    }
     if tab
         .and_then(|t| t.summary(id))
         .is_some_and(|summary| collections::can_edit_collection(state, summary))

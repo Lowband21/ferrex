@@ -18,6 +18,7 @@ pub struct CollectionHeader {
     pub owned: bool,
     pub manual: bool,
     pub personal: bool,
+    pub visibility: Option<String>,
     pub library_id: Option<String>,
     pub add_kinds: Vec<ContentKind>,
     pub poster_id: Option<String>,

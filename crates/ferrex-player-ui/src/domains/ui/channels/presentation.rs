@@ -273,19 +273,21 @@ fn board_controls(
             ));
         }
     }
-    controls.push(FiniteControl::new(
-        "Edit saved lineup",
-        ChannelsMessage::Edit,
-        editable,
-        false,
-    ));
-    if s.mode.mode.active_channel_id != Some(d.id) {
+    if s.personal.guide.can_edit(d.id) {
         controls.push(FiniteControl::new(
-            if d.archived { "Restore" } else { "Archive" },
-            ChannelsMessage::Archive,
-            s.can_archive(),
+            "Edit saved lineup",
+            ChannelsMessage::Edit,
+            editable,
             false,
         ));
+        if s.mode.mode.active_channel_id != Some(d.id) {
+            controls.push(FiniteControl::new(
+                if d.archived { "Restore" } else { "Archive" },
+                ChannelsMessage::Archive,
+                s.can_archive(),
+                false,
+            ));
+        }
     }
     if session.is_some_and(super::has_editable_upcoming) && !d.archived {
         controls.push(FiniteControl::new(
@@ -946,12 +948,20 @@ fn surface<'a>(
     let mut content = column![].spacing(sizes.scale(8.0));
     if let Some(d) = definition.filter(|_| !reviewing) {
         use crate::domains::ui::artwork::{self, Entity};
-        content = content.push(artwork::entry(
+        let visibility = crate::domains::ui::sharing::channel_entry(
+            state,
+            d.id,
+            &d.preview.request.title,
+            editable,
+        );
+        let cover = artwork::entry(
             state,
             Entity::Channel(d.id),
             &d.preview.request.title,
-            editable,
-        ));
+            editable && s.personal.guide.can_edit(d.id),
+        );
+        content = content
+            .push(row![visibility, cover].spacing(sizes.scale(10.)).wrap());
     }
     for attempt in &s.unresolved_saves {
         content = content.push(

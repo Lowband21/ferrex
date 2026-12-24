@@ -764,7 +764,31 @@ fn channel_scene(
         base
     }
 }
+pub fn visibility(state: &State) -> Option<Element<'_, DomainMessage>> {
+    use crate::domains::ui::sharing;
+    let scene = sharing::remote_scene(state)?;
+    let content = sharing::editor_view(state)?.map(DomainMessage::Ui);
+    let mut native = scope_widget(
+        state,
+        content,
+        scene,
+        Some(Id::from("sharing-Close")),
+        false,
+    );
+    native.header = false;
+    native.allow_header = false;
+    native.modal = true;
+    native.local_traversal = true;
+    native.back = DomainMessage::Ui(sharing::Message::Close.into());
+    native.reveal_on_layout = true;
+    native.reveal_on_reflow = true;
+    Some(Element::new(native))
+}
+
 pub fn current_scene(state: &State) -> Option<String> {
+    if let Some(scene) = crate::domains::ui::sharing::remote_scene(state) {
+        return Some(scene);
+    }
     if crate::domains::ui::channels::player_recovery_visible(state) {
         return Some(crate::domains::ui::channels::recovery_scene(state));
     }

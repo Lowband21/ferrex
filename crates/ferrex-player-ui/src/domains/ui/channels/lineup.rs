@@ -489,6 +489,7 @@ impl ChannelsState {
             return false;
         };
         self.personal_finite
+            && self.personal.guide.can_edit(id)
             && self.available
             && !self.busy
             && self.commands.pending.is_none()

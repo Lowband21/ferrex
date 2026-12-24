@@ -344,6 +344,7 @@ impl State {
             channels: Default::default(),
             bulk_watch: Default::default(),
             artwork: Default::default(),
+            sharing: None,
             collection_save: Default::default(),
             exploration: Default::default(),
             search_sessions: Default::default(),

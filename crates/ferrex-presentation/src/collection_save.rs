@@ -889,7 +889,7 @@ pub fn name_error(name: &str) -> Option<CopyText> {
 }
 
 /// Whether `binding` may save `media` from `library` into `destination`:
-/// a live manual collection the account owns (or any, for an admin) that
+/// a live manual collection the account owns that
 /// admits the title, and for a library scope only from that library.
 pub fn eligible(
     destination: &Destination,
@@ -897,9 +897,8 @@ pub fn eligible(
     media: &SaveMedia,
     library: Option<LibraryKey>,
 ) -> bool {
-    let owned = binding.admin
-        || destination.owner_user.as_deref()
-            == Some(binding.authority.account.0.as_str());
+    let owned = destination.owner_user.as_deref()
+        == Some(binding.authority.account.0.as_str());
     let kind_ok = |movies: bool, series: bool| match media.kind {
         SaveMediaKind::Movie => movies,
         SaveMediaKind::Series => series,

@@ -279,6 +279,9 @@ pub fn finite_tenfoot_actions(
             false,
         ));
     }
+    if s.selected.is_some_and(|id| !s.personal.guide.can_edit(id)) {
+        return actions;
+    }
     if idle
         && s.available
         && editor.is_some()
@@ -475,11 +478,20 @@ pub fn finite_tenfoot_view<'a>(
     {
         use crate::domains::ui::artwork::{self, Entity};
         controls = controls.push(
+            crate::domains::ui::sharing::channel_entry(
+                root,
+                d.id,
+                &d.preview.request.title,
+                true,
+            )
+            .map(DomainMessage::Ui),
+        );
+        controls = controls.push(
             artwork::entry(
                 root,
                 Entity::Channel(d.id),
                 &d.preview.request.title,
-                true,
+                s.personal.guide.can_edit(d.id),
             )
             .map(DomainMessage::Ui),
         );

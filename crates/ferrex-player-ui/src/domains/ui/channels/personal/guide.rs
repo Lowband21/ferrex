@@ -43,6 +43,7 @@ impl Filter {
 
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
+    pub access: Option<wire::ChannelAccess>,
     /// Consumed once by the matching artwork session on the guide route.
     pub artwork: Option<ferrex_core::api::types::artwork::ArtworkPresentation>,
     pub revision: u64,
@@ -73,6 +74,7 @@ impl Facts {
         let mut facts = Self::new(entry.revision, entry.count);
         facts.selected = entry.selected;
         facts.artwork = entry.artwork.clone();
+        facts.access = entry.access;
         facts.note = match &entry.state {
             Waiting => Some("Waiting for new episodes"),
             Exhausted => Some("Lineup finished"),
@@ -252,7 +254,17 @@ impl Guide {
         result
     }
 
+    pub fn can_edit(&self, id: Uuid) -> bool {
+        self.facts
+            .get(&id)
+            .and_then(|f| f.access)
+            .is_none_or(|a| a.is_owner)
+    }
+
     pub fn offer(&self, row: &ChannelRow) -> Option<Archive> {
+        if !self.can_edit(row.id) {
+            return None;
+        }
         let facts = self.facts.get(&row.id)?;
         (!facts.selected && self.sending.is_none()).then_some(Archive {
             id: row.id,
@@ -649,6 +661,24 @@ mod tests {
         assert_eq!(s.guide.query, "do");
         assert!(!s.guide.rows(&s.channels).iter().any(|row| row.id == one));
         assert_eq!(s.guide.rows(&s.channels).len(), 1);
+    }
+
+    #[test]
+    fn sharing_allows_viewing_but_blocks_stale_edit_and_archive_actions() {
+        let (mut s, id, _) = populated();
+        let offered = s.guide.offer(&s.channels[0]).unwrap();
+        update(&mut s, Action::Ask(offered));
+        s.guide.facts.get_mut(&id).unwrap().access =
+            Some(wire::ChannelAccess {
+                visibility:
+                    ferrex_core::api::types::sharing::SharingVisibility::Shared,
+                is_owner: false,
+            });
+        assert!(s.guide.rows(&s.channels).iter().any(|row| row.id == id));
+        assert!(s.guide.offer(&s.channels[0]).is_none());
+        assert!(update(&mut s, Action::Apply(offered)).is_empty());
+        assert!(super::super::update(&mut s, Message::Edit(id)).is_empty());
+        assert!(s.draft.is_none());
     }
 
     #[test]

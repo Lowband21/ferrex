@@ -1235,7 +1235,7 @@ fn desktop_ports(f: &mut Fixtures) {
     ];
     let mut t = Trace::new(
         "destination_filter_and_order",
-        "Only live manual collections the account owns that admit this movie from its library are offered, sorted by case-insensitive title; an admin also sees other users' collections.",
+        "Save offers live manual collections owned by the account that admit this movie from its library, sorted by title. Administrators follow the same ownership rule.",
     );
     t.send(bind());
     t.send(open(movie(1), "Work 1"));
@@ -1261,10 +1261,7 @@ fn desktop_ports(f: &mut Fixtures) {
         .iter()
         .map(|d| d.title.as_str())
         .collect();
-    assert_eq!(
-        titles,
-        vec!["Alpha", "Foreign", "Listed item", "Same library", "zeta"]
-    );
+    assert_eq!(titles, vec!["Alpha", "Listed item", "Same library", "zeta"]);
     t.finish(f);
 
     // completion_save_native_repeat_burst / tenfoot_save_modal_native_arrows: paging and focus.

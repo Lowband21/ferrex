@@ -276,6 +276,35 @@ fn bytes(v: impl serde::Serialize) -> Vec<u8> {
 }
 
 #[test]
+fn sharing_keeps_audience_distinct_from_collection_ownership() {
+    for (visibility, label) in [
+        (CollectionVisibility::Private, "private"),
+        (CollectionVisibility::Shared, "shared"),
+        (CollectionVisibility::Public, "public"),
+    ] {
+        let mut response = directory();
+        for row in &mut response.collections {
+            row.visibility = visibility;
+        }
+        response.collections[1].owner.user_id = None;
+        let rows = CollectionDirectory::new(grant())
+            .unwrap()
+            .decode(200, None, &bytes(response))
+            .unwrap()
+            .collections;
+        assert!(rows[0].owned);
+        assert_eq!(rows[0].visibility.as_deref(), Some(label));
+        if visibility == CollectionVisibility::Private {
+            assert_eq!(rows.len(), 1);
+        } else {
+            assert_eq!(rows.len(), 2);
+            assert!(!rows[1].owned);
+            assert_eq!(rows[1].visibility.as_deref(), Some(label));
+        }
+    }
+}
+
+#[test]
 fn only_matching_normal_details_under_the_current_library_grant_are_navigable()
 {
     let detail = |s| {

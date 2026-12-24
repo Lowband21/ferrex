@@ -44,6 +44,10 @@ pub struct CollectionHeader {
     pub manual: bool,
     /// Scoped privately to this user.
     pub personal: bool,
+    /// Audience for a user-authored collection, absent for system and
+    /// provider-managed rows. A visible user collection can supply a channel
+    /// even when the owner's ID is redacted.
+    pub visibility: Option<String>,
     /// Optional library restriction.
     pub library_id: Option<String>,
     /// Kinds eligible for an addition. Explicit-item lists are never
@@ -107,7 +111,20 @@ fn header(
     {
         return Ok(None);
     }
+    let visibility = if value.owner.owner_type == CollectionOwnerType::User
+        && value.kind != CollectionKind::System
+    {
+        match value.visibility {
+            CollectionVisibility::Private => Some("private".into()),
+            CollectionVisibility::Shared => Some("shared".into()),
+            CollectionVisibility::Public => Some("public".into()),
+            CollectionVisibility::System => None,
+        }
+    } else {
+        None
+    };
     Ok(Some(CollectionHeader {
+        visibility,
         id: id.0.to_string(),
         title: value.title,
         description: value.description,

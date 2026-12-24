@@ -1,5 +1,5 @@
 {
-  "description": "Only live manual collections the account owns that admit this movie from its library are offered, sorted by case-insensitive title; an admin also sees other users' collections.",
+  "description": "Save offers live manual collections owned by the account that admit this movie from its library, sorted by title. Administrators follow the same ownership rule.",
   "events": [
     {
       "event": {
@@ -690,13 +690,6 @@
               "title": "Alpha"
             },
             {
-              "key": "636f6c6c-7361-7000-8000-000000001002",
-              "label": "Foreign",
-              "needs_check": false,
-              "selected": false,
-              "title": "Foreign"
-            },
-            {
               "key": "636f6c6c-7361-7000-8000-000000001009",
               "label": "Listed item",
               "needs_check": false,
@@ -734,7 +727,7 @@
           "page": {
             "count": 1,
             "index": 0,
-            "total": 5
+            "total": 4
           },
           "phase": null,
           "state": "choosing",

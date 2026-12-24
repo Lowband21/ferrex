@@ -3144,6 +3144,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sharing_is_bound_to_the_login_that_opened_the_picker() {
+        use crate::history::HistoryFailure;
+        use crate::sharing::{
+            SetVisibilityRequest, SharingTarget, SharingVisibility,
+        };
+        let id = Uuid::new_v4();
+        let (origin, worker) = fake_server(3, move |request| {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer first\r\n")
+            );
+            let result = if request
+                .starts_with(&format!("GET /api/v1/channels/{id}/visibility "))
+            {
+                r#"{"status":"success","data":{"visibility":"private","revision":19,"is_owner":true,"can_share_with_users":true}}"#
+            } else if request.starts_with("GET /api/v1/sharing/users ") {
+                r#"{"status":"success","data":[{"id":"00000000-0000-0000-0000-000000000001","display_name":"Alex","username":"alex"}]}"#
+            } else {
+                assert!(request.starts_with(&format!(
+                    "PUT /api/v1/collections/{id}/visibility "
+                )));
+                let body = request.split_once("\r\n\r\n").unwrap().1;
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(body).unwrap(),
+                    serde_json::json!({
+                        "visibility":"shared","expected_revision":3,"shared_user_ids":["00000000-0000-0000-0000-000000000001"],
+                    })
+                );
+                r#"{"status":"success","data":{"visibility":"shared","revision":4,"is_owner":true,"can_share_with_users":true,"shared_user_ids":["00000000-0000-0000-0000-000000000001"]}}"#
+            };
+            ("200 OK", "application/json", result)
+        });
+        let client = ApiClient::new(origin);
+        client.set_token(Some(fake_token("first"))).await;
+        let editor = client.sharing_session().unwrap();
+        let settings = editor.read(SharingTarget::Channel(id)).await.unwrap();
+        assert!(
+            settings.can_share_with_users
+                && settings.shared_user_ids.is_empty()
+        );
+        let users = editor.users().await.unwrap();
+        let change = SetVisibilityRequest {
+            visibility: SharingVisibility::Shared,
+            expected_revision: 3,
+            shared_user_ids: vec![users[0].id],
+        };
+        let saved = editor
+            .save(SharingTarget::Collection(id), &change)
+            .await
+            .unwrap();
+        assert_eq!(saved.shared_user_ids, change.shared_user_ids);
+        worker.join().unwrap();
+        client.set_token(Some(fake_token("second"))).await;
+        assert!(!editor.current());
+        assert_eq!(
+            editor.users().await.unwrap_err().failure,
+            HistoryFailure::IdentityChanged
+        );
+        assert_eq!(
+            editor
+                .save(SharingTarget::Collection(id), &change)
+                .await
+                .unwrap_err()
+                .failure,
+            HistoryFailure::IdentityChanged
+        );
+    }
+
+    #[tokio::test]
     async fn artwork_source_metadata_survives_cold_read_replay_and_old_response_contract()
      {
         use crate::artwork::*;

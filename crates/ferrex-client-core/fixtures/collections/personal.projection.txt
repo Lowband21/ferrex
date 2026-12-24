@@ -10,6 +10,9 @@ CollectionDirectoryPage {
             owned: true,
             manual: true,
             personal: true,
+            visibility: Some(
+                "private",
+            ),
             library_id: None,
             add_kinds: [
                 Movie,

@@ -252,6 +252,9 @@ pub fn collection_status_summary(
 }
 
 pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
+    if let Some(editor) = crate::domains::ui::sharing::editor_view(state) {
+        return editor;
+    }
     if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
         return editor;
     }
@@ -330,6 +333,9 @@ pub fn view_collection_detail(
     state: &State,
     collection_id: ferrex_core::api::types::collections::CollectionId,
 ) -> Element<'_, UiMessage> {
+    if let Some(editor) = crate::domains::ui::sharing::editor_view(state) {
+        return editor;
+    }
     if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
         return editor;
     }

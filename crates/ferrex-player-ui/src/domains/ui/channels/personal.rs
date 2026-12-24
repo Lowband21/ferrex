@@ -1051,6 +1051,9 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             effects
         }
         Message::Edit(id) => {
+            if !state.guide.can_edit(id) {
+                return vec![];
+            }
             if state
                 .draft
                 .as_ref()

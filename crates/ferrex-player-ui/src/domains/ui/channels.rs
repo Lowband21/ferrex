@@ -1468,6 +1468,9 @@ pub fn update(
             reset_preview(s);
         }
         ChannelsMessage::Edit => {
+            if s.selected.is_some_and(|id| !s.personal.guide.can_edit(id)) {
+                return DomainUpdateResult::task(Task::none());
+            }
             s.begin_editor();
             s.upcoming_applied = false;
             if let Some(d) =
@@ -2643,6 +2646,9 @@ fn lineup_ready(state: &State) -> bool {
 }
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    if let Some(editor) = super::sharing::editor_view(state) {
+        return editor;
+    }
     if let Some(editor) = super::artwork::editor_view(state) {
         return editor;
     }
@@ -2683,11 +2689,21 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     state,
                     super::artwork::Entity::Channel(id),
                     &board.title,
+                    state.domains.ui.state.channels.personal.guide.can_edit(id),
+                );
+                let visibility = super::sharing::channel_entry(
+                    state,
+                    id,
+                    &board.title,
                     true,
                 );
-                return column![container(entry).padding([8, 28]), view]
-                    .height(Length::Fill)
-                    .into();
+                return column![
+                    container(row![visibility, entry].spacing(10).wrap())
+                        .padding([8, 28]),
+                    view
+                ]
+                .height(Length::Fill)
+                .into();
             }
         }
         return view;

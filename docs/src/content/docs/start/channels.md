@@ -15,6 +15,33 @@ Already watching? [Change the order](#change-what-plays-next),
 [skip a title](#skip-one-title-or-take-a-different-turn) or
 [recover an interrupted episode](#if-playback-stops).
 
+## Share a collection or channel
+
+Open a saved collection or channel you own, choose **Visibility**, then
+choose who can use it and save the change.
+
+| Visibility | Who gets access |
+| --- | --- |
+| **Private** | Just you. New items start here. |
+| **Shared** | You and the accounts you check. Search by name or username and select one or more people. |
+| **Public** | Everyone signed in to this server, including people who join later. |
+
+Only you can edit the item. Other people can watch independently, and their
+progress stays separate from yours. You can remove one person by unchecking
+their name. To stop sharing with everyone, choose **Private**. Switching to
+**Private** or **Public** clears the saved selection.
+
+If **Shared** is unavailable, an administrator can open **Settings → Users**,
+select your account and allow **Share with specific users** under
+**Permission overrides**. This permission lets you see other active accounts'
+names and usernames. Ordinary accounts start without it. Removing the
+permission hides the picker and keeps existing selections in place.
+
+Sharing leaves library access unchanged. For a personal channel that draws
+from a collection, share the collection with the same people too. A fixed
+lineup shares the titles you picked, even when the source collection stays
+private. Viewers still need access to the libraries used by that lineup.
+
 ## Choose what to make
 
 Look for **New channel** or **Make a channel**. You may already see these
@@ -26,7 +53,7 @@ choices in an empty guide. Options depend on what your server supports.
 | Alternate between shows | [Personal channel](#alternate-two-shows) |
 | Rewatch without changing your usual progress | **Favorite reruns** or a personal channel with separate progress |
 | Play a list once and stop | [Build a lineup](#plan-a-movie-night) |
-| Use a private collection | Add it to a personal channel or [make a lineup](#plan-a-movie-night) |
+| Use a collection | Add it to a personal channel or [make a lineup](#plan-a-movie-night) |
 | Watch a finished Lab proposal | [Make a channel in Lab](#save-a-selection-from-channel-lab) |
 
 ### Type with a remote
@@ -109,7 +136,7 @@ If a title needs a library you deselected, select the library marked
 can bring several back at once. Switching to filters sets your picks aside.
 You can switch back before saving.
 
-To start with a private collection, choose **Lineup from a collection**
+To start with a collection, choose **Lineup from a collection**
 or **From collection** on Android TV. In the desktop player, you can also
 choose **From collection** while building a lineup. Use **Back to lineup**
 to leave the picker without changing your draft.

@@ -192,12 +192,22 @@ fn board_contents<'a>(
         }
     }
     use crate::domains::ui::artwork::{self, Entity};
+    let can_edit = state.guide.can_edit(id);
+    navigation = navigation.push(
+        crate::domains::ui::sharing::channel_entry(
+            c.root,
+            id,
+            &board.title,
+            state.authority.is_some(),
+        )
+        .map(DomainMessage::Ui),
+    );
     navigation = navigation.push(
         artwork::entry(
             c.root,
             Entity::Channel(id),
             &board.title,
-            state.authority.is_some(),
+            can_edit && state.authority.is_some(),
         )
         .map(DomainMessage::Ui),
     );
@@ -209,12 +219,14 @@ fn board_contents<'a>(
         return board_page(c, id, content.into());
     }
     if section == Section::Schedule {
-        let desktop = editor(EditorTarget::Channel(id));
-        content=content.push(row![
+        if can_edit {
+            let desktop = editor(EditorTarget::Channel(id));
+            content=content.push(row![
             controls::action(c,"Edit here",Message::Edit(id),desktop.is_some(),true),
             controls::domain_action(c,iced::widget::Id::from("tenfoot-channel-desktop"),
                 "Edit sources & schedule in Desktop mode",desktop,false)
         ].spacing(c.scale(12.)).wrap()).push(c.muted(if board.sources.is_empty(){"Add a series or collection to start a turn."}else{"Each source gets a turn. Select a source to change its progress and playback settings."},22.));
+        }
         for (index, source) in board.sources.iter().enumerate() {
             let selected = board
                 .current
@@ -249,7 +261,9 @@ fn board_contents<'a>(
                 selected,
             ));
         }
-        if let Some(choices) = super::supplement::choices(state, c, board) {
+        if can_edit
+            && let Some(choices) = super::supplement::choices(state, c, board)
+        {
             content = content.push(choices);
         }
         let blocked_reason =
@@ -304,6 +318,13 @@ fn board_contents<'a>(
         && !board.has_started
         && !state.takeover_offered(id)
     {
+        if !can_edit {
+            return board_page(
+                c,
+                id,
+                content.push(c.muted("No sources yet", 22.)).into(),
+            );
+        }
         let hint = crate::domains::ui::shell_ui::tenfoot::editor_blocked_reason(
             c.root,
             EditorTarget::Channel(id),
