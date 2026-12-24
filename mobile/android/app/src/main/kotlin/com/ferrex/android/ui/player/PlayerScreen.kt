@@ -318,15 +318,20 @@ internal object PhonePlaybackRecoveryPresenter {
     )
 }
 
-/** TV supplies rendering only; this overlay retains attachment, input, pickers and effects. */
+/**
+ * TV supplies rendering only; this overlay retains attachment, input, pickers and effects.
+ * Compose takes at most 18 parameters here. With one more everything compiles, and the app ends when a film opens.
+ */
 typealias TvPlayerControlsContent = @Composable (
     positionMs: Long, durationMs: Long, bufferedPositionMs: Long, isPlaying: Boolean, audioSummary: String, subtitleSummary: String,
     safeFocus: FocusRequester, onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit,
     onSeekForward: () -> Unit, onAudio: () -> Unit, onSubtitle: () -> Unit,
-    guardedAction: (() -> Unit) -> Unit,
-    queue: com.ferrex.presentation.core.Queue?, onPrevious: () -> Unit, onNext: () -> Unit, onQueue: () -> Unit,
-    panels: FilmPanelActions,
+    guardedAction: (() -> Unit) -> Unit, queue: FilmQueueActions, panels: FilmPanelActions,
 ) -> Unit
+
+/** Leaves the film for another one of its queue. */
+class FilmQueueActions(
+    val queue: com.ferrex.presentation.core.Queue?, val previous: () -> Unit, val next: () -> Unit, val open: () -> Unit)
 
 /** Opens what there is to choose or to know about the film. Null where there is nothing. */
 class FilmPanelActions(val quality: (() -> Unit)?, val details: (() -> Unit)?)
@@ -1420,7 +1425,7 @@ private fun TvPlayerOverlay(
                     { dispatch(TvPlaybackOverlayEvent.OpenAudioPicker) },
                     { dispatch(TvPlaybackOverlayEvent.OpenSubtitlePicker) },
                     { action -> if (attached()) { action(); interactionTick += 1 } },
-                    queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue,
+                    FilmQueueActions(queue, { player.seekToPreviousMediaItem() }, { player.seekToNextMediaItem() }, onOpenQueue),
                     FilmPanelActions(
                         film?.scale?.let { { dispatch(TvPlaybackOverlayEvent.OpenQuality) } },
                         film?.details?.ifEmpty { null }?.let { { dispatch(TvPlaybackOverlayEvent.OpenDetails) } }))
