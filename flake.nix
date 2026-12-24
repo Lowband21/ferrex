@@ -289,7 +289,7 @@
               ttfFilter = path: _type: (builtins.match ".*\.ttf$" path) != null;
               # The converter embeds the films it tries each graphics device on.
               trialFilmFilter = path: _type:
-                (builtins.match ".*/src/hardware/films/[a-z]+\.mkv$" path) != null;
+                (builtins.match ".*/src/hardware/films/[^/]+\.mkv$" path) != null;
               # Native presets embed these reviewed fixture sources at compile
               # time. Keep the exact inputs without copying generated captures.
               playerDesignSourceFilter = path: _type: builtins.elem (toString path) (
