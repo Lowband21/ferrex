@@ -1,7 +1,9 @@
 //! Production account and delegated user-management presentation.
 use crate::{
     domains::{
-        settings::workspace::{self, Action, Draft, Message, Route},
+        settings::workspace::{
+            self, Action, DeviceChange, Draft, Message, Route,
+        },
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage, theme},
     },
     state::State,
@@ -161,12 +163,12 @@ fn device_identity<'a>(
 fn device_consequence(
     loaded: &workspace::Loaded,
     id: Uuid,
-    trust: bool,
+    change: DeviceChange,
 ) -> String {
-    let mut result = if trust {
-        "Forget this account’s remembered trust on the device and end its sessions there."
-    } else {
-        "Remove this account’s access to the device and end its sessions there."
+    let mut result = match change {
+        DeviceChange::Revoke => "End this device’s sessions. It will stay on the list and keep its name.",
+        DeviceChange::ForgetTrust => "Forget this account’s remembered trust on the device and end its sessions there.",
+        DeviceChange::Remove => "Remove this device from your account and free its name. Any active sessions on it will end.",
     }.to_owned();
     if loaded.device_is_current(id) {
         result.push_str(" Your current session will end. Sign in with your password to continue.");
@@ -755,29 +757,36 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                             .device_name_draft(&key, device_name(device));
                         card=card.push(text_input("Device name",name).on_input({let id=key.clone();move |name|UiMessage::Remote(crate::remote::Message::DeviceNameDraft{id:id.clone(),name})}))
                             .push(button("Save name").on_press(UiMessage::Remote(crate::remote::Message::SaveDeviceName(key))));
+                        let mut actions = row![].spacing(8);
                         if device["status"].as_str() != Some("revoked") {
-                            let mut actions = row![action(
+                            actions = actions.push(action(
                                 state,
-                                "Remove access",
-                                Message::Ask(Action::RevokeDevice(id, false)),
-                            )]
-                            .spacing(8);
-                            if w.loaded.trusted.iter().any(|v| {
-                                v["device_id"]
-                                    .as_str()
-                                    .and_then(|v| v.parse::<Uuid>().ok())
-                                    == Some(id)
-                            }) {
+                                "Revoke access",
+                                Message::Ask(Action::ChangeDevice(
+                                    id,
+                                    DeviceChange::Revoke,
+                                )),
+                            ));
+                            if w.loaded.device_is_remembered(id) {
                                 actions = actions.push(action(
                                     state,
                                     "Forget trust",
-                                    Message::Ask(Action::RevokeDevice(
-                                        id, true,
+                                    Message::Ask(Action::ChangeDevice(
+                                        id,
+                                        DeviceChange::ForgetTrust,
                                     )),
                                 ));
                             }
-                            card = card.push(actions.wrap());
                         }
+                        actions = actions.push(action(
+                            state,
+                            "Remove device",
+                            Message::Ask(Action::ChangeDevice(
+                                id,
+                                DeviceChange::Remove,
+                            )),
+                        ));
+                        card = card.push(actions.wrap());
                         c = c.push(
                             container(card)
                                 .padding(14)
@@ -934,8 +943,11 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::RevokeSession(_) => "Sign out this session?",
         Action::Override(_, true) => "Allow this permission?",
         Action::Override(_, false) => "Deny this permission?",
-        Action::RevokeDevice(_, true) => "Forget this device’s trust?",
-        Action::RevokeDevice(_, false) => "Remove this device’s access?",
+        Action::ChangeDevice(_, DeviceChange::ForgetTrust) => {
+            "Forget this device’s trust?"
+        }
+        Action::ChangeDevice(_, DeviceChange::Revoke) => "Revoke access?",
+        Action::ChangeDevice(_, DeviceChange::Remove) => "Remove device?",
         Action::SaveRoles => "Replace this account’s roles?",
     };
     let consequence = match a {
@@ -982,7 +994,7 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::Override(permission,false) if permission=="users:share_with" => "Hide the user picker for this account. Existing choices stay in effect until the owner changes visibility.".into(),
         Action::Override(permission, true) => format!("Allow “{permission}” for this account, even if its roles do not grant it."),
         Action::Override(permission, false) => format!("Deny “{permission}” for this account, even if its roles grant it."),
-        Action::RevokeDevice(id, trust) => device_consequence(&w.loaded, *id, *trust),
+        Action::ChangeDevice(id, change) => device_consequence(&w.loaded, *id, *change),
         Action::SaveRoles => "Replace this account’s current roles with the selected roles. Its permission overrides stay in place.".to_owned(),
     };
     let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
@@ -993,7 +1005,7 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
     if let Some(id) = account_id {
         body = body.push(text(w.account_label(id)).size(fonts.caption));
     }
-    if let Action::RevokeDevice(id, _) = a {
+    if let Action::ChangeDevice(id, _) = a {
         body = body.push(device_identity(state, *id, true));
     }
     body = body.push(text(consequence).size(fonts.caption)).push(
@@ -1009,17 +1021,29 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
                     .style()
                 )
                 .on_press(msg(Message::Cancel)),
-            button(text("Confirm").size(fonts.caption))
-                .padding([10, 14])
-                .style(
-                    if state.domains.settings.workspace.confirm_selected {
-                        theme::Button::Primary
+            button(
+                text(
+                    if matches!(
+                        a,
+                        Action::ChangeDevice(_, DeviceChange::Remove)
+                    ) {
+                        "Remove device"
                     } else {
-                        theme::Button::Secondary
+                        "Confirm"
                     }
-                    .style()
                 )
-                .on_press(msg(Message::Execute))
+                .size(fonts.caption)
+            )
+            .padding([10, 14])
+            .style(
+                if state.domains.settings.workspace.confirm_selected {
+                    theme::Button::Primary
+                } else {
+                    theme::Button::Secondary
+                }
+                .style()
+            )
+            .on_press(msg(Message::Execute))
         ]
         .spacing(12)
         .wrap(),
@@ -1102,19 +1126,23 @@ mod tests {
             trusted: vec![json!({"device_id":other,"is_current":true})],
             ..Default::default()
         };
-        for trust in [false, true] {
+        for change in [
+            DeviceChange::Revoke,
+            DeviceChange::ForgetTrust,
+            DeviceChange::Remove,
+        ] {
             assert!(
-                device_consequence(&loaded, current, trust)
+                device_consequence(&loaded, current, change)
                     .contains("Your current session will end")
             );
             assert!(
-                !device_consequence(&loaded, other, trust)
+                !device_consequence(&loaded, other, change)
                     .contains("Your current session will end")
             );
         }
         loaded.current_device_session_id = None;
         assert!(
-            device_consequence(&loaded, other, false)
+            device_consequence(&loaded, other, DeviceChange::Remove)
                 .contains("If you are using this device")
         );
     }

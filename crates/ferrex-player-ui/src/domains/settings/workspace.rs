@@ -157,13 +157,20 @@ impl Draft {
         self.text(key) == "true"
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceChange {
+    Revoke,
+    ForgetTrust,
+    Remove,
+}
+
 #[derive(Debug, Clone)]
 pub enum Action {
     Save,
     Delete(Uuid),
     RevokeSession(Uuid),
     Override(String, bool),
-    RevokeDevice(Uuid, bool),
+    ChangeDevice(Uuid, DeviceChange),
     SaveRoles,
 }
 #[derive(Clone)]
@@ -216,6 +223,12 @@ impl Loaded {
     }
     pub fn device_is_current(&self, id: Uuid) -> bool {
         self.current_device_session_id == Some(id)
+    }
+    pub fn device_is_remembered(&self, id: Uuid) -> bool {
+        self.trusted.iter().any(|v| {
+            v["device_id"].as_str().and_then(|v| v.parse::<Uuid>().ok())
+                == Some(id)
+        })
     }
 }
 #[derive(Debug, Clone)]
@@ -881,6 +894,7 @@ fn update_inner(
             unreachable!("normalized settings navigation message")
         }
         Message::Refresh => {
+            w.confirm = None;
             w.error = None;
             return load(state, can_roles, broad);
         }
@@ -906,6 +920,17 @@ fn update_inner(
         Message::ConfirmPassword(s) => w.confirm_password = s,
         Message::Search(s) => w.search = s,
         Message::Ask(action) => {
+            if let Action::ChangeDevice(id, change) = &action
+                && (w.route != Route::Devices
+                    || w.loaded.device(*id).is_none_or(|device| {
+                        (device["status"] == "revoked"
+                            && *change != DeviceChange::Remove)
+                            || (*change == DeviceChange::ForgetTrust
+                                && !w.loaded.device_is_remembered(*id))
+                    }))
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
             w.error = None;
             w.confirm = Some(action);
             w.confirm_selected = false;
@@ -965,7 +990,7 @@ fn update_inner(
                 async move {
                     let current_device = if matches!(
                         &action,
-                        Action::RevokeDevice(..)
+                        Action::ChangeDevice(..)
                     ) {
                         auth.current_device_session_id().await.map_err(|_| {
                             "Could not identify this device. Reopen Devices before trying again.".to_owned()
@@ -1079,8 +1104,24 @@ async fn read(
             out.data = get(&s, &session_path(id)).await?;
         }
         Route::Devices => {
-            out.data = get(&s, "/api/v1/auth/device/list").await?;
-            out.trusted = get(&s, "/api/v1/auth/device/trusted").await?;
+            let devices: Vec<Value> = get(&s, v1::auth::device::LIST).await?;
+            out.trusted = get(&s, v1::auth::device::LIST_TRUSTED).await?;
+            if devices.iter().any(|d| {
+                d["id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .is_none()
+            }) || out.trusted.iter().any(|d| {
+                d["device_id"]
+                    .as_str()
+                    .and_then(|v| v.parse::<Uuid>().ok())
+                    .is_none()
+            }) {
+                return Err(
+                    "The server returned an incomplete device list.".into()
+                );
+            }
+            out.data = Value::Array(devices);
             out.current_device_session_id = current_device;
         }
         Route::Playback => {
@@ -1230,6 +1271,8 @@ async fn mutate(
     broad: bool,
     current_device: Option<Uuid>,
 ) -> Result<Outcome, String> {
+    let removing_device =
+        matches!(action, Action::ChangeDevice(_, DeviceChange::Remove));
     let password_changed = !password.is_empty();
     let mut target = route.clone();
     let mut conflict = false;
@@ -1278,13 +1321,15 @@ async fn mutate(
                 )
                 .await
             }
-            Action::RevokeDevice(id, trust) => {
+            Action::ChangeDevice(id, change) => {
                 s.request(
                     Method::POST,
-                    if trust {
-                        "/api/v1/auth/device/revoke-trust"
-                    } else {
-                        "/api/v1/auth/device/revoke"
+                    match change {
+                        DeviceChange::Revoke => v1::auth::device::REVOKE,
+                        DeviceChange::ForgetTrust => {
+                            v1::auth::device::REVOKE_TRUST
+                        }
+                        DeviceChange::Remove => v1::auth::device::REMOVE,
                     },
                     Some(json!({"device_id":id})),
                 )
@@ -1439,7 +1484,7 @@ async fn mutate(
             },
         };
     if write.is_ok()
-        && matches!(&action, Action::RevokeDevice(id, _) if Some(*id) == current_device)
+        && matches!(&action, Action::ChangeDevice(id, _) if Some(*id) == current_device)
     {
         // This acknowledgement ends the originating device's bearer. A saved-state
         // read through that bearer must not turn success into an uncertain write.
@@ -1546,18 +1591,16 @@ async fn mutate(
                 .copied()
                 == Some(granted)
         }
-        Action::RevokeDevice(id, trust) => {
-            verified = if trust {
-                !loaded
-                    .trusted
-                    .iter()
-                    .any(|v| v["device_id"].as_str() == Some(&id.to_string()))
-            } else {
-                !loaded.data.as_array().into_iter().flatten().any(|v| {
-                    v["id"].as_str() == Some(&id.to_string())
-                        && v["status"].as_str() != Some("revoked")
-                })
-            }
+        Action::ChangeDevice(id, change) => {
+            let device = loaded.device(id);
+            let remembered = loaded.device_is_remembered(id);
+            verified = match change {
+                DeviceChange::Remove => device.is_none() && !remembered,
+                DeviceChange::Revoke => {
+                    device.is_none_or(|d| d["status"] == "revoked")
+                }
+                DeviceChange::ForgetTrust => !remembered,
+            };
         }
         Action::SaveRoles => {
             verified = loaded.permissions.as_ref().is_some_and(|p| {
@@ -1641,13 +1684,23 @@ async fn mutate(
             "Library access changed elsewhere. Your selection is retained. Review the latest policy before saving."
         }.into();
     } else if verified {
-        notice = "Saved and verified.".into();
+        notice = if removing_device {
+            "Device removed. Its name is available again."
+        } else {
+            "Saved and verified."
+        }
+        .into();
         if let Err(e) = &write {
             notice = format!(
                 "Saved state verified after a request error. {}",
                 e.message
             );
         }
+    } else if removing_device {
+        notice = write.as_ref().err().map_or_else(
+            || "Couldn't confirm removal. Refresh the device list before trying again.".into(),
+            |e| e.message.clone(),
+        );
     } else if let Err(e) = &write {
         notice = format!("{} Your draft is retained.", e.message);
     } else {
@@ -2195,8 +2248,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn device_revoke_acked_current_device_retires_without_readback() {
-        for trust in [false, true] {
+    async fn device_change_acked_current_device_retires_without_readback() {
+        for (change, path) in [
+            (DeviceChange::Revoke, "revoke"),
+            (DeviceChange::ForgetTrust, "revoke-trust"),
+            (DeviceChange::Remove, "remove"),
+        ] {
             let device = Uuid::new_v4();
             let (session, server) =
                 fixture(vec![(200, json!({"status":"success","data":null}))])
@@ -2205,7 +2262,7 @@ mod tests {
                 session,
                 Route::Devices,
                 Draft::default(),
-                Action::RevokeDevice(device, trust),
+                Action::ChangeDevice(device, change),
                 String::new(),
                 String::new(),
                 false,
@@ -2222,7 +2279,6 @@ mod tests {
             assert!(!out.notice.contains("unconfirmed"));
             assert!(out.loaded.data.is_null() && out.loaded.trusted.is_empty());
             assert!(!out.verified);
-            let path = if trust { "revoke-trust" } else { "revoke" };
             assert_eq!(
                 server.join().unwrap(),
                 vec![format!("POST /api/v1/auth/device/{path} HTTP/1.1")]
@@ -2244,7 +2300,14 @@ mod tests {
                 session,
                 Route::Devices,
                 Draft::default(),
-                Action::RevokeDevice(device, trust),
+                Action::ChangeDevice(
+                    device,
+                    if trust {
+                        DeviceChange::ForgetTrust
+                    } else {
+                        DeviceChange::Revoke
+                    },
+                ),
                 String::new(),
                 String::new(),
                 false,
@@ -2264,6 +2327,47 @@ mod tests {
                     format!("POST /api/v1/auth/device/{path} HTTP/1.1"),
                     "GET /api/v1/auth/device/list HTTP/1.1".into(),
                     "GET /api/v1/auth/device/trusted HTTP/1.1".into(),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn device_removal_requires_absence_from_both_server_lists() {
+        let id = Uuid::new_v4();
+        for (devices, remembered, removed) in [
+            (json!([{"id":id, "status":"revoked"}]), json!([]), false),
+            (json!([]), json!([{"device_id":id}]), false),
+            (json!([]), json!([]), true),
+        ] {
+            let (session, server) = fixture(vec![
+                (200, json!({"status":"success","data":null})),
+                (200, json!({"status":"success","data":devices})),
+                (200, json!({"status":"success","data":remembered})),
+            ])
+            .await;
+            let out = mutate(
+                session,
+                Route::Devices,
+                Draft::default(),
+                Action::ChangeDevice(id, DeviceChange::Remove),
+                String::new(),
+                String::new(),
+                false,
+                false,
+                Some(Uuid::new_v4()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.verified, removed);
+            assert_eq!(out.notice.contains("Device removed"), removed);
+            assert!(out.sign_in.is_none());
+            assert_eq!(
+                server.join().unwrap(),
+                [
+                    "POST /api/v1/auth/device/remove HTTP/1.1",
+                    "GET /api/v1/auth/device/list HTTP/1.1",
+                    "GET /api/v1/auth/device/trusted HTTP/1.1",
                 ]
             );
         }
@@ -2295,7 +2399,7 @@ mod tests {
                 session,
                 Route::Devices,
                 draft.clone(),
-                Action::RevokeDevice(device, true),
+                Action::ChangeDevice(device, DeviceChange::ForgetTrust),
                 String::new(),
                 String::new(),
                 false,
@@ -2350,7 +2454,7 @@ mod tests {
                     session,
                     Route::Devices,
                     Draft::default(),
-                    Action::RevokeDevice(device, true),
+                    Action::ChangeDevice(device, DeviceChange::ForgetTrust),
                     String::new(),
                     String::new(),
                     false,
