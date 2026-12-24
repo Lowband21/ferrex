@@ -12,7 +12,15 @@ use std::fmt::{self, Display, Formatter};
 
 impl Display for Survey {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.examined.iter().try_for_each(|one| one.fmt(f))
+        self.examined.iter().try_for_each(|one| one.fmt(f))?;
+        if self.was_disturbed() {
+            writeln!(
+                f,
+                "Other programs kept this machine busy. It may be faster than \
+                 this."
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -352,6 +360,7 @@ mod tests {
                 task: Task::H264,
                 route: Route::Software,
                 outcome: Outcome::Speed(15.2),
+                disturbed: false,
             }],
         };
         let mut survey = Survey::default();
@@ -455,6 +464,7 @@ mod tests {
                 task: Task::H264,
                 route: Route::Software,
                 outcome,
+                disturbed: false,
             });
             let examined = Examined {
                 subject: Subject::Graphics(Found {

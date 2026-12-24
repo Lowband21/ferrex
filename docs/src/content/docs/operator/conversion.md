@@ -25,7 +25,7 @@ Nothing converted is stored. The server keeps a few minutes of a film in memory 
 
 ## See what your server uses
 
-On the desktop, open **Settings → Server → Playback**. The page shows who watches what and how. Under **Converting with** it lists every device the server found, how fast it is, and what keeps it from being used. Choose **Test again** after a change.
+On the desktop, open **Settings → Server → Playback**. The page shows who watches what and how. Under **Converting with** it lists every device the server found, how fast it is, and what keeps it from being used. Choose **Test again** after a change. If other programs keep the machine busy meanwhile, the server repeats the test by itself in a quiet moment.
 
 `ferrexctl hardware` tries the same from a shell and prints how fast each kind of conversion is. The sections below say how to run it on each platform.
 

@@ -727,8 +727,8 @@ pub fn spawn(
 }
 
 /// Finds out what this machine's hardware can do, unless that is known
-/// already, and again whenever someone asks for it. Until it is known the
-/// processor converts.
+/// already, and again whenever someone asks for it or something else had kept
+/// the machine busy. Until it is known the processor converts.
 pub fn explore(
     playbacks: Arc<Playbacks>,
     shutdown: CancellationToken,
@@ -743,9 +743,19 @@ pub fn explore(
         let explore = async {
             routes.explore(survey).await;
             let mut asked = retest.subscribe();
-            while asked.wait_for(|asked| *asked).await.is_ok() {
-                routes.explore_again(survey).await;
-                retest.send_replace(false);
+            loop {
+                let asked = async {
+                    let _ = asked.wait_for(|asked| *asked).await;
+                };
+                let doubtful =
+                    routes.survey().is_some_and(|one| one.was_disturbed());
+                tokio::select! {
+                    () = asked => {
+                        routes.explore_again(survey).await;
+                        retest.send_replace(false);
+                    }
+                    () = routes.explore_in_quiet(survey), if doubtful => {}
+                }
             }
         };
         if shutdown.run_until_cancelled(explore).await.is_none() {

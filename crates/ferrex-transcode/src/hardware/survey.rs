@@ -30,6 +30,14 @@ pub struct Survey {
     pub examined: Vec<Examined>,
 }
 
+impl Survey {
+    /// Whether this machine may be faster than it seems.
+    pub fn was_disturbed(&self) -> bool {
+        let mut attempts = self.examined.iter().flat_map(|one| &one.attempts);
+        attempts.any(|one| one.disturbed)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Examined {
     pub subject: Subject,
@@ -64,6 +72,10 @@ pub struct Attempt {
     pub task: Task,
     pub route: Route,
     pub outcome: Outcome,
+    /// Other programs kept the processor busy, so this may be too slow, or
+    /// may have failed only for that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disturbed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,7 +136,19 @@ impl Routes {
     /// Tries every device of this machine and uses those that work. What is
     /// known already, from the file at `known`, is not tried again.
     pub async fn explore(&self, known: &Path) {
-        self.examine(known, |_| true).await;
+        self.examine(known, |_| true, PATIENCE).await;
+    }
+
+    /// Tries what was disturbed once more, as soon as nothing else keeps this
+    /// machine busy. Ends when nothing is left of that.
+    pub async fn explore_in_quiet(&self, known: &Path) {
+        const PAUSE: Duration = Duration::from_secs(600);
+        while self.survey().is_some_and(|one| one.was_disturbed()) {
+            tokio::time::sleep(PAUSE).await;
+            if self.conversions() == 0 && !is_busy().await {
+                self.examine(known, |one| !one.disturbed, PATIENCE).await;
+            }
+        }
     }
 
     /// Tries everything once more, in case a driver or a permission is there
@@ -135,7 +159,7 @@ impl Routes {
             state.failures.clear();
             state.strains.clear();
         }
-        self.examine(known, Attempt::was_fatal).await;
+        self.examine(known, Attempt::was_fatal, PATIENCE).await;
     }
 
     /// To be called when the server ended [`Self::explore`] early because it
@@ -153,7 +177,12 @@ impl Routes {
         write(known, &survey).await;
     }
 
-    async fn examine(&self, known: &Path, keep: fn(&Attempt) -> bool) {
+    async fn examine(
+        &self,
+        known: &Path,
+        keep: fn(&Attempt) -> bool,
+        patience: Duration,
+    ) {
         let Some(_testing) = Testing::begin(self) else {
             return;
         };
@@ -184,6 +213,7 @@ impl Routes {
             routes: self,
             bench,
             file: known,
+            patience,
             boot: boot(),
             survey: Survey {
                 version: VERSION,
@@ -266,6 +296,8 @@ struct Surveyor<'a> {
     routes: &'a Routes,
     bench: Bench,
     file: &'a Path,
+    /// How much longer to wait for other programs, over all trials.
+    patience: Duration,
     boot: Option<String>,
     survey: Survey,
 }
@@ -417,27 +449,43 @@ impl Surveyor<'_> {
                 if *again || *boot != self.boot =>
             {
                 let why = Outcome::Failed(FATAL.to_owned());
-                self.note(n, task, route, why).await;
+                self.note(n, task, route, why, false).await;
                 return None;
             }
             Some(Outcome::Started { .. }) => true,
             None => false,
         };
-        wait_for_quiet(self.routes).await;
+        let disturbed = !self.wait_for_quiet().await;
         let boot = self.boot.clone();
         let started = Outcome::Started { boot, again };
-        self.note(n, task, route, started).await;
-        match self.bench.run(task, route).await {
-            Ok(speed) => {
-                let speed = (speed * 100.0).round() / 100.0;
-                self.note(n, task, route, Outcome::Speed(speed)).await;
-                Some(speed)
-            }
-            Err(fault) => {
-                self.note(n, task, route, Outcome::Failed(fault)).await;
-                None
-            }
+        self.note(n, task, route, started, false).await;
+        let speed = self.bench.run(task, route).await;
+        let speed = speed.map(|speed| (speed * 100.0).round() / 100.0);
+        let outcome = match &speed {
+            Ok(speed) => Outcome::Speed(*speed),
+            Err(fault) => Outcome::Failed(fault.clone()),
+        };
+        self.note(n, task, route, outcome, disturbed).await;
+        speed.ok()
+    }
+
+    /// Trials, conversions and other programs would slow each other down. A
+    /// server that never rests is measured as it is. Whether this one does.
+    async fn wait_for_quiet(&mut self) -> bool {
+        const LONGEST: Duration = Duration::from_secs(600);
+        const PAUSE: Duration = Duration::from_secs(2);
+        let start = Instant::now();
+        while self.routes.conversions() > 0 && start.elapsed() < LONGEST {
+            tokio::time::sleep(PAUSE).await;
         }
+        while is_busy().await {
+            let Some(left) = self.patience.checked_sub(PAUSE) else {
+                return false;
+            };
+            self.patience = left;
+            tokio::time::sleep(PAUSE).await;
+        }
+        true
     }
 
     /// Writes an outcome down, for good before anything else happens.
@@ -447,6 +495,7 @@ impl Surveyor<'_> {
         task: Task,
         route: &Route,
         outcome: Outcome,
+        disturbed: bool,
     ) {
         let attempts = &mut self.survey.examined[n].attempts;
         attempts.retain(|one| !one.is(task, route));
@@ -454,6 +503,7 @@ impl Surveyor<'_> {
             task,
             route: route.clone(),
             outcome,
+            disturbed,
         });
         write(self.file, &self.survey).await;
     }
@@ -480,14 +530,37 @@ async fn write(known: &Path, survey: &Survey) {
     }
 }
 
-/// Trials and conversions would slow each other down. A server that never
-/// rests is measured as it is.
-async fn wait_for_quiet(routes: &Routes) {
-    const LONGEST: Duration = Duration::from_secs(600);
-    let start = Instant::now();
-    while routes.conversions() > 0 && start.elapsed() < LONGEST {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+/// How long a survey waits for other programs. Until it is over the processor
+/// converts everything.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Whether programs use so much of the processor that a trial would show it.
+/// Only Linux tells.
+async fn is_busy() -> bool {
+    const MOMENT: Duration = Duration::from_millis(250);
+    const MUCH: f64 = 0.3;
+    let read = || std::fs::read_to_string("/proc/stat").ok();
+    let before = read();
+    tokio::time::sleep(MOMENT).await;
+    let used = before.zip(read()).and_then(|(one, two)| used(&one, &two));
+    used.is_some_and(|share| share > MUCH)
+}
+
+/// The share of the processor in use between two readings of `/proc/stat`.
+fn used(before: &str, after: &str) -> Option<f64> {
+    let times = |text: &str| {
+        let words = text.lines().next()?.strip_prefix("cpu ")?;
+        // What is left is time of virtual machines, which counts already.
+        let times = words.split_whitespace().take(8).map(str::parse::<u64>);
+        let times = times.collect::<Result<Vec<_>, _>>().ok()?;
+        // Idle, or idle until a disk answers.
+        let idle = times.get(3)? + times.get(4)?;
+        Some((idle, times.iter().sum::<u64>()))
+    };
+    let ((idle, all), (idle_now, all_now)) = (times(before)?, times(after)?);
+    let passed = all_now.checked_sub(all).filter(|passed| *passed > 0)?;
+    let idle = idle_now.saturating_sub(idle);
+    Some(1.0 - idle as f64 / passed as f64)
 }
 
 /// Changes whenever the machine starts.
@@ -540,15 +613,16 @@ mod tests {
     async fn what_was_learnt_once_is_not_tried_again() {
         let directory = tempfile::tempdir().unwrap();
         let known = directory.path().join("hardware.json");
-        let explore = async || {
+        let examine = async |keep: fn(&Attempt) -> bool| {
             let routes = Routes::new(Tools::new("ffmpeg", "ffprobe"));
-            routes.explore(&known).await;
+            routes.examine(&known, keep, Duration::ZERO).await;
             let survey = routes.survey().expect("something was found");
             let written = std::fs::read(&known).unwrap();
             let written: Survey = serde_json::from_slice(&written).unwrap();
             assert_eq!(*survey, written);
             written
         };
+        let explore = async || examine(|_| true).await;
         let mut survey = explore().await;
         let found = processor(&mut survey);
         let tasks = found.iter().map(|one| one.task).collect::<Vec<_>>();
@@ -590,6 +664,29 @@ mod tests {
             let found = processor(&mut survey);
             assert_eq!(found[0].outcome, Outcome::Speed(123.0));
             assert_eq!(is_speed(&found[1]), tried, "{started:?}: {found:?}");
+        }
+
+        // What was disturbed counts until it is tried in quiet.
+        processor(&mut survey)[0].disturbed = true;
+        assert!(survey.was_disturbed());
+        std::fs::write(&known, serde_json::to_vec(&survey).unwrap()).unwrap();
+        assert_eq!(explore().await, survey);
+        let mut survey = examine(|one| !one.disturbed).await;
+        let mut found = processor(&mut survey).iter();
+        let first = found.find(|one| one.task == Task::H264).unwrap();
+        assert_ne!(first.outcome, Outcome::Speed(123.0));
+    }
+
+    #[test]
+    fn waiting_for_a_disk_is_no_work() {
+        let before = "cpu  100 0 50 1000 200 0 10 0 70 0\ncpu0 1 2 3";
+        for (after, share) in [
+            ("cpu  130 0 60 1050 210 0 10 0 99 0\n", Some(0.4)),
+            ("cpu  100 0 50 1080 220 0 10 0 70 0\n", Some(0.0)),
+            ("cpu  100 0 50 1000 200 0 10 0 70 0\n", None),
+            ("", None),
+        ] {
+            assert_eq!(used(before, after), share, "{after}");
         }
     }
 }
