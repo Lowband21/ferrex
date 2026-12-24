@@ -22,6 +22,8 @@ use ferrex_model::playback::{
 /// by field from the top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Loss {
+    /// The viewer asked for the original, and would miss its subtitles.
+    incomplete: bool,
     /// Not the quality the viewer asked for.
     unwanted: bool,
     /// More than the connection carries, so that it stops to load.
@@ -102,6 +104,7 @@ impl Context<'_> {
         });
         Ok(Candidate {
             loss: Loss {
+                incomplete: self.is_incomplete(&shown),
                 unwanted: self.limits.quality.is_some(),
                 stalls: self.limits.exceeded_by(facts.bit_rate),
                 no_subtitles: by(&shown) == Some(ShownBy::Nobody),
@@ -270,6 +273,7 @@ impl Context<'_> {
             on.and_then(|on| texts.iter().position(|one| *one == on.choice));
         Some(Candidate {
             loss: Loss {
+                incomplete: self.is_incomplete(&subtitle),
                 unwanted: if encoded {
                     self.situation.request.quality == Quality::Original
                 } else {
@@ -303,6 +307,11 @@ impl Context<'_> {
             subtitle,
             settled: None,
         })
+    }
+
+    fn is_incomplete(&self, subtitle: &Option<Shown>) -> bool {
+        self.situation.request.quality == Quality::Original
+            && by(subtitle) == Some(ShownBy::Nobody)
     }
 
     fn attempts(&self) -> impl Iterator<Item = &Attempt> {

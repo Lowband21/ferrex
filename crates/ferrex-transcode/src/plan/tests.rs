@@ -563,8 +563,7 @@ fn needed_subtitles_are_shown_by_the_cheapest_means() {
     assert_eq!(plan.method, Method::Repackaged);
     assert_eq!(plan.subtitle.unwrap().by, ShownBy::Player);
 
-    // A server that cannot draw them still plays the film.
-    let request = asks(basic());
+    let mut request = asks(basic());
     let mut pgs =
         film(|facts| subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image));
     for (edit, method) in [
@@ -573,9 +572,16 @@ fn needed_subtitles_are_shown_by_the_cheapest_means() {
         (uhd, Method::VideoConverted),
     ] {
         edit(&mut pgs);
-        let plan = answer_from(&Server::Plain, &pgs, &request).unwrap();
-        assert_eq!(plan.method, method);
-        assert_eq!(plan.subtitle.unwrap().by, ShownBy::Nobody);
+        for quality in [Quality::Auto, Quality::Original] {
+            request.quality = quality;
+            // Whoever asks for the original does not want to miss them.
+            let plan = answer(&pgs, &request);
+            assert_eq!(plan.subtitle.unwrap().by, ShownBy::Picture);
+            // A server that cannot draw them still plays the film.
+            let plan = answer_from(&Server::Plain, &pgs, &request).unwrap();
+            assert_eq!(plan.method, method);
+            assert_eq!(plan.subtitle.unwrap().by, ShownBy::Nobody);
+        }
     }
 }
 
