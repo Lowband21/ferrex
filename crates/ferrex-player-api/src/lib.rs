@@ -15,6 +15,7 @@ pub mod api_client;
 pub mod api_types;
 /// Authentication DTOs shared at the player API boundary.
 pub mod auth;
+mod capability_memo;
 /// Trait-based API service contracts.
 pub mod services;
 /// API-focused test stubs for player clients.

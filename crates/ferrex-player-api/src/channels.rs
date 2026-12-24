@@ -1634,8 +1634,47 @@ impl PersonalChannelApi {
         Ok(capabilities.schema_version == CHANNEL_SCHEMA_VERSION
             && capabilities.receipt_only_version == Some(1))
     }
+    /// Reuse the protocol advertised to Following, detail watch context
+    /// or the guide. Playback, receipts and writes use capabilities() and
+    /// negotiate independently, even on the same login.
+    pub async fn presentation_capabilities(
+        &self,
+    ) -> PersonalResult<ChannelCapabilities> {
+        let generation = self.lineage.generation();
+        let memo = &self.client.guide_capabilities;
+        if let Some(caps) = memo.get(generation) {
+            self.check_current()?;
+            return Ok(caps);
+        }
+        self.capabilities().await
+    }
+
+    pub fn forget_presentation_capabilities(&self) {
+        if self.check_current().is_ok() {
+            self.client.guide_capabilities.invalidate();
+        }
+    }
+
     pub async fn capabilities(&self) -> PersonalResult<ChannelCapabilities> {
-        self.read("/api/v1/channels/capabilities", false).await
+        // The receiver also probes this endpoint at login. A fresh
+        // preflight can populate the presentation memo, never the reverse.
+        let caps: ChannelCapabilities =
+            self.read("/api/v1/channels/capabilities", false).await?;
+        let generation = self.lineage.generation();
+        let memo = &self.client.guide_capabilities;
+        self.check_current()?;
+        if caps.schema_version == CHANNEL_SCHEMA_VERSION
+            && caps.directory_version == Some(CHANNEL_DIRECTORY_VERSION)
+            && caps
+                .personal_channels
+                .as_ref()
+                .is_some_and(|c| c.version == PERSONAL_CHANNELS_VERSION)
+        {
+            memo.store(generation, caps.clone());
+        } else {
+            memo.invalidate();
+        }
+        Ok(caps)
     }
     pub async fn standard_desktop_capabilities(
         &self,
@@ -1941,6 +1980,7 @@ impl PersonalChannelApi {
             Ok(page) => page,
             Err(error) if error.status == Some(404) => {
                 self.check_current()?;
+                self.forget_presentation_capabilities();
                 return Ok(None);
             }
             Err(error) => return Err(error),

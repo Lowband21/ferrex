@@ -170,9 +170,12 @@ pub struct ApiClient {
     signals: tokio::sync::broadcast::Sender<ConnectionSignal>,
     companion_epoch: Arc<AtomicU64>,
     retired: Arc<AtomicBool>,
-    /// Shared by every clone; keyed by login generation (see catalog_indices).
-    pub(crate) index_capabilities:
-        crate::catalog_indices::IndexCapabilitiesMemo,
+    pub(crate) index_capabilities: crate::capability_memo::CapabilityMemo<
+        ferrex_core::api::types::catalog_indices::CatalogIndicesCapabilities,
+    >,
+    pub(crate) guide_capabilities: crate::capability_memo::CapabilityMemo<
+        ferrex_core::api::types::channels::ChannelCapabilities,
+    >,
 }
 
 /// Process-local login capture. No credentials or caller-supplied identity.
@@ -301,6 +304,7 @@ impl ApiClient {
             companion_epoch: Arc::new(AtomicU64::new(0)),
             retired: Arc::new(AtomicBool::new(false)),
             index_capabilities: Default::default(),
+            guide_capabilities: Default::default(),
         })
     }
 
@@ -1013,6 +1017,7 @@ impl ApiClient {
         self.token_revision.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
         self.index_capabilities.invalidate();
+        self.guide_capabilities.invalidate();
         *store = if self.is_retired() { None } else { token };
     }
 

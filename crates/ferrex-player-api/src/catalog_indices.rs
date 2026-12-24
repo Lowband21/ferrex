@@ -61,45 +61,6 @@ fn index_error(
         }
     }
 }
-/// Server capabilities change only on server upgrade, yet every index read
-/// (and card capability probe) used to re-GET them. The memo is keyed by the
-/// login generation so a new login, logout or retired endpoint never reuses an
-/// entry; it holds successes only, expires after [`CAPABILITIES_TTL`], and is
-/// dropped on any failed index read. The lock is never held across an await.
-#[derive(Clone, Default)]
-pub(crate) struct IndexCapabilitiesMemo(
-    std::sync::Arc<parking_lot::Mutex<Option<CachedCapabilities>>>,
-);
-struct CachedCapabilities {
-    generation: u64,
-    capabilities: CatalogIndicesCapabilities,
-    fetched_at: std::time::Instant,
-}
-const CAPABILITIES_TTL: std::time::Duration =
-    std::time::Duration::from_secs(5 * 60);
-impl IndexCapabilitiesMemo {
-    fn get(&self, generation: u64) -> Option<CatalogIndicesCapabilities> {
-        self.0
-            .lock()
-            .as_ref()
-            .filter(|entry| {
-                entry.generation == generation
-                    && entry.fetched_at.elapsed() < CAPABILITIES_TTL
-            })
-            .map(|entry| entry.capabilities.clone())
-    }
-    fn store(&self, generation: u64, capabilities: CatalogIndicesCapabilities) {
-        *self.0.lock() = Some(CachedCapabilities {
-            generation,
-            capabilities,
-            fetched_at: std::time::Instant::now(),
-        });
-    }
-    pub(crate) fn invalidate(&self) {
-        self.0.lock().take();
-    }
-}
-
 impl ApiClient {
     /// Capabilities for the captured login, memoized per login generation.
     /// A memo hit still enforces the capture exactly as a dispatch would.
@@ -456,22 +417,6 @@ mod tests {
             max_members: 100000,
             home_row_windows_v1: false,
         }
-    }
-    #[test]
-    fn capabilities_memo_expires_after_ttl_and_is_scoped_to_generation() {
-        let memo = IndexCapabilitiesMemo::default();
-        assert!(memo.get(1).is_none());
-        memo.store(1, memo_capabilities());
-        assert!(memo.get(1).is_some(), "fresh entry for the same login");
-        assert!(memo.get(2).is_none(), "another login never reuses it");
-        // Backdate the entry past the TTL: it is no longer served.
-        memo.0.lock().as_mut().unwrap().fetched_at = std::time::Instant::now()
-            .checked_sub(CAPABILITIES_TTL + std::time::Duration::from_secs(1))
-            .expect("host uptime exceeds the capabilities TTL");
-        assert!(memo.get(1).is_none(), "expired entry is refetched");
-        memo.store(1, memo_capabilities());
-        memo.invalidate();
-        assert!(memo.get(1).is_none(), "invalidate drops the entry");
     }
     #[tokio::test]
     async fn capabilities_are_fetched_once_per_login_and_gzip_index_bodies_decode()

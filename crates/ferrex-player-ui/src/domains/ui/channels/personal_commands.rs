@@ -442,9 +442,33 @@ async fn read(
     account_id: Uuid,
 ) -> PersonalResult<ReadResponse> {
     api.check_current()?;
+    let negotiated = matches!(
+        request,
+        ReadRequest::Directory | ReadRequest::Watch(_) | ReadRequest::Following
+    );
+    let watch = matches!(request, ReadRequest::Watch(_));
+    let result = read_current(&api, service, search, request, account_id).await;
+    // Missing per-title watch state does not describe channel protocol
+    // support. Still deliver the error and read every badge afresh.
+    if negotiated
+        && let Err(error) = &result
+        && !(watch && error.status == Some(404))
+    {
+        api.forget_presentation_capabilities();
+    }
+    result
+}
+
+async fn read_current(
+    api: &PersonalChannelApi,
+    service: Arc<dyn ApiService>,
+    search: Arc<SearchService>,
+    request: ReadRequest,
+    account_id: Uuid,
+) -> PersonalResult<ReadResponse> {
     match request {
         ReadRequest::Directory => {
-            let capabilities = match api.capabilities().await {
+            let capabilities = match api.presentation_capabilities().await {
                 Ok(capabilities) => capabilities,
                 Err(error) if error.status == Some(404) => {
                     wire::ChannelCapabilities::default()
@@ -457,7 +481,7 @@ async fn read(
             let mut facts = super::guide::GuideFacts::new();
             let (channels, standard) = if ready.is_some() {
                 let (directory, standard) = futures::join!(
-                    personal_directory(&api, &capabilities, &mut facts),
+                    personal_directory(api, &capabilities, &mut facts),
                     api.standard_desktop_capabilities()
                 );
                 let (rows, following) = directory?;
@@ -521,7 +545,7 @@ async fn read(
                     wire::ChannelDocument::Personal(d),
                     wire::ChannelSessionDocument::Personal(s),
                 ) if d.id == id && s.channel_id == id => {
-                    let labels = source_labels(&api, account_id, &d).await?;
+                    let labels = source_labels(api, account_id, &d).await?;
                     Ok(ReadResponse::Board(board(&d, Some(&s), &labels)?))
                 }
                 _ => Err(protocol(false)),
@@ -589,34 +613,34 @@ async fn read(
             let append = cursor.is_some();
             match tab {
                 PickerTab::Collections => {
-                    let (items, next_cursor) =
-                        search_collection_pages(&query, cursor, |cursor| {
-                            let api = &api;
-                            async move {
-                                let value = api
-                                    .source_collections(cursor.as_deref())
-                                    .await?;
-                                Ok((
-                                    value
-                                        .collections
-                                        .into_iter()
-                                        .map(|c| PickerItem {
-                                            series_key: None,
-                                            target: SourceTarget::Collection(
-                                                c.identity.id,
-                                            ),
-                                            title: c.title,
-                                            subtitle: Some(format!(
-                                                "{} items",
-                                                c.item_count
-                                            )),
-                                        })
-                                        .collect(),
-                                    value.page.next_cursor,
-                                ))
-                            }
-                        })
-                        .await?;
+                    let (items, next_cursor) = search_collection_pages(
+                        &query,
+                        cursor,
+                        |cursor| async move {
+                            let value = api
+                                .source_collections(cursor.as_deref())
+                                .await?;
+                            Ok((
+                                value
+                                    .collections
+                                    .into_iter()
+                                    .map(|c| PickerItem {
+                                        series_key: None,
+                                        target: SourceTarget::Collection(
+                                            c.identity.id,
+                                        ),
+                                        title: c.title,
+                                        subtitle: Some(format!(
+                                            "{} items",
+                                            c.item_count
+                                        )),
+                                    })
+                                    .collect(),
+                                value.page.next_cursor,
+                            ))
+                        },
+                    )
+                    .await?;
                     api.check_current()?;
                     Ok(ReadResponse::Picker {
                         items,
@@ -659,7 +683,7 @@ async fn read(
             }
         }
         ReadRequest::Watch(media) => {
-            let capabilities = api.capabilities().await?;
+            let capabilities = api.presentation_capabilities().await?;
             let ready =
                 capabilities.personal_channels.as_ref().and_then(limits);
             let value = api.global_watch(vec![media]).await?;
@@ -678,7 +702,7 @@ async fn read(
             })
         }
         ReadRequest::Following => {
-            let capabilities = match api.capabilities().await {
+            let capabilities = match api.presentation_capabilities().await {
                 Ok(value) => value,
                 Err(error) if error.status == Some(404) => {
                     wire::ChannelCapabilities::default()
@@ -1384,9 +1408,105 @@ mod directory_tests {
                     })
                 }
                 "/api/v1/channels/directory" => reply(),
+                "/api/v1/watch/global/query" => {
+                    Reply::error(404, "channel_target_unavailable")
+                }
+                "/api/v1/channels/following" => {
+                    Reply::data(wire::FollowingResponse { members: vec![] })
+                }
                 _ => directory_reply(&request.target),
             }
         })
+    }
+
+    #[tokio::test]
+    async fn following_and_guide_share_only_negotiation_until_a_failed_read_or_new_login()
+     {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let reads = AtomicUsize::new(0);
+        let http = advertised(move || {
+            if reads.fetch_add(1, SeqCst) == 1 {
+                return Reply::error(403, "denied");
+            }
+            Reply::data(wire::ChannelDirectoryV1 {
+                version: 1,
+                entries: vec![guide_entry(1)],
+            })
+        });
+        let client = client(&http).await;
+        let api = client.personal_channel_api().unwrap();
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(client.clone()));
+        let count = |path: &str| {
+            http.seen()
+                .iter()
+                .filter(|r| r.target.split('?').next() == Some(path))
+                .count()
+        };
+        let caps = "/api/v1/channels/capabilities";
+        let guide = "/api/v1/channels/directory";
+        read(
+            api.clone(),
+            service.clone(),
+            Arc::new(SearchService::new(Some(service), None)),
+            ReadRequest::Following,
+            Uuid::nil(),
+        )
+        .await
+        .unwrap();
+        directory(client.clone()).await.unwrap();
+        assert_eq!((count(caps), count(guide)), (1, 1));
+        // A playback or authoring preflight still reads the server.
+        api.capabilities().await.unwrap();
+        assert_eq!(count(caps), 2);
+        assert!(directory(client.clone()).await.is_err());
+        directory(client.clone()).await.unwrap();
+        assert_eq!((count(caps), count(guide)), (3, 3));
+
+        client.set_token(client.get_token().await).await;
+        assert!(api.presentation_capabilities().await.is_err());
+        directory(client).await.unwrap();
+        assert_eq!((count(caps), count(guide)), (4, 4));
+    }
+
+    #[tokio::test]
+    async fn fresh_receiver_check_can_inform_a_guide_despite_a_missing_badge() {
+        let http = advertised(|| {
+            Reply::data(wire::ChannelDirectoryV1 {
+                version: 1,
+                entries: vec![guide_entry(1)],
+            })
+        });
+        let client = client(&http).await;
+        let api = client.personal_channel_api().unwrap();
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(client.clone()));
+        api.receipt_only_supported().await.unwrap();
+        for _ in 0..2 {
+            let badge = read(
+                api.clone(),
+                service.clone(),
+                Arc::new(SearchService::new(Some(service.clone()), None)),
+                ReadRequest::Watch(MediaID::Movie(ferrex_model::MovieID(
+                    Uuid::from_u128(73),
+                ))),
+                Uuid::nil(),
+            )
+            .await;
+            assert!(matches!(badge,Err(e) if e.status==Some(404)));
+        }
+        directory(client).await.unwrap();
+        let count = |path: &str| {
+            http.seen()
+                .iter()
+                .filter(|r| r.target.split('?').next() == Some(path))
+                .count()
+        };
+        assert_eq!(count("/api/v1/watch/global/query"), 2);
+        assert_eq!(count("/api/v1/channels/directory"), 1);
+        assert_eq!(count("/api/v1/channels/capabilities"), 1);
+        api.receipt_only_supported().await.unwrap();
+        assert_eq!(count("/api/v1/channels/capabilities"), 2);
     }
 
     #[tokio::test]
