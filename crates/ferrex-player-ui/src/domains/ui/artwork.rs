@@ -256,6 +256,64 @@ fn channel_route(state: &State) -> Option<Entity> {
     }
 }
 
+/// Transfer an optional complete answer from the currently admitted page.
+/// Consume it once. Opening a board or editor must still get a fresh read.
+fn take_guide_covers(state: &mut State) {
+    let channels = &state.domains.ui.state.channels;
+    let Some(grant) = state.content_access.as_ref() else {
+        return;
+    };
+    let Some(scope) = channels.personal_content.as_ref() else {
+        return;
+    };
+    let Some(bound) = scope.snapshot.as_ref() else {
+        return;
+    };
+    let now = crate::host_now();
+    if scope.server_url != state.server_url
+        || scope.account_id != grant.account_id
+        || !scope.is_current(state)
+        || !grant.is_current(now)
+        || !bound.is_current(now)
+        || bound.account_id != grant.account_id
+        || bound.server_id != grant.server_id
+        || bound.policy_revision != grant.policy_revision
+        || bound.corpus_revision != grant.corpus_revision
+        || bound.permitted_library_ids != grant.permitted_library_ids
+    {
+        return;
+    }
+    let ui = &mut state.domains.ui.state;
+    let art = &mut ui.artwork;
+    let personal = &mut ui.channels.personal;
+    for row in &personal.channels {
+        let Some(cover) = personal
+            .guide
+            .facts
+            .get_mut(&row.id)
+            .and_then(|f| f.artwork.take())
+        else {
+            continue;
+        };
+        let entity = Entity::Channel(row.id);
+        if art.route == Some(entity)
+            || art.editor.as_ref().is_some_and(|e| e.entity == entity)
+            || art.pending.contains(&entity)
+            || art
+                .presentations
+                .get(&entity)
+                .is_some_and(|p| p.revision > cover.revision)
+            || variants(&cover).into_iter().flatten().any(|v| {
+                v.iid.is_nil() || !v.crop.is_valid() || v.image_source.is_none()
+            })
+        {
+            continue;
+        }
+        art.failed.remove(&entity);
+        art.presentations.insert(entity, cover);
+    }
+}
+
 pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let art = &state.domains.ui.state.artwork;
     if art.authority.as_ref().is_some_and(|a| !a.is_current(state))
@@ -322,6 +380,7 @@ pub fn synchronize(state: &mut State) -> Task<DomainMessage> {
         );
     }
     if channels {
+        take_guide_covers(state);
         let channels = &state.domains.ui.state.channels;
         entities.extend(
             channels

@@ -247,6 +247,116 @@ fn clean_artwork_cannot_prepare_a_new_save_for_any_saved_origin() {
 }
 
 #[tokio::test]
+async fn guide_covers_need_current_access_and_never_replace_board_or_editor_reads()
+ {
+    use crate::domains::ui::channels::authoring::personal::{
+        guide::Facts, model::ChannelRow,
+    };
+    let (mut state, _, _) =
+        crate::domains::ui::collections::hydration::tests::fixture(0).await;
+    state.domains.ui.state.view = ViewState::Channels;
+    let ids = [1, 2, 3, 4, 5, 6, 7, 8].map(Uuid::from_u128);
+    let [
+        empty,
+        selected,
+        invalid,
+        old,
+        board,
+        pending,
+        legacy,
+        editing,
+    ] = ids.map(Entity::Channel);
+    let automatic = ArtworkPresentation {
+        revision: 2,
+        poster: Some(ArtworkVariant {
+            iid: Uuid::new_v4(),
+            crop: ArtworkCrop {
+                x: 10,
+                width: 9000,
+                ..Default::default()
+            },
+            origin: ArtworkOrigin::Automatic,
+            image_source: Some(ArtworkImageSource::Catalog {
+                category: ArtworkImageCategory::Poster,
+            }),
+        }),
+        ..Default::default()
+    };
+    let ui = &mut state.domains.ui.state;
+    for id in ids {
+        ui.channels.personal.channels.push(ChannelRow {
+            id,
+            title: "guide".into(),
+            personal: true,
+            archived: false,
+        });
+        let mut facts = Facts::new(1, 1);
+        facts.artwork = Some(automatic.clone());
+        ui.channels.personal.guide.facts.insert(id, facts);
+    }
+    let facts = &mut ui.channels.personal.guide.facts;
+    facts.get_mut(&ids[0]).unwrap().artwork = Some(Default::default());
+    facts
+        .get_mut(&ids[2])
+        .unwrap()
+        .artwork
+        .as_mut()
+        .unwrap()
+        .poster
+        .as_mut()
+        .unwrap()
+        .crop
+        .width = 0;
+    facts.get_mut(&ids[6]).unwrap().artwork = None;
+    let art = &mut ui.artwork;
+    art.presentations.insert(
+        old,
+        ArtworkPresentation {
+            revision: 3,
+            ..Default::default()
+        },
+    );
+    art.route = Some(board);
+    art.editor = Some(search_editor(editing));
+    art.failed.insert(empty);
+    art.pending.insert(pending);
+    ui.channels.personal_content = None;
+    take_guide_covers(&mut state);
+    assert_eq!(state.domains.ui.state.artwork.presentations.len(), 1);
+    let scope = ContentTaskAuthority::capture(&state).unwrap();
+    let mut stale = scope.clone();
+    stale.server_url.push_str("/retired");
+    state.domains.ui.state.channels.personal_content = Some(stale);
+    take_guide_covers(&mut state);
+    assert_eq!(state.domains.ui.state.artwork.presentations.len(), 1);
+    let mut stale = scope.clone();
+    let mut snapshot = stale.snapshot.as_deref().unwrap().clone();
+    snapshot.policy_revision += 1;
+    stale.snapshot = Some(
+        ferrex_player_api::testing::stubs::api::access_receipt(snapshot),
+    );
+    state.domains.ui.state.channels.personal_content = Some(stale);
+    take_guide_covers(&mut state);
+    assert_eq!(state.domains.ui.state.artwork.presentations.len(), 1);
+    state.domains.ui.state.channels.personal_content = Some(scope);
+    take_guide_covers(&mut state);
+    let art = &mut state.domains.ui.state.artwork;
+    assert!(!art.failed.contains(&empty));
+    assert_eq!(art.presentations[&empty], Default::default());
+    assert_eq!(art.presentations[&selected], automatic);
+    assert_eq!(art.presentations[&old].revision, 3);
+    for no in [invalid, board, pending, legacy, editing] {
+        assert!(!art.presentations.contains_key(&no));
+    }
+    art.route = None;
+    art.editor = None;
+    art.pending.clear();
+    art.presentations.clear();
+    take_guide_covers(&mut state);
+    assert!(state.domains.ui.state.artwork.presentations.is_empty());
+}
+
+#[tokio::test]
 async fn directory_covers_respect_authorized_empty_and_cross_slot_artwork() {
     use crate::domains::ui::{collections, shell_ui::Scope};
     use ferrex_core::api::types::artwork::{

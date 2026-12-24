@@ -1385,6 +1385,22 @@ mod directory_tests {
     };
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn malformed_optional_cover_keeps_the_row_and_requires_a_separate_read() {
+        let valid = guide_entry(11);
+        for value in [
+            serde_json::json!({"revision":1,"poster":{"iid":Uuid::nil()}}),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            let mut row = serde_json::to_value(&valid).unwrap();
+            row["artwork"] = value;
+            let decoded: wire::ChannelDirectoryEntryV1 =
+                serde_json::from_value(row).unwrap();
+            assert_eq!(decoded, valid);
+        }
+    }
+
     fn guide_entry(id: u128) -> wire::ChannelDirectoryEntryV1 {
         wire::ChannelDirectoryEntryV1 {
             id: Uuid::from_u128(id),
@@ -1534,6 +1550,7 @@ mod directory_tests {
                             duration_ms: Some(93000),
                         },
                         selected: true,
+                        artwork: Some(Default::default()),
                         ..guide_entry(2)
                     },
                 ],
@@ -1551,6 +1568,8 @@ mod directory_tests {
         assert_eq!(channels.len(), 2);
         assert!(!channels[0].personal && channels[0].archived);
         assert!(facts[&channels[0].id].collection_unavailable);
+        assert!(facts[&channels[0].id].artwork.is_none());
+        assert_eq!(facts[&channels[1].id].artwork, Some(Default::default()));
         assert!(channels[1].personal);
         assert_eq!(following_channel, Some(channels[1].id));
         let current = &facts[&channels[1].id];

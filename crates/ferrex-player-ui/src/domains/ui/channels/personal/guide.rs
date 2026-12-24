@@ -43,6 +43,8 @@ impl Filter {
 
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
+    /// Consumed once by the matching artwork session on the guide route.
+    pub artwork: Option<ferrex_core::api::types::artwork::ArtworkPresentation>,
     pub revision: u64,
     pub count: usize,
     pub collection_unavailable: bool,
@@ -70,6 +72,7 @@ impl Facts {
         use wire::ChannelDirectoryStateV1::*;
         let mut facts = Self::new(entry.revision, entry.count);
         facts.selected = entry.selected;
+        facts.artwork = entry.artwork.clone();
         facts.note = match &entry.state {
             Waiting => Some("Waiting for new episodes"),
             Exhausted => Some("Lineup finished"),
