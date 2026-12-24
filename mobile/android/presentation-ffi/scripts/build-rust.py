@@ -45,7 +45,10 @@ def prepare_inputs(mode: str):
     files = input_files(REPO)
     identity = fingerprint(files, REPO)
     stamp = target_dir() / f".ferrex-presentation-inputs-{mode}"
-    if not stamp.is_file() or stamp.read_text() != identity:
+    if os.environ.get("FERREX_SOURCES_DATED"):
+        # The release builder keeps its target and dates each file by the build that first had it.
+        print(f"presentation {mode}: sources are dated ({identity})", flush=True)
+    elif not stamp.is_file() or stamp.read_text() != identity:
         # Shared targets may contain another checkout's newer artifacts. Cargo's
         # mtime freshness alone cannot distinguish those from this source tree.
         # Include configs/assets/build scripts as well as .rs and manifests.

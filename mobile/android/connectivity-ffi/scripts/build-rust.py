@@ -32,7 +32,7 @@ ABIS = {
 # (rustInputs) lists the same crates; keep the two lists equal.
 CLOSURE = ["crates/ferrex-model", "crates/ferrex-api-types", "crates/ferrex-client-core",
            "crates/ferrex-connect", "crates/ferrex-connect-ffi", "crates/ferrex-uniffi-bindgen",
-           "Cargo.toml", "Cargo.lock"]
+           "vendor/iroh", "Cargo.toml", "Cargo.lock"]
 
 
 def run(args, **kwargs):
@@ -41,6 +41,9 @@ def run(args, **kwargs):
 
 
 def touch_closure():
+    # The release builder keeps its target and dates each file by the build that first had it.
+    if os.environ.get("FERREX_SOURCES_DATED"):
+        return
     # The shared target keys workspace crates by relative path; another snapshot's
     # newer artifacts would otherwise satisfy cargo's mtime check.
     for entry in CLOSURE:
