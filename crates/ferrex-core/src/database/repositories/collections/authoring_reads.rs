@@ -54,7 +54,7 @@ impl PostgresCollectionRepository {
         corpus: &AuthorizedCorpus,
         id: CollectionId,
     ) -> Result<CollectionAuthoringState> {
-        let row = sqlx::query!("SELECT title,revision,kind::text AS \"kind!\",library_id,duplicate_policy::text AS \"duplicate_policy!\" FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+        let row = sqlx::query!("SELECT title,revision,kind::text AS \"kind!\",library_id,duplicate_policy::text AS \"duplicate_policy!\" FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
         let definition = if let Some(query) =
             stored_on(&mut *connection, id).await?
         {
@@ -242,7 +242,7 @@ impl PostgresCollectionRepository {
             if authority(corpus) != authority(&current) {
                 return Err(MediaError::Conflict("collection_authority_changed".into()));
             }
-            let header = sqlx::query!("SELECT revision,etag,contract_version FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+            let header = sqlx::query!("SELECT revision,etag,contract_version FROM collection_definitions WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
             let query = stored_on(&mut tx, id).await?.ok_or_else(|| MediaError::NotFound("Collection query".into()))?;
             let mut members = super::browse_query::members_on(&mut tx, &current, &query).await?;
             if request.availability.is_some_and(|v| v != CollectionMemberAvailabilityStatus::Available) {
@@ -283,7 +283,7 @@ impl PostgresCollectionRepository {
             if authority(corpus) != authority(&current) {
                 return Err(MediaError::Conflict("home_authority_changed".into()));
             }
-            let row = sqlx::query!("SELECT title,revision FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND archived_at IS NULL AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *tx).await?;
+            let row = sqlx::query!("SELECT title,revision FROM collection_definitions WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND archived_at IS NULL AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *tx).await?;
             let Some(row) = row else { return Ok(None) };
             let query = stored_on(&mut tx, id).await?.ok_or_else(|| MediaError::NotFound("Collection query".into()))?;
             check_scope(&query, &current)?;

@@ -194,7 +194,7 @@ impl PostgresCollectionRepository {
         let owner = corpus.account_id();
         let id = target.unwrap_or_else(CollectionId::new);
         let base = if target.is_some() {
-            let row = sqlx::query!("SELECT revision,definition_engine FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner).fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+            let row = sqlx::query!("SELECT revision,definition_engine FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner).fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
             if row.definition_engine != "browse_query_v1" {
                 return Err(MediaError::Conflict(
                     "collection_query_owner_mismatch".into(),
@@ -295,7 +295,7 @@ impl PostgresCollectionRepository {
         }
         let mut receipt: CollectionAuthoringReceipt =
             serde_json::from_value(row.receipt)?;
-        receipt.available = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility='private' AND deleted_at IS NULL) AS \"available!\"", receipt.collection_id.0, corpus.account_id()).fetch_one(connection).await?;
+        receipt.available = sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility<>'system' AND deleted_at IS NULL) AS \"available!\"", receipt.collection_id.0, corpus.account_id()).fetch_one(connection).await?;
         receipt.replayed = true;
         Ok(Some(receipt))
     }

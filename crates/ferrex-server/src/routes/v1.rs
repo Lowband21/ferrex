@@ -21,7 +21,7 @@ use crate::handlers::users::{
     user_handlers, user_management, watch_status_handlers,
 };
 use crate::handlers::{
-    channels, collections, live_collections, semantic_discovery,
+    channels, collections, live_collections, semantic_discovery, sharing,
 };
 use crate::{
     handlers::{
@@ -237,7 +237,9 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         //
         .route(v1::discovery::EXPLORE, get(discovery::get_explore_handler))
         .route(v1::discovery::RESUME, get(discovery::get_resume_handler))
-        // Private optional channel endpoints, behind the same authentication layer.
+        .route(v1::sharing::USERS, get(sharing::users))
+        .route(v1::sharing::COLLECTION, get(sharing::collection).put(sharing::set_collection))
+        // Optional channel endpoints, behind the same authentication layer.
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
         .route(v1::channels::DIRECTORY, get(channels::directory))

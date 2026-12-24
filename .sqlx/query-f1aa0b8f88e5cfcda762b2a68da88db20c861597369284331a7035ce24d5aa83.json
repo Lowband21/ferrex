@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT revision,etag,contract_version FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE",
+  "query": "SELECT revision,etag,contract_version FROM collection_definitions WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND deleted_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -31,5 +31,5 @@
       false
     ]
   },
-  "hash": "573741fc426e3ab7ac71be9b9ec633826895d1e50fd80bada644d02654ae88df"
+  "hash": "f1aa0b8f88e5cfcda762b2a68da88db20c861597369284331a7035ce24d5aa83"
 }

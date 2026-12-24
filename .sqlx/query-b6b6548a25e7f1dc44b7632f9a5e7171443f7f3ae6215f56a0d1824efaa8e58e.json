@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", false AS \"collection!\" FROM series WHERE id=ANY($1) AND library_id=ANY($2)\n                   UNION ALL\n                   SELECT id,true FROM collection_definitions WHERE id=ANY($3) AND owner_type='user'\n                       AND collection_visible_to(collection_definitions,$4) AND kind<>'system'\n                       AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "collection!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b6b6548a25e7f1dc44b7632f9a5e7171443f7f3ae6215f56a0d1824efaa8e58e"
+}

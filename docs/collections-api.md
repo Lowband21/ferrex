@@ -7,7 +7,7 @@ Collections use the shared DTOs in `ferrex_api_types::api::types::collections` a
 All collection endpoints are protected by the normal v1 authenticated route layer.
 
 - `GET /api/v1/collections` lists collection summaries.
-- `POST /api/v1/collections` creates a manual/dynamic collection definition. Non-admin requests are limited to private, user-scoped collections owned by the authenticated user; user-scoped requests that omit an owner are assigned to the authenticated user.
+- `POST /api/v1/collections` creates a manual/dynamic collection definition. User-scoped requests default to the authenticated owner. Create a private or public collection, then use the visibility endpoint to select recipients.
 - `GET /api/v1/collections/{collection_id}` loads detail expansions.
 - `PUT /api/v1/collections/{collection_id}` updates metadata/rules.
 - `DELETE /api/v1/collections/{collection_id}` deletes a definition with a JSON `DeleteCollectionRequest` body.
@@ -24,6 +24,22 @@ All collection endpoints are protected by the normal v1 authenticated route laye
 - `POST /api/v1/shelves/placements:reorder` reorders shelf placements.
 - `GET /api/v1/collections/tmdb/lists` lists local TMDB collection/list candidates with flat query fields.
 - `POST /api/v1/collections/tmdb/import` imports or refreshes a TMDB-backed collection and requires admin access.
+
+## User collection visibility
+
+Only the owner can change a user collection, its artwork or its audience. Private is the default. Public makes a collection readable to every signed-in user on this server. Shared makes it readable to the owner and the selected accounts. Library access remains in force for each reader. Watch filters use that reader's progress. System collections retain their own placement and permissions.
+
+- `GET /api/v1/collections/{collection_id}/visibility` returns `visibility`, `revision`, `is_owner` and `can_share_with_users`. Only an owner with permission can see selected `shared_user_ids`. Readers cannot see other recipients.
+- `GET /api/v1/sharing/users` returns active accounts other than the caller, with only `id`, `username` and `display_name`. An administrator must grant `users:share_with` to enable this picker or save a Shared audience. The built-in admin role has the grant. The ordinary user role lacks both this grant and administrative directory access. Existing explicit overrides and custom roles are preserved.
+- `PUT /api/v1/collections/{collection_id}/visibility` replaces the selection atomically. Use the last settings revision as `expected_revision`. A stale write returns 409. Shared requires one or more distinct active accounts other than the owner. Private and Public take no recipients and clear prior grants. Owners who lose picker access can still switch to Private or Public.
+
+```json
+{
+  "visibility": "shared",
+  "expected_revision": 3,
+  "shared_user_ids": ["dc382d16-723f-45d5-9642-f98623bf3eb8"]
+}
+```
 
 ## Query contract
 

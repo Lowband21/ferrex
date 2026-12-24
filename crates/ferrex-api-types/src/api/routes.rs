@@ -167,6 +167,12 @@ pub mod v1 {
         pub const RESUME: &str = v1_path!("/discovery/resume");
     }
 
+    pub mod sharing {
+        pub const USERS: &str = v1_path!("/sharing/users");
+        pub const COLLECTION: &str =
+            v1_path!("/collections/{collection_id}/visibility");
+    }
+
     pub mod collections {
         pub const AUTHORING_EDITS: &str =
             v1_path!("/collections/{collection_id}/edits");

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection_recipients(collection_id,user_id) SELECT $1,unnest($2::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e450ac9af6c29efacb62edea39a7a94a433c435474b1fc782f9f2ba587b3ae44"
+}

@@ -51,7 +51,7 @@ impl PostgresArtworkRepository {
         let value: Option<Value> = match kind {
             ArtworkEntity::Channel => sqlx::query_scalar!(r#"SELECT artwork AS "artwork!" FROM channels WHERE id=$1 AND owner_id=$2 FOR UPDATE"#, id, corpus.account_id())
                 .fetch_optional(&mut *connection).await?,
-            ArtworkEntity::Collection => sqlx::query_scalar!(r#"SELECT artwork AS "artwork?" FROM collection_definitions c WHERE id=$1 AND deleted_at IS NULL AND (owner_user_id=$2 OR (NOT $4 AND visibility<>'private')) AND (library_id IS NULL OR library_id=ANY($3)) AND (NOT $4 OR (owner_type='user' AND kind<>'system')) AND (kind<>'system' OR EXISTS(SELECT 1 FROM collection_shelf_placements sp WHERE sp.collection_id=c.id AND (sp.scope_user_id IS NULL OR sp.scope_user_id=$2))) FOR UPDATE"#, id, corpus.account_id(), &libraries, write)
+            ArtworkEntity::Collection => sqlx::query_scalar!(r#"SELECT artwork AS "artwork?" FROM collection_definitions c WHERE id=$1 AND deleted_at IS NULL AND collection_visible_to(c,$2) AND (NOT $4 OR owner_user_id=$2) AND (library_id IS NULL OR library_id=ANY($3)) AND (NOT $4 OR (owner_type='user' AND kind<>'system')) AND (kind<>'system' OR EXISTS(SELECT 1 FROM collection_shelf_placements sp WHERE sp.collection_id=c.id AND (sp.scope_user_id IS NULL OR sp.scope_user_id=$2))) FOR UPDATE"#, id, corpus.account_id(), &libraries, write)
                 .fetch_optional(&mut *connection).await?.map(|v: Option<Value>|v.unwrap_or(json!({}))),
         };
         let value = value.ok_or_else(unavailable)?;

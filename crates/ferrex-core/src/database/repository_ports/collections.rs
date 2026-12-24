@@ -166,7 +166,7 @@ pub trait CollectionRepository: Send + Sync {
         ))
     }
 
-    /// Private, caller-owned source projection. None limit reads metadata only.
+    /// Source projection visible to the caller. None limit reads metadata only.
     async fn home_source_snapshot(
         &self,
         _corpus: &crate::domain::content_access::AuthorizedCorpus,

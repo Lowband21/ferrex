@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT title,revision FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND archived_at IS NULL AND deleted_at IS NULL FOR SHARE",
+  "query": "SELECT title,revision FROM collection_definitions WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND archived_at IS NULL AND deleted_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "3bf2c296e107778dfc64f671aa0098e3f32d4db04b0f09026ab5b77acb014f08"
+  "hash": "a306aef303a9180dc539e5123ba6a1f094b5a61278c5d7a8ddcd8326c5606be0"
 }

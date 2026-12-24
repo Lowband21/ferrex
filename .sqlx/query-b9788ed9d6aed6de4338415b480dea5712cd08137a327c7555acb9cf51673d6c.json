@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) AS \"readable!\" FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "readable!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b9788ed9d6aed6de4338415b480dea5712cd08137a327c7555acb9cf51673d6c"
+}

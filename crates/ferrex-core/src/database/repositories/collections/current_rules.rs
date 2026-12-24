@@ -4,6 +4,38 @@
 use super::*;
 use crate::database::repository_ports::content_access::ContentAccessRepository;
 
+/// A published watch filter means "my watch state" to each reader. Never
+/// fetch another user's progress or persist a reader's rewritten predicate.
+pub(super) fn reader_rule(
+    mut rule: DynamicCollectionRule,
+    reader: Uuid,
+) -> DynamicCollectionRule {
+    use crate::api::types::collections::{
+        CollectionRulePredicate as P, CollectionRuleValue as V,
+    };
+    fn bind(predicate: &mut P, reader: Uuid) {
+        match predicate {
+            P::All { clauses } | P::Any { clauses } => {
+                for clause in clauses {
+                    bind(clause, reader);
+                }
+            }
+            P::Not { clause } => bind(clause, reader),
+            P::Field {
+                value: V::WatchStatus(watch),
+                ..
+            } => watch.user_id = reader,
+            P::Field {
+                value: V::WatchProgress(watch),
+                ..
+            } => watch.user_id = reader,
+            P::Field { .. } => {}
+        }
+    }
+    bind(&mut rule.predicate, reader);
+    rule
+}
+
 impl PostgresCollectionRepository {
     async fn check_rule_read_authority(&self) -> Result<()> {
         let Some(corpus) = &self.corpus else {
@@ -53,10 +85,8 @@ impl PostgresCollectionRepository {
         let rules = rows
             .iter()
             .map(|(_, value)| {
-                Self::from_json::<DynamicCollectionRule>(
-                    value.clone(),
-                    "collection rule",
-                )
+                let rule = Self::from_json(value.clone(), "collection rule")?;
+                Ok(reader_rule(rule, corpus.account_id()))
             })
             .collect::<Result<Vec<_>>>()?;
         let evaluations =

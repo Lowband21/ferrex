@@ -595,7 +595,7 @@ impl PostgresChannelRepository {
                 .collect::<Vec<_>>();
             let available = sqlx::query_scalar!(
                 r#"SELECT EXISTS(SELECT 1 FROM collection_definitions
-                WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system'
+                WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND kind<>'system'
                 AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))) AS "available!""#,
                 collection_id.0,
                 corpus.account_id(),

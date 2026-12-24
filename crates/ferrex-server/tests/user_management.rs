@@ -89,20 +89,6 @@ async fn user_management_requires_permissions(pool: PgPool) -> Result<()> {
     let (user_id, access_token, _) =
         register_user(&server, &state, "standard_user", "Password#123").await?;
 
-    // The default user role deliberately has users:read. Model a restricted
-    // account explicitly rather than relying on an obsolete bootstrap assumption.
-    state
-        .unit_of_work()
-        .rbac
-        .override_user_permission(
-            Uuid::parse_str(&user_id)?,
-            "users:read",
-            false,
-            Uuid::parse_str(&user_id)?,
-            None,
-        )
-        .await?;
-
     // List users should be forbidden without the admin users:read permission.
     let list = server
         .get(routes::v1::users::COLLECTION)

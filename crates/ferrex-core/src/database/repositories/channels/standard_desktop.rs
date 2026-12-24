@@ -337,7 +337,7 @@ pub(super) async fn readable_sources_on(
                 r#"SELECT id AS "id!", false AS "collection!" FROM series WHERE id=ANY($1) AND library_id=ANY($2)
                    UNION ALL
                    SELECT id,true FROM collection_definitions WHERE id=ANY($3) AND owner_type='user'
-                       AND owner_user_id=$4 AND visibility='private' AND kind<>'system'
+                       AND collection_visible_to(collection_definitions,$4) AND kind<>'system'
                        AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($2))"#,
                 &series,&libraries,&collections,corpus.account_id()
             ).fetch_all(&mut **tx).await? {

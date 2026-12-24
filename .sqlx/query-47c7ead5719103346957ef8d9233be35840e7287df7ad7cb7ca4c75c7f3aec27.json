@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2 OR visibility<>'private') AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",
+  "query": "SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2) AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -44,5 +44,5 @@
       true
     ]
   },
-  "hash": "d924eee60d0a7dde9697fff62d85d346e9de55a829caa2cd52f32c10385c90b9"
+  "hash": "47c7ead5719103346957ef8d9233be35840e7287df7ad7cb7ca4c75c7f3aec27"
 }

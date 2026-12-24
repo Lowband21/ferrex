@@ -2996,7 +2996,7 @@ impl PostgresChannelRepository {
             .iter()
             .map(|id| id.0)
             .collect::<Vec<_>>();
-        let readable: bool = sqlx::query_scalar!(r#"SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) AS "readable!" FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))"#,
+        let readable: bool = sqlx::query_scalar!(r#"SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) AS "readable!" FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))"#,
             &collections, corpus.account_id(), &libraries).fetch_one(&mut **tx).await?;
         if !readable {
             return Err(DomainHookError::Superseded);

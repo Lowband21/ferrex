@@ -382,7 +382,7 @@ impl PostgresCollectionRepository {
         let libraries: Vec<_> =
             corpus.library_ids().iter().map(|id| id.0).collect();
         Ok(sqlx::query_scalar!(
-            "SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3)) FOR SHARE",
+            "SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND collection_visible_to(collection_definitions,$2) AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3)) FOR SHARE",
             id.0, corpus.account_id(), &libraries,
         ).fetch_optional(connection).await?.is_some())
     }
@@ -1082,7 +1082,7 @@ impl PostgresCollectionRepository {
             ) cm ON TRUE
             WHERE cd.id = $1
               AND cd.deleted_at IS NULL
-              AND ($2::uuid IS NULL OR cd.owner_user_id=$2 OR cd.visibility<>'private')
+              AND ($2::uuid IS NULL OR collection_visible_to(cd,$2))
               AND ($2::uuid IS NULL OR cd.kind<>'system' OR EXISTS (
                   SELECT 1 FROM collection_shelf_placements sp
                   WHERE sp.collection_id=cd.id
@@ -1105,28 +1105,15 @@ impl PostgresCollectionRepository {
         Ok(row)
     }
 
-    /// The definition-only rejections an authorized detail read raises before
-    /// it lists any member: a stored browse query outside its private owner or
-    /// the caller's libraries (`browse_items`), and a rule anchored to another
-    /// account's watch state or otherwise unevaluable (`checked_rule`). Member
-    /// listing, artwork projection and the post-read revision fences add only
-    /// races and storage errors, so shelf visibility skips them.
+    /// The access predicate on the definition already checks visibility
+    /// and library scope. Check the saved expression before offering a shelf.
     async fn ensure_definition_readable(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         summary: &CollectionSummary,
     ) -> Result<()> {
         let id = summary.identity.id;
-        // Same order as `browse_items`: owner/private header, stored query,
-        // then scope, so each failure surfaces exactly as it does there.
         if self.is_browse(id).await? {
-            if summary.owner.owner_type != CollectionOwnerType::User
-                || summary.owner.user_id != Some(corpus.account_id())
-                || summary.visibility
-                    != crate::api::types::collections::CollectionVisibility::Private
-            {
-                return Err(MediaError::NotFound("Collection".into()));
-            }
             let mut connection = self.pool.acquire().await?;
             let query = browse_query::stored_on(&mut connection, id)
                 .await?
@@ -1147,12 +1134,11 @@ impl PostgresCollectionRepository {
         let evaluator =
             DynamicCollectionEvaluator::authorized(&self.pool, corpus);
         for rule in rules {
-            evaluator.checked_rule(
-                &Self::from_json::<DynamicCollectionRule>(
-                    rule,
-                    "collection rule",
-                )?,
-            )?;
+            let rule = current_rules::reader_rule(
+                Self::from_json(rule, "collection rule")?,
+                corpus.account_id(),
+            );
+            evaluator.checked_rule(&rule)?;
         }
         Ok(())
     }
@@ -2768,7 +2754,6 @@ impl CollectionRepository for PostgresCollectionRepository {
         if self.is_browse(id).await? {
             return self.browse_home(corpus, id, limit).await;
         }
-        use crate::api::types::collections::CollectionVisibility;
         use crate::application::lab_selection::canonical_hash;
         use crate::database::repository_ports::content_access::ContentAccessRepository;
         if limit.is_some_and(|limit| !(1..=40).contains(&limit)) {
@@ -2800,8 +2785,6 @@ impl CollectionRepository for PostgresCollectionRepository {
         let summary = Self::map_definition_row(row)?;
         let eligible = |s: &CollectionSummary| {
             s.owner.owner_type == CollectionOwnerType::User
-                && s.owner.user_id == Some(corpus.account_id())
-                && s.visibility == CollectionVisibility::Private
                 && s.kind != CollectionKind::System
                 && s.timestamps.archived_at.is_none()
         };
@@ -2816,9 +2799,11 @@ impl CollectionRepository for PostgresCollectionRepository {
         let rule_hash = rule.as_ref().map(|r| r.rule_hash()).transpose()?;
         let items = if let Some(limit) = limit {
             if summary.kind == CollectionKind::DynamicRule {
-                let mut rule = rule.clone().ok_or_else(|| {
+                let rule = rule.clone().ok_or_else(|| {
                     MediaError::NotFound("home_source_unavailable".into())
                 })?;
+                let mut rule =
+                    current_rules::reader_rule(rule, corpus.account_id());
                 rule.limit.max_items = Some(
                     u32::from(limit)
                         .min(rule.limit.max_items.unwrap_or(u32::from(limit))),
@@ -3123,7 +3108,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                 LIMIT 1
             ) cm ON TRUE
             WHERE cd.deleted_at IS NULL
-              AND ($8::uuid IS NULL OR cd.owner_user_id=$8 OR cd.visibility<>'private')
+              AND ($8::uuid IS NULL OR collection_visible_to(cd,$8))
               AND ($8::uuid IS NULL OR cd.kind<>'system' OR EXISTS (
                   SELECT 1 FROM collection_shelf_placements sp
                   WHERE sp.collection_id=cd.id
@@ -3253,11 +3238,22 @@ impl CollectionRepository for PostgresCollectionRepository {
             WHERE collection_id = $1
               AND ($2::uuid[] IS NULL OR EXISTS(SELECT 1 FROM content_media_libraries a
                 WHERE a.kind=collection_manual_memberships.media_type::text AND a.id=collection_manual_memberships.media_id
-                AND a.library_id=ANY($2)))
+                AND a.library_id=ANY($2))
+                -- Recovery of one's own removed items is limited to an
+                -- unrestricted owner in an explicit management context.
+                OR (added_by=$3 AND EXISTS (
+                    SELECT 1 FROM account_content_policies p
+                    WHERE p.account_id=$3 AND p.all_libraries
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM content_media_libraries a
+                    WHERE a.kind=collection_manual_memberships.media_type::text
+                      AND a.id=collection_manual_memberships.media_id
+                )))
             ORDER BY position_key, id
             "#,
             id.to_uuid(),
             scope_library_ids.as_deref(),
+            self.corpus.as_ref().map(|c| c.account_id()).filter(|account| mode.exposes_preserved_membership() && Some(*account)==summary.owner.user_id),
         )
         .fetch_all(self.pool())
         .await
@@ -3328,7 +3324,9 @@ impl CollectionRepository for PostgresCollectionRepository {
                 sort_key: row.sort_key,
                 availability,
                 added_at: Some(row.added_at),
-                added_by: row.added_by,
+                added_by: row.added_by.filter(|id| {
+                    self.corpus.as_ref().is_none_or(|c| *id == c.account_id())
+                }),
             });
         }
 

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision FROM collection_definitions c WHERE id=$1 AND owner_type='user' AND owner_user_id=$2\n                AND kind<>'system' AND visibility<>'system' AND deleted_at IS NULL\n                AND (library_id IS NULL OR content_account_can_read_library($2,library_id)) FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ddff8941baa63f51f5a682a5059db6cb2b8c09eb675c99d27a7b74e9c8ec5272"
+}

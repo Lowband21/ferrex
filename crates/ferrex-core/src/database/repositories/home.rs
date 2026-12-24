@@ -1226,7 +1226,7 @@ impl HomeRepository {
                 return Err(HomeError::Conflict("home_copy_conflict"));
             }
             let revision = sqlx::query_scalar!(
-                "SELECT revision FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility='private' AND deleted_at IS NULL AND archived_at IS NULL",
+                "SELECT revision FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility<>'system' AND deleted_at IS NULL AND archived_at IS NULL",
                 old.collection_id,
                 c.account_id(),
             )

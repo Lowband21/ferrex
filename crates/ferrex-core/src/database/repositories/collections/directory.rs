@@ -64,7 +64,7 @@ impl PostgresCollectionRepository {
             WITH defs AS MATERIALIZED (
                 SELECT cd.id,cd.revision FROM collection_definitions cd
                 WHERE cd.id=ANY($1) AND cd.deleted_at IS NULL AND cd.kind='manual'
-                  AND (cd.owner_user_id=$2 OR cd.visibility<>'private')
+                  AND collection_visible_to(cd,$2)
                   AND (cd.library_id IS NULL OR cd.library_id=ANY($3))
                   AND NOT EXISTS (SELECT 1 FROM collection_browse_queries b WHERE b.collection_id=cd.id)
             ), visible AS (

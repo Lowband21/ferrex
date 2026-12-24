@@ -380,7 +380,7 @@ async fn collection_routes_enforce_auth_and_cover_manual_flow(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn collection_mutation_routes_require_collection_owner_or_admin(
+async fn user_collection_mutations_require_ownership_even_for_admins(
     pool: PgPool,
 ) -> Result<()> {
     let first_movie = seed_movie(
@@ -612,7 +612,7 @@ async fn collection_mutation_routes_require_collection_owner_or_admin(
             ..Default::default()
         })
         .await
-        .assert_status_ok();
+        .assert_status(StatusCode::FORBIDDEN);
 
     Ok(())
 }
@@ -800,5 +800,195 @@ async fn manual_create_once_route_auth_identity_replay_and_payload_conflict(
         .json(&request)
         .await
         .assert_status(StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn collection_audiences_are_atomic_and_do_not_publish_a_directory(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::users::rbac::permissions::USERS_SHARE_WITH;
+    use serde_json::{Value, json};
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (owner, token) = register_named_user(&server, &state, "author").await?;
+    let (alice, first) = register_named_user(&server, &state, "alice").await?;
+    let (bob, second) = register_named_user(&server, &state, "bob").await?;
+    let (outsider, outside) =
+        register_named_user(&server, &state, "outside").await?;
+    grant_admin(&state, outsider).await?;
+    let inactive = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,username,display_name,is_active) VALUES ($1,'disabled','Disabled',false)")
+        .bind(inactive).execute(&pool).await?;
+
+    let collection = state
+        .unit_of_work()
+        .collections
+        .create_collection(owned_manual_collection_request(
+            "For the weekend",
+            owner,
+            CollectionVisibility::Private,
+        ))
+        .await?;
+    let id = collection.summary.identity.id;
+    let detail = format!("/api/v1/collections/{id}");
+    let settings = format!("{detail}/visibility");
+    let items = format!("{detail}/items");
+    let get = |path: &str, token: &str| {
+        server.get(path).add_header("Authorization", bearer(token))
+    };
+    let change = |token: &str, value: Value| {
+        server
+            .put(&settings)
+            .add_header("Authorization", bearer(token))
+            .json(&value)
+    };
+    let revision = collection.summary.version.revision;
+    let audience = json!({"visibility":"shared", "expected_revision":revision, "shared_user_ids":[alice,bob]});
+    server
+        .get(v1::sharing::USERS)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    get(v1::sharing::USERS, &token)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    get(&settings, &outside)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let initial = get(&settings, &token).await.json::<Value>();
+    assert_eq!(initial["data"]["visibility"], "private");
+    assert_eq!(initial["data"]["can_share_with_users"], false);
+    change(&token, audience.clone())
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    for path in [&detail, &items] {
+        get(path, &outside)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+
+    let override_path = format!("/api/v1/users/{owner}/permissions/override");
+    let grant = |granted: bool| {
+        server.post(&override_path)
+        .add_header("Authorization", bearer(&outside))
+        .json(&json!({"user_id":owner, "permission":USERS_SHARE_WITH,"granted":granted}))
+    };
+    grant(true).await.assert_status_ok();
+    // This narrow grant cannot access email, session counts, roles or other
+    // profile details through the administrative directory.
+    get(v1::users::COLLECTION, &token)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let directory = get(v1::sharing::USERS, &token).await;
+    directory.assert_status_ok();
+    let directory = directory.json::<Value>();
+    let people = directory["data"].as_array().unwrap();
+    assert!(people.iter().any(|u| u["id"] == alice.to_string()));
+    for person in people {
+        assert_ne!(person["id"], owner.to_string());
+        assert_ne!(person["id"], inactive.to_string());
+        assert!(person.as_object().unwrap().keys().all(|key| matches!(
+            key.as_str(),
+            "id" | "username" | "display_name"
+        )));
+    }
+    for ids in [
+        vec![],
+        vec![owner],
+        vec![alice, alice],
+        vec![alice, inactive],
+        vec![Uuid::now_v7()],
+    ] {
+        change(&token,json!({"visibility":"shared", "expected_revision":revision, "shared_user_ids":ids}))
+            .await.assert_status(StatusCode::BAD_REQUEST);
+    }
+    change(&token,json!({"visibility":"public", "expected_revision":revision, "shared_user_ids":[bob]}))
+        .await.assert_status(StatusCode::BAD_REQUEST);
+    change(&token, audience.clone()).await.assert_status_ok();
+    change(&token, audience)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let saved = get(&settings, &token).await.json::<Value>();
+    assert_eq!(
+        saved["data"]["shared_user_ids"].as_array().unwrap().len(),
+        2
+    );
+    for viewer in [&first, &second] {
+        for path in [&detail, &items, &settings] {
+            let response = get(path, viewer).await;
+            response.assert_status_ok();
+            let document = response.json::<Value>().to_string();
+            assert!(!document.contains(&owner.to_string()));
+            assert!(!document.contains("shared_user_ids"));
+        }
+        let list = get("/api/v1/collections?visibility=shared&limit=1", viewer)
+            .await
+            .json::<Value>();
+        assert_eq!(list["data"]["page"]["total"], 1);
+        assert!(!list.to_string().contains(&owner.to_string()));
+        change(
+            viewer,
+            json!({"visibility":"public","expected_revision":revision+1}),
+        )
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+        server
+            .put(&detail)
+            .add_header("Authorization", bearer(viewer))
+            .json(&json!({"title":"Borrowed"}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    let hidden = get("/api/v1/collections?visibility=shared&limit=1", &outside)
+        .await
+        .json::<Value>();
+    assert_eq!(hidden["data"]["page"]["total"], 0);
+    for path in [&detail, &items, &settings] {
+        get(path, &outside)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    change(&token,json!({"visibility":"shared","expected_revision":revision+1,"shared_user_ids":[bob]})).await.assert_status_ok();
+    get(&detail, &first)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    get(&items, &first)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    get(&items, &second).await.assert_status_ok();
+    grant(false).await.assert_status_ok();
+    get(v1::sharing::USERS, &token)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let redacted = get(&settings, &token).await.json::<Value>();
+    assert!(redacted["data"].get("shared_user_ids").is_none());
+    change(&token,json!({"visibility":"shared","expected_revision":revision+2,"shared_user_ids":[alice]}))
+        .await.assert_status(StatusCode::FORBIDDEN);
+    // Owners can withdraw or publish without directory access.
+    change(
+        &token,
+        json!({"visibility":"public","expected_revision":revision+2}),
+    )
+    .await
+    .assert_status_ok();
+    for viewer in [&first, &second, &outside] {
+        get(&detail, viewer).await.assert_status_ok();
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM collection_recipients WHERE collection_id=$1",
+    )
+    .bind(id.0)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    change(
+        &token,
+        json!({"visibility":"private","expected_revision":revision+3}),
+    )
+    .await
+    .assert_status_ok();
+    get(&detail, &second)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    get(&detail, &token).await.assert_status_ok();
     Ok(())
 }

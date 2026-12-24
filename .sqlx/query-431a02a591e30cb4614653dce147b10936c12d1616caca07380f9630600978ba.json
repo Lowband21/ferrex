@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT title,revision,kind::text AS \"kind!\",library_id,duplicate_policy::text AS \"duplicate_policy!\" FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE",
+  "query": "SELECT title,revision,kind::text AS \"kind!\",library_id,duplicate_policy::text AS \"duplicate_policy!\" FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND deleted_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -43,5 +43,5 @@
       null
     ]
   },
-  "hash": "298b7d6df4f7e811ba2059f9fbecc805fa757598aca3d509f4d676e94bc9960c"
+  "hash": "431a02a591e30cb4614653dce147b10936c12d1616caca07380f9630600978ba"
 }

@@ -529,6 +529,20 @@ async fn collection_reads_filter_imported_shelves_and_items(
         .execute(&pool)
         .await?;
 
+    // The owner can recover the removed member in management mode.
+    // A public reader cannot fetch its snapshot by asking for missing media.
+    let (_, user_token) = register_user(&server, &state, "coll_reader").await?;
+    let reader_missing_items = server
+        .get(&items_path)
+        .add_query_param("availability", "missing")
+        .add_header("Authorization", bearer(&user_token))
+        .await;
+    reader_missing_items.assert_status_ok();
+    assert_eq!(
+        reader_missing_items.json::<Value>()["data"]["page"]["total"],
+        0
+    );
+
     let admin_missing_items = server
         .get(&items_path)
         .add_query_param("mode", "admin")
@@ -850,7 +864,11 @@ async fn shelf_visibility_filter_matches_full_detail_authority(
                 "Public",
             ],
         ),
-        (other_id, false, vec!["Dynamic", "Public"]),
+        (
+            other_id,
+            false,
+            vec!["Dynamic", "Owner watch rule", "Public"],
+        ),
         // The authorized definition read hides another account's private
         // collection even from an administrator; only the owner sees it.
         (
@@ -861,6 +879,7 @@ async fn shelf_visibility_filter_matches_full_detail_authority(
                 "Archived",
                 "Dynamic",
                 "Out of library",
+                "Owner watch rule",
                 "Private placement",
                 "Public",
             ],
@@ -912,12 +931,7 @@ async fn shelf_visibility_filter_matches_full_detail_authority(
         );
         assert!(statements < reference_statements);
 
-        // A public rule pinned to another account's watch state fails the
-        // whole authorized list for everyone else (pre-existing behavior), so
-        // the shelf-filtered list is compared for the rule's owner only.
-        if user_id != owner_id {
-            continue;
-        }
+        // Public watch rules evaluate for the reader, including a restricted account.
         let corpus = uow.content_access.resolve_corpus(user_id).await?;
         let (response, statements) =
             statement_probe::count(list_collections_handler(

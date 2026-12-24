@@ -24,6 +24,7 @@ pub mod responses;
 pub mod scan;
 pub mod search;
 pub mod setup;
+pub mod sharing;
 pub mod system_collections;
 pub mod users_admin;
 

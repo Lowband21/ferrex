@@ -2285,7 +2285,12 @@ async fn home_manual_source_filters_before_limit_and_hides_foreign_metadata(
     .bind(id.0)
     .execute(&pool)
     .await?;
-    assert!(repo.home_source_snapshot(&c, id, None).await?.is_none());
+    assert!(repo.home_source_snapshot(&c, id, None).await?.is_some());
+    assert!(
+        repo.home_source_snapshot(&outsider, id, None)
+            .await?
+            .is_some()
+    );
     Ok(())
 }
 

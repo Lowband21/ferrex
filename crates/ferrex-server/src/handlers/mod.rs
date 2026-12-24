@@ -40,6 +40,7 @@ pub mod home;
 pub mod native_capabilities;
 
 pub mod collection_authoring;
+pub mod sharing;
 
 // Shared typed target boundary for JSON and stream watch progress.
 mod watch_target;

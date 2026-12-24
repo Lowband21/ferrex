@@ -46,7 +46,7 @@ impl PostgresCollectionRepository {
             corpus.library_ids().iter().map(|id| id.0).collect();
         let definition = sqlx::query!(r#"SELECT cd.revision, cd.library_id, cd.kind AS "kind!", r.rule_json AS "rule_json?"
             FROM collection_definitions cd LEFT JOIN collection_dynamic_rules r ON r.collection_id=cd.id AND r.enabled
-            WHERE cd.id=$1 AND cd.owner_type='user' AND cd.owner_user_id=$2 AND cd.visibility='private'
+            WHERE cd.id=$1 AND cd.owner_type='user' AND collection_visible_to(cd,$2)
             AND cd.kind<>'system' AND cd.archived_at IS NULL AND cd.deleted_at IS NULL
             AND (cd.library_id IS NULL OR cd.library_id=ANY($3)) FOR SHARE OF cd"#,
             id.0,
@@ -92,6 +92,8 @@ impl PostgresCollectionRepository {
                     MediaError::NotFound("channel_source_unavailable".into())
                 })?,
             )?;
+            let rule =
+                super::current_rules::reader_rule(rule, corpus.account_id());
             let evaluation =
                 DynamicCollectionEvaluator::authorized(&self.pool, corpus)
                     .evaluate_on(connection, &rule, MAX_SOURCE_MEMBERS)

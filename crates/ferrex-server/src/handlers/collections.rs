@@ -175,7 +175,23 @@ pub async fn list_collections_handler(
         shelf_filter.as_ref(),
     );
 
+    for summary in &mut response.collections {
+        hide_other_account(summary, user.id);
+    }
     Ok(Json(ApiResponse::success(response)))
+}
+
+// Ownership is useful for editing. A viewer only needs to know that they
+// cannot edit. Never publish the author's login identity or device.
+fn hide_other_account(summary: &mut CollectionSummary, reader: Uuid) {
+    if summary.owner.owner_type == CollectionOwnerType::User
+        && !collection_owned_by(summary, reader)
+    {
+        summary.owner.user_id = None;
+        summary.owner.display_name = None;
+        summary.owner.device_id = None;
+        summary.provenance.generated_by = None;
+    }
 }
 
 /// Fetch collection metadata and optional rule/item/shelf expansions.
@@ -189,7 +205,7 @@ pub async fn get_collection_detail_handler(
 ) -> Result<Json<ApiResponse<GetCollectionDetailResponse>>, AppError> {
     let id = collection_id(id);
     let mode = parse_collection_read_mode(params.mode.as_deref())?;
-    let summary = load_collection_summary(&state, id).await?;
+    let summary = load_collection_summary(&state, &corpus, id).await?;
     authorize_collection_access(&summary, &state, &user, &permissions, mode)?;
 
     let mut collection = state
@@ -208,6 +224,7 @@ pub async fn get_collection_detail_handler(
         });
     }
 
+    hide_other_account(&mut collection.summary, user.id);
     Ok(Json(ApiResponse::success(GetCollectionDetailResponse {
         collection,
     })))
@@ -224,7 +241,7 @@ pub async fn list_collection_items_handler(
 ) -> Result<Json<ApiResponse<ListCollectionItemsResponse>>, AppError> {
     let id = collection_id(id);
     let mode = parse_collection_read_mode(params.mode.as_deref())?;
-    let summary = load_collection_summary(&state, id).await?;
+    let summary = load_collection_summary(&state, &corpus, id).await?;
     authorize_collection_access(&summary, &state, &user, &permissions, mode)?;
 
     let response = state
@@ -314,21 +331,20 @@ async fn collection_ids_for_shelf_filter(
 
 pub(crate) async fn load_collection_summary(
     state: &AppState,
+    corpus: &AuthorizedCorpus,
     id: CollectionId,
 ) -> Result<CollectionSummary, AppError> {
     state
         .unit_of_work()
         .collections
-        .get_collection_detail(
-            id,
-            GetCollectionDetailRequest::default(),
-            CollectionReadMode::Normal,
-        )
+        .authorized(corpus)?
+        .visible_summary(id)
         .await?
-        .map(|detail| detail.summary)
         .ok_or_else(|| AppError::not_found("Collection not found"))
 }
 
+/// The scoped repository has checked audience membership, including for
+/// administrators. Elevated modes do not bypass that predicate.
 pub(crate) fn authorize_collection_access(
     summary: &CollectionSummary,
     state: &AppState,
@@ -344,8 +360,7 @@ pub(crate) fn authorize_collection_access(
     let owned = collection_owned_by(summary, user.id);
     let archived_allowed =
         is_admin || (mode == CollectionReadMode::Edit && owned);
-    if !collection_visible_to_user(summary, user.id, is_admin, archived_allowed)
-    {
+    if !collection_visible_to_user(summary, user.id, archived_allowed) {
         return Err(AppError::not_found("Collection not found"));
     }
 
@@ -381,9 +396,7 @@ fn filter_collection_response(
             source_filter.is_none_or(|source| source == summary.source)
                 && shelf_filter
                     .is_none_or(|ids| ids.contains(&summary.identity.id))
-                && collection_visible_to_user(
-                    summary, user_id, is_admin, is_admin,
-                )
+                && collection_visible_to_user(summary, user_id, is_admin)
                 && collection_visible_in_demo(state, summary)
         },
     );
@@ -442,7 +455,7 @@ async fn filter_shelf_placements(
             continue;
         };
         let owned = collection_owned_by(summary, user_id);
-        if collection_visible_to_user(summary, user_id, is_admin, is_admin)
+        if collection_visible_to_user(summary, user_id, is_admin)
             && collection_visible_in_demo(state, summary)
             && (placement.visibility != CollectionVisibility::Private
                 || owned
@@ -458,17 +471,18 @@ async fn filter_shelf_placements(
 fn collection_visible_to_user(
     summary: &CollectionSummary,
     user_id: Uuid,
-    is_admin: bool,
     archived_allowed: bool,
 ) -> bool {
     if summary.timestamps.archived_at.is_some() && !archived_allowed {
         return false;
     }
-    if is_admin {
-        return true;
+    // Shared membership was checked in SQL, before pagination.
+    match summary.visibility {
+        CollectionVisibility::Private => collection_owned_by(summary, user_id),
+        CollectionVisibility::Shared
+        | CollectionVisibility::Public
+        | CollectionVisibility::System => true,
     }
-    summary.visibility != CollectionVisibility::Private
-        || collection_owned_by(summary, user_id)
 }
 
 pub(crate) fn collection_owned_by(

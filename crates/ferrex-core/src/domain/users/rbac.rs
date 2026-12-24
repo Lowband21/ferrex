@@ -187,6 +187,7 @@ impl PermissionCategory {
 /// Well-known permission constants
 pub mod permissions {
     // User Management
+    pub const USERS_SHARE_WITH: &str = "users:share_with";
     pub const USERS_READ: &str = "users:read";
     pub const USERS_CREATE: &str = "users:create";
     pub const USERS_UPDATE: &str = "users:update";

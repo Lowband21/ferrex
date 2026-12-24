@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT cd.revision, cd.library_id, cd.kind AS \"kind!\", r.rule_json AS \"rule_json?\"\n            FROM collection_definitions cd LEFT JOIN collection_dynamic_rules r ON r.collection_id=cd.id AND r.enabled\n            WHERE cd.id=$1 AND cd.owner_type='user' AND cd.owner_user_id=$2 AND cd.visibility='private'\n            AND cd.kind<>'system' AND cd.archived_at IS NULL AND cd.deleted_at IS NULL\n            AND (cd.library_id IS NULL OR cd.library_id=ANY($3)) FOR SHARE OF cd",
+  "query": "SELECT cd.revision, cd.library_id, cd.kind AS \"kind!\", r.rule_json AS \"rule_json?\"\n            FROM collection_definitions cd LEFT JOIN collection_dynamic_rules r ON r.collection_id=cd.id AND r.enabled\n            WHERE cd.id=$1 AND cd.owner_type='user' AND collection_visible_to(cd,$2)\n            AND cd.kind<>'system' AND cd.archived_at IS NULL AND cd.deleted_at IS NULL\n            AND (cd.library_id IS NULL OR cd.library_id=ANY($3)) FOR SHARE OF cd",
   "describe": {
     "columns": [
       {
@@ -38,5 +38,5 @@
       false
     ]
   },
-  "hash": "258aa8309e080642be27d7dadc8afca0da66af04c9db33ee70a4915bd72096f2"
+  "hash": "3193111c6ac39ea68a8b8a38650f6b1d91d52c344c2b0ec7ec8873a17d4a4254"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility='private' AND deleted_at IS NULL) AS \"available!\"",
+  "query": "SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility<>'system' AND deleted_at IS NULL) AS \"available!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "dd25cd306bfd0f2569daddd7cef37cff0d47e2ca13de5c0fa7960a4e2aa445d0"
+  "hash": "46688e043357eb27b1ef1e733c70c6b82e5e65f09ca5aab71ec1e0c81daa0c24"
 }

@@ -26,6 +26,7 @@ pub mod rbac;
 pub mod security_settings;
 pub mod semantic_discovery;
 pub mod setup_claims;
+pub mod sharing;
 pub mod sync_sessions;
 pub mod transaction_retry;
 pub mod transcripts;

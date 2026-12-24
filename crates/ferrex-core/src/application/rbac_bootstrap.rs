@@ -65,6 +65,11 @@ impl RbacBootstrapService {
 
         let default_permissions = [
             PermissionSeed {
+                name: rbac::permissions::USERS_SHARE_WITH,
+                category: PermissionCategory::Users,
+                description: "See account names and choose who can access your collections and channels",
+            },
+            PermissionSeed {
                 name: rbac::permissions::USERS_READ,
                 category: PermissionCategory::Users,
                 description: "View user profiles and list users",
@@ -202,7 +207,6 @@ impl RbacBootstrapService {
         }
 
         let user_defaults = [
-            rbac::permissions::USERS_READ,
             rbac::permissions::LIBRARIES_READ,
             rbac::permissions::MEDIA_READ,
             rbac::permissions::MEDIA_STREAM,

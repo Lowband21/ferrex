@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_definitions SET visibility=$2,revision=revision+1,\n                etag=concat('collection:',id::text,':v',revision+1),updated_at=now()\n             WHERE id=$1 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "878e6d8cdd7d18cc112ccb964b943acdeac0dd87344618532f846042f94c6e62"
+}

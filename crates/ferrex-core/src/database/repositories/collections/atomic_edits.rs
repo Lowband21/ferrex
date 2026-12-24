@@ -146,7 +146,7 @@ impl PostgresCollectionRepository {
         payload: &str,
     ) -> Result<CollectionAuthoringReceipt> {
         let owner = corpus.account_id();
-        sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner)
+        sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner)
             .fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::NotFound("Editable collection".into()))?;
         let snapshot = Self::editable_snapshot_on(tx, corpus, id).await?;
         if request.live_order_intent.is_some()
@@ -434,7 +434,7 @@ impl PostgresCollectionRepository {
             }
             let scope_account = self.corpus.as_ref().map(|v| v.account_id());
             let scope_libraries = self.authorized_libraries();
-            let row = sqlx::query!("SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2 OR visibility<>'private') AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",id.0,scope_account,scope_libraries.as_deref())
+            let row = sqlx::query!("SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2) AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",id.0,scope_account,scope_libraries.as_deref())
                 .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
             if row.kind != "manual" || row.definition_engine != "legacy" {
                 return Err(edit_error("collection_owner_aware_edit_required"));

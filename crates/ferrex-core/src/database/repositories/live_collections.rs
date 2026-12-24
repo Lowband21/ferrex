@@ -195,10 +195,9 @@ impl LiveCollectionRepository {
                 "Archived collection refresh is paused".into(),
             ));
         }
-        if row.kind != "manual" || row.visibility != "private" {
+        if row.kind != "manual" || row.visibility == "system" {
             return Err(MediaError::InvalidMedia(
-                "Live policy requires an owned private movie/series collection"
-                    .into(),
+                "Live policy requires an owned movie/series collection".into(),
             ));
         }
         Ok(row.revision)

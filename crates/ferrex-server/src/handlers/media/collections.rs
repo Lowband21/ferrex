@@ -205,6 +205,11 @@ fn authorize_collection_create_request(
     permissions: &UserPermissions,
 ) -> Result<(), CollectionHttpError> {
     normalize_default_user_owner(request, user);
+    if request.visibility == CollectionVisibility::Shared {
+        return Err(CollectionHttpError::forbidden(
+            "Choose recipients using the visibility endpoint after creation",
+        ));
+    }
     if collection_read_handlers::is_admin_user(permissions) {
         return Ok(());
     }
@@ -221,9 +226,9 @@ fn authorize_collection_create_request(
             "non-admin users can only create user-scoped collections",
         ));
     }
-    if request.visibility != CollectionVisibility::Private {
+    if request.visibility == CollectionVisibility::System {
         return Err(CollectionHttpError::forbidden(
-            "non-admin users can only create private collections",
+            "System visibility is reserved for server collections",
         ));
     }
     if !matches!(
@@ -243,15 +248,16 @@ fn authorize_collection_update_request(
     request: &UpdateCollectionRequest,
     permissions: &UserPermissions,
 ) -> Result<(), CollectionHttpError> {
-    if collection_read_handlers::is_admin_user(permissions) {
-        return Ok(());
+    if request.visibility == Some(CollectionVisibility::Shared) {
+        return Err(CollectionHttpError::forbidden(
+            "Choose recipients using the visibility endpoint",
+        ));
     }
-    if request
-        .visibility
-        .is_some_and(|visibility| visibility != CollectionVisibility::Private)
+    if request.visibility == Some(CollectionVisibility::System)
+        && !collection_read_handlers::is_admin_user(permissions)
     {
         return Err(CollectionHttpError::forbidden(
-            "admin access is required to publish or share collections",
+            "System visibility is reserved for server collections",
         ));
     }
     Ok(())
@@ -281,26 +287,17 @@ async fn authorize_collection_mutation(
         .resolve_corpus(user.id)
         .await
         .map_err(CollectionHttpError::from_media_error)?;
-    state
-        .unit_of_work()
-        .collections
-        .authorized(&corpus)
-        .map_err(CollectionHttpError::from_media_error)?
-        .get_collection_detail(
-            id,
-            GetCollectionDetailRequest::default(),
-            CollectionReadMode::Normal,
-        )
-        .await
-        .map_err(CollectionHttpError::from_media_error)?
-        .ok_or_else(|| {
-            CollectionHttpError::from_media_error(MediaError::NotFound(
-                "Collection".into(),
-            ))
-        })?;
-    let summary = collection_read_handlers::load_collection_summary(state, id)
-        .await
-        .map_err(CollectionHttpError::from_app_error)?;
+    let summary =
+        collection_read_handlers::load_collection_summary(state, &corpus, id)
+            .await
+            .map_err(CollectionHttpError::from_app_error)?;
+    if summary.owner.owner_type == CollectionOwnerType::User
+        && !collection_read_handlers::collection_owned_by(&summary, user.id)
+    {
+        return Err(CollectionHttpError::forbidden(
+            "Only the owner can edit this collection",
+        ));
+    }
     collection_read_handlers::authorize_collection_access(
         &summary,
         state,
@@ -776,6 +773,11 @@ pub(crate) async fn tmdb_import_collection_handler(
 ) -> Result<Json<ApiResponse<TmdbImportCollectionResponse>>, CollectionHttpError>
 {
     authorize_tmdb_import_request(&permissions)?;
+    if request.visibility == CollectionVisibility::Shared {
+        return Err(CollectionHttpError::forbidden(
+            "Choose recipients using the visibility endpoint after import",
+        ));
+    }
     if !state
         .unit_of_work()
         .content_access

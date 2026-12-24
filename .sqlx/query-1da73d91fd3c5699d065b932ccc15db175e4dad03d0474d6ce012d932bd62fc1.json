@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT revision,definition_engine FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE",
+  "query": "SELECT revision,definition_engine FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility<>'system' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "8a0b8697a4e3749741d85cb263272fd0d90d9e8260a38a5d01b0f69baa95cd92"
+  "hash": "1da73d91fd3c5699d065b932ccc15db175e4dad03d0474d6ce012d932bd62fc1"
 }

@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.visibility,c.revision,c.owner_user_id=$2 AS \"owned!\",\n                CASE WHEN c.owner_user_id=$2 AND $3 AND c.visibility='shared'\n                  THEN ARRAY(SELECT r.user_id FROM collection_recipients r JOIN users u ON u.id=r.user_id\n                             WHERE r.collection_id=c.id AND u.is_active ORDER BY r.user_id)\n                  ELSE ARRAY[]::uuid[] END AS \"recipients!\"\n               FROM collection_definitions c WHERE c.id=$1 AND c.owner_type='user'\n                 AND c.kind<>'system' AND c.deleted_at IS NULL\n                 AND (c.archived_at IS NULL OR c.owner_user_id=$2)\n                 AND collection_visible_to(c,$2)\n                 AND (c.library_id IS NULL OR content_account_can_read_library($2,c.library_id))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "visibility",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "owned!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "recipients!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "5bc67077281028b03ec8bae2c51fad05608a71d8f137c21d30727cc3979a5789"
+}
