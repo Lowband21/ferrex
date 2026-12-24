@@ -47,13 +47,19 @@ pub async fn capabilities_handler()
 pub async fn all_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<AllLibraryIndicesRequest>,
 ) -> Result<Response, AppError> {
+    let first_cards = headers
+        .get(FIRST_CARDS_V1)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_default();
     tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let bytes = state
             .unit_of_work()
             .indices
-            .prepare_all_indices_authorized(&corpus, request)
+            .prepare_browse_page_authorized(&corpus, request, first_cards)
             .await
             .map_err(|error| match &error {
                 MediaError::Database(sqlx::Error::Database(db))

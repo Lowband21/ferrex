@@ -465,6 +465,59 @@ pub(super) async fn all_prepared_on(
     })
 }
 
+/// The index admission already holds the catalog, access and watch fences.
+/// Project one short prefix under the same fences. The caller verifies the
+/// stamp after encoding both parts and commits before disclosing the bytes.
+pub(super) async fn index_page(
+    connection: &mut PgConnection,
+    libraries: &[Uuid],
+    index: AllLibraryIndicesResponse,
+    first_cards: usize,
+) -> Result<Vec<u8>> {
+    use crate::api::ApiResponse;
+    if (1..=MEDIA_CARDS_LIMIT).contains(&first_cards) && !index.items.is_empty()
+    {
+        // The player presents movies first, then series. The mixed item
+        // array alone is not the display order for combined libraries.
+        let media_ids = index
+            .movies
+            .iter()
+            .chain(&index.series)
+            .take(first_cards)
+            .map(|&i| index.items[i as usize].media_id)
+            .collect();
+        let request = ResolveMediaCardsRequest {
+            schema_version: MEDIA_CARDS_VERSION,
+            request_id: index.request_id,
+            media_ids,
+            expected: Some(index.stamp.clone()),
+        };
+        // Repeated identities across libraries are valid in an index, but
+        // not in a card request. Preserve the standalone index in that case.
+        if validate_card_request(&request).is_err() {
+            return Ok(serde_json::to_vec(&ApiResponse::success(index))?);
+        }
+        let cards = cards_prepared_on(
+            connection,
+            request,
+            libraries,
+            index.stamp.clone(),
+        )
+        .await?;
+        // A very long title must not make the index undisplayable or
+        // circumvent the separate summary response's byte budget.
+        if encode_card_envelope(&cards).is_ok() {
+            return Ok(serde_json::to_vec(&ApiResponse::success(
+                BrowsePageV1 {
+                    index,
+                    first_cards: cards,
+                },
+            ))?);
+        }
+    }
+    Ok(serde_json::to_vec(&ApiResponse::success(index))?)
+}
+
 pub fn validate_card_request(request: &ResolveMediaCardsRequest) -> Result<()> {
     if request.schema_version != MEDIA_CARDS_VERSION {
         return Err(MediaError::Conflict(
@@ -642,6 +695,12 @@ pub async fn verify_stamp_on(
 }
 
 pub fn encode_cards(response: ResolveMediaCardsResponse) -> Result<Vec<u8>> {
+    encode_card_envelope(&response)
+}
+
+fn encode_card_envelope(
+    response: &ResolveMediaCardsResponse,
+) -> Result<Vec<u8>> {
     let mut writer = CardEnvelopeWriter {
         bytes: Vec::new(),
         too_large: false,

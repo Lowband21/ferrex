@@ -57,6 +57,126 @@ async fn all(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn optional_first_cards_match_a_separate_read_in_display_order(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::catalog_indices::{
+        BrowsePageV1, FIRST_CARDS_V1,
+    };
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "first_page_owner")
+            .await?;
+    let auth = format!("Bearer {token}");
+    let (movies, series, hidden) =
+        (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    catalog_fixture::seed(&pool, movies, series, hidden).await?;
+    state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest{expected_revision:1,all_libraries:false,library_ids:vec![LibraryId(movies),LibraryId(series)]}).await?;
+
+    catalog_fixture::refresh(&pool).await?;
+    let request = |library_id: Option<Uuid>| {
+        json!({
+            "schema_version":1, "request_id":Uuid::now_v7(), "library_id":library_id,
+            "filters":{"genres":[],"sort":"title","order":"ascending"},"expected":null
+        })
+    };
+    // Unaware clients retain the exact index contract. A bogus hint is
+    // ignored and cannot ask for an unbounded second result.
+    for header in [None, Some("0"), Some("51"), Some("unknown")] {
+        let mut post = server
+            .post(v1::libraries::ALL_INDICES)
+            .add_header("authorization", &auth);
+        if let Some(header) = header {
+            post = post.add_header(FIRST_CARDS_V1, header);
+        }
+        let response = post.json(&request(None)).await;
+        response.assert_status_ok();
+        let data = &response.json::<Value>()["data"];
+        assert!(data.get("first_cards").is_none());
+        assert!(
+            !serde_json::from_value::<AllLibraryIndicesResponse>(data.clone())?
+                .items
+                .is_empty()
+        );
+    }
+    for (library, n) in [(None, 50usize), (Some(movies), 7), (Some(series), 2)]
+    {
+        let body = request(library);
+        let response = server
+            .post(v1::libraries::ALL_INDICES)
+            .add_header("authorization", &auth)
+            .add_header(FIRST_CARDS_V1, n.to_string())
+            .json(&body)
+            .await;
+        response.assert_status_ok();
+        let BrowsePageV1 { index, first_cards } =
+            serde_json::from_value(response.json::<Value>()["data"].clone())?;
+        assert_eq!(first_cards.stamp, index.stamp);
+        assert_eq!(first_cards.request_id, index.request_id);
+        assert_eq!(body["request_id"], json!(index.request_id));
+        let expected = index
+            .movies
+            .iter()
+            .chain(&index.series)
+            .take(n)
+            .map(|&position| index.items[position as usize].media_id)
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), n.min(index.items.len()));
+        assert!(!expected.is_empty());
+        let separate=server.post(v1::media::RESOLVE_CARDS).add_header("authorization",&auth)
+            .json(&json!({"schema_version":1,"request_id":Uuid::now_v7(),"media_ids":expected,"expected":index.stamp})).await;
+        separate.assert_status_ok();
+        let other: ResolveMediaCardsResponse =
+            serde_json::from_value(separate.json::<Value>()["data"].clone())?;
+        assert_eq!(first_cards.items, other.items);
+        assert!(first_cards.items.iter().all(|c| c.library_id.is_none_or(
+            |id| id.0 != hidden && library.is_none_or(|l| l == id.0)
+        )));
+    }
+    server
+        .post(v1::libraries::ALL_INDICES)
+        .add_header("authorization", &auth)
+        .add_header(FIRST_CARDS_V1, "1")
+        .json(&request(Some(hidden)))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    // Escaped strings can exceed the independent 256 KiB summary limit.
+    // The regular index must remain usable even then.
+    sqlx::query("UPDATE movie_references SET title=repeat(chr(1),1000) WHERE id=ANY($1)")
+        .bind((1..=60).map(id).collect::<Vec<_>>()).execute(&pool).await?;
+    catalog_fixture::refresh(&pool).await?;
+    let large = server
+        .post(v1::libraries::ALL_INDICES)
+        .add_header("authorization", &auth)
+        .add_header(FIRST_CARDS_V1, "50")
+        .json(&request(Some(movies)))
+        .await;
+    large.assert_status_ok();
+    let data = &large.json::<Value>()["data"];
+    assert!(data.get("first_cards").is_none());
+    assert!(
+        serde_json::from_value::<AllLibraryIndicesResponse>(data.clone())?
+            .complete
+    );
+
+    server
+        .post(v1::libraries::ALL_INDICES)
+        .add_header(FIRST_CARDS_V1, "1")
+        .json(&request(None))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn native_poster_scalars_use_valid_owned_artwork_and_revision_fences(
     pool: PgPool,
 ) -> Result<()> {

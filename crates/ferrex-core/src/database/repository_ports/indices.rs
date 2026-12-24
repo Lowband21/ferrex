@@ -35,6 +35,17 @@ pub trait IndicesRepository: Send + Sync {
         ))
     }
 
+    /// Optional presentation prefix for first display. Implementations
+    /// without the extension return the regular index unchanged.
+    async fn prepare_browse_page_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
+        _first_cards: usize,
+    ) -> Result<Vec<u8>> {
+        self.prepare_all_indices_authorized(corpus, request).await
+    }
+
     /// Shared expressive engine, fenced by server-derived catalog authority.
     async fn fetch_filtered_indices_authorized(
         &self,

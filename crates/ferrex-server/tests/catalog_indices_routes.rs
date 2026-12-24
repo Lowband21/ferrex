@@ -231,9 +231,13 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             _ => {}
         }
     }
+    // These two raw writes model a legacy account before migration to
+    // global completion state. The persisted watch times are milliseconds.
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
     // Movie/Series UUID collision must not share watch state; Series completion
     // derives only from its typed Episode children or typed Series completion.
-    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,extract(epoch FROM now())::bigint)").bind(owner).bind(id(1)).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,(extract(epoch FROM now())*1000)::bigint)").bind(owner).bind(id(1)).execute(&pool).await?;
     let mut watched = request();
     watched["filters"]["watch_status"] = json!("Completed");
     // WatchStatusFilter uses its established serde spelling.
@@ -248,7 +252,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     let foreign = browse(&pool, &server, &other_auth, &watched).await;
     assert!(foreign.items.is_empty());
     assert_eq!(foreign.stamp.watch_sequence, 0);
-    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,10,100,extract(epoch FROM now())::bigint,1)").bind(owner).bind(id(32797)).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,10,100,(extract(epoch FROM now())*1000)::bigint,1)").bind(owner).bind(id(32797)).execute(&pool).await?;
     watched["filters"]["watch_status"] = serde_json::to_value(
         ferrex_core::domain::watch::WatchStatusFilter::InProgress,
     )?;
@@ -261,6 +265,32 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         },
     )?;
     assert_eq!(browse(&pool, &server, &auth, &watched).await.items.len(), 2);
+    // The opt-in viewport and the ordinary index must also agree for an
+    // account using global state. Switch the completion to a different movie
+    // so an accidental legacy read cannot produce a passing result.
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,'v1:tmdb:movie:2',true,1,$2)")
+        .bind(owner).bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await?;
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1")
+        .bind(owner).execute(&pool).await?;
+    watched["filters"]["watch_status"] = serde_json::to_value(
+        ferrex_core::domain::watch::WatchStatusFilter::Completed,
+    )?;
+    let global = browse(&pool, &server, &auth, &watched).await;
+    assert_eq!(global.items.len(), 1);
+    assert_eq!(global.items[0].media_id, MediaID::Movie(MovieID(id(2))));
+    let combined = server
+        .post(v1::libraries::ALL_INDICES)
+        .add_header("authorization", &auth)
+        .add_header(FIRST_CARDS_V1, "10")
+        .json(&watched)
+        .await;
+    combined.assert_status_ok();
+    let page: BrowsePageV1 =
+        serde_json::from_value(combined.json::<Value>()["data"].clone())?;
+    assert_eq!(page.index.items, global.items);
+    assert_eq!(page.first_cards.stamp, global.stamp);
+    assert_eq!(page.first_cards.items.len(), 1);
+    assert_eq!(page.first_cards.items[0].media_id, global.items[0].media_id);
     // Actual Save uses the returned installed query and original observation.
     let saved = browse(&pool, &server, &auth, &request()).await;
     assert!(

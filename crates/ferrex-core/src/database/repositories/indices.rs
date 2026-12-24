@@ -453,6 +453,16 @@ impl IndicesRepository for PostgresIndicesRepository {
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
     ) -> Result<Vec<u8>> {
+        self.prepare_browse_page_authorized(corpus, request, 0)
+            .await
+    }
+
+    async fn prepare_browse_page_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
+        first_cards: usize,
+    ) -> Result<Vec<u8>> {
         let started = tokio::time::Instant::now();
         let deadline = started + std::time::Duration::from_secs(6);
         tokio::time::timeout_at(deadline, async {
@@ -466,14 +476,15 @@ impl IndicesRepository for PostgresIndicesRepository {
             )
             .await?;
             tx.statement_budget(deadline).await?;
+            let scope = query.filters.library_ids.clone();
             let response = catalog::all_prepared_on(
                 &mut tx, corpus, request, query, stamp,
             )
             .await?;
             let stamp = response.stamp.clone();
-            let bytes = serde_json::to_vec(&crate::api::ApiResponse::success(
-                response,
-            ))?;
+            let bytes =
+                catalog::index_page(&mut tx, &scope, response, first_cards)
+                    .await?;
             catalog::verify_stamp_on(&mut tx, corpus, &stamp).await?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MediaError::Conflict(

@@ -81,6 +81,21 @@ pub struct AllLibraryIndicesResponse {
     pub normalized_query: Option<CollectionBrowseQuery>,
     pub observation: Option<BrowseCollectionObservation>,
 }
+/// An optional request header on the existing index POST. Its value is the
+/// number of leading cards useful to this viewport (1..=MEDIA_CARDS_LIMIT).
+/// No header, an old server or a skipped preview yields the original index.
+pub const FIRST_CARDS_V1: &str = "ferrex-first-cards-v1";
+
+/// Only returned on opt-in. Both answers share the request ID and exact
+/// catalog/watch stamp. The body is distinct from an ordinary v1 index so
+/// older endpoints can simply ignore the hint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowsePageV1 {
+    pub index: AllLibraryIndicesResponse,
+    pub first_cards: super::media_cards::ResolveMediaCardsResponse,
+}
+
 /// Retry only the still-active authorized request when its scalar projection
 /// is preparing. HTTP 409 uses this exact error.code and error.message, with
 /// error.retry_after_seconds and Retry-After both set to the value below.
