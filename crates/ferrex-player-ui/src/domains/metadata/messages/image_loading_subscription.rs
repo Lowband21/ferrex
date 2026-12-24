@@ -92,10 +92,10 @@ pub(crate) fn image_loading(
     })
 }
 
-fn cache_theater_plate_analysis_from_encoded_bytes(
+fn cache_theater_plate_analysis_from_handle(
     image_service: &UnifiedImageService,
     request: &ImageRequest,
-    bytes: &[u8],
+    handle: &iced::widget::image::Handle,
     epoch: u64,
 ) {
     if !matches!(
@@ -109,29 +109,49 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
         return;
     }
 
-    let decoded = match image::load_from_memory(bytes) {
-        Ok(decoded) => decoded,
-        Err(err) => {
-            log::debug!(
-                "Theater Plate image analysis decode failed (iid={}, size={:?}, err={})",
-                request.iid,
-                request.size,
-                err
-            );
-            return;
+    use iced::widget::image::Handle;
+    // Small images have already been decoded for repeated atlas uploads.
+    // Only a backdrop needs a temporary analysis buffer. A failed eager
+    // decode also yields Bytes, so do not retry that same decoder here.
+    let backdrop;
+    let (width, height, rgba) = match handle {
+        Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } => (*width, *height, pixels.as_ref()),
+        Handle::Bytes(_, bytes)
+            if matches!(request.size, ImageSize::Backdrop(_)) =>
+        {
+            let decoded = match image::load_from_memory(bytes) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    log::debug!(
+                        "Backdrop analysis failed to decode (iid={}, size={:?}, err={error})",
+                        request.iid,
+                        request.size
+                    );
+                    return;
+                }
+            };
+            backdrop = decoded.into_rgba8();
+            (
+                backdrop.width(),
+                backdrop.height(),
+                backdrop.as_raw().as_slice(),
+            )
         }
+        _ => return,
     };
-    let rgba = decoded.to_rgba8();
-    let (width, height) = rgba.dimensions();
     let context = TheaterPlateSourceContext::backdrop(
         request.clone(),
         TheaterPlateViewport::new(width, height),
     );
 
-    match TheaterPlateAnalyzer::default().analyze(
-        TheaterPlateImage::rgba8(width, height, rgba.as_raw()),
-        context,
-    ) {
+    match TheaterPlateAnalyzer::default()
+        .analyze(TheaterPlateImage::rgba8(width, height, rgba), context)
+    {
         Ok(analysis) => {
             image_service.cache_theater_plate_analysis(
                 request.clone(),
@@ -201,15 +221,17 @@ async fn decode_off_runtime(
     tokio::task::spawn_blocking(move || {
         // Keep the slot until the decode ends, even if the fetch is cancelled.
         let _permit = permit;
+        let (handle, estimated_bytes) =
+            handle_from_encoded_bytes(&request, bytes);
         if let Some(image_service) = image_service {
-            cache_theater_plate_analysis_from_encoded_bytes(
+            cache_theater_plate_analysis_from_handle(
                 &image_service,
                 &request,
-                &bytes,
+                &handle,
                 epoch,
             );
         }
-        handle_from_encoded_bytes(&request, bytes)
+        (handle, estimated_bytes)
     })
     .await
     .map_err(|e| format!("Image decode task failed: {e}"))
@@ -703,27 +725,64 @@ mod tests {
         init_registry(Arc::clone(&service));
 
         let (width, height) = (32u32, 18u32);
+        // Use a unique leading palette bin. Equal populations can select
+        // different dominant colors in independent runs of the analyzer.
         let rgba: Vec<u8> = (0..width * height)
-            .flat_map(|i| [(i % 256) as u8, 96, 160, 255])
+            .flat_map(|i| {
+                if i < width * height * 3 / 4 {
+                    [40 + (i % 16) as u8, 96, 176, 255]
+                } else {
+                    [156, 158, 150, 255]
+                }
+            })
             .collect();
         let mut encoded = Vec::new();
         PngEncoder::new(&mut encoded)
             .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
             .expect("encode png");
 
-        let request =
-            ImageRequest::new(Uuid::nil(), ImageSize::Poster(PosterSize::W185));
-        let (_handle, estimated_bytes) = decode_off_runtime(
-            request.clone(),
-            encoded,
-            service.authority_epoch(),
-        )
-        .await
-        .expect("decode on the blocking pool");
-
-        assert_eq!(estimated_bytes, u64::from(width * height * 4));
-        // The blocking thread has no test registry of its own, so this fails
-        // if the service is looked up there instead of passed in.
-        assert!(service.get_theater_plate_analysis(&request).is_some());
+        use iced::widget::image::Handle;
+        for size in [
+            ImageSize::Poster(PosterSize::W185),
+            ImageSize::thumbnail(),
+            ImageSize::backdrop(),
+        ] {
+            let request = ImageRequest::new(Uuid::new_v4(), size);
+            let (handle, estimated_bytes) = decode_off_runtime(
+                request.clone(),
+                encoded.clone(),
+                service.authority_epoch(),
+            )
+            .await
+            .expect("decode on the blocking pool");
+            match handle {
+                Handle::Rgba { pixels, .. }
+                    if !matches!(size, ImageSize::Backdrop(_)) =>
+                {
+                    assert_eq!(pixels.as_ref(), rgba.as_slice());
+                    assert_eq!(estimated_bytes, u64::from(width * height * 4));
+                }
+                Handle::Bytes(_, bytes)
+                    if matches!(size, ImageSize::Backdrop(_)) =>
+                {
+                    assert_eq!(bytes.as_ref(), encoded.as_slice());
+                    assert_eq!(estimated_bytes, encoded.len() as u64);
+                }
+                _ => panic!("unexpected image residency for {size:?}"),
+            }
+            let expected = TheaterPlateAnalyzer::default()
+                .analyze(
+                    TheaterPlateImage::rgba8(width, height, &rgba),
+                    TheaterPlateSourceContext::backdrop(
+                        request.clone(),
+                        TheaterPlateViewport::new(width, height),
+                    ),
+                )
+                .unwrap();
+            assert_eq!(
+                service.get_theater_plate_analysis(&request),
+                Some(expected)
+            );
+        }
     }
 }

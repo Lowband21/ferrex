@@ -13,7 +13,7 @@ use iced::widget::image::Handle;
 /// - `Handle::from_rgba` stores already-decoded RGBA pixels, so future atlas
 ///   uploads become a straight memcpy (no repeated decode work).
 ///
-/// The returned `usize` is an *estimated resident byte size* for RAM budgeting.
+/// The returned `u64` is the estimated resident size in bytes for RAM budgeting.
 pub fn handle_from_encoded_bytes(
     request: &ImageRequest,
     bytes: Vec<u8>,
@@ -36,7 +36,7 @@ pub fn handle_from_encoded_bytes(
 
     match image::load_from_memory(&bytes) {
         Ok(decoded) => {
-            let rgba = decoded.to_rgba8();
+            let rgba = decoded.into_rgba8();
             let (width, height) = rgba.dimensions();
             let raw = rgba.into_raw();
             let estimated_bytes = raw.len();
