@@ -239,7 +239,6 @@ internal fun TvHomeScreen(
     var selectedTab by rememberSaveable { mutableStateOf(HomeLibraryTab.Movies) }
     var selectedMovieLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSeriesLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
-    val catalogLaunch = remember(state.serverUrl, state.user.id, state.loginGeneration) { com.ferrex.android.ui.home.CatalogLaunch() }
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
     val browseEditorAuthority = listOf(state.serverUrl, state.user.id, state.sessionKey, state.loginGeneration,
         indexAuthority.epoch, indexAuthority.snapshot?.cacheKey).joinToString("|")
@@ -322,7 +321,12 @@ internal fun TvHomeScreen(
 
     val browseTab = selectedTab
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
-    val browseVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
+    val gridVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
+    val personal = if (gridVisible && state.online) com.ferrex.android.ui.home.rememberPersonalLibraries(
+        indexBinding, libraryIndexTransport,
+    ) { com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope) } else null
+    val personalFolder = personal?.screen?.selected
+    val browseVisible = gridVisible && personalFolder == null
     com.ferrex.android.ui.home.RememberBrowseMovieCacheEntry(libraryRepository, indexBinding, activeBrowseLibrary,
         visible = browseVisible, online = state.online,
         cacheReady = selectedMovieLibrary != null && indexCacheCurrent) {
@@ -346,7 +350,7 @@ internal fun TvHomeScreen(
             browseSelections = HashMap(retained)
         }
     }
-    fun browseViewCurrent() = indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true &&
+    fun browseViewCurrent() = personal?.browser?.state?.value?.selected == null && indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true &&
         childScreen == TvHomeChild.Grid && playbackSession?.activeRoute == null &&
         activeBrowseLibrary?.id == (if (browseTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId) &&
         activeBrowseLibrary?.id?.let { queryOwner.controls?.isBound(indexBinding, it) } == true
@@ -1449,32 +1453,10 @@ internal fun TvHomeScreen(
             com.ferrex.android.tv.ui.search.tvSearchPresentation(controlledSearch),searchFocusRestorer,
             onDiagnostics=onOpenDiagnostics,contentPadding=rootPadding,showHeader=false)
         TvHomeChild.Grid -> {
-            val caller = nav.caller
-            com.ferrex.android.ui.home.CatalogEntry(indexBinding, libraryIndexTransport, catalogLaunch, {
-                com.ferrex.android.core.contentaccess.ContentAccessAuthority.stale(scope)
-            }, showButton = false, remote = connectedPlayback?.remote) viewing@{ reference, library, file, valid ->
-                val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
-                    ?: return@viewing false
-                fun current() = valid() && nav.caller == caller && nav.playback == null && playbackSession?.activeRoute == null &&
-                    com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, library)
-                val detail = com.ferrex.android.core.browse.resolveCatalogViewing(
-                    collectionOccurrenceResolver, authority, reference, library, file, ::current
-                ) ?: return@viewing false
-                if (file != null) {
-                    refreshVisibleWatchState(detail, ::current)
-                    if (!current()) return@viewing false
-                }
-                hydratedDetail = detail
-                if (file == null) openDetail(detail.route, caller) else playResolved(detail)
-                true
-            }
+            var personalLayout by remember(personal) { mutableStateOf<BrowseViewMode?>(null) }
+            val personalFocus = remember(personal, personalFolder) { TvFocusRestorer("personal-videos") }
             TvLibraryGridScreen(
-                onCatalog = if (indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true) { {
-                    if (nav.caller == caller && nav.playback == null) {
-                        browsePlayRequest = null
-                        catalogLaunch.visible = true
-                    }
-                } } else null,
+                personal = personal,
                 tab = selectedTab,
                 selectedMovieInfo = selectedMovieInfo,
                 selectedSeriesInfo = selectedSeriesInfo,
@@ -1498,10 +1480,11 @@ internal fun TvHomeScreen(
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 scope = scope,
-                focusRestorer = gridFocusRestorer,
+                focusRestorer = if (personalFolder != null) personalFocus else gridFocusRestorer,
                 gridState = libraryGridState,
                 onSelect = { card -> if (browseCardCurrent(card)) openBrowseDetail(card, selectedTab) },
-                viewMode = browseMode, onViewModeChanged = ::changeBrowseLayout,
+                viewMode = if (personalFolder != null) personalLayout ?: browseMode else browseMode,
+                onViewModeChanged = { if (personalFolder != null) personalLayout = it else changeBrowseLayout(it) },
                 onNavigationInterrupted = { browsePlayRequest = null },
                 presentation = cachedBrowse::presentation,
                 onPlay = if (playbackSession != null && watchRepository != null) ::playBrowse else null,
@@ -1529,6 +1512,7 @@ internal fun TvHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 contentPadding = rootPadding,
             )
+            if (personal != null) com.ferrex.android.ui.home.PersonalPlayback(personal, connectedPlayback?.remote)
         }
         is TvHomeChild.Detail -> TvMediaDetailScreen(
             detailResult = detailResult,

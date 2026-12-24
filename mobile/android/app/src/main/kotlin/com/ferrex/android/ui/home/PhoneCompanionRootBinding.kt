@@ -151,7 +151,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?,orig
     } }
     val display=session?.takeUnless { it.controlOnly }?.item?.let { root?.remoteMediaDisplay(it) }
     val playingUi=if(remotePlaying) session?.let { current ->
-        RemotePlayingUi(if (current.controlOnly) "Catalog playback" else display?.title ?: "Video",listOfNotNull(current.channel?.let {"Channel · ${it.title}"},display?.subtitle).joinToString(" · ").takeIf {it.isNotEmpty()},leader.shownName,deviceIcon(leader.platform),
+        RemotePlayingUi(if (current.controlOnly) "Now playing" else display?.title ?: "Video",
+            if (current.controlOnly) null else listOfNotNull(current.channel?.let { "Channel · ${it.title}" }, display?.subtitle)
+                .joinToString(" · ").takeIf { it.isNotEmpty() }, leader.shownName, deviceIcon(leader.platform),
             current.rendering,position,current.durationUs?.toLongUs(),leader.state.volumePpm.toFloat()/1_000_000,!current.controlOnly && current.queue.isNotEmpty(),current.controlOnly)
     } else null
     val ui = RemotePlayerUi(playingUi, transfer = notice,

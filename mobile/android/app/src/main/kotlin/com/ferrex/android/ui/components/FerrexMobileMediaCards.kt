@@ -204,6 +204,7 @@ fun FerrexMobileMediaCard(
     alignTitleRows: Boolean = false,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    posterContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val fallback = remember(art, resolution, serverUrl, fallbackPolicy) {
         if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) {
@@ -226,7 +227,8 @@ fun FerrexMobileMediaCard(
             },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+        if (posterContent != null) posterContent(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+        else MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
         cardState.progressFraction?.let { MobileMediaProgressBar(it, cardState.progressLabel ?: "$title progress") }
         Text(
             title, modifier = Modifier.padding(top = 4.dp),
@@ -373,6 +375,7 @@ fun FerrexMobileWideMediaCard(
     imageScope: ServerCacheScope? = null,
     backdropKnown: Boolean = true,
     alignActionRows: Boolean = false,
+    posterContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val posterFallback = remember(poster, posterResolution, serverUrl) {
         if (posterResolution is ImageResolution.Pending || posterResolution is ImageResolution.Failed) poster.runtimeFallback(serverUrl) else null
@@ -422,9 +425,11 @@ fun FerrexMobileWideMediaCard(
                     Row(modifier = Modifier.heightIn(min = 74.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
                         // Measure beyond the64dp slot from its top, then overlap20dp above the seam.
                         Box(Modifier.width(56.dp).height(64.dp)) {
-                            MobileMediaArtwork(poster, posterResolution, imageLoader, posterFallback, "$title poster",
-                                Modifier.width(56.dp).wrapContentHeight(Alignment.Top, unbounded = true)
-                                    .height(84.dp).offset(y = (-20).dp), cornerRadius = 2.dp,
+                            val slot = Modifier.width(56.dp).wrapContentHeight(Alignment.Top, unbounded = true)
+                                .height(84.dp).offset(y = (-20).dp)
+                            if (posterContent != null) posterContent(slot)
+                            else MobileMediaArtwork(poster, posterResolution, imageLoader, posterFallback, "$title poster",
+                                slot, cornerRadius = 2.dp,
                                 placeholderRole = MediaArtPlaceholderRole.CompactMissingPoster,
                                 imageState = posterImageState)
                         }

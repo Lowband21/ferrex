@@ -71,7 +71,7 @@ internal fun RosterSnapshot.playDestinations(
         offline -> offlineStatus(device.lastSeenUnixMs)
         device.presence == Presence.RECONNECTING -> "Reconnecting…"
         device.routing?.group != null -> "Watching together"
-        session?.controlOnly == true -> "Catalog playback"
+        session?.controlOnly == true -> session.rendering.label()
         !device.state.acceptsRemoteStart && device.platform == "ios" -> "Join from this device"
         !device.state.acceptsRemoteStart -> "Open Ferrex to enable playback"
         !device.eligibleFor(kind) -> "Can't play ${kind.name.lowercase()}"

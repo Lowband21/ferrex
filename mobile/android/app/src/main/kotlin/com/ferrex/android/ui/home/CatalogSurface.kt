@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,7 +22,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.ui.player.CatalogPlayer
 import com.ferrex.connectivity.CatalogTitle
-import com.ferrex.connectivity.ContentId
+import com.ferrex.connectivity.CatalogFolder
+import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.core.library.LibraryKind
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.SecureFlagPolicy
+import kotlinx.coroutines.CoroutineScope
 import com.ferrex.presentation.core.CatalogAction
 import com.ferrex.presentation.core.CatalogRoute
 import com.ferrex.presentation.core.CatalogVisit
@@ -31,277 +38,216 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal typealias OpenViewing = suspend (ContentId, String, String?, () -> Boolean) -> Boolean
+/** The movie/series index remains the sole source of their persisted routes.
+ * Personal pages live only for the selected library and the current grant. */
+internal enum class LibraryTypeChoice(val label: String) {
+    Movies("Movies"), Series("Series"), PersonalVideos("Personal Videos");
 
-internal class CatalogLaunch {
-    var visible by mutableStateOf(false)
-    var created by mutableStateOf<Pair<String, String>?>(null)
+    companion object {
+        fun offered(screen: CatalogScreen?) =
+            if (screen?.controls?.create == true) entries else listOf(Movies, Series)
+    }
 }
 
-/** This entry also appears for an account without any movie or series indexes.
- * A login can survive a grant refresh, a browser and its streams cannot. */
+internal data class LibraryChoice(
+    val id: String, val name: String, val kind: LibraryTypeChoice, val folder: CatalogFolder? = null,
+) {
+    override fun toString() = "LibraryChoice"
+}
+
+internal fun libraryChoices(indexed: List<LibraryInfo>, screen: CatalogScreen?): List<LibraryChoice> {
+    val normal = indexed.distinctBy { it.id }.mapNotNull { row ->
+        val type = when (row.kind) {
+            LibraryKind.Movies -> LibraryTypeChoice.Movies
+            LibraryKind.Series -> LibraryTypeChoice.Series
+            else -> return@mapNotNull null
+        }
+        LibraryChoice(row.id, row.name, type)
+    }
+    val personal = screen?.personalLibraries.orEmpty()
+    if (personal.isEmpty()) return normal
+    return (normal + personal.map { LibraryChoice(it.id, it.name, LibraryTypeChoice.PersonalVideos, it) })
+        .distinctBy { it.id }.sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
+}
+
+/** Every callback captures the visit that drew it. A later account or
+ * another choice in the picker invalidates even a late Play response. */
+internal class PersonalLibraries(
+    val browser: CatalogBrowser,
+    private val observed: State<CatalogScreen>,
+    private val scope: CoroutineScope,
+) {
+    val screen get() = observed.value
+    fun send(visit: CatalogVisit, command: CatalogCommand) {
+        scope.launch { browser.act(visit, command) }
+    }
+    fun select(folder: CatalogFolder) { scope.launch { browser.select(folder) } }
+    fun open(visit: CatalogVisit, title: CatalogTitle, play: Boolean = false) {
+        scope.launch { browser.show(visit, title, play) }
+    }
+}
+
 @Composable
-internal fun CatalogEntry(
+internal fun rememberPersonalLibraries(
     binding: LibraryIndexBinding?,
     transport: LibraryIndexTransport?,
-    launch: CatalogLaunch,
-    stale: () -> Unit,
-    remote: com.ferrex.android.core.remote.RemoteRuntime? = null,
-    showButton: Boolean = true,
-    viewing: OpenViewing,
-) {
-    val live = transport as? OkHttpLibraryIndexTransport
-    val enabled = binding != null && live?.isCurrent(binding) == true
-    var visible by launch::visible
-    var created by launch::created
-    if (showButton) TextButton(enabled = enabled, onClick = { visible = true }) {
-        com.ferrex.android.ui.components.BrowseIcon("catalog", tint = LocalContentColor.current)
-        Spacer(Modifier.width(8.dp))
-        Text("Personal Videos & catalog")
-    }
-    if (!visible || !enabled) return
-    val open by rememberUpdatedState(viewing)
+    stale: (String?) -> Unit,
+): PersonalLibraries? {
+    val live = transport as? OkHttpLibraryIndexTransport ?: return null
+    if (binding == null || !live.isCurrent(binding)) return null
     val reverify by rememberUpdatedState(stale)
+    // Ordinary titles are already handled by their normal grid and planner.
     val browser = remember(binding, live) {
-        CatalogBrowser(CatalogNetwork(binding, live), { library ->
-            if (live.isCurrent(binding)) {
-                created = library?.let { binding.route.identity.serverId to it }
-                reverify()
-            }
-        }, { reference, library, file, valid ->
-            open(reference, library, file, valid)
-        }, { visible = false; created = null })
-    }
+        runCatching {
+            CatalogBrowser(CatalogNetwork(binding, live), { created ->
+                if (live.isCurrent(binding)) reverify(created)
+            }, { _, _, _, _ -> false }, {})
+        }.getOrNull()
+    } ?: return null
     DisposableEffect(browser) { onDispose { browser.close() } }
     LaunchedEffect(browser) {
-        val library = created?.takeIf { it.first == binding.route.identity.serverId }?.second
-        created = null
-        browser.start(library)
-        while (true) {
+        browser.start()
+        while (browser.state.value.controls != null) {
             delay(4_000)
             val screen = browser.state.value
             if (!browser.network.current()) { browser.revoke(); break }
-            if (!screen.busy && screen.controls != null && screen.playback == null) {
+            if (!screen.busy && screen.playback == null && screen.controls != null) {
                 browser.act(screen.visit, CatalogCommand.Check)
             }
         }
     }
-    // A ready-to-ready grant change can skip the disabled frame. Retire
-    // the old dialog, its collected screen and its local inputs together.
-    key(browser) { CatalogDialog(browser, remote) }
+    return key(browser) { rememberLibraryActions(browser) }
 }
 
 @Composable
-internal fun CatalogDialog(browser: CatalogBrowser, remote: com.ferrex.android.core.remote.RemoteRuntime?) {
-    val state by browser.state.collectAsState()
+internal fun rememberLibraryActions(browser: CatalogBrowser): PersonalLibraries {
+    val observed = browser.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val shown = state.visit
-    val send: (CatalogCommand) -> Unit = { command -> scope.launch { browser.act(shown, command) } }
+    return remember(browser, observed, scope) { PersonalLibraries(browser, observed, scope) }
+}
+
+/** Replacing the old full-window browser must not make private frames
+ * available to screenshots or the task switcher. Restore the previous flag. */
+@Composable
+internal fun ProtectLibraryWindow() {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()
+        val window = activity?.window
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        val added = window != null && window.attributes.flags and flag == 0
+        if (added) window?.addFlags(flag)
+        onDispose { if (added) window?.clearFlags(flag) }
+    }
+}
+
+@Composable
+internal fun PersonalPlayback(libraries: PersonalLibraries, remote: com.ferrex.android.core.remote.RemoteRuntime?) {
+    val screen = libraries.screen
+    val playing = screen.playback ?: return
     Dialog(
-        onDismissRequest = { if (state.playback == null) send(CatalogCommand.Back) },
+        onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
-            dismissOnBackPress = state.playback == null, securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn),
+            dismissOnBackPress = false, securePolicy = SecureFlagPolicy.SecureOn),
     ) {
         Surface(Modifier.fillMaxSize()) {
-            val playing = state.playback
-            if (playing != null) {
-                CatalogPlayer(playing, state.detail?.summary?.title.orEmpty(), remote,
-                    back = { send(CatalogCommand.Back) }, revoke = { if (browser.state.value.playback === playing) browser.revoke() })
-            } else key(shown.route) { CatalogList(browser, state, send) }
+            CatalogPlayer(playing, screen.detail?.summary?.title.orEmpty(), remote,
+                back = { libraries.send(screen.visit, CatalogCommand.Back) },
+                revoke = { if (libraries.browser.state.value.playback === playing) libraries.browser.revoke() })
         }
     }
+}
+
+/** Keep the current viewport under a detail or player until the same
+ * cursor has been verified again. Never put private IDs in saved state. */
+@Composable
+internal fun rememberPersonalViewport(libraries: PersonalLibraries, wide: Boolean): LazyGridState {
+    val screen = libraries.screen
+    val library = screen.selected?.id
+    val first = screen.page?.titles?.firstOrNull()?.target?.item
+    var previous by remember(libraries, library) { mutableStateOf<String?>(null) }
+    if (first != null && first != previous) SideEffect { previous = first }
+    return remember(libraries, library, wide, first ?: previous) { LazyGridState() }
+}
+
+@Composable
+internal fun LibraryPageButtons(libraries: PersonalLibraries) {
+    val state = libraries.screen
+    if (state.more || state.earlier) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        TextButton(enabled = !state.busy && state.earlier, onClick = { libraries.send(state.visit, CatalogCommand.Previous) }) { Text("Previous") }
+        TextButton(enabled = !state.busy && state.more, onClick = { libraries.send(state.visit, CatalogCommand.Next) }) { Text("Next") }
+    }
+}
+
+@Composable
+internal fun PersonalLibraryStatus(libraries: PersonalLibraries, close: () -> Unit) {
+    val screen = libraries.screen
+    val selected = screen.selected ?: return
+    AlertDialog(
+        onDismissRequest = close,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("Library status") },
+        text = {
+            Column {
+                Text(selected.name)
+                Text(LibraryTypeChoice.PersonalVideos.label)
+                screen.notice?.let { Text(it) }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !screen.busy, onClick = {
+                libraries.send(screen.visit, CatalogCommand.Refresh)
+                close()
+            }) { Text("Refresh") }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Close") } },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CatalogList(browser: CatalogBrowser, state: CatalogScreen, send: (CatalogCommand) -> Unit) {
-    val route = state.visit.route
-    val ready = !state.busy
-    val controls = state.controls
-    val libraryId = when (route) {
-        is CatalogRoute.Titles -> route.library
-        is CatalogRoute.Children -> route.library
-        is CatalogRoute.Detail -> route.library
-        else -> null
-    }
-    val library = state.libraries.singleOrNull { it.id == libraryId }
-    val heading = when (route) {
-        CatalogRoute.Create -> "New Personal Videos library"
-        CatalogRoute.Libraries -> "Catalog"
-        is CatalogRoute.Sharing -> "Manage access"
-        is CatalogRoute.Children -> if (route.scheme == "season") "Seasons" else "Episodes"
-        else -> library?.name ?: "Library"
-    }
-    var name by remember { mutableStateOf("") }
-    val folders = remember { mutableStateListOf<String>() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { send(CatalogCommand.Back) }) {
-                Text(if (route == CatalogRoute.Libraries) "Close" else "Back")
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(enabled = ready, onClick = { send(CatalogCommand.Refresh) }) { Text("Refresh") }
+internal fun PersonalDetails(libraries: PersonalLibraries, modifier: Modifier = Modifier) {
+    val screen = libraries.screen
+    val ready = !screen.busy
+    val send: (CatalogCommand) -> Unit = { libraries.send(screen.visit, it) }
+    BackHandler(enabled = screen.playback == null) { send(CatalogCommand.Back) }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        item {
+            TextButton(onClick = { send(CatalogCommand.Back) }) { Text("Back") }
+            if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
+            screen.notice?.let { Text(it) }
         }
-        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Spacer(Modifier.height(4.dp))
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 16.dp)) {
-            item { Text(heading, style = MaterialTheme.typography.headlineSmall) }
-            state.notice?.let { notice -> item { Text(notice, color = MaterialTheme.colorScheme.primary) } }
-            when (route) {
-                CatalogRoute.Libraries -> {
-                    if (controls?.create == true) item {
-                        Button(onClick = { send(CatalogCommand.Go(CatalogRoute.Create)) }, enabled = ready) {
-                            Text("New Personal Videos library")
-                        }
+        screen.detail?.let { detail ->
+            val title = detail.summary
+            item {
+                if (title.coverPath != null) CatalogCover(libraries.browser, screen.visit, title, Modifier.fillMaxWidth().height(230.dp))
+                Text(title.title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 12.dp))
+                Text(listOfNotNull(title.kindLabel(), detail.publishedOn, detail.album).joinToString(" · "))
+                val action = catalogAction(title.kind, title.available, true, true)
+                val playable = detail.choices.any { it.playable } && action in setOf(CatalogAction.AUDIO, CatalogAction.VIDEO)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = ready && playable, onClick = { send(CatalogCommand.Play(false)) }) {
+                        Text(when {
+                            action == CatalogAction.UNSUPPORTED -> "Unsupported"
+                            !playable -> "Unavailable"
+                            else -> "Play or resume"
+                        })
                     }
-                    if (ready && state.libraries.isEmpty() && controls != null) item { Text("No libraries available.") }
-                    items(state.libraries, key = { it.id }) { folder ->
-                        ListItem(
-                            headlineContent = { Text(folder.name) },
-                            supportingContent = { Text(when {
-                                !folder.enabled -> "Unavailable"
-                                folder.id in controls?.owned.orEmpty() -> "Private · You manage access"
-                                folder.isPrivate -> "Shared with you"
-                                else -> folder.family.replace('_', ' ').replaceFirstChar(Char::uppercase)
-                            }) },
-                            modifier = Modifier.clickable(enabled = ready && folder.enabled) {
-                                send(CatalogCommand.Go(CatalogRoute.Titles(folder.id)))
-                            },
-                        )
-                    }
-                }
-                CatalogRoute.Create -> {
-                    item {
-                        Text("Only you can see this library until you grant access. Choose folders on the server. Ferrex reads the original files in place.")
-                        OutlinedTextField(name, { name = it }, label = { Text("Library name") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        folders.toList().forEach { path ->
-                            TextButton(onClick = { folders.remove(path) }) { Text("Remove $path") }
-                        }
-                        Button(onClick = { send(CatalogCommand.Create(name.trim(), folders.toList())) },
-                            enabled = ready && name.isNotBlank() && folders.isNotEmpty()) { Text("Create private library") }
-                        Text("Server folders /" + state.parent, modifier = Modifier.padding(top = 20.dp),
-                            style = MaterialTheme.typography.titleMedium)
-                        if (state.parent.isNotEmpty()) TextButton(enabled = ready,
-                            onClick = { send(CatalogCommand.Folders(state.parent.substringBeforeLast('/', ""))) }) { Text("Up one folder") }
-                    }
-                    if (ready && state.sources.isEmpty()) item { Text("No folders here. Go up to select this folder.") }
-                    items(state.sources) { folder ->
-                        val path = listOf(state.parent, folder.name).filter(String::isNotEmpty).joinToString("/")
-                        ListItem(headlineContent = { Text(folder.name) },
-                            supportingContent = { if (!folder.selectable) Text("Contains another library") },
-                            trailingContent = {
-                                if (folder.selectable) TextButton(enabled = ready, onClick = {
-                                    if (!folders.remove(path)) folders.add(path)
-                                }) { Text(if (path in folders) "Remove" else "Choose") }
-                            },
-                            modifier = Modifier.clickable(enabled = ready) { send(CatalogCommand.Folders(path)) })
-                    }
-                }
-                is CatalogRoute.Titles, is CatalogRoute.Children -> {
-                    if (route is CatalogRoute.Titles && library != null && library.id in controls?.owned.orEmpty()) item {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (controls?.scan == true) Button(enabled = ready, onClick = { send(CatalogCommand.Scan) }) {
-                                Text("Scan folders")
-                            }
-                            OutlinedButton(enabled = ready, onClick = { send(CatalogCommand.Go(CatalogRoute.Sharing(route.library))) }) {
-                                Text("Manage access")
-                            }
-                        }
-                    }
-                    if (ready && state.page?.titles?.isEmpty() == true) item {
-                        Text(if (library?.id in controls?.owned.orEmpty()) "Scan your folders to find videos." else "No titles yet.")
-                    }
-                    items(state.page?.titles.orEmpty(), key = { it.target.item }) { title ->
-                        ListItem(headlineContent = { Text(title.title) }, leadingContent = {
-                            CatalogCover(browser, state.visit, title, Modifier.size(width = 112.dp, height = 74.dp))
-                        }, supportingContent = { Text(if (title.available) title.kindLabel() else "Unavailable") },
-                            modifier = Modifier.clickable(enabled = ready) {
-                                send(CatalogCommand.Go(CatalogRoute.Detail(title.target.library, title.target.item)))
-                            })
-                    }
-                }
-                is CatalogRoute.Sharing -> {
-                    item {
-                        Text("Share with a server account. Other library restrictions still apply.")
-                        OutlinedTextField(name, { name = it }, label = { Text("Exact username") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        TextButton(enabled = ready, onClick = { send(CatalogCommand.Find(name.trim())) }) {
-                            Text(if (name.isBlank()) "List accounts" else "Find account")
-                        }
-                    }
-                    if (ready && state.people.isEmpty()) item { Text("No accounts found.") }
-                    items(state.people, key = { it.accountId }) { account ->
-                        ListItem(headlineContent = { Text(account.username) },
-                            supportingContent = { Text(when {
-                                !account.eligible -> "Restricted by server policy"
-                                account.shared -> "Has access"
-                                else -> "No access"
-                            }) },
-                            trailingContent = {
-                                OutlinedButton(enabled = ready && (account.eligible || account.shared),
-                                    onClick = { send(CatalogCommand.Share(account)) }) {
-                                    Text(if (account.shared) "Revoke" else "Grant")
-                                }
-                            })
-                    }
-                }
-                is CatalogRoute.Detail -> state.detail?.let { detail ->
-                    val title = detail.summary
-                    item {
-                        CatalogCover(browser, state.visit, title, Modifier.fillMaxWidth().heightIn(max = 240.dp))
-                        Text(title.title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 12.dp))
-                        Text(listOfNotNull(title.kindLabel(), detail.publishedOn, detail.album).joinToString(" · "))
-                        val action = catalogAction(title.kind, title.available, true, true)
-                        val playable = detail.choices.any { it.playable } && action in
-                            setOf(CatalogAction.AUDIO, CatalogAction.VIDEO, CatalogAction.VIEWING)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (action != CatalogAction.EPISODES) {
-                                Button(enabled = ready && playable, onClick = { send(CatalogCommand.Play(false)) }) {
-                                    Text(when {
-                                        action == CatalogAction.UNSUPPORTED -> "Unsupported"
-                                        !playable -> "Unavailable"
-                                        else -> "Play or resume"
-                                    })
-                                }
-                                if (playable && action != CatalogAction.VIEWING) {
-                                    TextButton(enabled = ready, onClick = { send(CatalogCommand.Play(true)) }) { Text("Play from start") }
-                                }
-                            }
-                            if (action in setOf(CatalogAction.VIEWING, CatalogAction.EPISODES)) {
-                                val seasons = detail.summary.kind == "tv.series"
-                                val order = if (seasons) "season" else "episode"
-                                if (action == CatalogAction.EPISODES && order in detail.orderings) {
-                                    Button(enabled = ready, onClick = {
-                                        send(CatalogCommand.Go(CatalogRoute.Children(route.library, route.item, order)))
-                                    }) { Text(if (seasons) "Browse seasons" else "Browse episodes") }
-                                }
-                                OutlinedButton(enabled = ready, onClick = { send(CatalogCommand.Inspect) }) {
-                                    Text("Full details")
-                                }
-                            }
-                        }
-                    }
-                    items(detail.choices) { Text(listOfNotNull(it.label, it.content.replace('_', ' '),
-                        if (!it.available) "Unavailable" else if (!it.playable) "Unsupported playback" else null).joinToString(" · ")) }
-                    items(detail.credits) { Text(it.name + " · " + it.role) }
-                }
-                is CatalogRoute.Playing -> Unit
-            }
-            if (state.more || state.earlier) item {
-                Row {
-                    TextButton(enabled = ready && state.earlier, onClick = { send(CatalogCommand.Previous) }) { Text("Previous") }
-                    TextButton(enabled = ready && state.more, onClick = { send(CatalogCommand.Next) }) { Text("Next") }
+                    if (playable) TextButton(enabled = ready, onClick = { send(CatalogCommand.Play(true)) }) { Text("Play from start") }
                 }
             }
+            items(detail.choices) { Text(listOfNotNull(it.label, it.content.replace('_', ' '),
+                if (!it.available) "Unavailable" else if (!it.playable) "Unsupported playback" else null).joinToString(" · ")) }
+            items(detail.credits) { Text(it.name + " · " + it.role) }
         }
     }
 }
 
-private fun CatalogTitle.kindLabel() = kind.substringAfterLast('.').replace('_', ' ').replaceFirstChar(Char::uppercase)
+internal fun CatalogTitle.kindLabel() = if (available) kind.substringAfterLast('.').replace('_', ' ').replaceFirstChar(Char::uppercase) else "Unavailable"
 
 @Composable
-private fun CatalogCover(browser: CatalogBrowser, visit: CatalogVisit, title: CatalogTitle, modifier: Modifier) {
+internal fun CatalogCover(browser: CatalogBrowser, visit: CatalogVisit, title: CatalogTitle, modifier: Modifier) {
     if (title.coverPath == null) return
     // No saved state, disk image loader or cache shared across users. A new
     // revision invalidates the old bitmap even before the next response.

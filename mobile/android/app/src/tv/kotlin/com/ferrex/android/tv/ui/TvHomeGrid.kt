@@ -69,6 +69,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import com.ferrex.android.core.browse.HomeLibraryTab
+import com.ferrex.android.core.browse.CatalogCommand
+import com.ferrex.android.ui.home.PersonalLibraries
+import com.ferrex.android.ui.home.rememberPersonalViewport
+import com.ferrex.android.ui.home.LibraryTypeChoice
+import com.ferrex.android.ui.home.CatalogCover
+import com.ferrex.android.ui.home.kindLabel
+import com.ferrex.android.ui.home.ProtectLibraryWindow
+import com.ferrex.presentation.core.CatalogRoute
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.ferrex.android.core.browse.IndexedMovieCards
 import com.ferrex.android.core.browse.LibraryBrowseModels
 import com.ferrex.android.core.browse.LibraryMediaCard
@@ -136,10 +146,21 @@ internal fun TvLibraryGridScreen(
     playLabel: (LibraryMediaCard) -> String,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     onNavigationInterrupted: () -> Unit = {},
-    onCatalog: (() -> Unit)? = null,
+    personal: PersonalLibraries? = null,
 ) {
+    val screen = personal?.screen
+    val folder = screen?.selected
+    val titles = screen?.page?.titles.orEmpty()
+    val personalViewport = if (folder != null) {
+        ProtectLibraryWindow()
+        rememberPersonalViewport(personal, viewMode == BrowseViewMode.Wide)
+    } else null
+    if (personal != null && folder != null && (screen.visit.route is CatalogRoute.Detail || screen.playback != null)) {
+        TvPersonalDetail(personal, contentPadding)
+        return
+    }
     RememberTvFocusEntry(focusRestorer)
-    var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
+    var openPanel by remember(personal, folder) { mutableStateOf<TvGridControlPanel?>(null) }
     val toolbarEntry = remember { FocusRequester() }
     val cardEntry = remember { FocusRequester() }
     // An open control panel closes first (I6); the grid's own Back is TvHomeScreen's (D14).
@@ -149,7 +170,10 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Movies -> indexedMovieCards.cards
         HomeLibraryTab.Series -> selectedSeriesCards
     }
-    RememberTvGridDisappearanceRecovery(focusRestorer, cards.isNotEmpty())
+    val hasCards = if (folder == null) cards.isNotEmpty() else titles.isNotEmpty()
+    val awaitingSelection = folder == null && !screen?.personalLibraries.isNullOrEmpty() &&
+        movieLibraryInfos.isEmpty() && seriesLibraryInfos.isEmpty()
+    RememberTvGridDisappearanceRecovery(focusRestorer, hasCards)
     val selectedLibrary = when (tab) {
         HomeLibraryTab.Movies -> selectedMovieInfo
         HomeLibraryTab.Series -> selectedSeriesInfo
@@ -162,8 +186,8 @@ internal fun TvLibraryGridScreen(
     // recomposes when that surface changes rather than on every D-pad move inside the grid.
     val restoreOpenerState = rememberUpdatedState(browseQuery.restoreOpener)
     val queryOpenState = rememberUpdatedState(browseQuery.open)
-    val hasCardsState = rememberUpdatedState(cards.isNotEmpty())
-    val preferredSurface = remember(focusRestorer) {
+    val hasCardsState = rememberUpdatedState(hasCards)
+    val preferredSurface = remember(focusRestorer, personal, folder) {
         derivedStateOf {
             if (restoreOpenerState.value && !queryOpenState.value) TvGridFocusPolicy.SURFACE_TOP_CONTROLS else TvGridFocusPolicy.preferredSurface(
                 lastTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen),
@@ -197,13 +221,15 @@ internal fun TvLibraryGridScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvBrowseHeader(
-                    countLabel = browseQuery.currentOrder?.counts?.let {
+                    countLabel = if (folder != null) LibraryTypeChoice.PersonalVideos.label
+                    else if (awaitingSelection) "" else browseQuery.currentOrder?.counts?.let {
                         if (it.matched == it.total) "${it.total} titles" else "${it.matched} of ${it.total} titles"
                     } ?: if (browseQuery.state.loading) "Updating…" else "Unavailable",
                     actions = tvGridTopActions(
-                        onCatalog = onCatalog,
+                        personal = personal,
                         selectedLibrary = selectedLibrary,
-                        hasCards = cards.isNotEmpty(),
+                        awaitingSelection = awaitingSelection,
+                        hasCards = hasCards,
                         viewMode = viewMode,
                         onViewModeChanged = onViewModeChanged,
                         onSortFilter = { onNavigationInterrupted(); browseQuery.onOpen() },
@@ -211,11 +237,39 @@ internal fun TvLibraryGridScreen(
                         onStatus = { onNavigationInterrupted(); openPanel = TvGridControlPanel.StatusMore },
                     ),
                     focusRestorer = focusRestorer,
-                    autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
+                    autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_TOP_CONTROLS ||
+                        (preferredSurface == TvGridFocusPolicy.SURFACE_EMPTY_ACTIONS && (folder != null || awaitingSelection)),
                     toolbarEntry = toolbarEntry,
                     onMoveDown = { runCatching { cardEntry.requestFocus(); true }.getOrDefault(false) },
                 )
-                if (cards.isEmpty()) {
+                if (personal != null && folder != null) {
+                    if (titles.isEmpty()) {
+                        TvCompactText(screen.notice ?: if (screen.busy) "Loading videos…" else "No videos yet.",
+                            modifier = Modifier.padding(contentPadding).padding(horizontal = TvCompactGeometry.gridSideInset))
+                    } else {
+                        val index = remember(titles) { TvGridIndex(titles) { it.target.item } }
+                        TvLibraryCells(
+                            index = index, viewMode = viewMode, imageResolutions = emptyMap(),
+                            imageLoader = null, scope = scope, focusRestorer = focusRestorer,
+                            gridState = requireNotNull(personalViewport), autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_CARDS,
+                            onSelect = { personal.open(screen.visit, it) }, presentation = { null },
+                            onPlay = { personal.open(screen.visit, it, play = true) },
+                            playable = { it.available && it.kind == "personal.video" }, playLabel = { "Play" },
+                            entryFocusRequester = cardEntry,
+                            onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
+                            entryFor = { TvPosterEntry(it.target.item, it.title, it.kindLabel(), null, null, null, null) },
+                            posterFor = { title ->
+                                if (title.coverPath == null) null else {
+                                    { CatalogCover(personal.browser, screen.visit, title, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().weight(1f).padding(contentPadding)
+                                .padding(bottom = TvCompactGeometry.gridSideInset),
+                        )
+                    }
+                } else if (awaitingSelection) {
+                    TvCompactText("Choose a library", modifier = Modifier.padding(contentPadding))
+                } else if (cards.isEmpty()) {
                     TvGridEmptyState(
                         tab = tab,
                         selectedId = selectedId,
@@ -280,21 +334,41 @@ internal fun TvLibraryGridScreen(
                             TvActionPanelAction(
                                 key = "${type.name}:library:${library.id}",
                                 label = label,
-                                role = if (type == tab && library.id == selectedId) TvActionRole.Primary else TvActionRole.Cache,
-                                onSelect = { selectLibrary(library.id); onSelectedTab(type); openPanel = null },
+                                role = if (folder == null && type == tab && library.id == selectedId) TvActionRole.Primary else TvActionRole.Cache,
+                                onSelect = {
+                                    personal?.browser?.deselect()
+                                    selectLibrary(library.id)
+                                    onSelectedTab(type)
+                                    openPanel = null
+                                },
                             )
                         }.ifEmpty {
-                            listOf(TvActionPanelAction(
+                            if (!screen?.personalLibraries.isNullOrEmpty()) emptyList() else listOf(TvActionPanelAction(
                                 key = "${type.name}:empty",
                                 label = "${type.label} (no libraries)",
                                 role = if (type == tab) TvActionRole.Primary else TvActionRole.Cache,
                                 onSelect = { onSelectedTab(type); openPanel = null },
                             ))
                         }
+                    } + screen?.personalLibraries.orEmpty().filter { row ->
+                        (movieLibraryInfos + seriesLibraryInfos).none { it.id == row.id }
+                    }.mapIndexed { index, library ->
+                        val type = LibraryTypeChoice.PersonalVideos.label
+                        TvActionPanelAction(
+                            key = "personal-library-$index",
+                            label = if (library.name.equals(type, true)) library.name else "${library.name} · $type",
+                            role = if (folder?.id == library.id) TvActionRole.Primary else TvActionRole.Cache,
+                            onSelect = {
+                                onNavigationInterrupted()
+                                if (folder != library) personal?.select(library)
+                                openPanel = null
+                            },
+                        )
                     }
                 } else emptyList()
                 TvGridControlPanelOverlay(
                     panel = panel,
+                    personal = personal,
                     tab = tab,
                     libraryActions = libraryActions,
                     selectedId = selectedId,
@@ -389,7 +463,8 @@ internal fun TvBrowseHeader(
                     val icon = when (action.key) {
                         "browse-wide" -> "wide-layout"
                         "browse-posters" -> "poster-layout"
-                        "catalog" -> "catalog"
+                        "previous-page" -> "back"
+                        "next-page" -> "forward"
                         "sort-filter" -> "sort-filter"
                         else -> if (iconOnly) "status" else null
                     }
@@ -416,9 +491,50 @@ internal fun TvBrowseHeader(
     }
 }
 
+@Composable
+private fun TvPersonalDetail(libraries: PersonalLibraries, contentPadding: PaddingValues) {
+    val screen = libraries.screen
+    val detail = screen.detail
+    val title = detail?.summary
+    val back = { libraries.send(screen.visit, CatalogCommand.Back) }
+    BackHandler(enabled = screen.playback == null, onBack = back)
+    val focus = remember(libraries, title?.target) { TvFocusRestorer("video-detail") }
+    val playable = detail != null && title?.available == true && title.kind == "personal.video" && detail.choices.any { it.playable }
+    val actions = buildList {
+        if (playable) {
+            add(TvActionPanelAction("play", "Play or resume", TvActionRole.Primary, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.Play(false))
+            })
+            add(TvActionPanelAction("restart", "Play from start", TvActionRole.Cache, enabled = !screen.busy) {
+                libraries.send(screen.visit, CatalogCommand.Play(true))
+            })
+        }
+        add(TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = back))
+    }
+    Row(Modifier.fillMaxSize().padding(contentPadding).padding(24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        if (title?.coverPath != null) CatalogCover(libraries.browser, screen.visit, title, Modifier.width(180.dp).aspectRatio(2f / 3f))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            TvCompactActionPanel(
+                actions = actions, focusRestorer = focus, autoFocus = screen.playback == null && detail != null,
+                title = title?.title ?: "Loading video…",
+                supportingText = listOfNotNull(
+                    screen.notice, detail?.publishedOn, if (detail == null || playable) null else "Playback unavailable",
+                ).joinToString(" · "),
+            )
+            detail?.choices?.forEach { choice ->
+                TvCompactText(listOfNotNull(choice.label, choice.content.replace('_', ' '),
+                    if (!choice.available) "Unavailable" else if (!choice.playable) "Unsupported playback" else null)
+                    .joinToString(" · "))
+            }
+            detail?.credits?.forEach { TvCompactText(it.name + " · " + it.role) }
+        }
+    }
+}
+
 internal fun tvGridTopActions(
-    onCatalog: (() -> Unit)?,
+    personal: PersonalLibraries?,
     selectedLibrary: LibraryInfo?,
+    awaitingSelection: Boolean,
     hasCards: Boolean,
     viewMode: BrowseViewMode,
     onViewModeChanged: (BrowseViewMode) -> Unit,
@@ -428,7 +544,7 @@ internal fun tvGridTopActions(
 ): List<TvButtonAction> = listOfNotNull(
     TvButtonAction(
         key = "library",
-        label = selectedLibrary?.name?.ifBlank { "Untitled library" } ?: "Choose library",
+        label = personal?.screen?.selected?.name ?: selectedLibrary?.name?.ifBlank { "Untitled library" } ?: "Choose library",
         role = TvActionRole.Primary,
         onSelect = onLibrary,
     ),
@@ -438,15 +554,24 @@ internal fun tvGridTopActions(
     TvButtonAction("browse-posters", "Posters", TvActionRole.Cache, selected = viewMode == BrowseViewMode.Posters) {
         if (viewMode != BrowseViewMode.Posters) onViewModeChanged(BrowseViewMode.Posters)
     },
-    onCatalog?.let { TvButtonAction("catalog", "Catalog", TvActionRole.Primary, onSelect = it) },
+    personal?.screen?.takeIf { it.earlier }?.let { page ->
+        TvButtonAction("previous-page", "Previous", TvActionRole.Cache, enabled = !page.busy) {
+            personal.send(page.visit, CatalogCommand.Previous)
+        }
+    },
+    personal?.screen?.takeIf { it.more }?.let { page ->
+        TvButtonAction("next-page", "Next", TvActionRole.Cache, enabled = !page.busy) {
+            personal.send(page.visit, CatalogCommand.Next)
+        }
+    },
     TvButtonAction(
         key = "status-more",
         label = "Status",
         role = if (hasCards) TvActionRole.Cache else TvActionRole.Retry,
         onSelect = onStatus,
     ),
-    TvButtonAction("sort-filter", "Sort & filter", TvActionRole.Cache, onSelect = onSortFilter),
-)
+    if (personal?.screen?.selected == null) TvButtonAction("sort-filter", "Sort & filter", TvActionRole.Cache, onSelect = onSortFilter) else null,
+).let { if (awaitingSelection) it.take(1) else it }
 
 @Composable
 private fun TvGridEmptyState(
@@ -500,6 +625,7 @@ private fun TvGridEmptyState(
 @Composable
 private fun TvGridControlPanelOverlay(
     panel: TvGridControlPanel,
+    personal: PersonalLibraries?,
     tab: HomeLibraryTab,
     libraryActions: List<TvActionPanelAction>,
     selectedId: String?,
@@ -521,6 +647,8 @@ private fun TvGridControlPanelOverlay(
     onClose: () -> Unit,
 ) {
     val closeAction = TvActionPanelAction("close", "Close panel", TvActionRole.Back, onSelect = onClose)
+    val screen = personal?.screen
+    val folder = screen?.selected
     val title: String
     val supportingText: String
     val actions: List<TvActionPanelAction>
@@ -530,7 +658,17 @@ private fun TvGridControlPanelOverlay(
             supportingText = ""
             actions = libraryActions + closeAction
         }
-        TvGridControlPanel.StatusMore -> {
+        TvGridControlPanel.StatusMore -> if (personal != null && folder != null) {
+            title = "Library status"
+            supportingText = listOfNotNull(folder.name, LibraryTypeChoice.PersonalVideos.label, screen.notice).joinToString("\n")
+            actions = listOf(
+                TvActionPanelAction("refresh", "Refresh", TvActionRole.Retry, enabled = !screen.busy) {
+                    personal.send(screen.visit, CatalogCommand.Refresh)
+                    onClose()
+                },
+                closeAction,
+            )
+        } else {
             title = "Grid status and recovery"
             supportingText = gridStatusSupportingText(
                 tab = tab,
@@ -554,7 +692,9 @@ private fun TvGridControlPanelOverlay(
         }
     }
 
-    TvScaledDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val secure = folder != null || panel == TvGridControlPanel.Library && !screen?.personalLibraries.isNullOrEmpty()
+    TvScaledDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false,
+        securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
         Surface(color=androidx.compose.ui.graphics.Color(0xFF102129)) {
         Box(
@@ -652,8 +792,35 @@ internal fun TvBrowseMediaGrid(
     entryFocusRequester: FocusRequester? = null,
     onMoveUp: (() -> Boolean)? = null,
 ) {
-    val wide = viewMode == BrowseViewMode.Wide
     val index = remember(cards) { TvBrowseGridIndex(cards) }
+    TvLibraryCells(index, viewMode, imageResolutions, imageLoader, scope, focusRestorer, gridState,
+        autoFocus, onSelect, presentation, onPlay, playable, playLabel, modifier, entryFocusRequester,
+        onMoveUp, entryFor = { it.toPosterEntry() })
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun <T> TvLibraryCells(
+    index: TvGridIndex<T>,
+    viewMode: BrowseViewMode,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+    focusRestorer: TvFocusRestorer,
+    gridState: LazyGridState,
+    autoFocus: Boolean,
+    onSelect: (T) -> Unit,
+    presentation: (T) -> BrowseMediaPresentation?,
+    onPlay: ((T) -> Unit)?,
+    playable: (T) -> Boolean,
+    playLabel: (T) -> String,
+    modifier: Modifier = Modifier,
+    entryFocusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    entryFor: (T) -> TvPosterEntry,
+    posterFor: (T) -> (@Composable () -> Unit)? = { null },
+) {
+    val wide = viewMode == BrowseViewMode.Wide
     val currentOnPlay by rememberUpdatedState(onPlay)
     val currentPlayable by rememberUpdatedState(playable)
     // Focus history changes on every D-pad move. Only this derived value reads it, so the grid body
@@ -748,8 +915,8 @@ internal fun TvBrowseMediaGrid(
                     // the restored cell, which toolbar onMoveDown requests directly.
                     val isEntry by remember(restoredKeyState, itemKey) { derivedStateOf { restoredKeyState.value == itemKey } }
                     val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { isEntry })
-                    // LibraryMediaCard is a value; one projection per card keeps the cell's entry param equal.
-                    val entry = remember(card) { card.toPosterEntry() }
+                    val entry = remember(card) { entryFor(card) }
+                    val posterContent = posterFor(card)
                     if (wide) {
                         val playKey = "$itemKey:play"
                         val canPlay = onPlay != null && playable(card)
@@ -777,7 +944,8 @@ internal fun TvBrowseMediaGrid(
                             playLabel = playLabel(card),
                             artworkHeight = artworkHeight,
                             compactMetadata = compactWide,
-                            semanticTitle = identity.semanticLabel(card.title),
+                            semanticTitle = identity.semanticLabel(entry.title),
+                            posterContent = posterContent,
                         )
                     } else TvPosterCard(
                         entry = entry,
@@ -786,7 +954,8 @@ internal fun TvBrowseMediaGrid(
                         imageLoader = imageLoader,
                         scope = scope,
                         focusRequester = requester,
-                        semanticLabel = identity.semanticLabel(card.title),
+                        semanticLabel = identity.semanticLabel(entry.title),
+                        posterContent = posterContent,
                         onFocused = { record(itemKey) },
                         onSelect = { if (current()) onSelect(card) },
                         modifier = Modifier.fillMaxWidth().height(cardHeight),
@@ -805,10 +974,10 @@ internal fun TvBrowseMediaGrid(
  * the first card, using Wide ':play' when that card can play. Toolbar D-pad down and grid entry
  * restoration both land here; a pending entry reads its captured history via [restoration].
  */
-internal fun tvBrowseEntryTarget(
-    index: TvBrowseGridIndex,
+internal fun <T> tvBrowseEntryTarget(
+    index: TvGridIndex<T>,
     restoration: TvFocusRestoreState,
     screen: String,
     viewMode: BrowseViewMode,
-    canPlay: (LibraryMediaCard) -> Boolean,
+    canPlay: (T) -> Boolean,
 ): String? = index.focusTarget(restoration.rememberedTarget(screen, TvGridFocusPolicy.SURFACE_CARDS)?.item, viewMode, canPlay)

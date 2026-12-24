@@ -48,6 +48,19 @@ internal data class CatalogScreen(
     val notice: String? = null,
     val playback: CatalogStream? = null,
 ) {
+    val personalLibraries: List<CatalogFolder> get() = if (controls == null) emptyList() else
+        libraries.filter { it.enabled && it.isPrivate && it.family == "personal_videos" }
+    val selected: CatalogFolder? get() {
+        val id = when (val route = visit.route) {
+            is CatalogRoute.Titles -> route.library
+            is CatalogRoute.Detail -> route.library
+            is CatalogRoute.Playing -> route.library
+            is CatalogRoute.Sharing -> route.library
+            else -> return null
+        }
+        return personalLibraries.singleOrNull { it.id == id }
+    }
+    val managed get() = personalLibraries.filter { it.id in controls?.owned.orEmpty() }
     override fun toString() = "CatalogScreen"
 }
 
@@ -121,6 +134,46 @@ internal class CatalogBrowser(
     private var next: CatalogRequestHandle? = null
     private val pages = mutableListOf<CatalogRequestHandle>()
     private var closed = false
+    private var managing = false
+
+    /** Switch the ordinary picker without leaving any title, grant editor
+     * or outstanding open from the previous selection behind. */
+    fun deselect() {
+        if (closed || state.value.playback != null) return
+        val old = state.value
+        pages.clear()
+        managing = false
+        next = null
+        mutable.value = CatalogScreen(nav.reset(), old.controls, old.libraries)
+    }
+
+    suspend fun select(folder: CatalogFolder) {
+        if (!network.current() || closed || folder !in state.value.personalLibraries || state.value.playback != null) return
+        deselect()
+        act(nav.visit(), CatalogCommand.Go(CatalogRoute.Titles(folder.id)))
+    }
+
+    /** Administration reads management controls without fetching titles. */
+    fun manage(folder: CatalogFolder): Boolean {
+        if (!network.current() || closed || folder !in state.value.managed || state.value.playback != null) return false
+        deselect()
+        val visit = nav.push(nav.visit().serial, CatalogRoute.Titles(folder.id)) ?: return false
+        managing = true
+        mutable.value = state.value.copy(visit = visit)
+        return true
+    }
+
+    suspend fun show(shown: CatalogVisit, title: CatalogTitle, play: Boolean) {
+        val old = state.value
+        if (shown != old.visit || old.busy || title !in old.page?.titles.orEmpty() ||
+            old.selected?.id != title.target.library) return
+        val route = CatalogRoute.Detail(title.target.library, title.target.item)
+        act(shown, CatalogCommand.Go(route))
+        val detail = state.value
+        if (play && detail.visit.serial == shown.serial + 1uL && detail.visit.route == route &&
+            detail.detail?.summary?.target == title.target && detail.detail.summary.available &&
+            detail.detail.choices.any { it.playable }) act(detail.visit, CatalogCommand.Play(false))
+    }
 
     fun close() {
         closed = true
@@ -130,6 +183,7 @@ internal class CatalogBrowser(
         mutable.value.playback?.stop()
         mutable.value = CatalogScreen(nav.reset(), notice = notice)
         directory = null
+        managing = false
         pages.clear()
         next = null
     }
@@ -153,11 +207,8 @@ internal class CatalogBrowser(
         }
     }
 
-    suspend fun start(created: String? = null) {
-        act(nav.visit(), CatalogCommand.Refresh)
-        if (!closed && created != null && state.value.libraries.any { it.id == created && it.enabled }) {
-            act(nav.visit(), CatalogCommand.Go(CatalogRoute.Titles(created)))
-        }
+    suspend fun start() {
+        if (nav.visit().route == CatalogRoute.Libraries) act(nav.visit(), CatalogCommand.Refresh)
     }
 
     suspend fun act(shown: CatalogVisit, command: CatalogCommand) {
@@ -207,27 +258,45 @@ internal class CatalogBrowser(
                 CatalogRoute.Libraries -> CatalogRequestHandle.directory(grant)
                 CatalogRoute.Create -> requireNotNull(session).folders(model.parent)
                 is CatalogRoute.Children -> requireNotNull(session).children(CatalogTarget(route.library, route.parent), route.scheme)
-                is CatalogRoute.Titles -> requireNotNull(session).page(route.library, 12u)
+                is CatalogRoute.Titles -> if (managing) CatalogRequestHandle.directory(grant)
+                    else requireNotNull(session).page(route.library, 12u)
                 is CatalogRoute.Sharing -> requireNotNull(session).people(route.library, model.query)
                 is CatalogRoute.Detail -> requireNotNull(session).detail(CatalogTarget(route.library, route.item))
                 is CatalogRoute.Playing -> throw CatalogFailure()
             }
+            fun first() = load().also {
+                if (route !is CatalogRoute.Detail) {
+                    pages.clear()
+                    pages.add(it)
+                }
+            }
             val request = when (command) {
                 CatalogCommand.Next -> requireNotNull(next).also { pages.add(it) }
                 CatalogCommand.Previous -> { check(pages.size > 1); pages.removeAt(pages.lastIndex); pages.last() }
-                CatalogCommand.Scan -> requireNotNull(session).scan((route as CatalogRoute.Titles).library)
+                CatalogCommand.Scan -> {
+                    require(managing && model.selected?.let { it in model.managed } == true && model.controls?.scan == true)
+                    requireNotNull(session).scan((route as CatalogRoute.Titles).library)
+                }
                 is CatalogCommand.Share -> {
-                    require(command.account in model.people)
+                    require(managing && model.selected?.let { it in model.managed } == true && command.account in model.people)
                     requireNotNull(session).share((route as CatalogRoute.Sharing).library, command.account, !command.account.shared)
                 }
-                is CatalogCommand.Create -> requireNotNull(session).create(command.name, command.roots)
+                is CatalogCommand.Create -> {
+                    require(route == CatalogRoute.Create && model.controls?.create == true)
+                    requireNotNull(session).create(command.name, command.roots)
+                }
                 is CatalogCommand.Play -> requireNotNull(session).play(requireNotNull(model.detail), null)
                 CatalogCommand.Inspect -> null
+                // Detail reads sit above the picker. Back revalidates the
+                // exact grid page, including a non-initial cursor.
+                CatalogCommand.Back -> if (route is CatalogRoute.Titles &&
+                    route.library == (shown.route as? CatalogRoute.Detail)?.library && pages.isNotEmpty()
+                ) pages.last() else first()
                 CatalogCommand.Check -> if ((route is CatalogRoute.Titles || route is CatalogRoute.Children) && model.page != null) {
                     val page = requireNotNull(model.page)
                     requireNotNull(session).changes(page.library, page.revision)
                 } else load()
-                else -> load().also { pages.clear(); pages.add(it) }
+                else -> first()
             }
             var reply = request?.let { network.send(it) }
             currentCoroutineContext().ensureActive()
@@ -327,7 +396,7 @@ internal class CatalogBrowser(
             if (closed || nav.visit().serial != token) return
             when {
                 !network.current() || error is CatalogFailure && error.expired -> revoke()
-                error is CatalogFailure && error.status == 426 -> clear("Personal Videos needs a compatible server with catalog rehearsal enabled.")
+                error is CatalogFailure && error.status == 426 -> clear()
                 error is CatalogFailure && error.status == 409 -> {
                     clear("Library access or content changed. Refresh before trying again.")
                     reverify(null)

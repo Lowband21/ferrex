@@ -264,6 +264,7 @@ internal fun TvPosterCard(
     enabled: Boolean = true,
     artworkWidth: Dp? = null,
     rowMetrics: TvRowMetrics? = null,
+    posterContent: (@Composable () -> Unit)? = null,
 ) {
     val imageResolutions = rememberEntryImages(entry, posterResolution, backdropResolution)
     var artFocused by remember { mutableStateOf(false) }
@@ -299,6 +300,7 @@ internal fun TvPosterCard(
                 imageLoader = imageLoader,
                 scope = scope,
                 artworkWidth = artworkWidth,
+                posterContent = posterContent,
             )
             TvPosterCardDensity.Continue -> TvResumeWideContent(entry, imageResolutions, imageLoader, scope, artFocused, rowMetrics)
         }
@@ -377,6 +379,7 @@ private fun DenseTvPosterCardContent(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     artworkWidth: Dp?,
+    posterContent: (@Composable () -> Unit)?,
 ) {
     // Art narrower than its column sits at the column's start, and the caption starts at the same edge
     // and keeps the column's full width, which the column count sized for a complete details line.
@@ -384,7 +387,8 @@ private fun DenseTvPosterCardContent(
         Box(Modifier.then(if (artworkWidth == null) Modifier else Modifier.widthIn(max = artworkWidth))
             .fillMaxWidth().clip(TvCompactGeometry.artShape)
             .then(if (focused) Modifier.border(1.5.dp, ModernBrowseTheme.Teal, TvCompactGeometry.artShape) else Modifier)) {
-            if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
+            if (posterContent != null) posterContent()
+            else if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
                 imageKey = entry.imageKey, title = entry.title, fallbackPath = entry.publicFallbackPath,
                 imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope,
             )

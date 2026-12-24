@@ -261,7 +261,7 @@ internal class RemoteAdapter(private val host: PlaybackSessionHost,private val s
         if(pending?.command?.let { it.id==command.id && (command.body !is CommandBody.Follow || it==command) }==true || queue.contains(command)) return
         catalog?.let { output ->
             if (command.body !is CommandBody.Control && command.body !is CommandBody.Volume) {
-                reject(command, "Catalog playback stays on this device.")
+                reject(command, "Playback stays on this device.")
             } else if (pending != null) {
                 if (queue.size < 64) queue.addLast(command) else reject(command, "Too many pending controls.")
             } else if (host.activeRoute == null && party?.active != true && output.apply(command.body)) {

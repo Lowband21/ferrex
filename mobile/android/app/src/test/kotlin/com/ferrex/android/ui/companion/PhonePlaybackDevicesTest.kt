@@ -51,6 +51,22 @@ class PhonePlaybackDevicesTest {
         assertEquals(listOf(phone, tv), sharing.playDestinations(phone, Kind.VIDEO) { null }.map { it.key })
     }
 
+    @Test fun aPrivatePlayerIsStatusOnlyEvenWhenAnOrdinaryVideoHasTheSameId() {
+        // The roster can describe ordinary and control-only sessions with
+        // matching raw item IDs. Never resolve the latter as a local title.
+        val restricted = other.copy(controlOnly = true)
+        val mixed = roster.copy(devices = listOf(output(phone, source), output(tv, restricted)))
+        val lookups = mutableListOf<Item>()
+        val rows = mixed.playDestinations(phone, Kind.VIDEO) { lookups.add(it); "Movie" }
+        assertEquals(listOf(source.item), lookups)
+        assertTrue(rows.single { it.key == phone }.status.endsWith("Playing · Movie"))
+        val privateScreen = rows.single { it.key == tv }
+        assertEquals("TV · Paused", privateScreen.status)
+        assertFalse(privateScreen.enabled)
+        val actions = mixed.outputs(phone, mixed.devices.last())
+        assertTrue(actions.all { it.actions.transfer == null && it.actions.add == null })
+    }
+
     @Test fun eligibilityIsRecheckedAgainstTheLatestDeviceFacts() {
         val target = output(tv, null)
         for (unavailable in listOf(target.copy(presence = Presence.RECONNECTING), target.copy(presence = Presence.OFFLINE),

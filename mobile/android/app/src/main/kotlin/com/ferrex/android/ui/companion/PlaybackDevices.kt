@@ -129,7 +129,7 @@ private fun Device.description(you: DeviceKey, active: Boolean, title: (Item) ->
             if (!active) (room.title ?: "Watch party") else if (room.host) "Host" else null,
             room.health.label(),
         ).joinToString(" · ")
-        now?.controlOnly == true -> "Catalog playback"
+        now?.controlOnly == true -> now.rendering.label()
         now != null -> listOfNotNull(now.rendering.label(), if (active) null else title(now.item)).joinToString(" · ")
         !caps.video -> if (caps.audio) "Audio only" else "Video unavailable"
         !state.acceptsRemoteStart && this.platform == "ios" -> "Join from this device"
@@ -512,7 +512,7 @@ private fun PlaybackSummary(runtime: DeviceConnection, device: Device?, party: P
     val title = when {
         room != null -> room.media?.title ?: "Choose a title"
         group != null -> group.title ?: "Between titles"
-        session?.controlOnly == true -> "Catalog playback"
+        session?.controlOnly == true -> "Now playing"
         session != null -> session.channel?.title ?: runtime.title(session.item) ?: "Video"
         else -> null
     }
@@ -659,4 +659,3 @@ internal fun PlaybackDevicesDialog(runtime: DeviceConnection, local: Boolean, on
         }
     }
 }
-

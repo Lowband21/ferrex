@@ -24,6 +24,16 @@ import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.admin.AdminIdentity
+import com.ferrex.android.core.admin.AdminTransport
+import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.CurrentUser
+import com.ferrex.android.core.auth.connectionRecoveryUi
+import com.ferrex.android.core.connection.testSession
+import com.ferrex.android.core.library.LibraryFreshness
+import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.core.library.LibraryKind
+import com.ferrex.android.ui.admin.PhoneAccountWorkspace
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionCredentials
 import com.ferrex.android.core.collections.OkHttpCollectionOccurrenceResolver
@@ -90,11 +100,27 @@ class CatalogFlowTest {
     private fun json(value: String) = MockResponse().setHeader("x-ferrex-catalog-version", "1")
         .setBody("""{"status":"success","data":{"version":"1","scope":{$scope},"value":$value}}""")
 
-    private class Screen(private val browser: CatalogBrowser, render: Boolean = false) : AutoCloseable {
+    private fun management(browser: CatalogBrowser, refresh: () -> Unit): Screen {
+        val binding = browser.network.binding
+        val session = testSession(binding.origin, CurrentUser(user, "owner"))
+        val identity = AdminIdentity(binding.origin, user, session.sessionKey)
+        val auth = AuthInterceptor().apply { beginAuthOperation(identity.origin); setAccessToken("tester") }
+        val admin = AdminTransport(okhttp3.OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }
+        val transport = OkHttpLibraryIndexTransport { LibraryIndexCredentials("tester", active::get) }
+        return Screen(browser) {
+            PhoneAccountWorkspace(session, admin, androidx.compose.foundation.layout.PaddingValues(),
+                {}, {}, {}, {}, {}, {}, null, {}, null, session.connectionRecoveryUi(), LibraryFreshness.Empty,
+                binding, transport, refresh)
+        }
+    }
+
+    private class Screen(private val browser: CatalogBrowser, render: Boolean = false,
+                         admin: (@Composable () -> Unit)? = null) : AutoCloseable {
         private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         private val frames = BroadcastFrameClock()
         private val main = CoroutineScope(Dispatchers.Main.immediate)
-        private val composer = Recomposer(main.coroutineContext)
+        private val composer = Recomposer(main.coroutineContext + frames)
+        private val canvas = android.graphics.Canvas()
         private var tick = 0L
         init {
             main.launch(frames) { composer.runRecomposeAndApplyChanges() }
@@ -103,22 +129,34 @@ class CatalogFlowTest {
                 val visit = screen.visit
                 FerrexTheme {
                     val playing = screen.playback
-                    if (render && playing != null) {
+                    val libraries = rememberLibraryActions(browser)
+                    if (admin != null) admin()
+                    else if (render && playing != null) {
                         CatalogPlayer(playing, screen.detail?.summary?.title.orEmpty(), null,
                             back = { main.launch { browser.act(visit, CatalogCommand.Back) } },
                             revoke = { if (browser.state.value.playback === playing) browser.revoke() })
-                    } else key(visit.route) {
-                        CatalogList(browser, screen) { action ->
-                            main.launch { browser.act(visit, action) }
-                        }
+                    } else if (playing == null) {
+                        if (screen.selected == null) {
+                            LibraryPickerRows(libraryChoices(emptyList(), screen), null) { row ->
+                                libraries.select(requireNotNull(row.folder))
+                            }
+                        } else PersonalLibraryGrid(libraries, 2, PhoneLibraryViewMode.Posters)
                     }
                 }
             }
             activity.visible()
             settle()
         }
+        private fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup)
+            (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
+
         private fun settle() {
             val root = activity.get().window.decorView
+            // Use the activity's viewport for every frame. Switching between
+            // Robolectric's window and a fixed size during navigation clamps
+            // the last row to the smaller grid's maximum scroll position.
+            val width = root.width.takeIf { it > 0 } ?: root.resources.displayMetrics.widthPixels
+            val height = root.height.takeIf { it > 0 } ?: root.resources.displayMetrics.heightPixels
             val end = System.nanoTime() + 10_000_000_000
             val looper = Shadows.shadowOf(Looper.getMainLooper())
             do {
@@ -132,9 +170,13 @@ class CatalogFlowTest {
                     Snapshot.sendApplyNotifications()
                     looper.idleFor(Duration.ofMillis(20))
                     frames.sendFrame(++tick * 20_000_000L)
-                    root.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(2240, View.MeasureSpec.EXACTLY))
-                    root.layout(0, 0, 1080, 2240)
+                    // BoxWithConstraints and nested lazy layouts subcompose on
+                    // measure. Give route replacements a complete frame.
+                    views(root).forEach { it.forceLayout() }
+                    root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    root.layout(0, 0, width, height)
+                    root.draw(canvas)
                 }
             } while (browser.state.value.busy)
         }
@@ -150,8 +192,6 @@ class CatalogFlowTest {
         }
         private fun nodes(): List<SemanticsNode> {
             settle()
-            fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup)
-                (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
             fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::tree)
             val owner = views(activity.get().window.decorView).firstNotNullOf { view ->
                 view.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
@@ -162,21 +202,48 @@ class CatalogFlowTest {
         fun tap(text: String) {
             // A completed scan inserts the result before the buttons.
             // Wait for LazyColumn to measure and publish the new semantics.
-            repeat(15) {
-                val button = nodes().singleOrNull { node ->
+            repeat(70) { attempt ->
+                val tree = nodes()
+                val button = tree.singleOrNull { node ->
                     node.config.getOrNull(SemanticsActions.OnClick) != null &&
-                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true
+                        (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true ||
+                            node.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.startsWith("$text,") } == true)
                 }
                 if (button != null && button.config.getOrNull(SemanticsProperties.Disabled) == null) {
                     assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
                     settle()
                     return
                 }
+                if (attempt == 12 && button == null && text == "Add library") {
+                    tree.firstNotNullOfOrNull { it.config.getOrNull(SemanticsActions.ScrollBy) }
+                        ?.action?.invoke(0f, 1200f)
+                }
                 Thread.sleep(5)
             }
             val labels = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }
-            error("Missing enabled button $text. Found $labels, message ${browser.state.value.notice}")
+            error("Missing enabled button $text. Found $labels, ${nodes().size} nodes, ${composer.currentState.value}, message ${browser.state.value.notice}")
         }
+        fun displays(label: String): Boolean = nodes().any { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+        }
+
+        fun scrollToVideo(index: Int) {
+            val scroll = nodes().firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollToIndex) }
+            assertTrue(scroll.action!!.invoke(index))
+            settle()
+        }
+
+        fun videoBounds(title: String): androidx.compose.ui.geometry.Rect {
+            // Compare the visible card in the window on both visits.
+            val card = nodes().single { node ->
+                node.config.getOrNull(SemanticsActions.OnClick) != null &&
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.any {
+                        it.startsWith("$title,")
+                    } == true
+            }
+            return card.boundsInRoot.also { assertTrue("Video must be visible", it.width > 0 && it.height > 0) }
+        }
+
         fun type(name: String) {
             val entry = nodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
             assertTrue(entry.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(name)))
@@ -212,7 +279,10 @@ class CatalogFlowTest {
                 val cleared = browser.state.value
                 assertTrue(cleared.libraries.isEmpty())
                 assertNull(cleared.controls)
-                assertTrue(cleared.notice.orEmpty().contains("compatible"))
+                assertNull(cleared.notice)
+                val film = LibraryInfo(id(50), "Movies", LibraryKind.Movies)
+                assertEquals(listOf(film.name), libraryChoices(listOf(film), cleared).map { it.name })
+                assertFalse(LibraryTypeChoice.PersonalVideos in LibraryTypeChoice.offered(cleared))
             }
             browser.close()
         }
@@ -256,6 +326,54 @@ class CatalogFlowTest {
         }
     }
 
+    @Test fun backRechecksTheSelectedPageAndSwitchingStartsAFreshGrid() {
+        MockWebServer().use { server ->
+            val beach = id(41)
+            val first = """{"library":"$library","revision":1,"entries":[{"target":{"library":"$library","item":"$beach"},
+                "kind":"personal.video","title":"Beach","revision":1,"available":true}],
+                "next":{"library":"$library","revision":1,"after":"$beach"}}"""
+            val lake = """{"target":$target,"kind":"personal.video","title":"Lake","revision":1,"available":true}"""
+            val otherVideos = (1..11).joinToString(",") { index ->
+                """{"target":{"library":"$library","item":"${id(100 + index)}"},
+                    "kind":"personal.video","title":"Frame $index","revision":1,"available":true}"""
+            }
+            val second = """{"library":"$library","revision":1,"entries":[$otherVideos,$lake]}"""
+            server.enqueue(directory(true))
+            server.enqueue(json(first))
+            server.enqueue(json(second))
+            server.enqueue(json("""{"summary":$lake,"orderings":[],"renditions":[],
+                "credits":[],"more_credits":false,"artwork":[]}"""))
+            server.enqueue(json(second))
+            server.enqueue(json(first))
+            val browser = client(server, false)
+            runBlocking { browser.start() }
+            val folder = browser.state.value.personalLibraries.single()
+            runBlocking { browser.select(folder) }
+            Screen(browser).use { ui ->
+                ui.tap("Next")
+                ui.scrollToVideo(11)
+                val opened = ui.videoBounds("Lake")
+                ui.tap("Lake")
+                assertEquals("Lake", browser.state.value.detail?.summary?.title)
+                ui.tap("Back")
+                assertTrue(browser.state.value.earlier)
+                assertEquals("Lake", browser.state.value.page?.titles?.last()?.title)
+                assertEquals(opened, ui.videoBounds("Lake"))
+            }
+            runBlocking {
+                browser.deselect()
+                browser.select(folder)
+                assertFalse(browser.state.value.earlier)
+                assertEquals("Beach", browser.state.value.page?.titles?.single()?.title)
+            }
+            assertEquals(6, server.requestCount)
+            val reads = List(6) { server.takeRequest() }
+            assertEquals(reads[2].body.readUtf8(), reads[4].body.readUtf8())
+            assertEquals(reads[1].body.readUtf8(), reads[5].body.readUtf8())
+            browser.close()
+        }
+    }
+
     @Test fun accessProbeDoesNotStealFocusOrOverwriteNavigation() {
         val entered = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
@@ -275,7 +393,8 @@ class CatalogFlowTest {
             }
             val browser = client(server, false)
             runBlocking {
-                browser.start(library)
+                browser.start()
+                browser.select(browser.state.value.personalLibraries.single())
                 val titles = browser.state.value
                 assertEquals(CatalogRoute.Titles(library), titles.visit.route)
                 val probe = async(start = CoroutineStart.UNDISPATCHED) {
@@ -284,7 +403,7 @@ class CatalogFlowTest {
                 try {
                     assertTrue(withContext(Dispatchers.IO) { entered.await(6, java.util.concurrent.TimeUnit.SECONDS) })
                     assertSame(titles, browser.state.value)
-                    browser.act(titles.visit, CatalogCommand.Back)
+                    browser.deselect()
                 } finally { release.countDown() }
                 probe.await()
             }
@@ -318,8 +437,11 @@ class CatalogFlowTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (request.getHeader("Authorization") != "Bearer tester" ||
-                        request.getHeader("x-ferrex-catalog-version") != "1") return MockResponse().setResponseCode(401)
+                    if (request.getHeader("Authorization") != "Bearer tester") return MockResponse().setResponseCode(401)
+                    if (request.path == "/api/v1/users/$user/permissions") return MockResponse().setBody(
+                        """{"status":"success","data":{"user_id":"$user","permissions":{"libraries:read":true,"libraries:scan":true,"libraries:create":true}}}""")
+                    if (request.path == "/api/v1/libraries") return MockResponse().setBody("""{"status":"success","data":[]}""")
+                    if (request.getHeader("x-ferrex-catalog-version") != "1") return MockResponse().setResponseCode(401)
                     val body = request.body.readUtf8()
                     val art = artworkRevision.get()
                     val summary = """{"target":$target,"kind":"personal.video","title":"Lake","revision":$art,"available":true,"cover_revision":$art}"""
@@ -387,27 +509,40 @@ class CatalogFlowTest {
             }
             server.start()
             val owner = client(server, true)
-            runBlocking { owner.start() }
-            Screen(owner).use { screen ->
-                screen.tap("New Personal Videos library")
+            var refreshed = false
+            management(owner) { refreshed = true }.use { screen ->
+                screen.tap("Libraries & scans")
+                screen.tap("Add library")
+                screen.tap("Personal Videos")
                 screen.tap("Choose")
                 screen.type("Journeys")
-                screen.tap("Create private library")
+                screen.tap("Add library")
+                screen.until { refreshed }
             }
-            assertEquals(library, created)
-            assertTrue(owner.state.value.libraries.isEmpty())
+            assertTrue(exists)
             owner.close()
             val browser = client(server, false)
-            runBlocking { browser.start(created) }
-            Screen(browser).use { screen ->
+            management(browser) { fail("Unexpected change of owner grant") }.use { screen ->
+                screen.tap("Libraries & scans")
+                screen.tap("Journeys")
                 screen.tap("Scan folders")
-                assertTrue(browser.state.value.notice.orEmpty().contains("1 changed"))
+                screen.until { screen.displays("Scan finished. 1 changed · 0 unchanged · 0 unavailable · 0 skipped · 0 warnings") }
                 screen.tap("Manage access")
                 screen.tap("Grant")
+                screen.until { screen.displays("Has access") }
                 assertTrue(shared)
                 screen.tap("Revoke")
+                screen.until { screen.displays("No access") }
                 assertFalse(shared)
                 screen.tap("Back")
+                screen.tap("Scan folders")
+                screen.until { screen.displays("Scan finished. 1 changed · 0 unchanged · 0 unavailable · 0 skipped · 0 warnings") }
+                assertFalse(screen.displays("Lake"))
+            }
+            runBlocking { browser.start() }
+            Screen(browser).use { screen ->
+                screen.tap("Journeys")
+                assertFalse(screen.displays("Scan folders"))
                 val prior = browser.state.value
                 val first = requireNotNull(prior.page).titles.single()
                 runBlocking {
@@ -421,7 +556,6 @@ class CatalogFlowTest {
                     assertNull(browser.cover(prior.visit, first))
                     assertArrayEquals(green, browser.cover(refreshed.visit, title))
                 }
-                screen.tap("Scan folders")
                 assertEquals(first.target, browser.state.value.page?.titles?.single()?.target)
                 screen.tap("Lake")
                 val before = android.os.SystemClock.elapsedRealtime()
@@ -464,7 +598,7 @@ class CatalogFlowTest {
             runBlocking {
                 returning.start()
                 val staleVisit = returning.state.value.visit
-                returning.act(staleVisit, CatalogCommand.Go(CatalogRoute.Titles(library)))
+                returning.select(returning.state.value.personalLibraries.single())
                 returning.act(staleVisit, CatalogCommand.Back)
                 assertNotNull(returning.state.value.page)
                 returning.act(returning.state.value.visit, CatalogCommand.Go(CatalogRoute.Detail(library, clip)))
@@ -570,18 +704,31 @@ class CatalogFlowTest {
                         ordinary != null
                     }, {})
                 try {
-                    runBlocking { browser.start() }
-                    Screen(browser).use { screen ->
-                        screen.tap(if (tv) "Offline TV" else "Offline films")
-                        screen.tap("Alpha")
-                        if (tv) {
-                            assertEquals(routes.single().mediaId, browser.state.value.detail?.summary?.target?.item)
-                            screen.tap("Browse seasons")
-                            screen.tap("Season 1")
-                            screen.tap("Browse episodes")
-                            screen.tap("Opening")
+                    runBlocking {
+                        browser.start()
+                        val rows = browser.state.value.libraries
+                        val folder = rows.single { it.name == if (tv) "Offline TV" else "Offline films" }
+                        val indexed = LibraryInfo(folder.id, folder.name, if (tv) LibraryKind.Series else LibraryKind.Movies)
+                        val choices = libraryChoices(listOf(indexed), browser.state.value)
+                        assertEquals(1, choices.count { it.id == indexed.id })
+                        assertTrue(choices.none { it.folder != null && !it.folder.isPrivate })
+                        suspend fun go(target: CatalogRoute) = browser.act(browser.state.value.visit, CatalogCommand.Go(target))
+                        suspend fun title(name: String) {
+                            val item = requireNotNull(browser.state.value.page).titles.single { it.title == name }
+                            go(CatalogRoute.Detail(folder.id, item.target.item))
                         }
-                        screen.tap("Play or resume")
+                        go(CatalogRoute.Titles(folder.id))
+                        title("Alpha")
+                        if (tv) {
+                            val series = requireNotNull(browser.state.value.detail).summary.target
+                            assertEquals(routes.single().mediaId, series.item)
+                            go(CatalogRoute.Children(folder.id, series.item, "season"))
+                            title("Season 1")
+                            val season = requireNotNull(browser.state.value.detail).summary.target
+                            go(CatalogRoute.Children(folder.id, season.item, "episode"))
+                            title("Opening")
+                        }
+                        browser.act(browser.state.value.visit, CatalogCommand.Play(false))
                         assertNull(browser.state.value.playback)
                         val detail = requireNotNull(ordinary) {
                             "Missing ordinary title or asset, responses $statuses, message " + browser.state.value.notice

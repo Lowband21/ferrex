@@ -51,6 +51,7 @@ internal fun TvCollectionWideCard(
     semanticTitle: String = card.title,
     artworkHeight: Dp? = null,
     compactMetadata: Boolean = false,
+    posterContent: (@Composable () -> Unit)? = null,
 ) {
     // Per-entry resolutions (not the whole map) keep this card skippable when other cards resolve.
     val images = rememberEntryImages(card, posterResolution, backdropResolution)
@@ -65,7 +66,8 @@ internal fun TvCollectionWideCard(
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
-                            if (card.artworkNotLoaded) FerrexCompactArtPlaceholder(
+                            if (posterContent != null) posterContent()
+                            else if (card.artworkNotLoaded) FerrexCompactArtPlaceholder(
                                 label = "Artwork not loaded",
                                 contentDescription = "$semanticTitle. Artwork not loaded",
                                 modifier = Modifier.fillMaxWidth()

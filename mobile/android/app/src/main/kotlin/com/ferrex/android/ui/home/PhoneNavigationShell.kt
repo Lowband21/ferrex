@@ -67,6 +67,8 @@ internal data class PhoneBrowseHeaderPresentation(
     val panels: PhoneBrowsePanels,
     val countLabel: String = "",
     val queryDescription: String = "",
+    val indexed: Boolean = true,
+    val hasStatus: Boolean = true,
 )
 
 @Composable
@@ -206,12 +208,12 @@ internal fun AuthenticatedPhoneShell(
                                                 DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
                                             if (currentBrowse != null) {
                                                 if (onSaveBrowse != null) DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
-                                                DropdownMenuItem(
+                                                if (currentBrowse.hasStatus) DropdownMenuItem(
                                                     text = { Text("Library status") },
                                                     onClick = { more = false; currentBrowse.panels.open = PhoneBrowsePanel.Status },
                                                     modifier = Modifier.testTag(FerrexQaTags.Phone.LibraryIndexStatus),
                                                 )
-                                                DropdownMenuItem(
+                                                if (currentBrowse.indexed) DropdownMenuItem(
                                                     text = { Text("Library recovery") },
                                                     onClick = { more = false; currentBrowse.panels.open = PhoneBrowsePanel.Recovery },
                                                     modifier = Modifier.testTag(FerrexQaTags.Phone.LibraryRecovery),
@@ -232,12 +234,14 @@ internal fun AuthenticatedPhoneShell(
                                     val browseHeight = maxOf(PhoneBrowseHeaderHeight,
                                         ((BrowseLibraryNameLine.value + BrowseCountLine.value) * LocalDensity.current.fontScale + 8f).dp)
                                     val cellWidth = if (safeWidth >= 360.dp) 58.dp else 48.dp
-                                    val maximumPickerWidth = (safeWidth - cellWidth * 3 - 12.dp).coerceIn(48.dp, 148.dp)
+                                    val maximumPickerWidth = (safeWidth - cellWidth * (if (currentBrowse.indexed) 3 else 2) - 12.dp).coerceIn(48.dp, 148.dp)
                                     val pickerWidth = phoneBrowsePickerWidth(currentBrowse.libraryName, currentBrowse.countLabel, maximumPickerWidth)
                                     Row(Modifier.fillMaxWidth().height(browseHeight).headerBaseline(), verticalAlignment = Alignment.CenterVertically) {
                                         PhoneBrowseLibraryPicker(currentBrowse, !modalVisible, Modifier.width(pickerWidth))
                                         Spacer(Modifier.weight(1f))
-                                        PhoneBrowseHeaderControls(currentBrowse, cellWidth, !modalVisible)
+                                        if (currentBrowse.indexed || currentBrowse.libraryName != null) {
+                                            PhoneBrowseHeaderControls(currentBrowse, cellWidth, !modalVisible)
+                                        }
                                     }
                                 }
                             }
@@ -328,7 +332,7 @@ private fun PhoneBrowseHeaderControls(header: PhoneBrowseHeaderPresentation, cel
                 }
             }
         }
-        Box(Modifier.width(cellWidth).fillMaxHeight().headerCell()
+        if (header.indexed) Box(Modifier.width(cellWidth).fillMaxHeight().headerCell()
             .clickable(enabled = enabled && header.libraryName != null, role = Role.Button, onClick = header.onOpenSortFilter)
             .semantics { contentDescription = "Sort/filter"; stateDescription = header.queryDescription.ifEmpty { "${header.activeFilterCount} active filters" } }
             .testTag(FerrexQaTags.Phone.libraryControl("sort")), contentAlignment = Alignment.Center) {

@@ -137,6 +137,9 @@ internal fun SearchDestinationContent(
 
 @Composable
 internal fun AccountServerDestinationContent(
+    libraryBinding: com.ferrex.android.core.browse.LibraryIndexBinding? = null,
+    libraryTransport: com.ferrex.android.core.browse.LibraryIndexTransport? = null,
+    refreshAccess: () -> Unit = {},
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     onOpenTvAuthorization: (() -> Unit)? = null,
     contentPadding: PaddingValues,
@@ -156,7 +159,7 @@ internal fun AccountServerDestinationContent(
         com.ferrex.android.ui.admin.PhoneAccountWorkspace(state, adminTransport, contentPadding,
             onSignOut, onChangeServer, onResetConnection, onRetryConnection, onRetryLibrary,
             onClearSelected, selectedLibraryId, onOpenDiagnostics, onOpenTvAuthorization,
-            connectionStatus, freshness)
+            connectionStatus, freshness, libraryBinding, libraryTransport, refreshAccess)
     } else {
         Column(Modifier.fillMaxSize().padding(contentPadding).padding(20.dp)) {
             Text("Account", style = MaterialTheme.typography.headlineMedium)

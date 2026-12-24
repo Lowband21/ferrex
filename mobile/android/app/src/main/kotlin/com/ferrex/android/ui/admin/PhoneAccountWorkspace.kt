@@ -38,6 +38,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.admin.*
+import com.ferrex.android.core.browse.CatalogCommand
+import com.ferrex.android.core.browse.LibraryIndexBinding
+import com.ferrex.android.core.browse.LibraryIndexTransport
+import com.ferrex.android.ui.home.LibraryTypeChoice
+import com.ferrex.android.ui.home.PersonalLibraries
+import com.ferrex.android.ui.home.ProtectLibraryWindow
+import com.ferrex.android.ui.home.rememberPersonalLibraries
+import com.ferrex.presentation.core.CatalogRoute
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.library.LibraryFreshness
@@ -61,12 +69,44 @@ internal fun PhoneAccountWorkspace(
     onOpenTvAuthorization: (() -> Unit)?,
     connectionStatus: AuthenticatedConnectionUi,
     freshness: LibraryFreshness,
+    libraryBinding: LibraryIndexBinding? = null,
+    libraryTransport: LibraryIndexTransport? = null,
+    refreshAccess: () -> Unit = {},
 ) {
     val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
     val scanContext = LocalContext.current.applicationContext
     val scanStore = remember(scanContext) { AdminScanFileStore(directory = { scanContext.noBackupFilesDir.toPath().resolve("ferrex/admin-scans/v1") }) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity, scanStore) } })
-    BackHandler(enabled = model.route != "account") { model.back() }
+    val libraryPage = model.route == "libraries" || model.route == "library:new"
+    val personal = if (libraryPage && state.online && transport.isCurrent(identity)) {
+        rememberPersonalLibraries(libraryBinding, libraryTransport) { created ->
+            if (created != null && model.route == "library:new") {
+                model.forget()
+                model.back()
+            }
+            refreshAccess()
+        }
+    } else null
+    val screen = personal?.screen
+    val privateDraft = remember(personal, model.route) { PersonalLibraryDraft() }
+    val creating = model.route == "library:new" && privateDraft.selected
+    val canManage = !model.error && model.allowed("libraries:read") &&
+        listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan").any(model::allowed)
+    val managing = model.route == "libraries" && canManage &&
+        screen?.selected?.let { it in screen.managed } == true
+    val libraryBusy = (creating || managing) && screen?.busy == true
+    if (creating || managing || model.route == "libraries" && !screen?.managed.isNullOrEmpty()) ProtectLibraryWindow()
+    fun back() {
+        if (libraryBusy) return
+        if (managing) {
+            if (screen.visit.route is CatalogRoute.Sharing) personal.send(screen.visit, CatalogCommand.Back)
+            else personal.browser.deselect()
+        } else {
+            if (creating) personal?.browser?.deselect()
+            model.back()
+        }
+    }
+    BackHandler(enabled = model.route != "account") { back() }
     var confirm by remember(identity) { mutableStateOf<AccountConfirmation?>(null) }
     val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
     val askDevice: (String, AdminDeviceAction) -> Unit = { id, action ->
@@ -96,13 +136,22 @@ internal fun PhoneAccountWorkspace(
                     Text(model.profileDisplayName ?: state.user.displayName ?: state.user.username, style = MaterialTheme.typography.titleMedium)
                     Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
-                    TextButton(enabled = !model.busy, onClick = model::overview) { Text("Overview") }
+                    TextButton(enabled = !model.busy && !libraryBusy, onClick = model::overview) { Text("Overview") }
                     Text("Changes stay with this account.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AccountRouteState(identity, model.route) {
-                    val scroll = rememberLazyListState()
+                    val routeScroll = rememberLazyListState()
+                    val scroll = if (managing) {
+                        remember(personal, screen.visit.route) { androidx.compose.foundation.lazy.LazyListState() }
+                    } else routeScroll
+                    val pageTitle = when {
+                        managing && screen.visit.route is CatalogRoute.Sharing -> "Manage access"
+                        managing -> "Library settings"
+                        model.route == "account" -> model.profileDisplayName ?: state.user.displayName ?: state.user.username
+                        else -> accountTitle(model.route)
+                    }
                     // Drafts remain model-owned; native values and selection
                     // stay with the route. Resume focus through recreation only
                     // while that route remains current.
@@ -131,9 +180,12 @@ internal fun PhoneAccountWorkspace(
                             // resolve to the loading indicator instead.
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
-                                    Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
-                                    TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
+                                    if (model.route != "account") TextButton(onClick = ::back, enabled = !libraryBusy, modifier = Modifier.testTag("account.back")) { Text("Back") }
+                                    Text(pageTitle, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
+                                    TextButton(onClick = {
+                                        model.refresh()
+                                        if (personal != null && screen != null) personal.send(screen.visit, CatalogCommand.Refresh)
+                                    }, enabled = !model.busy && !libraryBusy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
                                 }
                                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                                 model.notice?.let { message ->
@@ -294,13 +346,24 @@ internal fun PhoneAccountWorkspace(
                                     HorizontalDivider()
                                 } }
                             }
+                            managing -> {
+                                personalLibrarySettings(personal, model.busy)
+                            }
                             model.route == "libraries" -> {
                                 if (model.allowed("libraries:create")) item { Button(onClick = { model.open("library:new") }, modifier = Modifier.fillMaxWidth()) { Text("Add library") } }
-                                if (!model.busy && !model.error && model.libraries.isEmpty()) item { Text("No libraries yet. Add one to choose folders and start scanning.") }
+                                val owned = if (canManage && !model.busy) screen?.managed.orEmpty().filter { row ->
+                                    model.libraries.none { it.id == row.id }
+                                } else emptyList()
+                                if (!model.busy && !model.error && model.libraries.isEmpty() && owned.isEmpty()) item { Text("No libraries yet. Add one to choose folders and start scanning.") }
                                 items(model.libraries, key = { it.id }) { library -> AccountLink(library.name, "${library.library_type} · ${if (library.enabled) "Enabled" else "Disabled"}") { model.open("library:${library.id}") } }
+                                items(owned, key = { it.id }) { library ->
+                                    AccountLink(library.name, LibraryTypeChoice.PersonalVideos.label) {
+                                        if (!model.busy && !model.error) personal?.browser?.manage(library)
+                                    }
+                                }
                             }
                             model.route.startsWith("library:") -> {
-                                item { LibraryForm(model) }
+                                item { LibraryForm(model, personal, privateDraft) }
                                 if (model.targetId != "new") {
                                     if (model.allowed("libraries:scan")) item { AccountLink("Scans", "Start, pause or review a scan") { model.open("scans:${model.targetId}") } }
                                     if (model.allowed("libraries:delete")) item { DangerButton("Remove library", !model.busy) { ask("Remove this library?", "The library and its indexed information will be removed. Files in its folders are not deleted.", model::deleteLibrary) } }
@@ -378,7 +441,21 @@ internal fun PhoneAccountWorkspace(
                                                 model.saveUser(newPassword); newPassword = ""; repeatPassword = ""
                                             }
                                         }
-                                        page.startsWith("library:") -> SaveButton(if (model.targetId == "new") "Add library" else "Save library", !model.busy && (model.targetId != "new" || model.createMatch == null) && model.allowed(if (model.targetId == "new") "libraries:create" else "libraries:update"), model::saveLibrary)
+                                        page.startsWith("library:") -> {
+                                            val adding = model.targetId == "new"
+                                            val allowed = model.allowed(if (adding) "libraries:create" else "libraries:update")
+                                            val ready = !creating || (!model.error && screen?.controls?.create == true &&
+                                                screen.visit.route == CatalogRoute.Create && privateDraft.name.isNotBlank() &&
+                                                privateDraft.folders.isNotEmpty())
+                                            SaveButton(if (adding) "Add library" else "Save library",
+                                                allowed && ready && !model.busy && !libraryBusy && (!adding || model.createMatch == null)) {
+                                                if (!creating) model.saveLibrary()
+                                                else if (personal != null && screen != null && model.route == "library:new") {
+                                                    personal.send(screen.visit, CatalogCommand.Create(
+                                                        privateDraft.name.trim(), privateDraft.folders.toList()))
+                                                }
+                                            }
+                                        }
                                         page.startsWith("content:") -> SaveButton("Save library access", !model.busy && !model.conflict && model.content != null, model::saveContent)
                                         page == "security" -> SaveButton("Save security settings", !model.busy && model.security != null, model::saveSecurity)
                                     }
@@ -508,14 +585,14 @@ private fun permissionLabel(name: String) = if (name == "users:share_with") "Sha
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
 }
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true, numeric: Boolean = false, id: String = label) {
+@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true, numeric: Boolean = false, id: String = label, transient: Boolean = false) {
     val inputFocus = LocalAccountInputFocus.current
-    var secretInput by remember(id) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    val input = if (secret) secretInput else inputFocus.values[id] ?: TextFieldValue(value, TextRange(value.length))
+    var localInput by remember(id, transient) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val input = if (secret || transient) localInput else inputFocus.values[id] ?: TextFieldValue(value, TextRange(value.length))
     LaunchedEffect(value) {
         if (value != input.text) {
             val updated = TextFieldValue(value, TextRange(input.selection.start.coerceAtMost(value.length), input.selection.end.coerceAtMost(value.length)))
-            if (secret) secretInput = updated else inputFocus.values[id] = updated
+            if (secret || transient) localInput = updated else inputFocus.values[id] = updated
         }
     }
     // Keep the controlled value/selection above the native widget lifetime.
@@ -538,7 +615,7 @@ private fun permissionLabel(name: String) = if (name == "users:share_with") "Sha
             if (focused && inputFocus.editor.ownsFocus(inputFocus.generation, id)) bringIntoView.bringIntoView()
         }
         OutlinedTextField(input, { next ->
-            if (secret) secretInput = next else inputFocus.values[id] = next
+            if (secret || transient) localInput = next else inputFocus.values[id] = next
             if (next.text != value) onChange(next.text)
         }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).focusRequester(requester)
             .onFocusChanged {
@@ -587,11 +664,52 @@ private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFiel
     }
 }
 
-@Composable private fun LibraryForm(model: AdminWorkspace) {
-    val d = model.draft(); val creating = model.targetId == "new"
+@Composable
+private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, draft: PersonalLibraryDraft) {
+    val d = model.draft()
+    val creating = model.targetId == "new"
+    val screen = personal?.screen
+    val personalType = creating && draft.selected
+    val input = LocalAccountInputFocus.current
+    if (personalType && (model.error || !model.allowed("libraries:create") || screen?.controls?.create != true)) {
+        Text(screen?.notice ?: "The server could not confirm access. Reopen Libraries to check the result.")
+        return
+    }
+    val editable = !model.busy && !(personalType && screen?.busy == true)
     FormColumn {
-        Field("Library name", d.text("name"), { model.edit("name", it) }, enabled = !model.busy)
-        if (creating) { Toggle("TV series", d.text("library_type") == "Series", { model.edit("library_type", if (it) "Series" else "Movies") }, !model.busy) } else Text(d.text("library_type"))
+        Field("Library name", if (personalType) draft.name else d.text("name"), {
+            if (personalType) draft.name = it else model.edit("name", it)
+        }, enabled = editable, transient = personalType)
+        if (!creating) Text(d.text("library_type"))
+        else if (personal != null && screen != null && !model.error && model.allowed("libraries:create") &&
+            LibraryTypeChoice.PersonalVideos in LibraryTypeChoice.offered(screen)) {
+            val current = when {
+                personalType -> LibraryTypeChoice.PersonalVideos
+                d.text("library_type") == "Series" -> LibraryTypeChoice.Series
+                else -> LibraryTypeChoice.Movies
+            }
+            LibraryTypeField(current, editable) { next ->
+                if (next == LibraryTypeChoice.PersonalVideos) {
+                    draft.selected = true
+                    draft.name = d.text("name")
+                    input.values.remove("Library name")
+                    if (draft.name.isNotEmpty()) model.edit("name", "")
+                    personal.send(screen.visit, CatalogCommand.Go(CatalogRoute.Create))
+                } else {
+                    personal.browser.deselect()
+                    draft.clear()
+                    model.edit("library_type", next.name)
+                }
+            }
+        } else {
+            Toggle("TV series", d.text("library_type") == "Series", {
+                model.edit("library_type", if (it) "Series" else "Movies")
+            }, editable)
+        }
+        if (personalType && personal != null) {
+            PersonalFolderFields(personal, draft)
+            return@FormColumn
+        }
         Field("Folders (one per line)", d.text("paths"), { model.edit("paths", it) }, multiline = true, enabled = !model.busy)
         if (model.canAdmin) TextButton(onClick = { model.open("folders:") }) { Text("Browse server folders") }
         Toggle("Library enabled", d.flag("enabled"), { model.edit("enabled", it.toString()) }, !model.busy)

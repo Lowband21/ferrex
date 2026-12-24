@@ -143,8 +143,11 @@ internal fun LibraryDestinationContent(
     onRetryQuery: () -> Unit = onSyncSelected,
     contextContent: (@Composable () -> Unit)? = null,
     shellPanels: PhoneBrowsePanels? = null,
+    personal: PersonalLibraries? = null,
 ) {
     val selection=com.ferrex.android.ui.watch.LocalBulkWatchActions.current?.selection
+    val personalFolder = personal?.screen?.selected
+    val indexed = movieLibraryInfos + seriesLibraryInfos + movieLibraries.map { it.library } + seriesLibraries.map { it.library }
     val panels = shellPanels ?: remember { PhoneBrowsePanels() }
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
@@ -154,7 +157,7 @@ internal fun LibraryDestinationContent(
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = policy.columns(wide = layout == PhoneLibraryViewMode.Wide)
         Column(Modifier.fillMaxSize()) {
-            if (shellPanels == null) {
+            if (shellPanels == null && personalFolder == null) {
                 FlowRow(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -175,6 +178,15 @@ internal fun LibraryDestinationContent(
             contextContent?.invoke()
             // The results own all of the remaining height; summary status floats over them (BrowseSummaryStatus).
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                if (personal != null && personalFolder != null) {
+                    ProtectLibraryWindow()
+                    PersonalLibraryGrid(personal, columns, layout)
+                    return@Box
+                }
+                if (indexed.isEmpty() && personal?.screen?.personalLibraries?.isNotEmpty() == true) {
+                    Text("Choose a library", modifier = Modifier.align(Alignment.Center), color = PhoneMediaColors.Secondary)
+                    return@Box
+                }
                 val queryOrder = browseQuery.currentOrder
                 if (queryOrder == null) {
                     Box(Modifier.fillMaxSize().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
@@ -198,8 +210,7 @@ internal fun LibraryDestinationContent(
                         contentPadding = PaddingValues(top = if (shellPanels != null) 16.dp else 0.dp, bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         if (shellPanels == null) item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                            val title = if (shellPanels == null) activeInfo?.name ?: selectedTab.label else null
-                            PhoneBrowseAppliedSummary(title, browseQuery)
+                            PhoneBrowseAppliedSummary(activeInfo?.name ?: selectedTab.label, browseQuery)
                         }
                         items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
                             val card = activeCards[index]
@@ -232,31 +243,112 @@ internal fun LibraryDestinationContent(
             }
         }
     }
-    if (libraryChooserRequested) AlertDialog(onDismissRequest = onLibraryChooserDismiss, title = { Text("Choose library") }, text = {
-        val libraries = (movieLibraryInfos + seriesLibraryInfos + movieLibraries.map { it.library } + seriesLibraries.map { it.library }).distinctBy { it.id }
-        LazyColumn {
-            if (libraries.isEmpty()) item { Text("No permitted libraries are available.") }
-            items(libraries, key = { it.id }) { library ->
-                val chosen = library.id == activeInfo?.id
-                val type = library.kind.name.takeUnless { library.name.trim().equals(it, ignoreCase = true) }
-                TextButton(onClick = {
-                    if (library.kind == com.ferrex.android.core.library.LibraryKind.Movies) onSelectedMovieLibrary(library.id)
-                    else onSelectedSeriesLibrary(library.id)
-                    onLibraryChooserDismiss()
-                }, Modifier.fillMaxWidth().semantics { selected = chosen; contentDescription = listOfNotNull(library.name, type).joinToString(", ") }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(library.name, color = if (chosen) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
-                            if (type != null) Text(type, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
-                        }
-                        if (chosen) Text("✓", color = PhoneMediaColors.Accent)
+    if (libraryChooserRequested) {
+        val choices = libraryChoices(indexed, personal?.screen)
+        val secure = choices.any { it.folder != null }
+        AlertDialog(
+            onDismissRequest = onLibraryChooserDismiss, title = { Text("Choose library") },
+            properties = androidx.compose.ui.window.DialogProperties(securePolicy = if (secure)
+                androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit),
+            text = {
+                LibraryPickerRows(choices, personalFolder?.id ?: activeInfo?.id) { library ->
+                    if (library.folder != null) {
+                        if (personalFolder != library.folder) personal?.select(library.folder)
+                    } else {
+                        personal?.browser?.deselect()
+                        if (library.kind == LibraryTypeChoice.Movies) onSelectedMovieLibrary(library.id)
+                        else onSelectedSeriesLibrary(library.id)
                     }
+                    onLibraryChooserDismiss()
+                }
+            },
+            confirmButton = { TextButton(onClick = onLibraryChooserDismiss) { Text("Close") } },
+        )
+    }
+    if (personalFolder != null) {
+        if (panels.open == PhoneBrowsePanel.Status) PersonalLibraryStatus(personal) { panels.open = null }
+        return
+    }
+    if (panels.open == PhoneBrowsePanel.Status) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCachedCount, selectedTab, { panels.open = null }, onSyncSelected, onOpenDiagnostics)
+    if (panels.open == PhoneBrowsePanel.Recovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { panels.open = null }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
+}
+
+@Composable
+internal fun LibraryPickerRows(libraries: List<LibraryChoice>, selectedId: String?, onSelect: (LibraryChoice) -> Unit) {
+    LazyColumn {
+        if (libraries.isEmpty()) item { Text("No permitted libraries are available.") }
+        items(libraries, key = { it.id }) { library ->
+            val chosen = library.id == selectedId
+            val type = library.kind.label.takeUnless { library.name.trim().equals(it, ignoreCase = true) }
+            TextButton(onClick = {
+                onSelect(library)
+            }, Modifier.fillMaxWidth().semantics { selected = chosen; contentDescription = listOfNotNull(library.name, type).joinToString(", ") }) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(library.name, color = if (chosen) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
+                        if (type != null) Text(type, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                    }
+                    if (chosen) Text("✓", color = PhoneMediaColors.Accent)
                 }
             }
         }
-    }, confirmButton = { TextButton(onClick = onLibraryChooserDismiss) { Text("Close") } })
-    if (panels.open == PhoneBrowsePanel.Status) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCachedCount, selectedTab, { panels.open = null }, onSyncSelected, onOpenDiagnostics)
-    if (panels.open == PhoneBrowsePanel.Recovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { panels.open = null }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
+    }
+}
+
+@Composable
+internal fun PersonalLibraryGrid(libraries: PersonalLibraries, columns: Int, layout: PhoneLibraryViewMode) {
+    val screen = libraries.screen
+    val selected = screen.selected ?: return
+    val state = rememberPersonalViewport(libraries, layout == PhoneLibraryViewMode.Wide)
+    if (screen.visit.route is com.ferrex.presentation.core.CatalogRoute.Detail || screen.playback != null) {
+        PersonalDetails(libraries, Modifier.fillMaxSize())
+        return
+    }
+    val titles = screen.page?.titles.orEmpty()
+    Column(Modifier.fillMaxSize()) {
+        if (screen.busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+        screen.notice?.let { Text(it, color = PhoneMediaColors.Secondary) }
+        if (titles.isEmpty()) {
+            if (screen.busy) return@Column
+            val canScan = selected in screen.managed && screen.controls?.scan == true
+            Text(if (canScan) "No videos yet. Scan folders in Libraries & scans." else "No videos yet.",
+                color = PhoneMediaColors.Secondary, modifier = Modifier.padding(vertical = 16.dp))
+        } else {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = GridCells.Fixed(columns), state = state,
+                modifier = Modifier.fillMaxWidth().weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(titles.size, key = { titles[it].target.item }) { index ->
+                    val title = titles[index]
+                    val open = { libraries.open(screen.visit, title) }
+                    val poster = mobilePosterArt(null, null, "No poster", "browse", index.toString(), title.title)
+                    val cover: (@Composable (Modifier) -> Unit)? = if (title.coverPath == null) null else { modifier ->
+                        CatalogCover(libraries.browser, screen.visit, title, modifier)
+                    }
+                    if (layout == PhoneLibraryViewMode.Wide) {
+                        FerrexMobileWideMediaCard(title.title, null, title.kindLabel(), poster,
+                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = null, fallbackLabel = "No backdrop"),
+                            null, null, null, "", onDetails = open,
+                            onPlay = if (title.available && title.kind == "personal.video") {
+                                { libraries.open(screen.visit, title, play = true) }
+                            } else null,
+                            availability = if (title.available) null else "Unavailable",
+                            alignActionRows = columns > 1, posterContent = cover,
+                            modifier = Modifier.clickable(role = Role.Button, onClick = open))
+                    } else {
+                        FerrexMobileMediaCard(title.title, title.kindLabel(), null, poster,
+                            null, null, "", layout = MobileMediaCardLayout.Grid,
+                            alignTitleRows = columns > 1, onClick = open, posterContent = cover,
+                            contentDescription = "${title.title}, ${title.kindLabel()}")
+                    }
+                }
+            }
+            LibraryPageButtons(libraries)
+        }
+    }
 }
 
 /**

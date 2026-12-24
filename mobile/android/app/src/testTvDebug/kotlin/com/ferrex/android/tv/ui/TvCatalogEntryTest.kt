@@ -13,15 +13,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.*
+import com.ferrex.android.core.appearance.LocalSelectedBackground
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.navigation.RouteRestoreBinding
 import com.ferrex.android.navigation.RouteRestoreIdentity
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
-import com.ferrex.android.ui.home.CatalogEntry
-import com.ferrex.android.ui.home.CatalogLaunch
+import com.ferrex.android.ui.home.PersonalLibraries
+import com.ferrex.android.ui.home.rememberPersonalLibraries
+import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.ui.theme.FerrexTheme
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -44,21 +47,31 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class TvCatalogEntryTest {
-    @Test fun remoteOpensPrivateCatalogWithoutOrdinaryLibrariesAndWithdrawalClosesIt() {
+    @Test fun remoteSelectsPrivateOnlyLibraryThroughTheNormalPickerAndWithdrawalClearsIt() {
         MockWebServer().use { server ->
             val account = "00000000-0000-4000-8000-000000000001"
             val host = "00000000-0000-4000-8000-000000000002"
             val scope = """"account_id":"$account","server_id":"$host","policy_revision":2,"corpus_revision":3"""
+            val library = "00000000-0000-4000-8000-000000000003"
+            val item = "00000000-0000-4000-8000-000000000004"
             server.enqueue(MockResponse().setHeader("x-ferrex-catalog-version", "1").setBody(
                 """{"status":"success","data":{"version":"1","scope":{$scope},"value":{
-                    "access":{$scope,"permitted_library_ids":[],"verified_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-02T00:00:00Z"},
-                    "libraries":[],"controls":{"create":true,"scan":true,"owned":[]}}}}"""
+                    "access":{$scope,"permitted_library_ids":["$library"],"verified_at":"2026-01-01T00:00:00Z","expires_at":"2026-01-02T00:00:00Z"},
+                    "libraries":[{"id":"$library","name":"Journeys","family":"personal_videos","enabled":true,"private":true}],
+                    "controls":{"create":true,"scan":true,"owned":["$library"]}}}}"""
+            ))
+            server.enqueue(MockResponse().setHeader("x-ferrex-catalog-version", "1").setBody(
+                """{"status":"success","data":{"version":"1","scope":{$scope},"value":{
+                    "library":"$library","revision":1,"entries":[{"target":{"library":"$library","item":"$item"},
+                    "kind":"personal.video","title":"Lake","revision":1,"available":true}]}}}"""
             ))
             val url = server.url("/").toString().trimEnd('/')
-            val route = RouteRestoreBinding(RouteRestoreIdentity(url, account, "login", host), "session", "scope", 7, emptySet())
+            val route = RouteRestoreBinding(RouteRestoreIdentity(url, account, "login", host), "session", "scope", 7, setOf(library))
             var binding by mutableStateOf<LibraryIndexBinding?>(LibraryIndexBinding(route, 2, 3))
             val transport = OkHttpLibraryIndexTransport { captured -> LibraryIndexCredentials("tester") { binding == captured } }
-            val launch = CatalogLaunch()
+            var libraryState: PersonalLibraries? = null
+            var privateFocus: TvFocusRestorer? = null
+            val cacheScope = ServerCacheScope.from(url, account)
             // Use the Leanback window and layout clock from TvRowViewportTest.
             android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }.invoke(null, false)
@@ -67,7 +80,7 @@ class TvCatalogEntryTest {
             activity.visible()
             val root = activity.get().window.decorView
             val focus = TvFocusRestorer("browse")
-            val toolbar = FocusRequester()
+            focus.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, "library")
             val bitmap = Bitmap.createBitmap(960, 540, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             val clock = BroadcastFrameClock()
@@ -110,76 +123,106 @@ class TvCatalogEntryTest {
             try {
                 activity.get().setContent(parent = composer) {
                     FerrexTheme {
-                        TvBrowseHeader(
-                            actions = tvGridTopActions(
-                                onCatalog = if (binding == null) null else { { launch.visible = true } },
-                                selectedLibrary = null, hasCards = false, viewMode = BrowseViewMode.Wide,
-                                onViewModeChanged = { fail("Catalog changed layout") },
-                                onSortFilter = { fail() }, onLibrary = { fail() }, onStatus = { fail() },
-                            ),
-                            focusRestorer = focus,
-                            autoFocus = TvGridFocusPolicy.preferredSurface(focus.state.lastTarget("browse"), false) ==
-                                TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
-                            toolbarEntry = toolbar, onMoveDown = { false },
-                        )
-                        CatalogEntry(binding, transport, launch, { fail() }, showButton = false) { _, _, _, _ -> false }
+                        val libraries = rememberPersonalLibraries(binding, transport) { fail("Unexpected re-verification") }
+                        val selected = libraries?.screen?.selected
+                        val localFocus = remember(selected) { TvFocusRestorer("personal") }
+                        SideEffect { libraryState = libraries; privateFocus = localFocus }
+                        // TvHomeScreen supplies a shared background over the entire Browse destination.
+                        CompositionLocalProvider(LocalSelectedBackground provides true) {
+                            TvLibraryGridScreen(
+                                tab = HomeLibraryTab.Movies, selectedMovieInfo = null, selectedSeriesInfo = null,
+                                movieLibraryInfos = emptyList(), seriesLibraryInfos = emptyList(),
+                                selectedMovieLibraryId = null, selectedSeriesLibraryId = null,
+                                cachedMovieLibraryIds = emptySet(), cachedSeriesLibraryIds = emptySet(),
+                                onSelectedMovieLibrary = { fail() }, onSelectedSeriesLibrary = { fail() }, onSelectedTab = { fail() },
+                                browseQuery = TvBrowseQueryPresentation(
+                                    LibraryBrowseControlsState(), null, false, "fixture",
+                                    LibraryBrowseControlsCallbacks({}, {}, {}, {}, {}), { fail() }, false, {},
+                                ),
+                                indexedMovieCards = IndexedMovieCards(emptyList(), 0, 0), selectedSeriesCards = emptyList(),
+                                fullMovieCount = 0, fullSeriesCount = 0, libraryFreshness = LibraryFreshness.Empty,
+                                retryAllLabel = "Refresh", imageResolutions = emptyMap(), imageLoader = null,
+                                scope = cacheScope, focusRestorer = if (selected == null) focus else localFocus,
+                                gridState = remember { androidx.compose.foundation.lazy.grid.LazyGridState() },
+                                onSelect = { fail() }, onSyncSelected = {}, onRetryAll = {}, onClearSelected = {},
+                                onClearAll = {}, onChangeServer = {}, onResetConnection = {}, onOpenDiagnostics = {},
+                                viewMode = BrowseViewMode.Posters, onViewModeChanged = { fail() },
+                                presentation = { null }, onPlay = null, playable = { false }, playLabel = { "Play" },
+                                personal = libraries,
+                            )
+                        }
                     }
                 }
-                draw()
-                // Enter via the grid's toolbar requester after layout. All
-                // movement inside the header must come from remote events.
-                toolbar.requestFocus()
-                draw()
-                assertEquals("library", focus.state.lastTarget("browse")?.item)
-                for (target in listOf("browse-wide", "browse-posters", "catalog")) {
-                    press(KeyEvent.KEYCODE_DPAD_RIGHT)
-                    assertEquals(target, focus.state.lastTarget("browse")?.item)
+                fun until(condition: () -> Boolean) {
+                    val end = System.nanoTime() + 10_000_000_000L
+                    do {
+                        draw()
+                        if (condition()) return
+                        Thread.sleep(10)
+                    } while (System.nanoTime() < end)
+                    error("The requested library state did not appear. Last focus ${focus.state.lastTarget("browse")}")
                 }
+                until { libraryState?.screen?.personalLibraries?.size == 1 }
+                assertEquals("library", focus.state.lastTarget("browse")?.item)
+                assertFalse(hasText(root, "Sort & filter"))
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
-                assertTrue("D-pad did not reach Catalog", launch.visible)
                 val dialog = requireNotNull(front())
                 val window = requireNotNull(dialog.window)
+                until { hasText(window.decorView, "Journeys · Personal Videos") }
                 assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
-                val until = System.nanoTime() + 10_000_000_000L
-                while (!canCreate(window.decorView)) {
-                    check(System.nanoTime() < until) { "The empty directory did not offer creation" }
-                    Thread.sleep(10)
-                    draw()
-                }
+                assertFalse(hasText(window.decorView, "Add library"))
+                assertEquals(1, server.requestCount)
                 val request = server.takeRequest()
                 assertEquals("/api/v1/catalog/libraries", request.path)
                 assertEquals("Bearer tester", request.getHeader("Authorization"))
-                // The host can replace one verified grant with another in
-                // one composition. The new visit must start without the
-                // previous owner's controls, even before its first answer.
+                dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+                dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+                until { !dialog.isShowing && hasText(root, "Lake") }
+                assertEquals("/api/v1/catalog/page", server.takeRequest().path)
+                assertEquals(library, libraryState?.screen?.selected?.id)
+                assertFalse(hasText(root, "Scan folders"))
+                assertFalse(hasText(root, "Sort & filter"))
+                press(KeyEvent.KEYCODE_DPAD_UP)
+                for (target in listOf("browse-wide", "browse-posters", "status-more")) {
+                    press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    assertEquals(target, privateFocus?.state?.lastTarget("personal")?.item)
+                }
+                assertTrue(activity.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+                // A replacement ready grant can skip the offline frame.
+                // Retire the old choice, actions and artwork immediately.
                 server.enqueue(MockResponse().setResponseCode(426))
                 binding = LibraryIndexBinding(route.copy(epoch = 8), 2, 3)
-                draw()
-                assertFalse(dialog.isShowing)
-                val replacement = requireNotNull(front())
-                assertFalse(canCreate(requireNotNull(replacement.window).decorView))
+                until { server.requestCount == 3 && libraryState?.screen?.busy == false }
+                assertFalse(hasText(root, "Lake"))
+                assertFalse(hasText(root, "Journeys"))
+                assertFalse(hasText(root, "Catalog"))
+                assertNull(libraryState?.screen?.selected)
                 binding = null
                 draw()
-                assertFalse(replacement.isShowing)
+                assertNull(libraryState)
+                assertEquals(0, activity.get().window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
             } finally {
-                activity.pause().stop().destroy()
+                // Dispose the grid and finish its posted frame work while the
+                // test still owns the window and its Compose dispatcher.
+                views(root).filterIsInstance<ComposeView>().forEach { it.disposeComposition() }
                 composer.cancel()
                 runner.cancel()
                 dispatcher.scheduler.runCurrent()
+                activity.pause().stop().destroy()
+                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(48))
                 bitmap.recycle()
             }
         }
     }
 
-    private fun canCreate(root: View): Boolean {
-        fun hasButton(node: SemanticsNode): Boolean {
-            if (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "New Personal Videos library" } == true &&
-                node.config.getOrNull(SemanticsActions.OnClick) != null && node.config.getOrNull(SemanticsProperties.Disabled) == null) return true
-            return node.children.any(::hasButton)
+    private fun hasText(root: View, text: String): Boolean {
+        fun contains(node: SemanticsNode): Boolean {
+            if (node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true) return true
+            return node.children.any(::contains)
         }
         val owner = root.javaClass.methods.firstOrNull { it.name == "getSemanticsOwner" && it.parameterCount == 0 }
             ?.invoke(root) as? SemanticsOwner
-        if (owner != null) return hasButton(owner.rootSemanticsNode)
-        return root is ViewGroup && (0 until root.childCount).any { canCreate(root.getChildAt(it)) }
+        if (owner != null) return contains(owner.rootSemanticsNode)
+        return root is ViewGroup && (0 until root.childCount).any { hasText(root.getChildAt(it), text) }
     }
 }

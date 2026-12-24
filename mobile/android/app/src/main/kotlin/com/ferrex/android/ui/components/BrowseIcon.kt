@@ -45,7 +45,7 @@ internal fun browseIconPath(name: String): android.graphics.Path {
         "down" -> "m5 9 7 7 7-7"
         "wide-layout" -> "M3 5h18v6H3ZM3 14h18v5H3Z"
         "poster-layout" -> "M3 4h7v16H3ZM14 4h7v16h-7Z"
-        "catalog" -> "M3 8h18v13H3ZM3 8 2 4l18-3 1 4ZM7 3l3 4M13 2l3 4M10 11l5 3.5-5 3.5Z"
+        "forward" -> "m14 5 7 7-7 7M21 12H3"
         "sort-filter" -> "M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M9 15v6"
         "status" -> "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v1M12 11v6"
         "refresh" -> "M20 8a8 8 0 1 0 0 8M20 3v5h-5"
