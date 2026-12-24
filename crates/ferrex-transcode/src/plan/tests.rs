@@ -17,6 +17,8 @@ enum Server {
     Slow(u32),
     /// The same while others watch, and with anything when nobody does.
     Busy(u32),
+    /// Keeps up with a different number of lines in HDR, HEVC and H.264.
+    Uneven([u32; 3]),
     /// Only repackages.
     Idle,
     /// Does not even do that.
@@ -46,14 +48,20 @@ impl Converter for Server {
         _source: &VideoTrack,
         wanted: &VideoTarget,
     ) -> Option<VideoTarget> {
+        let within = |lines: &u32| {
+            let most = (lines * 16 / 9, *lines);
+            Some(wanted.shrunk(inside(wanted.size(), most)))
+        };
         match self {
             Self::Fast | Self::Limited => Some(wanted.clone()),
             Self::Plain => wanted.burn.is_none().then(|| wanted.clone()),
             Self::Idle | Self::Off | Self::Busy(0) => None,
-            Self::Slow(lines) | Self::Busy(lines) => {
-                let most = (lines * 16 / 9, *lines);
-                Some(wanted.shrunk(inside(wanted.size(), most)))
-            }
+            Self::Slow(lines) | Self::Busy(lines) => within(lines),
+            Self::Uneven([hdr, hevc, h264]) => match wanted.codec {
+                _ if wanted.transfer != Transfer::Sdr => within(hdr),
+                VideoCodec::Hevc => within(hevc),
+                VideoCodec::H264 => within(h264),
+            },
         }
     }
 
@@ -1173,44 +1181,32 @@ fn a_smaller_picture_is_the_fault_of_whoever_makes_it_so() {
     assert_eq!(choices(Server::Limited), Quality::REDUCED[1..]);
 }
 
+/// More lines count for more than a newer codec. HDR counts for more than 4K,
+/// but not for more than HD.
 #[test]
-fn a_slow_server_prefers_more_lines_to_a_newer_codec() {
-    struct Slow;
-    impl Converter for Slow {
-        fn convert(
-            &self,
-            _source: &VideoTrack,
-            wanted: &VideoTarget,
-        ) -> Option<VideoTarget> {
-            let most = match wanted.codec {
-                VideoCodec::H264 => (1920, 1080),
-                VideoCodec::Hevc => (1280, 720),
-            };
-            Some(wanted.shrunk(inside(wanted.size(), most)))
-        }
-    }
-    let facts = film(|facts| {
-        uhd(facts);
-        facts.video[0].codec = "av1".into();
-        facts.video[0].transfer = Transfer::Sdr;
-    });
+fn a_slow_server_leaves_out_what_is_missed_least() {
     let mut request = asks(iphone());
     request.device.screen = Screen {
         width: 3840,
         height: 2160,
     };
-    let keyframes = keyframes();
-    let situation = Situation {
-        facts: &facts,
-        keyframes: Some(&keyframes),
-        files: &[],
-        defaults: &german(),
-        request: &request,
+    let made = |transfer, lines| {
+        let facts = film(|facts| {
+            uhd(facts);
+            facts.video[0].codec = "av1".into();
+            facts.video[0].transfer = transfer;
+        });
+        let plan = answer_from(&Server::Uneven(lines), &facts, &request);
+        let plan = plan.unwrap();
+        assert_eq!(kinds(&plan).last(), Some(&ReasonKind::ServerSpeed));
+        let target = encoded(&plan);
+        (target.codec, target.height, target.transfer)
     };
-    let plan = plan(&situation, &Slow).unwrap();
-    let target = encoded(&plan);
-    assert_eq!((target.codec, target.height), (VideoCodec::H264, 1080));
-    assert_eq!(kinds(&plan).last(), Some(&ReasonKind::ServerSpeed));
+    let (sdr, pq) = (Transfer::Sdr, Transfer::Pq);
+    let (hevc, h264) = (VideoCodec::Hevc, VideoCodec::H264);
+    assert_eq!(made(sdr, [0, 720, 1080]), (h264, 1080, sdr));
+    assert_eq!(made(pq, [1080, 2160, 2160]), (hevc, 1080, pq));
+    assert_eq!(made(pq, [720, 1080, 1080]), (hevc, 1080, sdr));
 }
 
 /// Words from a newer app only cost what they stand for.

@@ -27,10 +27,12 @@ pub(super) struct Loss {
     /// More than the connection carries, so that it stops to load.
     stalls: bool,
     no_subtitles: bool,
-    /// Lines missing from what the file and the screen have.
-    lines: u32,
+    /// Lines missing from an HD picture, if the file and the screen have them.
+    hd_lines: u32,
     /// HDR brought down to SDR. The same for every way to play an SDR file.
     sdr: bool,
+    /// Lines missing from what the file and the screen have.
+    lines: u32,
     /// Interlaced lines on the screen.
     combed: bool,
     encoded: bool,
@@ -103,8 +105,9 @@ impl Context<'_> {
                 unwanted: self.limits.quality.is_some(),
                 stalls: self.limits.exceeded_by(facts.bit_rate),
                 no_subtitles: by(&shown) == Some(ShownBy::Nobody),
-                lines: 0,
+                hd_lines: 0,
                 sdr: range == Range::Standard,
+                lines: 0,
                 combed: video.interlaced && !self.player.deinterlaces,
                 encoded: false,
                 range,
@@ -245,14 +248,17 @@ impl Context<'_> {
             (false, true) => Method::AudioConverted,
             (false, false) => Method::Repackaged,
         };
-        let lines = match &video {
-            VideoForm::Copy => 0,
+        let (hd_lines, lines) = match &video {
+            VideoForm::Copy => (0, 0),
             VideoForm::Encode(target) => {
-                let all = self.worthwhile_size(target.burn.is_some()).1;
-                Some(all.saturating_sub(target.height))
-                    // Encoders may round a side by a few pixels.
-                    .filter(|lost| *lost > 16)
-                    .unwrap_or(0)
+                let all = self.worthwhile_size(target.burn.is_some());
+                let missing = |(_, height): (u32, u32)| {
+                    Some(height.saturating_sub(target.height))
+                        // Encoders may round a side by a few pixels.
+                        .filter(|lost| *lost > 16)
+                        .unwrap_or(0)
+                };
+                (missing(ladder::inside(all, (1920, 1080))), missing(all))
             }
         };
         let rate = self.situation.facts.bit_rate;
@@ -271,8 +277,9 @@ impl Context<'_> {
                 },
                 stalls: !encoded && self.limits.exceeded_by(rate),
                 no_subtitles: by(&subtitle) == Some(ShownBy::Nobody),
-                lines,
+                hd_lines,
                 sdr: range == Range::Standard,
+                lines,
                 combed: !encoded
                     && self.selection.video.interlaced
                     && !self.player.deinterlaces,
