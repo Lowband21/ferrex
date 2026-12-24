@@ -5,7 +5,9 @@ use crate::{
     domains::{
         player::messages::PlayerMessage,
         ui::{
-            messages::UiMessage, playback_ui::PlaybackMessage, types::ViewState,
+            messages::UiMessage,
+            playback_ui::{PlaybackMessage, ordinary},
+            types::ViewState,
         },
     },
     infra::testing::stubs::TestApiService,
@@ -74,7 +76,7 @@ where
     ) -> iced::Element<'a, DomainMessage, Theme, Self::Renderer> {
         let notice = iced::widget::container(
             iced::widget::text(
-                "TEST · backend kickoff withheld; no media opened",
+                "TEST · backend kickoff withheld, no media opened",
             )
             .size(12)
             .color(iced::Color::WHITE),
@@ -99,7 +101,25 @@ where
         state: &mut State,
         message: DomainMessage,
     ) -> iced::Task<DomainMessage> {
-        match &message {
+        // Queued starts carry the connection epoch and, when available,
+        // the library scope. Observe only messages the app would accept.
+        let Some(mut admitted) = ferrex_player_ui::endpoint::admitted(
+            &message,
+            state.connection.epoch(),
+        ) else {
+            return self.inner.update(state, message);
+        };
+        while let DomainMessage::ContentScoped {
+            authority,
+            message: inner,
+        } = admitted
+        {
+            if !authority.is_current(state) {
+                return self.inner.update(state, message);
+            }
+            admitted = inner;
+        }
+        match admitted {
             DomainMessage::Ui(UiMessage::Playback(
                 PlaybackMessage::PlayMediaWithIdAt(
                     MediaID::Episode(id),
@@ -121,29 +141,39 @@ where
                     position: 0.0,
                 });
             }
-            DomainMessage::Player(PlayerMessage::ContinueMediaIfCurrent {
-                media_id: MediaID::Episode(id),
-                attempt,
-                ..
-            }) => {
+            // The ordinary controller receives the final media file and
+            // position before requesting a viewing or opening the backend.
+            DomainMessage::Ui(UiMessage::Playback(
+                PlaybackMessage::Ordinary(ordinary::Message::Start(start)),
+            )) => {
+                let MediaID::Episode(id) = start.media.media_id else {
+                    panic!("expected episode playback")
+                };
                 assert_eq!(
-                    *attempt,
+                    start.attempt,
                     state.domains.player.state.playback_attempt
                 );
+                assert_eq!(
+                    start.position,
+                    state.domains.player.state.pending_resume_position
+                );
                 self.observed.lock().unwrap().kickoffs.push((
-                    *id,
-                    *attempt,
-                    state.domains.player.state.pending_resume_position,
+                    id,
+                    start.attempt,
+                    start.position,
                 ));
                 eprintln!(
-                    "[episode-native-gate] TEST ONLY: backend kickoff withheld; episode={id}, offset={:?}, attempt={attempt}",
-                    state.domains.player.state.pending_resume_position
+                    "[episode-native-gate] TEST ONLY. Withheld playback of {id} at {:?}, attempt {}",
+                    start.position, start.attempt
                 );
                 return iced::Task::none();
             }
-            DomainMessage::Player(PlayerMessage::PlayMediaWithId(..)) => {
+            DomainMessage::Player(
+                PlayerMessage::PlayMediaWithId(..)
+                | PlayerMessage::ContinueMediaIfCurrent { .. },
+            ) => {
                 panic!(
-                    "unfenced player kickoff must never reach the native fixture backend"
+                    "player kickoff must never reach the native fixture backend"
                 );
             }
             _ => {}
@@ -153,7 +183,7 @@ where
 }
 
 /// Same emulator setup as the shared stage, with the interception wrapper only
-/// for actual Resume/Beginning clicks. State survives; renderer does not.
+/// for actual Resume and Start over clicks. State survives; renderer does not.
 fn playback_intent_stage(
     mut state: State,
     instruction: &str,
@@ -304,45 +334,79 @@ fn native_episode_inspection_and_bound_playback_intents() {
         &evidence.join("02b-series-after-chooser.png"),
         size,
     );
-    // GPU poster captions are not iced_test semantic text targets. Use the
-    // first visible season poster, then assert the resulting canonical route.
-    state = stage(
-        state,
-        &[I("click (150,800)")],
-        &evidence.join("03-season-known-target.png"),
-        size,
-    );
-    assert!(
-        matches!(state.domains.ui.state.view, ViewState::SeasonDetail { season_id, .. } if season_id == season.id)
-    );
-    let history_before_inspection =
-        (state.domains.ui.state.navigation.depth() as usize - 1);
+    // The selected season lives on the series page. Follow the native
+    // episode caption so that a change of layout cannot land on Play.
+    let assert_season = |state: &State| {
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::SeriesDetail { series_id: current } if current == series_id
+        ));
+        assert_eq!(
+            crate::domains::ui::shell_ui::navigation::selected_season(
+                state, series_id
+            ),
+            Some(season.id)
+        );
+        assert_no_playback(state);
+        assert_eq!(
+            state.domains.player.state.playback_attempt,
+            initial_attempt
+        );
+    };
+    assert_season(&state);
+    let history_before_inspection = state.domains.ui.state.navigation.depth();
     let code = format!(
         "S{:02}E{:02}",
         episode.season_number.value(),
         episode.episode_number.value()
     );
-    // The saved 03-season-known-target image places the first episode still
-    // at x=56..244, y=671..775. Its GPU caption has no semantic text target.
+    let inspect = format!("click \"{code}\"");
     state = stage(
         state,
-        &[I("click (150,720)")],
+        &[I(&inspect)],
+        &evidence.join("03-episode-inspected.png"),
+        size,
+    );
+    let assert_episode = |state: &State| {
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::EpisodeDetail { episode_id, .. } if episode_id == id
+        ));
+        assert_no_playback(state);
+        assert_eq!(
+            state.domains.player.state.playback_attempt,
+            initial_attempt
+        );
+        assert_eq!(
+            state.domains.ui.state.navigation.depth(),
+            history_before_inspection + 1
+        );
+    };
+    assert_episode(&state);
+    let parent = format!("click \"Season {}\"", season.season_number.value());
+    state = stage(
+        state,
+        &[I(&parent)],
+        &evidence.join("03b-selected-season.png"),
+        size,
+    );
+    assert_season(&state);
+    state = stage(
+        state,
+        &[I(&inspect)],
         &evidence.join("04-episode-inspected-without-playback.png"),
         size,
     );
-    assert!(
-        matches!(state.domains.ui.state.view, ViewState::EpisodeDetail { episode_id, .. } if episode_id == id)
-    );
-    assert_no_playback(&state);
-    assert_eq!(state.domains.player.state.playback_attempt, initial_attempt);
-    assert_eq!(
-        (state.domains.ui.state.navigation.depth() as usize - 1),
-        history_before_inspection + 1
+    assert_episode(&state);
+    let resume = format!(
+        "click \"Resume S{} E{} · 8:42\"",
+        episode.season_number.value(),
+        episode.episode_number.value()
     );
     let observed = Arc::new(Mutex::new(WithheldPlayback::default()));
     state = playback_intent_stage(
         state,
-        "click \"Resume · 08:42\"",
+        &resume,
         &evidence.join("05-resume-request-backend-withheld.png"),
         Size::new(1280.0, 900.0),
         observed.clone(),
@@ -354,7 +418,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
     );
     state = playback_intent_stage(
         state,
-        "click \"Play from beginning\"",
+        "click \"Start over\"",
         &evidence.join("06-beginning-request-backend-withheld.png"),
         Size::new(1280.0, 900.0),
         observed.clone(),
@@ -418,14 +482,14 @@ fn native_episode_inspection_and_bound_playback_intents() {
     assert_eq!(api.collection_add_attempts(), 0);
     state = playback_intent_stage(
         state,
-        "click \"Resume · 08:42\"",
+        &resume,
         &evidence.join("09-scaled-resume-request-backend-withheld.png"),
         size,
         observed.clone(),
     );
     state = playback_intent_stage(
         state,
-        "click \"Play from beginning\"",
+        "click \"Start over\"",
         &evidence.join("10-scaled-beginning-request-backend-withheld.png"),
         size,
         observed.clone(),
@@ -468,9 +532,9 @@ fn native_episode_inspection_and_bound_playback_intents() {
         "episode_code": code,
         "episode_title": episode.details.name,
         "saved_position_seconds": 522,
-        "playback": "TEST ONLY: production request preparation runs, then ContinueMediaIfCurrent backend kickoff is intercepted; no playback acknowledgement, backend initialization, source resolution, elapsed time or progress write is simulated",
+        "playback": "TEST ONLY: production request preparation runs, then the ordinary start request is intercepted before authorization. No playback acknowledgement, backend initialization, source resolution, elapsed time or progress write is simulated",
         "observed": &*observed.lock().unwrap(),
-        "verified": ["series Save chooser remains available and opens canonical series", "pointer season card opens season", "pointer episode card inspects exact episode without a playback attempt", "Resume pointer emits exact displayed episode and 522-second offset", "Beginning pointer emits same episode at explicit zero", "Resume and Beginning remain pointer-operable at user scale 1.5 with the same exact ID and offsets", "saved 522-second observation remains unchanged"],
+        "verified": ["series Save chooser remains available and opens canonical series", "episode parent link returns to the selected season on the series page", "pointer episode card inspects exact episode without a playback attempt", "Resume pointer emits exact displayed episode and 522-second offset", "Start over emits same episode at explicit zero", "Resume and Start over remain pointer-operable at user scale 1.5 with the same exact ID and offsets", "saved 522-second observation remains unchanged"],
         "display_only": ["missing watch state"],
         "renderer_recreated_between_captures": true,
         "same_application_state_retained": true,

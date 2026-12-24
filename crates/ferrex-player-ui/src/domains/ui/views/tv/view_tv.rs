@@ -9,13 +9,13 @@ use crate::{
             types::BackdropAspectMode,
             views::{
                 detail::{
-                    DetailAction, DetailArtAspect, DetailArtwork,
-                    DetailBackdropControl, DetailContentKind, DetailEmptyState,
-                    DetailMetadataImportance, DetailMetadataPill, DetailNotice,
-                    DetailOverviewSection, DetailPageModel,
-                    DetailRailCardVariant, DetailRailItem, DetailRailKind,
-                    DetailRelationshipRail, DetailSection, DetailTone,
-                    layout_for_state, model::DetailActionContext,
+                    DetailAction, DetailActionRole, DetailArtAspect,
+                    DetailArtwork, DetailBackdropControl, DetailContentKind,
+                    DetailEmptyState, DetailMetadataImportance,
+                    DetailMetadataPill, DetailNotice, DetailOverviewSection,
+                    DetailPageModel, DetailRailCardVariant, DetailRailItem,
+                    DetailRailKind, DetailRelationshipRail, DetailSection,
+                    DetailTone, layout_for_state, model::DetailActionContext,
                     prioritize_metadata_items, registered_detail_rail_adapters,
                     view_detail_stage_with_registered_rails,
                 },
@@ -274,6 +274,21 @@ pub fn view_series_detail(
             input.watch_target = Some(MediaID::Season(season_id));
             if let Some(selector) = &mut model.season_selector {
                 selector.actions = tv_actions(input).0;
+                // The series header already promotes the next episode.
+                // Keep playback for the selected season available alongside
+                // its own Start over and watch actions.
+                if !state.interface_mode.is_tenfoot()
+                    && model.actions.iter().any(|action| {
+                        action.role == DetailActionRole::Primary
+                            && action.on_press.is_some()
+                    })
+                {
+                    for action in &mut selector.actions {
+                        if action.role == DetailActionRole::Primary {
+                            action.role = DetailActionRole::Secondary;
+                        }
+                    }
+                }
             }
 
             model

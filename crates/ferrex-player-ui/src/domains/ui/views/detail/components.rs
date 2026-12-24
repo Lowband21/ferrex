@@ -1395,14 +1395,26 @@ fn stage_actions_below_hero(
 }
 
 fn action_width(action: &DetailAction, plan: &DetailLayoutPlan) -> f32 {
-    if plan.composition == DetailComposition::TenFoot
-        || action.subtitle.is_some()
-    {
+    if plan.composition == DetailComposition::TenFoot {
         return plan.action_cluster.button_width;
+    }
+    // Leave space for an episode and its timestamp or a line of status
+    // text. On narrow screens the entire label can still wrap.
+    let extended = |width: f32| {
+        (width * plan.scale)
+            .min(plan.content_width * 0.5)
+            .max(plan.action_cluster.button_width)
+    };
+    if action.subtitle.is_some() {
+        return extended(344.);
+    }
+    let label_length = action.label.chars().count();
+    if action.icon.is_some() && label_length > 16 {
+        return extended(224.);
     }
     let desired = if !action.menu_items.is_empty() {
         96.0 * plan.scale
-    } else if action.label.chars().count() <= 10 {
+    } else if label_length <= 10 {
         132.0 * plan.scale
     } else {
         plan.action_cluster.button_width
@@ -2924,7 +2936,8 @@ fn media_rail_card_content(
     native_caption: Option<iced::widget::Id>,
 ) -> Element<'static, UiMessage> {
     let image_layout = rail_art_layout(rail.card_variant, metrics, sizes);
-    let uses_shader_text = plan.composition == DetailComposition::TenFoot
+    let desktop = plan.composition != DetailComposition::TenFoot;
+    let uses_shader_text = !desktop
         && native_caption.is_none()
         && rail_item_uses_shader_text(rail.card_variant, &item.artwork);
     let item_identity = format!("{}:{}", rail.stable_key, item.stable_id);
@@ -2937,7 +2950,7 @@ fn media_rail_card_content(
         Length::Fixed(image_layout.width),
         Length::Fixed(image_layout.height),
         DetailArtworkRenderOptions {
-            desktop: plan.composition != DetailComposition::TenFoot,
+            desktop,
             item_identity: Some(item_identity.as_str()),
             carousel_key: rail.carousel_key.as_ref(),
             request_size: image_request_size,
@@ -2950,7 +2963,7 @@ fn media_rail_card_content(
     );
 
     let image: Element<'static, UiMessage> =
-        if let Some((label, play)) = &item.on_play {
+        if !desktop && let Some((label, play)) = &item.on_play {
             iced::widget::stack![
                 image,
                 container(
@@ -2962,6 +2975,26 @@ fn media_rail_card_content(
                 .height(Length::Fill)
                 .align_right(Length::Fill)
                 .align_bottom(Length::Fill)
+            ]
+            .into()
+        } else if desktop && item.selected {
+            // Mark the selected artwork itself. A border around the whole
+            // card would run through the caption and progress track.
+            let radius = image_layout.corner_radius;
+            let width = sizes.scale(2.);
+            iced::widget::stack![
+                image,
+                container(Space::new())
+                    .width(metrics.art_width)
+                    .height(metrics.art_height)
+                    .style(move |theme: &Theme| container::Style {
+                        border: Border {
+                            color: theme.palette().primary,
+                            radius: radius.into(),
+                            width,
+                        },
+                        ..Default::default()
+                    })
             ]
             .into()
         } else {
@@ -3012,7 +3045,7 @@ fn media_rail_card_content(
         }
         content = content
             .push(container(captions).id(caption_id).width(Length::Fill));
-    } else if plan.composition != DetailComposition::TenFoot {
+    } else if desktop {
         content = content.push(
             crate::domains::ui::views::library_surface::card_text::caption(
                 None,
@@ -3043,7 +3076,7 @@ fn media_rail_card_content(
         content = content
             .push(iced::widget::progress_bar(0.0..=1.0, progress).girth(3));
     }
-    if item.selected {
+    if !desktop && item.selected {
         container(content)
             .style(|_| container::Style {
                 border: Border {
@@ -3070,26 +3103,62 @@ fn view_media_rail_item(
     let content =
         view_detail_media_rail_card(rail, item, metrics, plan, sizes, priority);
 
-    if rail.activation_policy.allows_item_activation() {
-        if let Some(message) = &item.on_press {
-            let target = button(content)
-                .padding(0)
-                .style(detail_rail_card_button_style())
-                .on_press(message.clone());
-            if plan.composition == DetailComposition::TenFoot {
-                return target.into();
-            }
-            return media_action(
-                target,
-                message.clone(),
-                plan.scale,
-                format!("rail-{}-{}", rail.stable_key, item.stable_id),
-                None,
-            );
+    let desktop = plan.composition != DetailComposition::TenFoot;
+    let card = if rail.activation_policy.allows_item_activation()
+        && let Some(message) = &item.on_press
+    {
+        let target = button(content)
+            .padding(0)
+            .style(detail_rail_card_button_style(desktop))
+            .on_press(message.clone());
+        if !desktop {
+            return target.into();
         }
-    }
+        media_action(
+            target,
+            message.clone(),
+            plan.scale,
+            format!("rail-{}-{}", rail.stable_key, item.stable_id),
+            None,
+        )
+    } else {
+        content
+    };
 
-    container(content).into()
+    // Inspection and playback are sibling focus stops. Nesting the play
+    // button in the card would focus both on a single pointer press.
+    if desktop && let Some((label, play)) = &item.on_play {
+        let button = button(
+            text(label.clone())
+                .size(sizes.font.small)
+                .shaping(text::Shaping::Advanced)
+                .align_x(Alignment::Center),
+        )
+        .padding([sizes.spacing.sm, sizes.spacing.md])
+        .style(
+            ControlStyle::desktop(sizes)
+                .button(ControlRole::Secondary, ControlState::default()),
+        )
+        .on_press(play.clone());
+        let action = media_action(
+            button,
+            play.clone(),
+            plan.scale,
+            format!("rail-play-{}-{}", rail.stable_key, item.stable_id),
+            Some(crate::infra::theme::accent::focus_on_slate(
+                crate::infra::theme::accent::accent(),
+            )),
+        );
+        return iced::widget::stack![
+            card,
+            container(action)
+                .align_right(Length::Fixed(metrics.art_width))
+                .align_bottom(Length::Fixed(metrics.art_height))
+                .padding(sizes.spacing.sm)
+        ]
+        .into();
+    }
+    card
 }
 
 fn view_notice(
@@ -3720,16 +3789,21 @@ fn detail_panel_style(
     }
 }
 
-fn detail_rail_card_button_style()
--> impl Fn(&Theme, button::Status) -> button::Style + Clone {
+fn detail_rail_card_button_style(
+    desktop: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Clone {
     move |_, status| {
         let hovered =
             matches!(status, button::Status::Hovered | button::Status::Pressed);
-
+        let opacity = if desktop && status == button::Status::Pressed {
+            0.13
+        } else {
+            0.06
+        };
         button::Style {
             text_color: theme::MediaServerTheme::TEXT_PRIMARY,
             background: hovered.then_some(Background::Color(Color::from_rgba(
-                1.0, 1.0, 1.0, 0.06,
+                1.0, 1.0, 1.0, opacity,
             ))),
             border: Border {
                 color: if hovered {
@@ -4174,6 +4248,65 @@ mod tests {
             &profile
         ));
         assert!(profile_metrics.text_zone_height > 0.0);
+    }
+
+    #[test]
+    fn episode_card_and_play_button_keep_separate_pointer_and_keyboard_targets()
+    {
+        use crate::domains::ui::{
+            playback_ui::PlaybackMessage, shell_ui::UiShellMessage,
+        };
+        use ferrex_model::{EpisodeID, MediaID};
+        use iced::keyboard::key::Named;
+
+        let DetailSection::RelationshipRail(mut rail) = rail_section(1) else {
+            unreachable!()
+        };
+        let id = EpisodeID(uuid::Uuid::from_u128(71));
+        let label = "Resume S1 E1 · 8:42";
+        rail.items[0].on_press = Some(UiShellMessage::ViewEpisode(id).into());
+        rail.items[0].on_play = Some((
+            label.into(),
+            PlaybackMessage::PlayMediaWithId(MediaID::Episode(id)).into(),
+        ));
+        let rail = rail.to_media_rail();
+        let plan = layout_plan();
+        let mut ui = iced_test::Simulator::new(view_media_rail_item(
+            &rail,
+            &rail.items[0],
+            &plan,
+            &test_sizes(),
+            Priority::Visible,
+        ));
+        ui.click("Title 0").unwrap();
+        ui.tap_key(Named::Enter);
+        ui.click(label).unwrap();
+        ui.tap_key(Named::Space);
+        ui.click("Title 0").unwrap();
+        ui.tap_key(Named::Enter);
+        let actions: Vec<_> = ui
+            .into_messages()
+            .filter_map(|message| match message {
+                UiMessage::Shell(UiShellMessage::ViewEpisode(episode)) => {
+                    Some(("inspect", episode))
+                }
+                UiMessage::Playback(PlaybackMessage::PlayMediaWithId(
+                    MediaID::Episode(episode),
+                )) => Some(("play", episode)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                ("inspect", id),
+                ("inspect", id),
+                ("play", id),
+                ("play", id),
+                ("inspect", id),
+                ("inspect", id)
+            ]
+        );
     }
 
     #[test]
