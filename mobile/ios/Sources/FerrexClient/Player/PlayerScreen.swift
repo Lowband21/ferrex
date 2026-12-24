@@ -222,8 +222,7 @@ struct PlayerScreen: View {
                     .disabled(controller.channel?.changing == true)
             }
             if controller.channel == nil, let party = controller.party, controller.engine != nil || party.room != nil {
-                button(party.room == nil ? "airplayvideo" : "rectangle.on.rectangle", "Playback devices", action: party.openDevices)
-                    .accessibilityIdentifier("playback-devices-open")
+                PlaybackDevicesButton(party: party, interacted: show)
             }
             if controller.engine != nil {
                 button("info.circle", "About this playback", on: panel == .details) {

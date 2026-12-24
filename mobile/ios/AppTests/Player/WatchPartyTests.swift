@@ -149,6 +149,46 @@ final class WatchPartyTests: XCTestCase {
     }
 
     #if os(iOS)
+    /// The inset list can hide the titles and give two adjacent buttons very
+    /// different heights. Check the displayed touch targets in that context.
+    @MainActor
+    func testDeviceActionsShareARowOnSmallPhonesAndStackAtLargeText() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func frames(at size: UIContentSizeCategory) async throws -> (CGRect, CGRect) {
+            var add = CGRect.zero
+            var move = CGRect.zero
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+            window.traitOverrides.preferredContentSizeCategory = size
+            let host = UIHostingController(rootView: List {
+                PlaybackActions(indent: 56) {
+                    Button {} label: { PlaybackLabel(title: "Add", icon: "plus.circle") }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { add = $0 }
+                    Button {} label: { PlaybackLabel(title: "Move", icon: "arrow.right") }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { move = $0 }
+                }
+            }.listStyle(.insetGrouped))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            host.view.layoutIfNeeded()
+            try await playerEventually { !add.isEmpty && !move.isEmpty }
+            return (add, move)
+        }
+
+        let (add, move) = try await frames(at: .large)
+        XCTAssertFalse(add.intersects(move))
+        XCTAssertEqual(add.midY, move.midY, accuracy: 1)
+        XCTAssertEqual(add.height, move.height, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(add.height, 44)
+        XCTAssertGreaterThan(min(add.width, move.width), add.height)
+
+        let (largeAdd, largeMove) = try await frames(at: .accessibilityExtraExtraExtraLarge)
+        XCTAssertLessThanOrEqual(largeAdd.maxY, largeMove.minY)
+        XCTAssertGreaterThan(largeAdd.width, add.width)
+        XCTAssertGreaterThan(largeMove.width, move.width)
+    }
+
     /// A browser cannot present its full-screen player on top of a dismissing
     /// invitation. Use SwiftUI's real dismissal callback, including a second
     /// presentation from inside the player.

@@ -122,7 +122,7 @@ private struct WatchPartySheet: View {
             .toolbar {
                 if !party.devicesOpen && !party.checking && (party.panel == .people || party.panel == .queue) {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(action: party.openDevices) { Label("Devices", systemImage: "airplayvideo") }
+                        Button(action: party.openDevices) { Label("Devices", systemImage: PlaybackDevicesButton.symbol) }
                     }
                 } else if !party.devicesOpen && party.panel != .people && party.panel != .queue && !party.checking {
                     ToolbarItem(placement: .topBarLeading) {
@@ -136,21 +136,20 @@ private struct WatchPartySheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if party.devicesOpen {
                     Button(action: party.open) {
-                        Label("Watch party", systemImage: "person.2")
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 52)
+                        footerLabel("Watch party", icon: "person.2")
                     }
                     .disabled(party.busy || party.replacement != nil)
                     .background(.bar)
                     .accessibilityIdentifier("watch-party-open")
                 } else if let room = party.room, !party.resolving && party.panel == .people {
-                    Button("Leave party") {
+                    Button {
                         if room.code != nil && room.members.count > 1 && !room.hasSuccessor && !party.state.reconnecting {
                             confirmation = .end(room.room)
                         } else { party.leave() }
+                    } label: {
+                        footerLabel("Leave party", icon: "rectangle.portrait.and.arrow.right")
                     }
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .background(.bar)
+                    .background(.bar)
                 }
             }
             .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
@@ -176,6 +175,17 @@ private struct WatchPartySheet: View {
             if page != .people { detent = .large }
         }
         .accessibilityIdentifier(party.devicesOpen ? "playback-devices" : "watch-party")
+    }
+
+    private func footerLabel(_ title: String, icon: String) -> some View {
+        PlaybackLabel(title: title, icon: icon)
+            .font(.body.weight(.medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder private var lobby: some View {
@@ -275,16 +285,26 @@ private struct WatchPartySheet: View {
     @ViewBuilder private func invitations(_ room: PartySnapshot) -> some View {
         if let code = room.code, !party.state.reconnecting {
             Section("Invite people on your server") {
-                HStack {
-                    Text("\(code.prefix(3)) \(code.suffix(3))")
-                        .font(.title.monospaced().weight(.semibold)).minimumScaleFactor(0.7)
-                        .accessibilityLabel(code.map(String.init).joined(separator: " "))
-                        .privacySensitive()
-                    Spacer()
-                    Button(copied == code ? "Copied" : "Copy code") {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
-                            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
-                        copied = code
+                let invitation = Text("\(code.prefix(3)) \(code.suffix(3))")
+                    .font(.title.monospaced().weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                    .privacySensitive()
+                let copy = Button(copied == code ? "Copied" : "Copy code") {
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+                    copied = code
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        invitation
+                        Spacer(minLength: 16)
+                        copy
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        invitation
+                        copy
                     }
                 }
             }

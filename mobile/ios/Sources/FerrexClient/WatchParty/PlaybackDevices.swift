@@ -1,11 +1,14 @@
 import SwiftUI
-import struct FerrexRemoteCoreFfi.Device
 
 /// Actions have independent hit targets. A tap on a name never takes over a screen.
 struct PlaybackDevices: View {
     let party: WatchParty
     @State private var offline = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.verticalSizeClass) private var verticalSize
+    private let badgeSize: CGFloat = 44
+    private let labelSpacing: CGFloat = 12
 
     var body: some View {
         let screens = party.screens
@@ -13,14 +16,14 @@ struct PlaybackDevices: View {
         if let replacement = party.replacement {
             Section {
                 if let live = party.replacementScreen(replacement) {
-                    Label("Replace playback?", systemImage: "arrow.right.circle")
+                    PlaybackLabel(title: "Replace playback?", icon: "arrow.right.circle")
                         .font(.headline)
                     Text("This will stop what’s playing on \(live.name).")
                     Button("Cancel", role: .cancel, action: party.cancelReplacement)
                     Button(replacement.action, role: .destructive, action: party.confirmReplacement)
                         .accessibilityIdentifier("devices-confirm")
                 } else {
-                    Label("Playback changed", systemImage: "exclamationmark.circle").font(.headline)
+                    PlaybackLabel(title: "Playback changed", icon: "exclamationmark.circle").font(.headline)
                     Text("Choose the device again.")
                     Button("Back to devices", action: party.cancelReplacement)
                 }
@@ -103,74 +106,111 @@ struct PlaybackDevices: View {
                     .font(.title3.weight(.semibold))
                     .lineLimit(3)
                 if let room = party.room {
-                    Label(room.members.count == 1 ? "1 screen" : "\(room.members.count) screens", systemImage: "rectangle.on.rectangle")
+                    PlaybackLabel(title: room.members.count == 1 ? "1 screen" : "\(room.members.count) screens",
+                                  icon: "rectangle.on.rectangle")
                         .foregroundStyle(.secondary)
-                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                        : AnyLayout(HStackLayout(spacing: 16))
-                    layout {
+                    PlaybackActions {
                         if party.canControl {
                             Button(action: party.toggle) {
-                                if room.timeline.ratePpm > 0 { Label("Pause", systemImage: "pause.fill") }
-                                else { Label("Play", systemImage: "play.fill") }
+                                let playing = room.timeline.ratePpm > 0
+                                PlaybackLabel(title: playing ? "Pause" : "Play", icon: playing ? "pause.fill" : "play.fill")
                             }
                         }
                         if party.state.browsing && room.media != nil {
-                            Button(action: party.watch) { Label("Watch here", systemImage: "play.rectangle") }
+                            Button(action: party.watch) { PlaybackLabel(title: "Watch here", icon: "play.rectangle") }
                         }
                         if room.programme != nil {
                             Button {
                                 party.open()
                                 party.panel = .queue
-                            } label: { Label("Queue", systemImage: "list.number") }
+                            } label: { PlaybackLabel(title: "Queue", icon: "list.number") }
                         }
                     }
-                    .buttonStyle(.borderless)
                     .disabled(party.busy)
                 } else {
-                    Label(screen.name, systemImage: screen.symbol)
+                    PlaybackLabel(title: screen.name, icon: screen.platform.symbol)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 6)
+            .listRowBackground(ShellPalette.bar)
         }
     }
 
-    private func row(_ screen: WatchParty.Screen) -> some View {
-        let tint = screen.actions.active ? ShellPalette.accent : ShellPalette.text
+    private func identity(_ screen: WatchParty.Screen) -> some View {
+        let active = screen.actions.active
+        let tint = active ? ShellPalette.accent : ShellPalette.text
         let here = screen.device.key == party.you
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 13) {
-                Image(systemName: screen.symbol)
-                    .imageScale(.large)
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(tint)
-                    .background(tint.opacity(0.10), in: Circle())
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(screen.name).font(.body.weight(.medium)).lineLimit(2)
-                    Text(screen.detail(here: here))
-                        .font(.subheadline)
-                        .foregroundStyle(screen.actions.active ? ShellPalette.accent : ShellPalette.muted)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                }
-                Spacer(minLength: 0)
-                if screen.actions.active {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(ShellPalette.accent)
-                        .accessibilityLabel("Active")
+        let badge = PlaybackSymbol(name: screen.platform.symbol, size: 23)
+            .frame(width: badgeSize, height: badgeSize)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.10), in: Circle())
+            .overlay(alignment: .bottomTrailing) {
+                if active {
+                    PlaybackSymbol(name: "checkmark.circle.fill", size: 16)
+                        .foregroundStyle(ShellPalette.accent)
+                        .background(ShellPalette.canvas, in: Circle())
                 }
             }
-            .accessibilityElement(children: .combine)
-            if hasActions(screen) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { actions(screen) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 6) { actions(screen) }
+        let name = Text(screen.name)
+            .font(.body.weight(.medium))
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+        // Keep each separator with its preceding word as a long status wraps.
+        let status = Text(screen.details(here: here).joined(separator: "\u{202f}· "))
+            .font(.subheadline)
+            .foregroundStyle(active ? ShellPalette.accent : ShellPalette.muted)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: labelSpacing) {
+                        badge
+                        name
+                    }
+                    status
                 }
-                .buttonStyle(.bordered)
-                .disabled(party.busy)
+            } else {
+                HStack(spacing: labelSpacing) {
+                    badge
+                    VStack(alignment: .leading, spacing: 3) {
+                        name
+                        status
+                    }
+                }
             }
         }
-        .padding(.vertical, 3)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(active ? "Active" : "")
+    }
+
+    private func row(_ screen: WatchParty.Screen) -> some View {
+        let inset = typeSize.isAccessibilitySize ? 0 : badgeSize + labelSpacing
+        return Group {
+            if hasActions(screen) {
+                ViewThatFits(in: .horizontal) {
+                    // Use the same columns down a portrait list, even when a
+                    // short device name would fit beside just one button.
+                    if horizontalSize == .regular || verticalSize == .compact {
+                        HStack(spacing: 16) {
+                            identity(screen)
+                            PlaybackActions { actions(screen) }.fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        identity(screen)
+                        PlaybackActions(indent: inset) { actions(screen) }
+                    }
+                }
+                .disabled(party.busy)
+            } else {
+                identity(screen)
+            }
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in inset }
+        .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
         .listRowBackground(screen.actions.active ? ShellPalette.accent.opacity(0.095) : ShellPalette.bar)
     }
 
@@ -201,7 +241,7 @@ struct PlaybackDevices: View {
     private func action(_ label: String, _ icon: String, _ screen: WatchParty.Screen,
                         perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
-            Label(label, systemImage: icon).font(.callout.weight(.medium)).frame(minHeight: 36)
+            PlaybackLabel(title: label, icon: icon)
         }
         .accessibilityLabel("\(label), \(screen.name)")
         .accessibilityIdentifier("devices-\(label.lowercased())-\(screen.id)")
@@ -209,34 +249,27 @@ struct PlaybackDevices: View {
 }
 
 private extension WatchParty.Screen {
-    var symbol: String {
+    var platform: (symbol: String, name: String) {
         switch device.platform {
-        case "ios": "iphone"
-        case "android-phone": "rectangle.portrait"
-        case "android-tv", "tv": "tv"
-        case "tablet": "ipad"
-        case "laptop": "laptopcomputer"
-        default: "desktopcomputer"
+        case "ios": ("iphone", "iPhone or iPad")
+        case "android-phone": ("rectangle.portrait", "Android phone")
+        case "android-tv", "tv": ("tv", "TV")
+        case "tablet", "ipad": ("ipad", "Tablet")
+        case "laptop": ("laptopcomputer", "Laptop")
+        default: ("desktopcomputer", "Desktop")
         }
     }
 
-    func detail(here: Bool) -> String {
-        let type: String = switch device.platform {
-        case "ios": "iPhone or iPad"
-        case "android-phone": "Android phone"
-        case "android-tv", "tv": "TV"
-        case "tablet": "Tablet"
-        case "laptop": "Laptop"
-        default: "Desktop"
-        }
-        let prefix = here ? "This device" : type
-        if device.presence == .offline { return "\(prefix) · Offline" }
-        if device.presence == .reconnecting { return "\(prefix) · Reconnecting…" }
+    func details(here: Bool) -> [String] {
+        let prefix = here ? "This device" : platform.name
+        if device.presence == .offline { return [prefix, "Offline"] }
+        if device.presence == .reconnecting { return [prefix, "Reconnecting…"] }
         if let group = device.routing?.group {
-            let selected = device.key == source && group.screens > 1 ? "Selected · " : ""
-            let role = group.host ? "Host · " : ""
-            if !actions.active, let title = group.title { return "\(prefix) · \(title) · \(group.health.label)" }
-            return "\(selected)\(prefix) · \(role)\(group.health.label)"
+            if !actions.active, let title = group.title { return [prefix, title, group.health.label] }
+            var details = [prefix]
+            if device.key == source && group.screens > 1 { details.insert("Selected", at: 0) }
+            if group.host { details.append("Host") }
+            return details + [group.health.label]
         }
         if let session = device.state.session {
             let status: String = switch session.rendering {
@@ -245,11 +278,11 @@ private extension WatchParty.Screen {
             case .loading: "Opening…"
             case .buffering: "Buffering…"
             }
-            return "\(prefix) · \(status)"
+            return [prefix, status]
         }
-        if actions.active { return "\(prefix) · Current playback" }
-        if !device.caps.video { return device.caps.audio ? "\(prefix) · Audio only" : "\(prefix) · Video unavailable" }
-        if !device.state.acceptsRemoteStart && !here { return "\(prefix) · Join from this device" }
-        return "\(prefix) · Ready"
+        if actions.active { return [prefix, "Current playback"] }
+        if !device.caps.video { return [prefix, device.caps.audio ? "Audio only" : "Video unavailable"] }
+        if !device.state.acceptsRemoteStart && !here { return [prefix, "Join from this device"] }
+        return [prefix, "Ready"]
     }
 }
