@@ -5,6 +5,7 @@ import FerrexConnectFfi
 enum ManagementTarget: Hashable, Identifiable {
     case user(String?)
     case library(String?)
+    case personalLibrary(String)
     case security
     var id: Self { self }
 }
@@ -131,6 +132,10 @@ final class ManagementForm: Identifiable {
                     guard allows("users:create"), allows("users:read") else { throw AccountServiceError.denied }
                     if allows("users:manage_roles") { roles = try await context.roles() }
                 }
+            case .personalLibrary:
+                // The verified directory supplies this row's ownership and
+                // capabilities. It has no movie/series settings to decode.
+                guard allows("libraries:read") else { throw AccountServiceError.denied }
             case .library(let key):
                 if let key {
                     guard let row = try await context.libraries().first(where: { $0.id == key }) else {

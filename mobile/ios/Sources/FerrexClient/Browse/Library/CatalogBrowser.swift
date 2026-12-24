@@ -5,14 +5,14 @@ import FerrexFoundation
 import FerrexPresentationCore
 import FerrexPresentationFfi
 
-/// Owned by one visible sheet and one verified ready interval. No private
+/// Owned by one library view and one verified ready interval. No private
 /// route, poster, lease or account name is written to the shell envelope.
 @MainActor @Observable
 final class CatalogBrowser {
     enum Command {
         case refresh, back, next, previous, scan, inspect, check
         case folders(String), create(String, [String]), people(String), share(CatalogRecipient)
-        case go(CatalogRoute), play(replay: Bool)
+        case go(CatalogRoute), playTitle(CatalogTitle), play(replay: Bool)
     }
 
     struct Screen {
@@ -57,6 +57,7 @@ final class CatalogBrowser {
     @ObservationIgnored private var pages = [CatalogRequestHandle]()
     @ObservationIgnored private var next: CatalogRequestHandle?
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private var managing = false
     private(set) var screen: Screen
 
     init(connection: CatalogConnection, permitted: @escaping @MainActor () -> Bool,
@@ -75,6 +76,67 @@ final class CatalogBrowser {
             && connection.data.repository.bound == connection.session.scope
     }
 
+    func belongs(to source: LiveFeatureData) -> Bool {
+        current && source.data === connection.data && source.session == connection.session
+    }
+
+    var personalLibraries: [CatalogFolder] {
+        guard current, screen.controls != nil else { return [] }
+        return screen.libraries.filter { $0.enabled && $0.isPrivate && $0.family == "personal_videos" }
+    }
+
+    var selected: CatalogFolder? {
+        let id: String
+        switch screen.visit.route {
+        case .titles(let library), .detail(let library, _), .playing(let library, _), .sharing(let library):
+            id = library
+        default: return nil
+        }
+        return personalLibraries.first { $0.id == id }
+    }
+
+    var canCreate: Bool { current && connection.session.fullAccess && screen.controls?.create == true }
+
+    var managed: [CatalogFolder] {
+        guard connection.session.fullAccess, let controls = screen.controls else { return [] }
+        return personalLibraries.filter { controls.owned.contains($0.id) }
+    }
+
+    /// Switching the common picker invalidates every old request, even a
+    /// pending detail or scan. Keep only the already verified directory.
+    func deselect() {
+        guard current, screen.playback == nil else { return }
+        pages.removeAll()
+        managing = false
+        next = nil
+        screen = Screen(visit: navigation.reset(), controls: screen.controls, libraries: screen.libraries)
+    }
+
+    /// Settings can scan or edit grants without fetching a single title.
+    func manage(_ folder: CatalogFolder) -> Bool {
+        guard managed.contains(folder), screen.playback == nil else { return false }
+        deselect()
+        guard let visit = navigation.push(from: screen.visit.serial, route: .titles(library: folder.id)) else {
+            return false
+        }
+        managing = true
+        screen = screen.reread(visit)
+        return true
+    }
+
+    func select(_ folder: CatalogFolder) async {
+        guard personalLibraries.contains(folder), screen.playback == nil else { return }
+        deselect()
+        await act(.go(.titles(library: folder.id)), shown: screen.visit)
+    }
+
+    func show(_ title: CatalogTitle, from shown: CatalogVisit, play: Bool = false) async {
+        guard valid(shown), screen.page?.titles.contains(title) == true,
+              selected?.id == title.target.library else { return }
+        let route = CatalogRoute.detail(library: title.target.library, item: title.target.item)
+        await act(play ? .playTitle(title) : .go(route), shown: shown)
+    }
+
     private func valid(_ visit: CatalogVisit) -> Bool {
         current && navigation.visit() == visit && !Task.isCancelled
     }
@@ -83,6 +145,7 @@ final class CatalogBrowser {
         screen.playback?.stop()
         directory = nil
         pages.removeAll()
+        managing = false
         next = nil
         screen = Screen(visit: navigation.reset(), notice: notice)
     }
@@ -111,8 +174,8 @@ final class CatalogBrowser {
     }
 
     func watch() async {
-        await act(.refresh, shown: screen.visit)
-        while current && !Task.isCancelled {
+        if screen.visit.route == .libraries { await act(.refresh, shown: screen.visit) }
+        while current && screen.controls != nil && !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard current else { break }
             guard !screen.busy, screen.controls != nil else { continue }
@@ -139,7 +202,9 @@ final class CatalogBrowser {
         case .create: return try directory.folders(parent: screen.parent)
         case .children(let library, let parent, let scheme):
             return try directory.children(parent: CatalogTarget(library: library, item: parent), scheme: scheme)
-        case .titles(let library): return try directory.page(library: library, limit: 12)
+        case .titles(let library):
+            if managing { return try CatalogRequestHandle.directory(grant: connection.grant) }
+            return try directory.page(library: library, limit: 12)
         case .sharing(let library): return try directory.people(library: library, username: screen.query)
         case .detail(let library, let item):
             return try directory.detail(target: CatalogTarget(library: library, item: item))
@@ -149,6 +214,9 @@ final class CatalogBrowser {
 
     private func first(_ model: Screen) throws -> CatalogRequestHandle {
         let read = try request(model)
+        // Detail and playback sit above the current grid. Keep the read
+        // cursor so Back can revalidate precisely that page.
+        if case .detail = model.visit.route { return read }
         pages = [read]
         return read
     }
@@ -168,7 +236,13 @@ final class CatalogBrowser {
             visit = parent
         } else {
             guard !screen.busy, screen.playback == nil else { return }
-            if case .go(let route) = command {
+            if case .playTitle(let title) = command {
+                let target = title.target
+                let route = CatalogRoute.detail(library: target.library, item: target.item)
+                guard selected?.id == target.library, screen.page?.titles.contains(title) == true,
+                      let child = navigation.push(from: shown.serial, route: route) else { return }
+                visit = child
+            } else if case .go(let route) = command {
                 guard let child = navigation.push(from: shown.serial, route: route) else { return }
                 visit = child
             } else if checking {
@@ -188,6 +262,11 @@ final class CatalogBrowser {
             let call: CatalogRequestHandle
             var create = false
             switch command {
+            case .back:
+                if case .detail(let prior, _) = shown.route, case .titles(let library) = visit.route,
+                   library == prior, let last = pages.last {
+                    call = last
+                } else { call = try first(model) }
             case .next:
                 guard let next else { throw FeatureRequestError.Invalid }
                 pages.append(next)
@@ -203,15 +282,18 @@ final class CatalogBrowser {
                 model.query = query
                 call = try first(model)
             case .scan:
-                guard case .titles(let library) = visit.route, let directory else { throw FeatureRequestError.Invalid }
+                guard case .titles(let library) = visit.route, let directory,
+                      managed.contains(where: { $0.id == library }), screen.controls?.scan == true
+                else { throw FeatureRequestError.Invalid }
                 call = try directory.scan(library: library)
             case .share(let recipient):
-                guard case .sharing(let library) = visit.route, let directory, model.people.contains(recipient) else {
+                guard case .sharing(let library) = visit.route, let directory,
+                      managed.contains(where: { $0.id == library }), model.people.contains(recipient) else {
                     throw FeatureRequestError.Invalid
                 }
                 call = try directory.share(library: library, recipient: recipient, shared: !recipient.shared)
             case .create(let name, let roots):
-                guard visit.route == .create, let directory else { throw FeatureRequestError.Invalid }
+                guard canCreate, visit.route == .create, let directory else { throw FeatureRequestError.Invalid }
                 call = try directory.create(name: name, roots: roots)
                 create = true
             case .inspect, .play:
@@ -293,12 +375,18 @@ final class CatalogBrowser {
                 model.visit = navigation.refresh()
             }
             screen = model
+            if case .playTitle(let title) = command, let detail = model.detail,
+               detail.summary.target == title.target, detail.summary.available,
+               detail.choices.contains(where: { $0.playable }) {
+                await act(.play(replay: false), shown: visit)
+            }
         } catch {
             guard !closed, navigation.visit() == visit else { return }
             guard current else { close(); return }
             switch error {
             case NativeRequestError.http(status: 426):
-                clear("Personal Videos needs a compatible server with catalog rehearsal enabled.")
+                // An absent or older service contributes no library choices.
+                clear(nil)
             case NativeRequestError.http(let status) where [401, 403, 404, 409, 410].contains(status):
                 revoke()
             case is FeatureRequestError, NativeRequestError.http(status: 422):

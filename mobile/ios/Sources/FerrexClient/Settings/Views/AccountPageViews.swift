@@ -324,10 +324,11 @@ struct AccountSignInsView: View {
     }
 }
 
-/// The read-only administration lists.
+/// The administration lists and their selected editors.
 struct AdministrationListView: View {
     @State private var page: AdministrationListPage
     @State private var edit: ManagementForm?
+    @State private var browser: CatalogBrowser?
     private let model: AccountSettingsModel
     private let source: LiveFeatureData?
 
@@ -384,7 +385,9 @@ struct AdministrationListView: View {
                 if source != nil, page.state == .loaded, allows("libraries:create") {
                     Button("New library") { edit = page.editor(.library(nil)) }.settingsRow()
                 }
-                if page.state == .loaded && page.libraries.isEmpty {
+                let listed = Set(page.libraries.map(\.id))
+                let owned = page.state == .loaded ? browser?.managed.filter { !listed.contains($0.id) } ?? [] : []
+                if page.state == .loaded && page.libraries.isEmpty && owned.isEmpty {
                     SettingsNote("No libraries yet.").settingsRow()
                 }
                 ForEach(page.libraries) { library in
@@ -393,6 +396,15 @@ struct AdministrationListView: View {
                                          symbol: "books.vertical")
                     }
                     .disabled(source == nil)
+                    .settingsRow()
+                }
+                ForEach(owned, id: \.id) { library in
+                    Button {
+                        edit = page.editor(.personalLibrary(library.id), browser: browser)
+                    } label: {
+                        SettingsRowLabel(title: library.name, detail: LibraryTypeChoice.personal.rawValue,
+                                         symbol: "books.vertical")
+                    }
                     .settingsRow()
                 }
             case .security:
@@ -408,16 +420,25 @@ struct AdministrationListView: View {
         .accountPageFollowsNotice(page.notice)
         .task { await page.loadIfNeeded() }
         .refreshable { await page.reload() }
+        .task(id: source?.session?.generation) {
+            guard page.page == .libraries else { return }
+            browser?.close()
+            let next = source?.libraryBrowser(permitted: model.accountFence())
+            browser = next
+            await next?.watch()
+        }
+        .onDisappear { browser?.close() }
         .settingsPage(page.page.settingsTitle)
         .modifier(AdministrationSearch(enabled: page.page == .users, query: $binding.query))
         .sheet(item: $edit, onDismiss: {
+            browser?.deselect()
             let current = model.accountFence()
             Task {
                 guard current() else { return }
                 await model.loadOverview()
                 if current(), model.administrationPages.contains(page.page) { await page.reload() }
             }
-        }) { form in ManagementSheet(form: form) }
+        }) { form in ManagementSheet(form: form, browser: browser) }
     }
 
     private func allows(_ key: String) -> Bool {

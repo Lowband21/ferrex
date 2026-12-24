@@ -1,10 +1,20 @@
 import SwiftUI
 import FerrexConnectFfi
+import FerrexPresentationFfi
 
 /// Focused editor for a selected administration row. The original list and
 /// account navigation remain owned by the existing settings pages.
 struct ManagementSheet: View {
     let form: ManagementForm
+    let browser: CatalogBrowser?
+    @Environment(\.scenePhase) private var phase
+    @State private var personal = false
+    @State private var roots = [String]()
+    private var busy: Bool { form.busy || ((personal || managing) && browser?.screen.busy == true) }
+    private var managing: Bool {
+        if case .personalLibrary = form.target { return true }
+        return false
+    }
     @State private var confirmation: ManagementAction?
     @State private var password = ""
     @Environment(\.dismiss) private var dismiss
@@ -21,17 +31,30 @@ struct ManagementSheet: View {
                         switch form.target {
                         case .user: account
                         case .library: library
+                        case .personalLibrary(let id):
+                            if let browser, browser.selected?.id == id, browser.managed.contains(where: { $0.id == id }) {
+                                PersonalLibrarySettings(browser: browser)
+                            } else {
+                                Text("The server could not confirm access to this library.")
+                            }
                         case .security: security
                         }
                     }
                 }
             }
-            .disabled(form.busy)
+            .disabled(busy)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(form.finished ? "Done" : "Cancel") { dismiss() }.disabled(form.busy)
+                    if managing, let browser, case .sharing = browser.screen.visit.route {
+                        Button("Back") {
+                            let visit = browser.screen.visit
+                            Task { await browser.act(.back, shown: visit) }
+                        }.disabled(busy)
+                    } else {
+                        Button(managing || form.finished ? "Done" : "Cancel") { dismiss() }.disabled(busy)
+                    }
                 }
             }
             .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
@@ -40,13 +63,27 @@ struct ManagementSheet: View {
                 Button(action.title, role: action.destructive ? .destructive : nil) {
                     let value = password
                     password = ""
-                    Task { await form.perform(action, password: value) }
+                    if case .saveLibrary = action, personal {
+                        guard form.target == .library(nil), form.ready, !form.finished,
+                              form.session == form.source.session, form.allows("libraries:create"),
+                              let browser, browser.belongs(to: form.source), browser.canCreate, browser.screen.visit.route == .create else { return }
+                        let visit = browser.screen.visit
+                        let create = CatalogBrowser.Command.create(form.configuration.name, roots)
+                        Task {
+                            await browser.act(create, shown: visit)
+                            if !browser.current || browser.screen.visit.route != .create { dismiss() }
+                        }
+                    } else {
+                        Task { await form.perform(action, password: value) }
+                    }
                 }
             } message: { action in
                 Text(summary(action))
             }
         }
-        .interactiveDismissDisabled(form.busy)
+        .privacySensitive(managing || personal)
+        .overlay { if (managing || personal) && phase != .active { Color.black.ignoresSafeArea() } }
+        .interactiveDismissDisabled(busy)
         .task { await form.load() }
         .onDisappear { password = "" }
     }
@@ -56,7 +93,7 @@ struct ManagementSheet: View {
         case .user(nil): "New account"
         case .user: "Manage account"
         case .library(nil): "New library"
-        case .library: "Manage library"
+        case .library, .personalLibrary: "Manage library"
         case .security: "Security"
         }
     }
@@ -154,39 +191,85 @@ struct ManagementSheet: View {
         }
     }
 
+    private var libraryKind: Binding<LibraryTypeChoice> {
+        Binding(get: {
+            if personal { return .personal }
+            return form.configuration.kind == .movie ? .movies : .series
+        }, set: { kind in
+            guard form.target == .library(nil) else { return }
+            if kind == .personal {
+                guard !personal, let browser, browser.canCreate else { return }
+                browser.deselect()
+                personal = true
+                let visit = browser.screen.visit
+                Task { await browser.act(.go(.create), shown: visit) }
+            } else {
+                if personal { browser?.deselect() }
+                personal = false
+                roots = []
+                form.configuration.kind = kind == .movies ? .movie : .series
+            }
+        })
+    }
+
     @ViewBuilder private var library: some View {
         @Bindable var edit = form
         let creating = form.library == nil
         let allowed = form.allows(creating ? "libraries:create" : "libraries:update")
         Section("Library") {
             TextField("Name", text: $edit.configuration.name)
-            Picker("Type", selection: $edit.configuration.kind) {
-                Text("Movies").tag(CatalogMediaKind.movie)
-                Text("Series").tag(CatalogMediaKind.series)
+            Picker("Type", selection: libraryKind) {
+                ForEach(LibraryTypeChoice.offered(creating: creating, browser: browser), id: \.self) { type in
+                    Text(type.rawValue).tag(type)
+                }
             }
             .disabled(!creating)
-            TextField("Server folders, one per line", text: $edit.configuration.folders, axis: .vertical)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-            Toggle("Enabled", isOn: $edit.configuration.enabled)
-            Toggle("Automatic scans", isOn: $edit.configuration.autoScan)
-            Toggle("Watch for changes", isOn: $edit.configuration.watchForChanges)
-            Toggle("Analyze on scan", isOn: $edit.configuration.analyzeOnScan)
-            LabeledContent("Scan interval in minutes") {
-                TextField("Minutes", value: $edit.configuration.scanIntervalMinutes, format: .number)
-                    .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+            if !personal {
+                libraryOptions
+                if allowed { saveLibrary }
             }
-            LabeledContent("Maximum retries") {
-                TextField("Retries", value: $edit.configuration.maxRetryAttempts, format: .number)
-                    .keyboardType(.numberPad).multilineTextAlignment(.trailing)
-            }
-            LabeledContent("Movie batch size") {
-                TextField("Items", value: $edit.configuration.movieRefBatchSize, format: .number)
-                    .keyboardType(.numberPad).multilineTextAlignment(.trailing)
-            }
-            if allowed { Button("Save library") { confirmation = .saveLibrary } }
         }
         .disabled(!allowed)
-        if !creating, form.allows("libraries:scan") {
+        if personal, creating, allowed {
+            if let browser, browser.canCreate {
+                PersonalLibraryFolders(browser: browser, selected: $roots)
+                saveLibrary
+            } else {
+                Text("The server could not confirm access. Reopen Libraries to check the result.")
+            }
+        }
+        if !creating { libraryActions }
+    }
+
+    private var saveLibrary: some View {
+        Button("Save library") { confirmation = .saveLibrary }
+            .disabled(personal && (roots.isEmpty || form.configuration.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+    }
+
+    @ViewBuilder private var libraryOptions: some View {
+        @Bindable var edit = form
+        TextField("Server folders, one per line", text: $edit.configuration.folders, axis: .vertical)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+        Toggle("Enabled", isOn: $edit.configuration.enabled)
+        Toggle("Automatic scans", isOn: $edit.configuration.autoScan)
+        Toggle("Watch for changes", isOn: $edit.configuration.watchForChanges)
+        Toggle("Analyze on scan", isOn: $edit.configuration.analyzeOnScan)
+        LabeledContent("Scan interval in minutes") {
+            TextField("Minutes", value: $edit.configuration.scanIntervalMinutes, format: .number)
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+        }
+        LabeledContent("Maximum retries") {
+            TextField("Retries", value: $edit.configuration.maxRetryAttempts, format: .number)
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+        }
+        LabeledContent("Movie batch size") {
+            TextField("Items", value: $edit.configuration.movieRefBatchSize, format: .number)
+                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder private var libraryActions: some View {
+        if form.allows("libraries:scan") {
             Section("Active scans") {
                 Button("Check active scans") { Task { await form.checkScans() } }
                 if let message = form.scanMessage { Text(message) }
@@ -212,7 +295,7 @@ struct ManagementSheet: View {
                 }
             }
         }
-        if !creating, form.allows("libraries:delete") {
+        if form.allows("libraries:delete") {
             Button("Delete library", role: .destructive) { confirmation = .removeLibrary }
         }
     }

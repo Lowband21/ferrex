@@ -28,6 +28,11 @@ final class CatalogFlowTests: XCTestCase {
         let movie: Data
         let hold = FakeJSONServer()
         var exists = false
+        var owner = true
+        var enabled = true
+        var mixedDirectory = false
+        var pages = 0
+        var paginated = false
         var shared = false
         var allowed = true
         var audioAllowed = true
@@ -82,6 +87,17 @@ final class CatalogFlowTests: XCTestCase {
         }
 
         func send(_ request: NativeRequest) async throws -> NativeResponse {
+            if request.path == "api/v1/users/me/permissions" {
+                var root = try object(ClientCoreCorpus.accountPermissions.body)
+                var body = try XCTUnwrap(root["data"] as? [String: Any])
+                body["permissions"] = ["libraries:read": true, "libraries:create": true, "libraries:scan": true]
+                root["data"] = body
+                return NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: root))
+            }
+            if request.path == "api/v1/libraries" {
+                let empty = Data(#"{"status":"success","data":[]}"#.utf8)
+                return NativeResponse(status: 200, body: mixedDirectory ? ClientCoreCorpus.adminLibraries.body : empty)
+            }
             XCTAssertEqual(request.headers["x-ferrex-catalog-version"], "1")
             let target = ["library": library, "item": clip]
             let folder: [String: Any] = ["id": library, "family": "personal_videos", "name": "Journeys",
@@ -90,12 +106,13 @@ final class CatalogFlowTests: XCTestCase {
                                           "title": "Lake", "revision": coverRevision, "available": true, "cover_revision": coverRevision]
             switch request.path {
             case base + "libraries":
+                guard enabled else { return NativeResponse(status: 404, body: Data()) }
                 let ids = exists ? [library] : []
                 var access = scope
                 access["permitted_library_ids"] = ids
                 access["verified_at"] = "2026-01-01T00:00:00Z"
                 access["expires_at"] = "2026-01-02T00:00:00Z"
-                let controls: [String: Any] = ["create": true, "scan": true, "owned": ids]
+                let controls: [String: Any] = ["create": owner, "scan": owner, "owned": owner ? ids : []]
                 return try json(["access": access, "controls": controls, "libraries": exists ? [folder] : []])
             case base + "manage":
                 guard case .json(let bytes) = request.body else { throw NativeRequestError.undecodable }
@@ -128,6 +145,16 @@ final class CatalogFlowTests: XCTestCase {
                 default: throw NativeRequestError.invalidPath
                 }
             case base + "page":
+                pages += 1
+                if paginated, case .json(let bytes) = request.body,
+                   try object(bytes)["cursor"] as? [String: Any] == nil {
+                    let first = LibraryFixtures.id(12)
+                    var entry = summary
+                    entry["target"] = ["library": library, "item": first]
+                    entry["title"] = "Beach"
+                    let cursor: [String: Any] = ["library": library, "revision": coverRevision, "after": first]
+                    return try json(["library": library, "revision": coverRevision, "entries": [entry], "next": cursor])
+                }
                 return try json(["library": library, "revision": coverRevision, "entries": [summary]])
             case base + "changes":
                 let change: [String: Any] = ["target": target, "revision": coverRevision, "removed": false]
@@ -246,7 +273,7 @@ final class CatalogFlowTests: XCTestCase {
     }
 
     // A separate UIKit test window doesn't receive the app's SwiftUI scene
-    // transitions. Drive the same foreground and pause inputs as CatalogHost.
+    // transitions. Drive the same foreground and pause inputs as LibraryScreen.
     @MainActor @Observable
     final class Scene {
         var phase: ScenePhase = .active
@@ -257,7 +284,11 @@ final class CatalogFlowTests: XCTestCase {
         let scene: Scene
 
         var body: some View {
-            CatalogScreen(browser: browser, canPlay: true, phase: scene.phase)
+            if browser.screen.playback != nil {
+                PersonalPlayback(browser: browser, phase: scene.phase)
+            } else if browser.selected != nil {
+                PersonalLibraryContent(browser: browser, layout: .wide, canPlay: true)
+            }
         }
     }
 
@@ -275,6 +306,117 @@ final class CatalogFlowTests: XCTestCase {
     private func containsVideo(_ view: UIView, for engine: AVPlayer) -> Bool {
         if let layer = view.layer as? AVPlayerLayer, layer.player === engine { return true }
         return view.subviews.contains { containsVideo($0, for: engine) }
+    }
+
+    func testReadyLibraryPickerIsScopedAndSwitchingDiscardsPendingDetails() async throws {
+        let server = Server(movie: Data())
+        server.exists = true
+        server.enabled = false
+        let store = BrowseStore(catalog: BrowseFixtureCatalog(), images: BrowseFixtureImages())
+        store.bind(BrowseFixture.authority())
+        let model = store.library
+        await model.loadIfNeeded()
+        let ordinary = model.libraries.map(LibraryChoice.indexed)
+        let disabled = try await server.browser()
+        XCTAssertEqual(LibraryChoice.choices(model.libraries, browser: disabled), ordinary)
+        XCTAssertEqual(LibraryTypeChoice.offered(creating: true, browser: disabled), [.movies, .series])
+        XCTAssertNil(disabled.screen.notice)
+        disabled.close()
+
+        server.enabled = true
+        server.owner = false
+        let browser = try await server.browser()
+        defer { browser.close() }
+        let options = LibraryChoice.choices(model.libraries, browser: browser)
+        let privateRow = try XCTUnwrap(options.first { $0.kind == .personal })
+        XCTAssertEqual(options.count, ordinary.count + 1)
+        XCTAssertEqual(privateRow.name, "Journeys")
+        XCTAssertFalse(browser.canCreate)
+        XCTAssertTrue(browser.managed.isEmpty)
+        XCTAssertFalse(browser.manage(try XCTUnwrap(browser.personalLibraries.first)))
+        XCTAssertEqual(server.pages, 0)
+        await privateRow.select(in: model, browser: browser)
+        XCTAssertEqual(browser.selected?.id, server.library)
+        XCTAssertEqual(server.pages, 1)
+        let title = try XCTUnwrap(browser.screen.page?.titles.first)
+        let visit = browser.screen.visit
+        server.hold.held = ["api/v1/catalog/detail"]
+        let pending = Task { @MainActor in await browser.show(title, from: visit, play: true) }
+        await server.hold.waitForHeldRequest()
+        let next = try XCTUnwrap(ordinary.last)
+        await next.select(in: model, browser: browser)
+        server.hold.release()
+        await pending.value
+        XCTAssertEqual(model.selectedLibrary?.id.value, next.id)
+        XCTAssertNil(browser.selected)
+        XCTAssertNil(browser.screen.page)
+        XCTAssertNil(browser.screen.detail)
+        XCTAssertNil(browser.screen.playback)
+        XCTAssertEqual(server.ranges, 0)
+        XCTAssertFalse(store.viewports.keys(recordedAfter: 0).contains { $0.contains(server.library) })
+        browser.close()
+        XCTAssertEqual(LibraryChoice.choices(model.libraries, browser: browser), ordinary)
+    }
+
+    func testBackFromVideoRevalidatesTheSelectedPageAndLeavingDiscardsIt() async throws {
+        let server = Server(movie: Data())
+        server.exists = true
+        server.paginated = true
+        let browser = try await server.browser()
+        defer { browser.close() }
+        let folder = try XCTUnwrap(browser.personalLibraries.first)
+        await browser.select(folder)
+        XCTAssertTrue(browser.screen.more)
+        await browser.act(.next, shown: browser.screen.visit)
+        let lake = try XCTUnwrap(browser.screen.page?.titles.first)
+        XCTAssertEqual(lake.title, "Lake")
+        await browser.show(lake, from: browser.screen.visit)
+        XCTAssertEqual(browser.screen.detail?.summary.target, lake.target)
+        await browser.act(.back, shown: browser.screen.visit)
+        XCTAssertEqual(server.pages, 3)
+        XCTAssertTrue(browser.screen.earlier)
+        XCTAssertEqual(browser.screen.page?.titles.first?.target, lake.target)
+        browser.deselect()
+        await browser.select(folder)
+        XCTAssertFalse(browser.screen.earlier)
+        XCTAssertEqual(browser.screen.page?.titles.first?.title, "Beach")
+    }
+
+    func testManagementRechecksTheLibraryWithoutLoadingVideos() async throws {
+        let server = Server(movie: Data())
+        server.exists = true
+        let browser = try await server.browser()
+        defer { browser.close() }
+        XCTAssertEqual(LibraryTypeChoice.offered(creating: true, browser: browser), [.movies, .series, .personal])
+        XCTAssertEqual(LibraryTypeChoice.offered(creating: false, browser: browser), [.movies, .series])
+        let source = try XCTUnwrap(server.live?.features)
+        let page = AdministrationListPage(page: .libraries, source: source)
+        // A movie outside this private-only grant must invalidate the
+        // administration list, even with a valid personal directory.
+        server.mixedDirectory = true
+        await page.reload()
+        XCTAssertNil(page.editor(.personalLibrary(server.library), browser: browser))
+        server.mixedDirectory = false
+        await page.reload()
+        XCTAssertNotNil(page.editor(.library(nil)))
+        XCTAssertNil(page.editor(.library(server.library)))
+        XCTAssertNil(page.editor(.personalLibrary(server.library)))
+        let editor = try XCTUnwrap(page.editor(.personalLibrary(server.library), browser: browser))
+        await editor.load()
+        XCTAssertTrue(editor.ready, editor.message ?? "")
+        XCTAssertNil(editor.library)
+        await browser.act(.scan, shown: browser.screen.visit)
+        XCTAssertTrue(browser.screen.notice?.contains("1 changed") == true)
+        await browser.act(.go(.sharing(library: server.library)), shown: browser.screen.visit)
+        XCTAssertEqual(browser.screen.people.first?.username, "viewer")
+        await browser.act(.back, shown: browser.screen.visit)
+        XCTAssertEqual(server.pages, 0)
+        XCTAssertNil(browser.screen.page)
+        server.owner = false
+        await browser.act(.check, shown: browser.screen.visit)
+        XCTAssertTrue(browser.managed.isEmpty)
+        XCTAssertFalse(browser.canCreate)
+        XCTAssertNil(page.editor(.personalLibrary(server.library), browser: browser))
     }
 
     func testOwnerBrowsesDecodesResumesAndLosesAccessWhilePaused() async throws {
@@ -295,7 +437,7 @@ final class CatalogFlowTests: XCTestCase {
         defer { window.isHidden = true; browser.close() }
         let titles = CatalogRoute.titles(library: server.library)
         let detail = CatalogRoute.detail(library: server.library, item: server.clip)
-        await browser.act(.go(titles), shown: browser.screen.visit)
+        await browser.select(try XCTUnwrap(browser.managed.first))
         await browser.act(.scan, shown: browser.screen.visit)
         XCTAssertTrue(browser.screen.notice?.contains("1 changed") == true)
         await browser.act(.go(.sharing(library: server.library)), shown: browser.screen.visit)
@@ -320,8 +462,7 @@ final class CatalogFlowTests: XCTestCase {
         XCTAssertEqual(green.flatMap { UIImage(data: $0)?.size.width }, 56)
         await browser.act(.scan, shown: browser.screen.visit)
         XCTAssertEqual(browser.screen.page?.titles.first, update)
-        await browser.act(.go(detail), shown: browser.screen.visit)
-        await browser.act(.play(replay: false), shown: browser.screen.visit)
+        await browser.show(update, from: browser.screen.visit, play: true)
         let player = try XCTUnwrap(browser.screen.playback, browser.screen.notice ?? "")
         await Task.yield()
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
@@ -558,7 +699,9 @@ final class CatalogFlowTests: XCTestCase {
         server.version = "2"
         await browser.act(.back, shown: browser.screen.visit)
         XCTAssertTrue(browser.screen.libraries.isEmpty)
-        XCTAssertTrue(browser.screen.notice?.contains("compatible") == true)
+        XCTAssertNil(browser.screen.notice)
+        XCTAssertFalse(browser.canCreate)
+        XCTAssertTrue(browser.personalLibraries.isEmpty)
         browser.close()
     }
 }

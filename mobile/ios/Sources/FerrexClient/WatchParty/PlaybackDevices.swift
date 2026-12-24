@@ -239,7 +239,6 @@ private extension WatchParty.Screen {
             return "\(selected)\(prefix) · \(role)\(group.health.label)"
         }
         if let session = device.state.session {
-            if session.controlOnly { return "\(prefix) · Catalog playback" }
             let status: String = switch session.rendering {
             case .playing: "Playing"
             case .paused: "Paused"
@@ -254,4 +253,3 @@ private extension WatchParty.Screen {
         return "\(prefix) · Ready"
     }
 }
-

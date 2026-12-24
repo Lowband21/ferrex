@@ -1,4 +1,5 @@
 import SwiftUI
+import FerrexPresentationFfi
 
 /// The Libraries destination (Android `LibraryDestinationContent` under the
 /// phone Browse header): the library picker with its count, the Wide and
@@ -7,43 +8,74 @@ struct LibraryScreen: View {
     let store: BrowseStore
     let navigator: any BrowseNavigator
     @State private var sheet: LibrarySheet?
-    @State private var catalogShown = false
+    @State private var browser: CatalogBrowser?
+    @State private var personalLayout: BrowseLayout?
+    @Environment(\.scenePhase) private var phase
 
     enum LibrarySheet: String, Identifiable {
-        case chooser, editor, status
+        case chooser, editor, status, personalStatus
         var id: String { rawValue }
     }
 
     var body: some View {
         let model = store.library
+        let current = browser.flatMap { $0.current ? $0 : nil }
+        let folder = current?.selected
         VStack(spacing: 0) {
-            LibraryHeader(model: model) { sheet = $0 }
-            if let features = store.features {
-                Button { catalogShown = true } label: {
-                    Label("Personal Videos & catalog", systemImage: "film.stack")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16).frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(features.session == nil)
-                .accessibilityIdentifier("catalog.open")
-                .fullScreenCover(isPresented: $catalogShown) {
-                    CatalogHost(store: store, features: features, navigator: navigator) { catalogShown = false }
-                }
+            LibraryHeader(model: model, browser: current, personalLayout: $personalLayout) { sheet = $0 }
+            if let folder, let current {
+                PersonalLibraryContent(browser: current, layout: personalLayout ?? model.layout,
+                                       canPlay: store.catalogPlayer?.acceptsCatalogStart == true)
+                    .id(folder.id)
+            } else if model.libraries.isEmpty, current?.personalLibraries.isEmpty == false {
+                BrowseStatusBand(title: "Choose a library").padding(16)
+                Spacer(minLength: 0)
+            } else {
+                LibraryContent(store: store, navigator: navigator)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            LibraryContent(store: store, navigator: navigator)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(BrowsePalette.canvas)
+        .overlay { if folder != nil && phase != .active { Color.black.ignoresSafeArea() } }
         .task(id: store.bindingRevision) { await model.loadIfNeeded() }
+        .task(id: store.features?.session?.generation) {
+            if let browser, browser.current {
+                await browser.watch()
+                return
+            }
+            browser?.close()
+            let caller = navigator.caller
+            guard let features = store.features, let session = features.session else {
+                browser = nil
+                return
+            }
+            let next = features.libraryBrowser { [weak store] in
+                store?.authority == session.scope.authority && navigator.caller == caller &&
+                    store?.catalogPlayer?.presented != true
+            }
+            browser = next
+            await next?.watch()
+        }
+        .onDisappear {
+            if browser?.screen.playback == nil { browser?.close() }
+        }
+        .fullScreenCover(isPresented: Binding(get: { current?.screen.playback != nil }, set: { _ in })) {
+            if let current { PersonalPlayback(browser: current, phase: phase) }
+        }
         .sheet(item: $sheet, onDismiss: {
             // Dismissing the editor without Apply drops the draft (Android Cancel).
             if model.controls.draftDiffers { Task { await model.cancelDraft() } }
         }) { sheet in
             switch sheet {
-            case .chooser: LibraryChooserSheet(model: model)
+            case .chooser: LibraryChooserSheet(model: model, browser: current)
             case .editor: LibraryQueryEditor(model: model)
             case .status: LibraryStatusSheet(model: model, recovery: store.recovery)
+            case .personalStatus:
+                if let browser {
+                    LibraryStatusSheet(model: model, recovery: nil, browser: browser)
+                } else {
+                    Text("The server could not confirm access to this library.")
+                }
             }
         }
     }
@@ -52,14 +84,21 @@ struct LibraryScreen: View {
 /// The Browse header: library and count, layouts, sort and filter, status.
 struct LibraryHeader: View {
     let model: LibraryBrowseModel
+    let browser: CatalogBrowser?
+    @Binding var personalLayout: BrowseLayout?
     let show: @MainActor (LibraryScreen.LibrarySheet) -> Void
 
     var body: some View {
+        let folder = browser?.selected
+        let name = folder?.name ?? model.selectedLibrary?.name
+        let needsSelection = folder == nil && model.libraries.isEmpty && browser?.personalLibraries.isEmpty == false
+        let subtitle = needsSelection ? "" : (folder == nil ? model.countLabel : LibraryTypeChoice.personal.rawValue)
+        let active = folder == nil ? model.layout : (personalLayout ?? model.layout)
         HStack(spacing: 0) {
             Button { show(.chooser) } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text(model.selectedLibrary?.name ?? "Choose library")
+                        Text(name ?? "Choose library")
                             .font(.headline)
                             .foregroundStyle(BrowsePalette.text)
                             .lineLimit(1)
@@ -67,7 +106,7 @@ struct LibraryHeader: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(BrowsePalette.muted)
                     }
-                    Text(model.countLabel)
+                    Text(subtitle)
                         .font(.caption2)
                         .foregroundStyle(BrowsePalette.muted)
                         .lineLimit(1)
@@ -77,22 +116,31 @@ struct LibraryHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(model.libraries.isEmpty)
+            .disabled(model.libraries.isEmpty && browser?.personalLibraries.isEmpty != false)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(model.selectedLibrary.map { "Choose library: \($0.name)" } ?? "Choose library")
-            .accessibilityValue(model.countLabel)
+            .accessibilityLabel(name.map { "Choose library: \($0)" } ?? "Choose library")
+            .accessibilityValue(subtitle)
             .accessibilityAddTraits(.isButton)
             Spacer(minLength: 8)
-            ForEach(BrowseLayout.allCases, id: \.self) { layout in
-                BrowseIconButton(symbol: layout.symbol, label: "\(layout.label) layout",
-                                 selected: model.layout == layout) { model.setLayout(layout) }
+            if !needsSelection {
+                ForEach(BrowseLayout.allCases, id: \.self) { layout in
+                    BrowseIconButton(symbol: layout.symbol, label: "\(layout.label) layout",
+                                     selected: active == layout) {
+                        if folder != nil { personalLayout = layout }
+                        else { model.setLayout(layout) }
+                    }
+                }
+                if folder == nil {
+                    BrowseIconButton(symbol: "line.3.horizontal.decrease", label: "Sort and filter",
+                                     badge: model.controls.applied.activeFilterCount,
+                                     enabled: model.selectedLibrary != nil, value: model.accessibleSummary) { show(.editor) }
+                }
+                BrowseIconButton(symbol: "info.circle", label: "Library status",
+                                 enabled: folder == nil ? model.phase != .unbound : browser?.screen.page != nil) {
+                    show(folder == nil ? .status : .personalStatus)
+                }
+                    .padding(.trailing, 4)
             }
-            BrowseIconButton(symbol: "line.3.horizontal.decrease", label: "Sort and filter",
-                             badge: model.controls.applied.activeFilterCount,
-                             enabled: model.selectedLibrary != nil, value: model.accessibleSummary) { show(.editor) }
-            BrowseIconButton(symbol: "info.circle", label: "Library status",
-                             enabled: model.phase != .unbound) { show(.status) }
-                .padding(.trailing, 4)
         }
         .frame(minHeight: 52)
         .background(BrowsePalette.canvas)
@@ -202,19 +250,26 @@ struct LibraryGrid: View {
     let images: any BrowseImageSource
     let viewportKey: String
     let viewports: BrowseViewportRetention
+    let canOpen: (BrowseCard) -> Bool
+    let canPlay: (BrowseCard) -> Bool
     let onPlay: (@MainActor (BrowseCard) -> Void)?
     let onOpen: @MainActor (BrowseCard) -> Void
     private let restoreTarget: String?
     @State private var scrolledID: String?
 
     init(cards: [BrowseCard], layout: BrowseLayout, images: any BrowseImageSource, viewportKey: String,
-         viewports: BrowseViewportRetention, onPlay: (@MainActor (BrowseCard) -> Void)? = nil,
+         viewports: BrowseViewportRetention,
+         canOpen: @escaping (BrowseCard) -> Bool = { $0.route != nil },
+         canPlay: @escaping (BrowseCard) -> Bool = { $0.route != nil },
+         onPlay: (@MainActor (BrowseCard) -> Void)? = nil,
          onOpen: @escaping @MainActor (BrowseCard) -> Void) {
         self.cards = cards
         self.layout = layout
         self.images = images
         self.viewportKey = viewportKey
         self.viewports = viewports
+        self.canOpen = canOpen
+        self.canPlay = canPlay
         self.onPlay = onPlay
         self.onOpen = onOpen
         let target = viewports.viewport(for: viewportKey)?.target(in: cards.map(\.key))
@@ -259,13 +314,13 @@ struct LibraryGrid: View {
 
     /// The card's Play, when a player owner is injected and the card opens details.
     private func playAction(_ card: BrowseCard) -> (@MainActor () -> Void)? {
-        guard card.route != nil, let onPlay else { return nil }
+        guard canPlay(card), let onPlay else { return nil }
         return { onPlay(card) }
     }
 
     /// The card's open action, or nil when it has no detail route.
     private func openAction(_ card: BrowseCard) -> (@MainActor () -> Void)? {
-        guard card.route != nil else { return nil }
+        guard canOpen(card) else { return nil }
         let onOpen = self.onOpen
         return { onOpen(card) }
     }
@@ -279,28 +334,31 @@ struct LibraryGrid: View {
 /// The permitted libraries; choosing one selects its kind.
 struct LibraryChooserSheet: View {
     let model: LibraryBrowseModel
+    let browser: CatalogBrowser?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let choices = LibraryChoice.choices(model.libraries, browser: browser)
+        let activeID = browser?.selected?.id ?? model.selectedLibrary?.id.value
         NavigationStack {
             List {
-                if model.libraries.isEmpty {
+                if choices.isEmpty {
                     Text("No permitted libraries are available.")
                         .foregroundStyle(BrowsePalette.muted)
                         .listRowBackground(Color.clear)
                 }
-                ForEach(model.libraries) { library in
-                    let chosen = library == model.selectedLibrary
+                ForEach(choices) { library in
+                    let chosen = library.id == activeID
                     Button {
-                        Task { await model.selectLibrary(library) }
+                        if !chosen { Task { await library.select(in: model, browser: browser) } }
                         dismiss()
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(library.name)
                                     .foregroundStyle(chosen ? BrowsePalette.accent : BrowsePalette.text)
-                                if library.name.caseInsensitiveCompare(library.kind.label) != .orderedSame {
-                                    Text(library.kind.label)
+                                if library.name.caseInsensitiveCompare(library.kind.rawValue) != .orderedSame {
+                                    Text(library.kind.rawValue)
                                         .font(.caption)
                                         .foregroundStyle(BrowsePalette.muted)
                                 }
@@ -338,6 +396,7 @@ struct LibraryChooserSheet: View {
 struct LibraryStatusSheet: View {
     let model: LibraryBrowseModel
     let recovery: (any BrowseRecoveryActions)?
+    var browser: CatalogBrowser? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var working = false
 
@@ -346,31 +405,45 @@ struct LibraryStatusSheet: View {
         let library = model.selectedLibrary
         NavigationStack {
             List {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(copy.title)
-                            .font(.headline)
-                            .foregroundStyle(copy.isRecoverableError ? BrowsePalette.error
-                                             : copy.isStale ? BrowsePalette.warning : BrowsePalette.text)
-                        Text(copy.detail)
-                            .font(.subheadline)
-                            .foregroundStyle(BrowsePalette.muted)
+                if let browser {
+                    if let selected = browser.selected {
+                        Section {
+                            LabeledContent("Library", value: selected.name).listRowBackground(Color.clear)
+                            LabeledContent("Type", value: LibraryTypeChoice.personal.rawValue).listRowBackground(Color.clear)
+                            actionRow("Refresh", symbol: "arrow.clockwise") {
+                                await browser.act(.refresh, shown: browser.screen.visit)
+                            }
+                        }
+                    } else {
+                        Text("The server could not confirm access to this library.")
                     }
-                    .accessibilityElement(children: .combine)
-                    .listRowBackground(Color.clear)
-                    if let library {
-                        LabeledContent("Library", value: library.name).listRowBackground(Color.clear)
-                        LabeledContent("Browse", value: model.countLabel).listRowBackground(Color.clear)
+                } else {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(copy.title)
+                                .font(.headline)
+                                .foregroundStyle(copy.isRecoverableError ? BrowsePalette.error
+                                                 : copy.isStale ? BrowsePalette.warning : BrowsePalette.text)
+                            Text(copy.detail)
+                                .font(.subheadline)
+                                .foregroundStyle(BrowsePalette.muted)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .listRowBackground(Color.clear)
+                        if let library {
+                            LabeledContent("Library", value: library.name).listRowBackground(Color.clear)
+                            LabeledContent("Browse", value: model.countLabel).listRowBackground(Color.clear)
+                        }
+                        if let error = model.listError {
+                            Text(error).foregroundStyle(BrowsePalette.error).listRowBackground(Color.clear)
+                        }
                     }
-                    if let error = model.listError {
-                        Text(error).foregroundStyle(BrowsePalette.error).listRowBackground(Color.clear)
-                    }
-                }
-                Section("Recovery") {
-                    actionRow("Retry sync", symbol: "arrow.clockwise") { await model.retrySync() }
-                    ForEach(recovery?.actions(for: library) ?? [], id: \.self) { action in
-                        actionRow(action.label, symbol: action.symbol) {
-                            await recovery?.perform(action, library: library)
+                    Section("Recovery") {
+                        actionRow("Retry sync", symbol: "arrow.clockwise") { await model.retrySync() }
+                        ForEach(recovery?.actions(for: library) ?? [], id: \.self) { action in
+                            actionRow(action.label, symbol: action.symbol) {
+                                await recovery?.perform(action, library: library)
+                            }
                         }
                     }
                 }

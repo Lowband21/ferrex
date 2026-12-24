@@ -557,7 +557,7 @@ public final class AdministrationListPage {
 
     /// Capture the generation that produced this row at selection time.
     /// SwiftUI may not present the sheet until a different login is ready.
-    func editor(_ target: ManagementTarget) -> ManagementForm? {
+    func editor(_ target: ManagementTarget, browser: CatalogBrowser? = nil) -> ManagementForm? {
         guard state == .loaded, isCurrent(), let source = source as? LiveFeatureData,
               let session = loadedSession, session.fullAccess, source.session == session else { return nil }
         switch (page, target) {
@@ -565,6 +565,9 @@ public final class AdministrationListPage {
             if let id, !users.contains(where: { $0.id == id }) { return nil }
         case (.libraries, .library(let id)):
             if let id, !libraries.contains(where: { $0.id == id }) { return nil }
+        case (.libraries, .personalLibrary(let id)):
+            guard let browser, browser.belongs(to: source), let folder = browser.managed.first(where: { $0.id == id }),
+                  browser.manage(folder) else { return nil }
         case (.security, .security): break
         default: return nil
         }
