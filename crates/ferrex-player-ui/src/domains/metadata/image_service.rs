@@ -34,7 +34,7 @@ pub enum LoadState {
     Loading,
     Loaded(Handle),
     Failed(String),
-    Pending,
+    Pending { retry_after: Duration },
 }
 
 #[derive(Debug)]
@@ -51,20 +51,23 @@ pub struct ImageEntry {
     pub estimated_bytes: ByteSize,
 }
 
+#[derive(Debug)]
+struct ActiveDownload {
+    started: Instant,
+    ready: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct UnifiedImageService {
     // Single cache for all images
     cache: Arc<DashMap<ImageRequest, ImageEntry>>,
     authority_epoch: Arc<AtomicU64>,
 
-    // Ready immutable blob tokens keyed by request (v2 image pipeline).
-    ready_tokens: Arc<DashMap<ImageRequest, String>>,
-
     // Priority queue for pending loads (using u8 priority, higher is better)
     queue: Arc<Mutex<PriorityQueue<ImageRequest, u8>>>,
 
     // Currently loading requests
-    loading: Arc<DashMap<ImageRequest, Instant>>,
+    loading: Arc<DashMap<ImageRequest, ActiveDownload>>,
 
     // Channel for wake-up signals to notify loader of new requests
     load_sender: mpsc::UnboundedSender<()>,
@@ -120,7 +123,6 @@ impl UnifiedImageService {
         let service = Self {
             cache: Arc::new(DashMap::new()),
             authority_epoch: Arc::new(AtomicU64::new(0)),
-            ready_tokens: Arc::new(DashMap::new()),
             queue: Arc::new(Mutex::new(PriorityQueue::new())),
             loading: Arc::new(DashMap::new()),
             load_sender,
@@ -146,6 +148,11 @@ impl UnifiedImageService {
     }
 
     pub fn revoke_content_access(&self) {
+        // Admission and revocation share this lock. A retired loader can
+        // neither consume the next account's demand nor leave Loading
+        // entries behind after we have cleared the old account.
+        let mut queue =
+            self.queue.lock().unwrap_or_else(|err| err.into_inner());
         self.authority_epoch.fetch_add(1, Ordering::AcqRel);
         let requests: Vec<_> = self
             .inflight_cancellers
@@ -156,11 +163,9 @@ impl UnifiedImageService {
             self.cancel_inflight(&request);
         }
         self.cache.clear();
-        self.ready_tokens.clear();
         self.loading.clear();
-        if let Ok(mut queue) = self.queue.lock() {
-            queue.clear();
-        }
+        queue.clear();
+        drop(queue);
         if let Ok(mut analysis) = self.theater_plate_analysis_cache.lock() {
             *analysis = TheaterPlateAnalysisCache::default();
         }
@@ -190,22 +195,26 @@ impl UnifiedImageService {
         }
     }
 
-    pub fn set_ready_token(&self, request: &ImageRequest, token: String) {
-        self.ready_tokens.insert(request.clone(), token);
-        // Clear pending throttle so an SSE notification can trigger an immediate fetch.
-        if let Some(mut entry) = self.cache.get_mut(request)
-            && matches!(entry.state, LoadState::Pending)
-        {
-            entry.last_failure = None;
+    /// Events cover the entire authorized catalog. Wake only requests the
+    /// player made. An event may arrive before an older Pending response.
+    pub fn image_ready(&self, request: ImageRequest) {
+        if let Some(mut active) = self.loading.get_mut(&request) {
+            active.ready = true;
+            return;
         }
-    }
-
-    pub fn ready_token(&self, request: &ImageRequest) -> Option<String> {
-        self.ready_tokens.get(request).map(|t| t.value().clone())
-    }
-
-    pub fn clear_ready_token(&self, request: &ImageRequest) {
-        self.ready_tokens.remove(request);
+        let retry = self.cache.get_mut(&request).is_some_and(|mut entry| {
+            match entry.state {
+                LoadState::Pending { .. } => {
+                    entry.last_failure = None;
+                    true
+                }
+                LoadState::Failed(_) => true,
+                _ => false,
+            }
+        });
+        if retry {
+            self.request_image(request);
+        }
     }
 
     /// Maximum allowed concurrent loads for the unified image service.
@@ -336,7 +345,7 @@ impl UnifiedImageService {
             }
 
             let is_failed = matches!(entry.state, LoadState::Failed(_));
-            let is_pending = matches!(entry.state, LoadState::Pending);
+            let is_pending = matches!(entry.state, LoadState::Pending { .. });
             let is_failed_404 = matches!(entry.state, LoadState::Failed(ref err) if err.contains("404"));
 
             // For non-404 errors respect the max retry limit
@@ -360,18 +369,19 @@ impl UnifiedImageService {
             if (is_failed || is_pending)
                 && let Some(last_failure) = entry.last_failure
             {
-                let throttle = if is_failed_404 {
-                    // retry_count reflects the count before this request; cap growth
-                    let exp = entry.retry_count.min(4) as u32; // 2^0..2^4
-                    let base_ms: u64 = 750;
-                    let backoff_ms = base_ms.saturating_mul(1u64 << exp);
-                    std::cmp::min(backoff_ms, 8_000)
-                } else {
-                    IMAGE_RETRY_THROTTLE.as_millis() as u64
-                };
-                if now.duration_since(last_failure)
-                    < std::time::Duration::from_millis(throttle)
-                {
+                let throttle =
+                    if let LoadState::Pending { retry_after } = entry.state {
+                        retry_after
+                    } else if is_failed_404 {
+                        // retry_count reflects the count before this request; cap growth
+                        let exp = entry.retry_count.min(4) as u32; // 2^0..2^4
+                        let base_ms: u64 = 750;
+                        let backoff_ms = base_ms.saturating_mul(1u64 << exp);
+                        Duration::from_millis(backoff_ms.min(8_000))
+                    } else {
+                        IMAGE_RETRY_THROTTLE
+                    };
+                if now.duration_since(last_failure) < throttle {
                     entry.last_accessed = now;
                     return;
                 }
@@ -384,24 +394,10 @@ impl UnifiedImageService {
             entry.last_accessed = now;
         }
 
-        // Check if already loading
-        if self.loading.contains_key(&request) {
-            return;
-        }
-
-        // Add to queue or adjust priority
         if let Ok(mut queue) = self.queue.lock() {
-            // If this image previously failed, demote its priority to the back
-            // of the queue to avoid starving fresh images. Use an even lower
-            // priority than Background where possible.
-            // let is_failed_entry = self
-            //     .cache
-            //     .get(&request)
-            //     .map(|entry| matches!(entry.state, LoadState::Failed(_)))
-            //     .unwrap_or(false);
-
-            // // Normal priorities are 1..=3; use 0 for failed retries to push
-            // // them behind everything else.
+            if self.loading.contains_key(&request) || self.is_loaded(&request) {
+                return;
+            }
             let requested_priority = request.priority.weight();
             // let effective_priority: u8 = if is_failed_entry {
             //     1
@@ -410,29 +406,7 @@ impl UnifiedImageService {
             // };
 
             if let Some(&existing_priority) = queue.get_priority(&request) {
-                // If we have a failed entry, force a demotion to the lowest
-                // effective priority so it doesn't jump the line. Otherwise
-                // only upgrade if the caller requested a higher priority.
-                // if is_failed_entry {
-                //     if existing_priority != effective_priority {
-                //         queue.change_priority(&request, effective_priority);
-                //         match self.load_sender.send(()) {
-                //             Ok(_) => log::debug!(
-                //                 "Sent wake-up signal for failed-request demotion"
-                //             ),
-                //             Err(e) => log::error!(
-                //                 "Failed to send wake-up signal: {:?}",
-                //                 e
-                //             ),
-                //         }
-                //     }
-                // } else
                 if requested_priority > existing_priority {
-                    /*
-                    log::debug!("Upgrading priority for {:?} from {} to {} ({})",
-                               request.media_id, existing_priority, requested_priority,
-                               if requested_priority == 3 { "VISIBLE" } else if requested_priority == 2 { "PRELOAD" } else { "BACKGROUND" });
-                     */
                     queue.change_priority(&request, requested_priority);
                     // Send wake-up signal to notify loader of priority change
                     match self.load_sender.send(()) {
@@ -465,7 +439,13 @@ impl UnifiedImageService {
 
     pub fn mark_loading(&self, request: &ImageRequest) {
         let now = std::time::Instant::now();
-        self.loading.insert(request.clone(), now);
+        self.loading.insert(
+            request.clone(),
+            ActiveDownload {
+                started: now,
+                ready: false,
+            },
+        );
         let (
             existing_hint,
             existing_retry_count,
@@ -510,8 +490,6 @@ impl UnifiedImageService {
         handle: Handle,
         estimated_bytes: u64,
     ) {
-        self.clear_ready_token(request);
-        self.loading.remove(request);
         let now = std::time::Instant::now();
 
         let (
@@ -552,7 +530,7 @@ impl UnifiedImageService {
                 estimated_bytes: ByteSize::from_bytes(estimated_bytes),
             },
         );
-        self.clear_inflight_cancel(request);
+        self.finish_request(request);
 
         self.adjust_resident_bytes(
             prev_estimated_bytes.as_bytes(),
@@ -573,9 +551,6 @@ impl UnifiedImageService {
     }
 
     pub fn mark_failed(&self, request: &ImageRequest, error: String) {
-        self.clear_ready_token(request);
-        self.loading.remove(request);
-
         // Check if this is a 404 error (image doesn't exist on server)
         let is_404 = error.contains("404");
 
@@ -644,12 +619,13 @@ impl UnifiedImageService {
                 if is_404 { " [404]" } else { "" }
             );
         }
-        self.clear_inflight_cancel(request);
+        self.finish_request(request);
     }
 
-    pub fn mark_pending(&self, request: &ImageRequest) {
-        self.clear_ready_token(request);
-        self.loading.remove(request);
+    pub fn mark_pending(&self, request: &ImageRequest, retry_after_ms: u64) {
+        // A readiness event can still wake the request immediately.
+        let retry_after =
+            Duration::from_millis(retry_after_ms).max(IMAGE_RETRY_THROTTLE);
 
         let now = std::time::Instant::now();
         match self.cache.get_mut(request) {
@@ -663,7 +639,7 @@ impl UnifiedImageService {
                     );
                     entry.estimated_bytes = ByteSize::ZERO;
                 }
-                entry.state = LoadState::Pending;
+                entry.state = LoadState::Pending { retry_after };
                 entry.last_accessed = now;
                 entry.last_failure = Some(now);
             }
@@ -671,7 +647,7 @@ impl UnifiedImageService {
                 self.cache.insert(
                     request.clone(),
                     ImageEntry {
-                        state: LoadState::Pending,
+                        state: LoadState::Pending { retry_after },
                         last_accessed: now,
                         loaded_at: None,
                         requested_at: Some(now),
@@ -685,7 +661,9 @@ impl UnifiedImageService {
                 );
             }
         }
-        self.clear_inflight_cancel(request);
+        if self.finish_request(request) {
+            self.image_ready(request.clone());
+        }
     }
 
     pub fn flag_first_display_hint(
@@ -716,46 +694,34 @@ impl UnifiedImageService {
     }
 
     pub fn mark_cancelled(&self, request: &ImageRequest) {
-        self.clear_ready_token(request);
-        self.loading.remove(request);
         let _ = self.remove_entry_and_account(request);
-        self.clear_inflight_cancel(request);
+        self.finish_request(request);
     }
 
-    /// Pop up to `max` queued requests (highest priority first) for manifest lookup.
-    ///
-    /// This removes requests from the queue temporarily; callers should requeue
-    /// any requests they still want to download after manifest processing.
-    pub fn take_manifest_batch(&self, max: usize) -> Vec<ImageRequest> {
-        let Ok(mut queue) = self.queue.lock() else {
-            return Vec::new();
-        };
-
-        let mut batch = Vec::with_capacity(max);
-        let mut skipped = Vec::new();
-
-        while batch.len() < max {
-            let Some((req, prio)) = queue.pop() else {
-                break;
-            };
-            if self.loading.contains_key(&req) {
-                skipped.push((req, prio));
-                continue;
-            }
-            batch.push(req);
+    pub(super) fn start_download(
+        &self,
+        epoch: u64,
+    ) -> Option<(ImageRequest, oneshot::Receiver<()>)> {
+        let mut queue = self.queue.lock().ok()?;
+        if epoch != self.authority_epoch() {
+            return None;
         }
-
-        // Restore any items we skipped due to being in-flight.
-        for (req, prio) in skipped {
-            queue.push(req, prio);
-        }
-
-        batch
+        let request = self.dequeue(&mut queue)?;
+        self.mark_loading(&request);
+        let (tx, rx) = oneshot::channel();
+        self.register_inflight_cancel(&request, tx);
+        Some((request, rx))
     }
 
     pub fn get_next_request(&self) -> Option<ImageRequest> {
         let mut queue = self.queue.lock().ok()?;
+        self.dequeue(&mut queue)
+    }
 
+    fn dequeue(
+        &self,
+        queue: &mut PriorityQueue<ImageRequest, u8>,
+    ) -> Option<ImageRequest> {
         // Enforce concurrency cap strictly
         if self.loading.len() >= self.max_concurrent.load(Ordering::SeqCst) {
             return None;
@@ -846,10 +812,10 @@ impl UnifiedImageService {
         for entry in self.cache.iter() {
             if now.duration_since(entry.last_accessed) > max_age
                 && (matches!(entry.state, LoadState::Failed(_))
-                    || matches!(entry.state, LoadState::Pending)
+                    || matches!(entry.state, LoadState::Pending { .. })
                     || (matches!(entry.state, LoadState::Loading)
                         && self.loading.get(entry.key()).is_none_or(|start| {
-                            now.duration_since(*start)
+                            now.duration_since(start.started)
                                 > std::time::Duration::from_secs(30)
                         })))
             {
@@ -1072,7 +1038,7 @@ impl UnifiedImageService {
         &self,
         request: &ImageRequest,
     ) -> Option<Instant> {
-        self.loading.get(request).map(|entry| *entry.value())
+        self.loading.get(request).map(|entry| entry.started)
     }
 
     /// Helper: check if a request is queued.
@@ -1167,9 +1133,15 @@ impl UnifiedImageService {
         self.inflight_cancellers.insert(request.clone(), sender);
     }
 
-    /// Clear a cancellation handle once the in-flight operation completes.
-    pub fn clear_inflight_cancel(&self, request: &ImageRequest) {
+    /// The loader can drain the last wake before a UI result frees a
+    /// slot. Signal again if more images are waiting to be admitted.
+    fn finish_request(&self, request: &ImageRequest) -> bool {
         self.inflight_cancellers.remove(request);
+        let active = self.loading.remove(request);
+        if active.is_some() && self.queue_len() > 0 {
+            let _ = self.load_sender.send(());
+        }
+        active.is_some_and(|(_, load)| load.ready)
     }
 
     /// Request cancellation of an in-flight download; returns true if a signal was sent.
@@ -1310,7 +1282,70 @@ mod tests {
     }
 
     #[test]
-    fn account_revocation_drops_resident_art_tokens_and_pending_downloads() {
+    fn image_ready_wakes_a_probe_held_by_the_server_retry_interval() {
+        let (service, _wake) = UnifiedImageService::new(2);
+        let image = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        service.mark_loading(&image);
+        service.mark_pending(&image, 10_000);
+        service.cache.get_mut(&image).unwrap().last_failure =
+            Some(std::time::Instant::now() - Duration::from_secs(2));
+        service.request_image(image.clone());
+        assert!(service.get_next_request().is_none());
+        service.image_ready(image.clone());
+        assert_eq!(service.get_next_request().as_ref(), Some(&image));
+    }
+
+    #[test]
+    fn ready_events_only_wake_a_requested_image_even_when_the_probe_is_late() {
+        let (service, _rx) = UnifiedImageService::new(2);
+        let image = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        service.image_ready(image.clone());
+        assert!(
+            service.get_next_request().is_none(),
+            "unrelated library activity"
+        );
+        service.mark_loading(&image);
+        service.image_ready(image.clone());
+        assert!(service.get_next_request().is_none(), "no double download");
+        service.mark_pending(&image, 60_000);
+        assert_eq!(service.get_next_request(), Some(image.clone()));
+        service.mark_loading(&image);
+        service.mark_loaded(&image, rgba_handle(1, 1), 4);
+        service.image_ready(image);
+        assert!(service.get_next_request().is_none(), "loaded art stays put");
+    }
+
+    #[test]
+    fn retired_loader_cannot_take_a_new_accounts_request() {
+        let (service, _wake) = UnifiedImageService::new(2);
+        let image = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        let old = service.authority_epoch();
+        service.request_image(image.clone());
+        let (_, mut first) = service.start_download(old).unwrap();
+        service.revoke_content_access();
+        assert_eq!(first.try_recv(), Ok(()));
+
+        service.request_image(image.clone());
+        assert!(service.start_download(old).is_none());
+        let (admitted, _rx) =
+            service.start_download(service.authority_epoch()).unwrap();
+        assert_eq!(admitted, image);
+        service.request_image(image.clone());
+        assert!(!service.is_queued(&image));
+        assert!(service.is_loading(&image));
+    }
+
+    #[test]
+    fn account_revocation_drops_resident_art_and_pending_downloads() {
         let (service, _receiver) = UnifiedImageService::new(4);
         let request = ImageRequest::new(
             Uuid::new_v4(),
@@ -1318,14 +1353,12 @@ mod tests {
         );
         let epoch = service.authority_epoch();
         service.mark_loaded(&request, rgba_handle(1, 1), 4);
-        service.set_ready_token(&request, "private-token".into());
         let (sender, mut receiver) = tokio::sync::oneshot::channel();
         service.register_inflight_cancel(&request, sender);
         assert!(service.get(&request).is_some());
         service.revoke_content_access();
         assert_ne!(service.authority_epoch(), epoch);
         assert!(service.get(&request).is_none());
-        assert!(service.ready_token(&request).is_none());
         assert!(receiver.try_recv().is_ok());
         assert!(service.get_next_request().is_none());
     }

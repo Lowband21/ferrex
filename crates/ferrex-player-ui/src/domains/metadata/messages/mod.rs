@@ -19,9 +19,10 @@ pub enum MetadataMessage {
 
     // Image loading
     UnifiedImageLoaded(ImageRequest, iced::widget::image::Handle, u64, u64),
-    UnifiedImageLoadFailed(ImageRequest, String),
-    UnifiedImageCancelled(ImageRequest),
-    ImageBlobReady(ImageRequest, String),
+    UnifiedImageLoadFailed(ImageRequest, String, u64),
+    UnifiedImageCancelled(ImageRequest, u64),
+    UnifiedImagePending(ImageRequest, u64, u64),
+    ImageBlobReady(ImageRequest),
 
     NoOp,
 }
@@ -36,13 +37,16 @@ impl MetadataMessage {
             MetadataMessage::UnifiedImageLoaded(_, _, _, _) => {
                 "Metadata::UnifiedImageLoaded"
             }
-            MetadataMessage::UnifiedImageLoadFailed(_, _) => {
+            MetadataMessage::UnifiedImageLoadFailed(..) => {
                 "Metadata::UnifiedImageLoadFailed"
             }
-            MetadataMessage::UnifiedImageCancelled(_) => {
+            MetadataMessage::UnifiedImageCancelled(..) => {
                 "Metadata::UnifiedImageCancelled"
             }
-            MetadataMessage::ImageBlobReady(_, _) => "Metadata::ImageBlobReady",
+            MetadataMessage::UnifiedImagePending(..) => {
+                "Metadata::UnifiedImagePending"
+            }
+            MetadataMessage::ImageBlobReady(_) => "Metadata::ImageBlobReady",
             MetadataMessage::SeriesSortingCompleted(_) => {
                 "Metadata::SeriesSortingCompleted"
             }
@@ -69,19 +73,23 @@ impl std::fmt::Debug for MetadataMessage {
                 "Metadata::UnifiedImageLoaded({:?}, <handle>, {} bytes est.)",
                 req, estimated_bytes
             ),
-            Self::UnifiedImageLoadFailed(req, err) => f
+            Self::UnifiedImageLoadFailed(req, err, _) => f
                 .debug_tuple("Metadata::UnifiedImageLoadFailed")
                 .field(req)
                 .field(err)
                 .finish(),
-            Self::UnifiedImageCancelled(req) => f
+            Self::UnifiedImageCancelled(req, _) => f
                 .debug_tuple("Metadata::UnifiedImageCancelled")
                 .field(req)
                 .finish(),
-            Self::ImageBlobReady(req, token) => f
+            Self::UnifiedImagePending(req, retry, _) => f
+                .debug_tuple("Metadata::UnifiedImagePending")
+                .field(req)
+                .field(retry)
+                .finish(),
+            Self::ImageBlobReady(req) => f
                 .debug_tuple("Metadata::ImageBlobReady")
                 .field(req)
-                .field(token)
                 .finish(),
             Self::SeriesSortingCompleted(series) => write!(
                 f,

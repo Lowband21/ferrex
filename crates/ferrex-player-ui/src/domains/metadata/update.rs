@@ -64,18 +64,25 @@ pub fn update_metadata_for_context<C>(
 where
     C: MetadataUpdateContext + 'static,
 {
+    // Check again when the UI handles the result. A new sign-in can
+    // already be loading the same image after this message was sent.
     match message {
+        MetadataMessage::UnifiedImageLoaded(.., epoch)
+        | MetadataMessage::UnifiedImageLoadFailed(.., epoch)
+        | MetadataMessage::UnifiedImageCancelled(_, epoch)
+        | MetadataMessage::UnifiedImagePending(.., epoch)
+            if epoch
+                != MetadataUpdateContext::image_service(context)
+                    .authority_epoch() =>
+        {
+            FoundationUpdateResult::task(Task::none())
+        }
         MetadataMessage::UnifiedImageLoaded(
             request,
             handle,
             estimated_bytes,
-            authority_epoch,
+            _,
         ) => {
-            if MetadataUpdateContext::image_service(context).authority_epoch()
-                != authority_epoch
-            {
-                return FoundationUpdateResult::task(Task::none());
-            }
             let task = handle_unified_image_loaded(
                 context,
                 request,
@@ -90,23 +97,25 @@ where
             };
             FoundationUpdateResult::task(task)
         }
-        MetadataMessage::UnifiedImageLoadFailed(request, error) => {
+        MetadataMessage::UnifiedImageLoadFailed(request, error, _) => {
             FoundationUpdateResult::task(
                 handle_unified_image_load_failed(context, request, error)
                     .map(C::metadata_message),
             )
         }
-        MetadataMessage::UnifiedImageCancelled(request) => {
+        MetadataMessage::UnifiedImageCancelled(request, _) => {
             FoundationUpdateResult::task(
                 handle_unified_image_cancelled(context, request)
                     .map(C::metadata_message),
             )
         }
-        MetadataMessage::ImageBlobReady(request, token) => {
+        MetadataMessage::UnifiedImagePending(request, retry_after_ms, _) => {
             MetadataUpdateContext::image_service(context)
-                .set_ready_token(&request, token);
-            MetadataUpdateContext::image_service(context)
-                .request_image(request);
+                .mark_pending(&request, retry_after_ms);
+            FoundationUpdateResult::task(Task::none())
+        }
+        MetadataMessage::ImageBlobReady(request) => {
+            MetadataUpdateContext::image_service(context).image_ready(request);
             FoundationUpdateResult::task(Task::none())
         }
         MetadataMessage::InitializeService => {

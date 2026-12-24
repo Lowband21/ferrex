@@ -27,6 +27,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 
     subs.push(
         super::image_loading_subscription::image_loading(
+            state.image_service.authority_epoch(),
             Arc::clone(&state.api_service),
             state.server_url.clone(),
             Arc::clone(&state.image_receiver),

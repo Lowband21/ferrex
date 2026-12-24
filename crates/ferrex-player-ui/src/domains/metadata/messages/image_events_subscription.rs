@@ -120,7 +120,8 @@ impl ImageEvents {
 
         let event = decode_image_ready_event(&msg.data).ok()?;
         let request = ImageRequest::new(event.iid, event.imz);
-        Some(MetadataMessage::ImageBlobReady(request, event.token))
+        // Readiness only wakes a queue. Every disk or blob read needs a fresh manifest.
+        Some(MetadataMessage::ImageBlobReady(request))
     }
 }
 

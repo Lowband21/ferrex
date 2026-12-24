@@ -10,9 +10,9 @@ use crate::infra::{cache::PlayerDiskImageCache, services::api::ApiService};
 
 use ferrex_core::api::routes::{utils::replace_param, v1};
 use ferrex_core::player_prelude::{
-    ImageManifestItem, ImageManifestRequest, ImageManifestStatus,
-    TheaterPlateAnalyzer, TheaterPlateImage, TheaterPlateSourceContext,
-    TheaterPlateViewport,
+    ImageManifestItem, ImageManifestRequest, ImageManifestResponse,
+    ImageManifestStatus, TheaterPlateAnalyzer, TheaterPlateImage,
+    TheaterPlateSourceContext, TheaterPlateViewport,
 };
 
 use ferrex_model::ImageRequest;
@@ -24,13 +24,14 @@ use futures::{
 };
 
 use iced::Subscription;
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{OwnedMutexGuard, Semaphore, mpsc::UnboundedReceiver};
+#[cfg(test)]
 use uuid::Uuid;
 
 /// Creates a subscription for loading images from the server
 pub(crate) fn image_loading(
+    epoch: u64,
     api_service: Arc<dyn ApiService>,
     server_url: String,
     receiver: ImageWakeReceiver,
@@ -39,7 +40,7 @@ pub(crate) fn image_loading(
     // Subscription data that includes both ID and context
     #[derive(Debug, Clone)]
     struct ImageLoaderSubscription {
-        id: u64,
+        epoch: u64,
         api_service: Arc<dyn ApiService>,
         server_url: String,
         receiver: ImageWakeReceiver,
@@ -48,20 +49,20 @@ pub(crate) fn image_loading(
 
     impl PartialEq for ImageLoaderSubscription {
         fn eq(&self, other: &Self) -> bool {
-            self.id == other.id && self.server_url == other.server_url
+            self.epoch == other.epoch && self.server_url == other.server_url
         }
     }
     impl Eq for ImageLoaderSubscription {}
 
     impl std::hash::Hash for ImageLoaderSubscription {
         fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            self.id.hash(state);
+            self.epoch.hash(state);
             self.server_url.hash(state);
         }
     }
 
     let subscription = ImageLoaderSubscription {
-        id: 1, // Static ID for singleton subscription
+        epoch,
         api_service,
         server_url,
         receiver,
@@ -82,6 +83,7 @@ pub(crate) fn image_loading(
         ))]
         profiling::scope!("ImageLoaderSubscription");
         image_loader_stream_concurrent(
+            sub.epoch,
             Arc::clone(&sub.api_service),
             sub.server_url.clone(),
             Arc::clone(&sub.receiver),
@@ -214,6 +216,7 @@ async fn decode_off_runtime(
 }
 
 fn image_loader_stream_concurrent(
+    epoch: u64,
     api_service: Arc<dyn ApiService>,
     server_url: String,
     receiver: ImageWakeReceiver,
@@ -224,6 +227,7 @@ fn image_loader_stream_concurrent(
     // before checking the queue so demand during the handoff is also seen.
     stream::once(receiver.lock_owned()).flat_map(move |receiver| {
         run_image_loader(
+            epoch,
             api_service.clone(),
             server_url.clone(),
             receiver,
@@ -232,408 +236,259 @@ fn image_loader_stream_concurrent(
     })
 }
 
+// Only requests admitted to the pool share a manifest. A fresh response
+// under this login is required even when the bytes are cached on disk.
+const MANIFEST_BATCH: usize = 16;
+type Downloads = FuturesUnordered<tokio::task::JoinHandle<MetadataMessage>>;
+
+struct ImageSource {
+    epoch: u64,
+    api: Arc<dyn ApiService>,
+    server_url: String,
+    disk_cache: Option<Arc<PlayerDiskImageCache>>,
+}
+
+fn status_for<'a>(
+    manifest: &'a ImageManifestResponse,
+    request: &ImageRequest,
+) -> Option<&'a ImageManifestStatus> {
+    // Both fields must match exactly, independent of response order.
+    // An absent or ambiguous result cannot authorize a disk read.
+    let mut matches = manifest
+        .results
+        .iter()
+        .filter(|item| item.iid == request.iid && item.imz == request.size);
+    let status = &matches.next()?.status;
+    matches.next().is_none().then_some(status)
+}
+
+impl ImageSource {
+    async fn manifest(
+        self: Arc<Self>,
+        requests: Vec<ImageManifestItem>,
+    ) -> Result<Arc<ImageManifestResponse>, String> {
+        if self.server_url.is_empty() {
+            return Err("Content access verification requires a server".into());
+        }
+        self.api
+            .post_image_manifest(ImageManifestRequest { requests })
+            .await
+            .map(Arc::new)
+            .map_err(|error| format!("Image manifest failed: {error}"))
+    }
+
+    fn fill_slots(
+        self: &Arc<Self>,
+        service: &Arc<UnifiedImageService>,
+        inflight: &mut Downloads,
+        cap: usize,
+    ) {
+        use futures::FutureExt;
+        while inflight.len() < cap {
+            let slots = (cap - inflight.len()).min(MANIFEST_BATCH);
+            let epoch = self.epoch;
+            let mut batch = Vec::with_capacity(slots);
+            for _ in 0..slots {
+                let Some(item) = service.start_download(epoch) else {
+                    break;
+                };
+                batch.push(item);
+            }
+            if batch.is_empty() {
+                break;
+            }
+
+            let items = batch
+                .iter()
+                .map(|(r, _)| ImageManifestItem {
+                    iid: r.iid,
+                    imz: r.size,
+                })
+                .collect();
+            let lookup = self.clone().manifest(items).shared();
+            for (request, cancel) in batch {
+                let source = self.clone();
+                let service = service.clone();
+                let lookup = lookup.clone();
+                inflight.push(tokio::spawn(async move {
+                    let fetch = async {
+                        if service.authority_epoch() != epoch {
+                            return MetadataMessage::NoOp;
+                        }
+                        let response = lookup.await;
+                        if service.authority_epoch() != epoch {
+                            return MetadataMessage::NoOp;
+                        }
+                        source.resolve(request.clone(), response).await
+                    };
+                    // Cancelling one poster drops only its interest in the
+                    // lookup. The last consumer cancels the shared request.
+                    tokio::select! {
+                        biased;
+                        _ = cancel => MetadataMessage::UnifiedImageCancelled(
+                            request.clone(), epoch
+                        ),
+                        message = fetch => message,
+                    }
+                }));
+            }
+        }
+    }
+
+    async fn resolve(
+        &self,
+        request: ImageRequest,
+        response: Result<Arc<ImageManifestResponse>, String>,
+    ) -> MetadataMessage {
+        let epoch = self.epoch;
+        let result = match response {
+            Ok(page) => match status_for(&page, &request) {
+                Some(ImageManifestStatus::Ready { token, .. })
+                    if !token.is_empty() =>
+                {
+                    self.download(&request, token).await
+                }
+                Some(ImageManifestStatus::Pending { retry_after_ms }) => {
+                    return MetadataMessage::UnifiedImagePending(
+                        request,
+                        *retry_after_ms,
+                        epoch,
+                    );
+                }
+                Some(ImageManifestStatus::Missing { reason }) => {
+                    Err(reason.clone())
+                }
+                _ => Err("Invalid image manifest response".into()),
+            },
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok((handle, bytes)) => MetadataMessage::UnifiedImageLoaded(
+                request, handle, bytes, epoch,
+            ),
+            Err(error) => {
+                MetadataMessage::UnifiedImageLoadFailed(request, error, epoch)
+            }
+        }
+    }
+
+    async fn download(
+        &self,
+        request: &ImageRequest,
+        token: &str,
+    ) -> Result<(iced::widget::image::Handle, u64), String> {
+        if let Some(cache) = self.disk_cache.as_ref()
+            && let Some(bytes) = cache.read_bytes(request).await
+        {
+            if encoded_image_is_readable(&bytes) {
+                return decode_off_runtime(request.clone(), bytes, self.epoch)
+                    .await;
+            }
+            log::warn!(
+                "discarding unreadable cached image (iid={}, size={:?}, {} bytes)",
+                request.iid,
+                request.size,
+                bytes.len()
+            );
+            cache.remove(request).await;
+        }
+
+        let blob_path = replace_param(v1::images::BLOB_ITEM, "{token}", token);
+        let image_query = ImageQuery {
+            iid: request.iid,
+            imz: request.size,
+        };
+        let bytes =
+            self.api.get_bytes(&blob_path, None).await.map_err(|e| {
+                log_fetch_failure_once(image_query, v1::images::BLOB_ITEM);
+                format!("Image download failed: {e}")
+            })?;
+        // Reject invalid responses before caching or decoding.
+        if !encoded_image_is_readable(&bytes) {
+            log_fetch_failure_once(image_query, v1::images::BLOB_ITEM);
+            return Err(format!(
+                "Image response is not readable ({} bytes)",
+                bytes.len()
+            ));
+        }
+        if let Some(cache) = self.disk_cache.as_ref() {
+            cache.write_bytes(request, &bytes).await;
+        }
+        decode_off_runtime(request.clone(), bytes, self.epoch).await
+    }
+}
+
 fn run_image_loader(
+    epoch: u64,
     api_service: Arc<dyn ApiService>,
     server_url: String,
     receiver: OwnedMutexGuard<UnboundedReceiver<()>>,
     disk_cache: Option<Arc<PlayerDiskImageCache>>,
 ) -> impl futures::Stream<Item = MetadataMessage> {
-    enum ImageLoaderState {
-        Running {
-            last_spawn_time: Option<std::time::Instant>,
-            receiver: OwnedMutexGuard<UnboundedReceiver<()>>,
-            inflight:
-                FuturesUnordered<tokio::task::JoinHandle<MetadataMessage>>,
-        },
-    }
-
-    log::debug!("image_loader_stream (concurrent): Creating stream");
-
+    let source = Arc::new(ImageSource {
+        epoch,
+        api: api_service,
+        server_url,
+        disk_cache,
+    });
     stream::unfold(
-        ImageLoaderState::Running {
-            last_spawn_time: None,
-            receiver,
-            inflight: FuturesUnordered::new(),
-        },
-        move |state| {
-            let server_url = server_url.clone();
-            let api_service = Arc::clone(&api_service);
-            let disk_cache = disk_cache.clone();
+        (receiver, Downloads::new(), 0_u8),
+        move |(mut receiver, mut inflight, completed)| {
+            let source = source.clone();
             async move {
-                match state {
-                    ImageLoaderState::Running {
-                        mut last_spawn_time,
-                        mut receiver,
-                        mut inflight,
-                    } => {
-                        // Keep a pool of concurrent fetch tasks. Tie to the
-                        // UnifiedImageService cap so this stream respects the
-                        // configured limit.
-                        let desired_concurrency: usize = get_image_service()
-                            .map(|svc| svc.max_concurrent())
-                            .unwrap_or(8);
-
-                        // Fill pool with new requests if available
-                        loop {
-                            if inflight.len() >= desired_concurrency {
-                                break;
-                            }
-
-                            let request = match get_image_service() {
-                                Some(image_service) => {
-                                    image_service.get_next_request()
-                                }
-                                _ => None,
-                            };
-                            let Some(request) = request else { break };
-
-                            if let Some(image_service) = get_image_service() {
-                                image_service.mark_loading(&request);
-                            }
-
-                            let (cancel_tx, cancel_rx) =
-                                tokio::sync::oneshot::channel::<()>();
-                            if let Some(image_service) = get_image_service() {
-                                image_service.register_inflight_cancel(
-                                    &request, cancel_tx,
-                                );
-                            } else {
-                                drop(cancel_tx);
-                            }
-
-                            let authority_epoch = get_image_service()
-                                .map(|service| service.authority_epoch())
-                                .unwrap_or(0);
-                            let api = Arc::clone(&api_service);
-                            let srv = server_url.clone();
-                            let disk_cache = disk_cache.clone();
-                            let request_for_fetch = request.clone();
-                            let request_for_cancel = request.clone();
-                            let task = tokio::spawn(async move {
-                                let fetch = async move {
-                                    if srv.is_empty() {
-                                        return MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, "Content access verification requires a server".to_string());
-                                    }
-                                    let image_query = ImageQuery {
-                                        iid: request_for_fetch.iid,
-                                        imz: request_for_fetch.size,
-                                    };
-
-                                    // A cached readiness token is not a content grant.
-                                    // Always verify the IID under the current account
-                                    // before using disk art or a remembered blob token.
-                                    let mut token: Option<String> = None;
-                                    if token.is_none() {
-                                        let mut batch =
-                                            vec![request_for_fetch.clone()];
-                                        if let Some(svc) = get_image_service() {
-                                            batch.extend(
-                                                svc.take_manifest_batch(15),
-                                            );
-                                        }
-
-                                        let mut request_map: HashMap<(Uuid, ImageSize), ferrex_core::player_prelude::ImageRequest> =
-                                            HashMap::with_capacity(batch.len());
-                                        for req in &batch {
-                                            request_map.insert(
-                                                (req.iid, req.size),
-                                                req.clone(),
-                                            );
-                                        }
-
-                                        let manifest_request =
-                                            ImageManifestRequest {
-                                                requests: batch
-                                                    .iter()
-                                                    .map(|r| {
-                                                        ImageManifestItem {
-                                                            iid: r.iid,
-                                                            imz: r.size,
-                                                        }
-                                                    })
-                                                    .collect(),
-                                            };
-
-                                        let manifest = api
-                                            .as_ref()
-                                            .post_image_manifest(
-                                                manifest_request,
-                                            )
-                                            .await;
-
-                                        match manifest {
-                                            Ok(manifest) => {
-                                                if get_image_service()
-                                                    .is_none_or(|service| {
-                                                        service
-                                                            .authority_epoch()
-                                                            != authority_epoch
-                                                    })
-                                                {
-                                                    return MetadataMessage::NoOp;
-                                                }
-                                                if let Some(svc) =
-                                                    get_image_service()
-                                                {
-                                                    for result in
-                                                        manifest.results
-                                                    {
-                                                        let req = request_map
-                                                            .get(&(result.iid, result.imz))
-                                                            .cloned()
-                                                            .unwrap_or_else(|| {
-                                                                ImageRequest::new(
-                                                                    result.iid,
-                                                                    result.imz,
-                                                                )
-                                                            });
-
-                                                        match result.status {
-                                                            ImageManifestStatus::Ready { token, .. } => {
-                                                                svc.set_ready_token(&req, token);
-                                                                if req.iid != request_for_fetch.iid
-                                                                    || req.size != request_for_fetch.size
-                                                                {
-                                                                    svc.request_image(req);
-                                                                }
-                                                            }
-                                                            ImageManifestStatus::Pending { .. } => {
-                                                                svc.mark_pending(&req);
-                                                            }
-                                                            ImageManifestStatus::Missing { reason } => {
-                                                                if req.iid == request_for_fetch.iid
-                                                                    && req.size == request_for_fetch.size
-                                                                {
-                                                                    return MetadataMessage::UnifiedImageLoadFailed(
-                                                                        request_for_fetch,
-                                                                        reason,
-                                                                    );
-                                                                }
-                                                                svc.mark_failed(&req, reason);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                return MetadataMessage::UnifiedImageLoadFailed(
-                                                    request_for_fetch,
-                                                    format!("Image manifest failed: {e}"),
-                                                );
-                                            }
-                                        }
-
-                                        token = get_image_service().and_then(
-                                            |svc| {
-                                                svc.ready_token(
-                                                    &request_for_fetch,
-                                                )
-                                            },
-                                        );
-                                    }
-
-                                    let Some(token) = token else {
-                                        if let Some(svc) = get_image_service() {
-                                            svc.mark_pending(
-                                                &request_for_fetch,
-                                            );
-                                        }
-                                        return MetadataMessage::NoOp;
-                                    };
-
-                                    if let Some(cache) = disk_cache.as_ref()
-                                        && let Some(bytes) = cache
-                                            .read_bytes(&request_for_fetch)
-                                            .await
-                                    {
-                                        if encoded_image_is_readable(&bytes) {
-                                            return match decode_off_runtime(request_for_fetch.clone(), bytes, authority_epoch).await {
-                                                Ok((handle, estimated_bytes)) => MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch),
-                                                Err(e) => MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, e),
-                                            };
-                                        }
-                                        // An entry that is not a readable image would otherwise be
-                                        // served (blank) on every load. Drop it and fetch again.
-                                        log::warn!(
-                                            "discarding unreadable cached image (iid={}, size={:?}, {} bytes)",
-                                            request_for_fetch.iid,
-                                            request_for_fetch.size,
-                                            bytes.len()
-                                        );
-                                        cache.remove(&request_for_fetch).await;
-                                    }
-
-                                    let blob_path = replace_param(
-                                        v1::images::BLOB_ITEM,
-                                        "{token}",
-                                        &token,
-                                    );
-                                    let full_url =
-                                        format!("{}{}", srv, blob_path);
-
-                                    let bytes = match api
-                                        .as_ref()
-                                        .get_bytes(&blob_path, None)
-                                        .await
-                                    {
-                                        Ok(bytes) => bytes,
-                                        Err(e) => {
-                                            let msg = format!(
-                                                "Image download failed with url: {}\n Error: {}",
-                                                full_url, e
-                                            );
-                                            log::error!("{}", msg);
-                                            log_fetch_failure_once(
-                                                image_query,
-                                                &full_url,
-                                            );
-                                            return MetadataMessage::UnifiedImageLoadFailed(
-                                                request_for_fetch,
-                                                msg,
-                                            );
-                                        }
-                                    };
-
-                                    let byte_len = bytes.len();
-                                    if byte_len == 0 {
-                                        let msg = format!(
-                                            "Image request failed with url {} and ImageQuery {:#?}",
-                                            full_url, image_query
-                                        );
-                                        log_fetch_failure_once(
-                                            image_query,
-                                            &full_url,
-                                        );
-                                        return MetadataMessage::UnifiedImageLoadFailed(
-                                            request_for_fetch,
-                                            msg,
-                                        );
-                                    }
-
-                                    // Reject bodies that are not readable images before they are cached
-                                    // or decoded: a bad entry would otherwise be served on every load.
-                                    if !encoded_image_is_readable(&bytes) {
-                                        let msg = format!(
-                                            "Response is not a readable image for url {} ({} bytes)",
-                                            full_url, byte_len
-                                        );
-                                        log::error!("{}", msg);
-                                        crate::infra::image_log::log_fetch_failure_once(
-                                            image_query,
-                                            &full_url,
-                                        );
-                                        return MetadataMessage::UnifiedImageLoadFailed(
-                                            request_for_fetch,
-                                            msg,
-                                        );
-                                    }
-
-                                    if let Some(cache) = disk_cache.as_ref() {
-                                        cache
-                                            .write_bytes(
-                                                &request_for_fetch,
-                                                &bytes,
-                                            )
-                                            .await;
-                                    }
-
-                                    match decode_off_runtime(
-                                        request_for_fetch.clone(),
-                                        bytes,
-                                        authority_epoch,
-                                    )
-                                    .await
-                                    {
-                                        Ok((handle, estimated_bytes)) => {
-                                            MetadataMessage::UnifiedImageLoaded(
-                                                request_for_fetch,
-                                                handle,
-                                                estimated_bytes,
-                                                authority_epoch,
-                                            )
-                                        }
-                                        Err(e) => {
-                                            MetadataMessage::UnifiedImageLoadFailed(
-                                                request_for_fetch,
-                                                e,
-                                            )
-                                        }
-                                    }
-                                };
-
-                                tokio::select! {
-                                    _ = cancel_rx => {
-                                        if let Some(image_service) = crate::infra::service_registry::get_image_service() {
-                                            image_service.mark_cancelled(&request_for_cancel);
-                                        }
-                                        MetadataMessage::UnifiedImageCancelled(request_for_cancel)
-                                    }
-                                    msg = fetch => msg,
-                                }
-                            });
-
-                            inflight.push(task);
-
-                            // No artificial spawn gap - the concurrent limit already
-                            // prevents overwhelming the server, and gaps add cumulative
-                            // latency for large queues
-                            last_spawn_time = Some(std::time::Instant::now());
-                        }
-
-                        // If any task finished, yield its message
-                        if let Some(result) = inflight.next().await {
-                            let msg = match result {
-                                Ok(m) => m,
-                                Err(e) => {
-                                    log::error!(
-                                        "Image fetch task join error: {}",
-                                        e
-                                    );
-                                    MetadataMessage::NoOp
-                                }
-                            };
-
-                            // Periodically adapt concurrency based on observed latency
-                            // (runs roughly every 8 completions to avoid overhead)
-                            static ADAPT_COUNTER: std::sync::atomic::AtomicU32 =
-                                std::sync::atomic::AtomicU32::new(0);
-                            if ADAPT_COUNTER.fetch_add(
-                                1,
-                                std::sync::atomic::Ordering::Relaxed,
-                            ).is_multiple_of(8)
-                                && let Some(svc) =
-                                    crate::infra::service_registry::get_image_service()
-                                {
-                                    svc.adapt_concurrency();
-                                }
-
-                            return Some((
-                                msg,
-                                ImageLoaderState::Running {
-                                    last_spawn_time,
-                                    receiver,
-                                    inflight,
-                                },
-                            ));
-                        }
-
-                        // A closed channel must end the stream without spinning.
-                        receiver.recv().await?;
-
-                        Some((
-                            MetadataMessage::NoOp,
-                            ImageLoaderState::Running {
-                                last_spawn_time,
-                                receiver,
-                                inflight,
-                            },
-                        ))
+                loop {
+                    let service = get_image_service();
+                    if service
+                        .as_ref()
+                        .is_some_and(|s| s.authority_epoch() != source.epoch)
+                    {
+                        return None;
                     }
+                    let cap =
+                        service.as_ref().map_or(0, |s| s.max_concurrent());
+                    if let Some(s) = service.as_ref() {
+                        source.fill_slots(s, &mut inflight, cap);
+                    }
+                    if inflight.is_empty() {
+                        receiver.recv().await?;
+                        while receiver.try_recv().is_ok() {}
+                        return Some((
+                            MetadataMessage::NoOp,
+                            (receiver, inflight, completed),
+                        ));
+                    }
+                    // Admit visible work into free slots while an unrelated
+                    // slow request is still outstanding.
+                    let result = tokio::select! {
+                        biased;
+                        next = inflight.next() => next?,
+                        _ = receiver.recv(), if !receiver.is_closed()
+                            && inflight.len() < cap => {
+                            while receiver.try_recv().is_ok() {}
+                            continue;
+                        }
+                    };
+                    let message = result.unwrap_or_else(|error| {
+                        log::error!("Image fetch task join error: {error}");
+                        MetadataMessage::NoOp
+                    });
+                    if completed.is_multiple_of(8)
+                        && let Some(service) = service
+                    {
+                        service.adapt_concurrency();
+                    }
+                    return Some((
+                        message,
+                        (receiver, inflight, completed.wrapping_add(1)),
+                    ));
                 }
             }
         },
     )
 }
+
+#[cfg(test)]
+mod batch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -676,6 +531,7 @@ mod tests {
         init_registry(state.image_service.clone());
         let loader = |state: &State| {
             Box::pin(image_loader_stream_concurrent(
+                state.image_service.authority_epoch(),
                 state.api_service.clone(),
                 state.server_url.clone(),
                 state.image_receiver.clone(),
@@ -811,6 +667,7 @@ mod tests {
         let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
         let loader = || {
             Box::pin(image_loader_stream_concurrent(
+                0,
                 api.clone(),
                 String::new(),
                 receiver.clone(),
