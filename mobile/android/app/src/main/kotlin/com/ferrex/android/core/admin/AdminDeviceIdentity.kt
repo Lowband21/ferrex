@@ -11,7 +11,13 @@ internal data class AdminDeviceRow(
     val isCurrent: Boolean get() = currentDeviceSessionId != null && device.id == currentDeviceSessionId
 }
 
-internal data class AdminDeviceRemoval(val target: AdminDeviceRow, val trustOnly: Boolean)
+internal enum class AdminDeviceAction(val path: String) {
+    Revoke("/auth/device/revoke"),
+    ForgetTrust("/auth/device/revoke-trust"),
+    Remove("/auth/device/remove"),
+}
+
+internal data class AdminDeviceRemoval(val target: AdminDeviceRow, val action: AdminDeviceAction)
 
 internal fun adminDeviceRows(owner: AdminIdentity, devices: List<AdminDevice>,
     trusted: List<AdminTrustedDevice>, currentDeviceSessionId: String?): List<AdminDeviceRow> = devices.map { device ->

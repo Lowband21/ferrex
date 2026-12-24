@@ -69,9 +69,14 @@ internal fun PhoneAccountWorkspace(
     BackHandler(enabled = model.route != "account") { model.back() }
     var confirm by remember(identity) { mutableStateOf<AccountConfirmation?>(null) }
     val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
-    val askDevice: (String, Boolean) -> Unit = { id, trustOnly ->
-        model.deviceRemoval(id, trustOnly)?.let { removal ->
-            confirm = AccountConfirmation(if (trustOnly) "Forget trusted device?" else "Remove device access?",
+    val askDevice: (String, AdminDeviceAction) -> Unit = { id, action ->
+        model.deviceRemoval(id, action)?.let { removal ->
+            val title = when (action) {
+                AdminDeviceAction.Remove -> "Remove device?"
+                AdminDeviceAction.Revoke -> "Revoke access?"
+                AdminDeviceAction.ForgetTrust -> "Forget trusted device?"
+            }
+            confirm = AccountConfirmation(title,
                 accountDeviceRemovalBody(removal), { model.confirmDeviceRemoval(removal) }, removal)
         }
     }
@@ -150,7 +155,7 @@ internal fun PhoneAccountWorkspace(
                             model.route == "account" -> {
                                 item { Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 item { AccountLink("Profile", "Display name and password") { model.open("profile") } }
-                                item { AccountLink("Devices", "Manage device access") { model.open("devices") } }
+                                item { AccountLink("Devices", "Manage registered devices and access") { model.open("devices") } }
                                 item { AccountLink("Sessions", "Review active sign-ins") { model.open("sessions:${state.user.id}") } }
                                 if (onOpenTvAuthorization != null) item { AccountLink("Sign in to a TV", "Approve a TV on this account", onOpenTvAuthorization) }
                                 item { AccountLink("App & connection", "Display, connection and downloaded library data") { model.open("settings") } }
@@ -267,7 +272,7 @@ internal fun PhoneAccountWorkspace(
                                 } }
                             }
                             model.route == "devices" -> {
-                                if (!model.busy && !model.error && model.deviceRows.isEmpty()) item { Text("No registered devices.") }
+                                if (!model.mustSignIn && !model.busy && !model.error && model.deviceRows.isEmpty()) item { Text("No registered devices.") }
                                 items(model.deviceRows, key = { it.device.id }) { row -> FormColumn {
                                     val device = row.device
                                     val presentation = accountDevicePresentation(row)
@@ -282,9 +287,11 @@ internal fun PhoneAccountWorkspace(
                                         ?: presentation.activityLabel, style = MaterialTheme.typography.bodySmall)
                                     Text(device.status.replaceFirstChar { it.uppercase() } + if (device.pin_configured) " · PIN set" else "")
                                     if (!device.status.equals("revoked", true)) {
-                                        OutlinedButton(enabled = !model.busy, onClick = { askDevice(device.id, false) }) { Text("Remove access") }
-                                        if (row.remembered) TextButton(enabled = !model.busy, onClick = { askDevice(device.id, true) }) { Text("Forget trust") }
-                                    }; HorizontalDivider()
+                                        OutlinedButton(enabled = !model.busy, onClick = { askDevice(device.id, AdminDeviceAction.Revoke) }) { Text("Revoke access") }
+                                        if (row.remembered) TextButton(enabled = !model.busy, onClick = { askDevice(device.id, AdminDeviceAction.ForgetTrust) }) { Text("Forget trust") }
+                                    }
+                                    DangerButton("Remove device", !model.busy) { askDevice(device.id, AdminDeviceAction.Remove) }
+                                    HorizontalDivider()
                                 } }
                             }
                             model.route == "libraries" -> {
@@ -418,7 +425,9 @@ internal fun PhoneAccountWorkspace(
                         Text(confirmation.body, Modifier.verticalScroll(rememberScrollState()))
                     }
                 },
-                confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } },
+                confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) {
+                    Text(if (confirmation.deviceRemoval?.action == AdminDeviceAction.Remove) "Remove device" else "Confirm")
+                } },
                 dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
             )
         } else SideEffect { confirm = null }

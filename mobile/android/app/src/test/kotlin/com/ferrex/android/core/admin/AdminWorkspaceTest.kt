@@ -132,8 +132,8 @@ class AdminWorkspaceTest {
                 "/api/v1/auth/device/revoke-trust" -> { revoked.set(true); response("null") }
                 else -> MockResponse().setResponseCode(404)
             } }; server.start()
-            val model = model(server); model.open("devices"); idle(model); model.revokeDevice("device", true); idle(model)
-            assertEquals("Device access removed.", model.notice); assertFalse(model.error); assertEquals(1, model.devices.size); assertTrue(model.trusted.isEmpty())
+            val model = model(server); model.open("devices"); idle(model); model.confirmDeviceRemoval(requireNotNull(model.deviceRemoval("device", AdminDeviceAction.ForgetTrust))); idle(model)
+            assertEquals("Trust forgotten.", model.notice); assertFalse(model.error); assertEquals(1, model.devices.size); assertTrue(model.trusted.isEmpty())
         }
     }
     @Test fun delegatedRoleManagerCanSaveRolesWithoutUserUpdateOrDeletePermission() {

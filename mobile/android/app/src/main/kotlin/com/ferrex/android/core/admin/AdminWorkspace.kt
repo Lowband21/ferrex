@@ -297,21 +297,46 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         transport.request(identity,"/auth/device/list","PATCH",payload("device_id" to id,"device_name" to name.trim()))
         load("devices");notice="Device name saved."
     }
-    fun revokeDevice(id: String, trustOnly: Boolean) = execute {
-        val write = runCatching { transport.request(identity, if (trustOnly) "/auth/device/revoke-trust" else "/auth/device/revoke", "POST", payload("device_id" to id)) }
-        load("devices")
-        if ((trustOnly && trusted.none { it.device_id == id }) || (!trustOnly && devices.none { it.id == id && !it.status.equals("revoked", true) })) notice = "Device access removed." else { write.getOrThrow(); throw AdminFailure(null, "Device access could not be confirmed. Refresh before trying again.") }
-    }
-    internal fun deviceRemoval(id: String, trustOnly: Boolean): AdminDeviceRemoval? {
-        if (route != "devices" || !transport.isCurrent(identity)) return null
+    internal fun deviceRemoval(id: String, action: AdminDeviceAction): AdminDeviceRemoval? {
+        if (route != "devices" || mustSignIn || !transport.isCurrent(identity)) return null
         val row = deviceRows.singleOrNull { it.device.id == id } ?: return null
-        if (row.device.status.equals("revoked", true) || trustOnly && !row.remembered) return null
-        return AdminDeviceRemoval(row, trustOnly)
+        if (action != AdminDeviceAction.Remove && row.device.status.equals("revoked", true)) return null
+        if (action == AdminDeviceAction.ForgetTrust && !row.remembered) return null
+        return AdminDeviceRemoval(row, action)
     }
     internal fun acceptsDeviceRemoval(removal: AdminDeviceRemoval): Boolean =
-        removal.target.owner == identity && deviceRemoval(removal.target.device.id, removal.trustOnly) == removal
-    internal fun confirmDeviceRemoval(removal: AdminDeviceRemoval) {
-        if (acceptsDeviceRemoval(removal)) revokeDevice(removal.target.device.id, removal.trustOnly)
+        removal.target.owner == identity && deviceRemoval(removal.target.device.id, removal.action) == removal
+
+    internal fun confirmDeviceRemoval(removal: AdminDeviceRemoval) = execute {
+        if (!acceptsDeviceRemoval(removal)) return@execute
+        val id = removal.target.device.id
+        val write = runCatching {
+            transport.request(identity, removal.action.path, "POST", payload("device_id" to id))
+        }
+        if (!transport.isCurrent(identity)) return@execute
+        // An acknowledged change on this device ended the very session used for the write.
+        if (removal.target.isCurrent && write.isSuccess && write.getOrNull() == JsonNull) {
+            devices = emptyList()
+            trusted = emptyList()
+            mustSignIn = true
+            notice = "This session has ended. Sign in with your password to continue."
+            return@execute
+        }
+        load("devices")
+        val verified = when (removal.action) {
+            AdminDeviceAction.Remove -> devices.none { it.id == id } && trusted.none { it.device_id == id }
+            AdminDeviceAction.Revoke -> devices.none { it.id == id && !it.status.equals("revoked", true) }
+            AdminDeviceAction.ForgetTrust -> trusted.none { it.device_id == id }
+        }
+        if (!verified) {
+            write.getOrThrow()
+            throw AdminFailure(null, "Couldn't confirm the change. Refresh before trying again.")
+        }
+        notice = when (removal.action) {
+            AdminDeviceAction.Remove -> "Device removed. Its name is available again."
+            AdminDeviceAction.Revoke -> "Device access revoked."
+            AdminDeviceAction.ForgetTrust -> "Trust forgotten."
+        }
     }
     fun saveLibrary() = execute {
         val page = route; val id = targetId; val d = drafts[page] ?: throw AdminFailure(null, "Reload this form before saving."); val creating = id == "new"

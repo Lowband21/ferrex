@@ -62,8 +62,8 @@ class AdminDeviceIdentityTest {
         assertEquals(setOf(own, collision.id), rows.map { it.identifier }.toSet())
         val self = rows.single { it.isCurrent }
         val remote = rows.single { !it.isCurrent }
-        val selfBody = accountDeviceRemovalBody(AdminDeviceRemoval(self, false))
-        val remoteBody = accountDeviceRemovalBody(AdminDeviceRemoval(remote, true))
+        val selfBody = accountDeviceRemovalBody(AdminDeviceRemoval(self, AdminDeviceAction.Revoke))
+        val remoteBody = accountDeviceRemovalBody(AdminDeviceRemoval(remote, AdminDeviceAction.ForgetTrust))
         assertTrue(selfBody.contains(own)); assertFalse(selfBody.contains(collision.id))
         assertTrue(remoteBody.contains(collision.id)); assertFalse(remoteBody.contains(own))
         assertTrue(selfBody.contains("Your current session will end."))
@@ -78,7 +78,7 @@ class AdminDeviceIdentityTest {
             val rows = adminDeviceRows(owner, devices, misleadingTrust, unknown)
             assertTrue(rows.none { it.isCurrent })
             for (row in rows) {
-                val body = accountDeviceRemovalBody(AdminDeviceRemoval(row, false))
+                val body = accountDeviceRemovalBody(AdminDeviceRemoval(row, AdminDeviceAction.Remove))
                 assertTrue(body.contains(row.identifier))
                 assertTrue(body.contains("If you are using this device"))
                 assertFalse(body.contains("Your current session will end."))
@@ -111,14 +111,14 @@ class AdminDeviceIdentityTest {
         Fixture().use { f ->
             val model = f.model()
             model.open("devices"); f.idle(model)
-            val initial = model.deviceRemoval(own, false)!!
+            val initial = model.deviceRemoval(own, AdminDeviceAction.Remove)!!
             assertTrue(initial.target.isCurrent)
             f.currentDevice.set(other)
             assertFalse(model.acceptsDeviceRemoval(initial))
             model.confirmDeviceRemoval(initial)
             assertEquals(0, f.writes.get())
             assertEquals(other, model.deviceRows.single { it.isCurrent }.device.id)
-            val next = model.deviceRemoval(other, true)!!
+            val next = model.deviceRemoval(other, AdminDeviceAction.ForgetTrust)!!
             val replacement = f.identity.copy(userId = "second", sessionKey = "new-runtime")
             f.bound.set(replacement)
             assertTrue(model.deviceRows.isEmpty())
@@ -128,7 +128,7 @@ class AdminDeviceIdentityTest {
             val rebound = f.model(replacement)
             assertEquals("account", rebound.route)
             assertTrue(rebound.devices.isEmpty()); assertTrue(rebound.trusted.isEmpty())
-            assertNull(rebound.deviceRemoval(other, true))
+            assertNull(rebound.deviceRemoval(other, AdminDeviceAction.ForgetTrust))
         }
     }
 
@@ -136,7 +136,7 @@ class AdminDeviceIdentityTest {
         Fixture().use { f ->
             val model = f.model()
             model.open("devices"); f.idle(model)
-            val removal = model.deviceRemoval(other, false)!!
+            val removal = model.deviceRemoval(other, AdminDeviceAction.Revoke)!!
             assertFalse(removal.target.isCurrent)
             val body = accountDeviceRemovalBody(removal)
             assertTrue(body.contains(other.takeLast(12)))
@@ -144,14 +144,56 @@ class AdminDeviceIdentityTest {
             model.confirmDeviceRemoval(removal); f.idle(model)
             assertEquals(1, f.writes.get())
             assertEquals(other, f.writtenDevice.get())
-            assertFalse(model.error); assertEquals("Device access removed.", model.notice)
+            assertFalse(model.error); assertEquals("Device access revoked.", model.notice)
             assertEquals("pending", model.devices.single { it.id == own }.status)
             assertEquals("revoked", model.devices.single { it.id == other }.status)
-            assertNull(model.deviceRemoval(other, false))
+            assertNull(model.deviceRemoval(other, AdminDeviceAction.Revoke))
+            val forget = requireNotNull(model.deviceRemoval(other, AdminDeviceAction.Remove))
+            val message = accountDeviceRemovalBody(forget)
+            assertTrue(message.contains("free its name"))
+            assertFalse(message.contains("Your current session will end"))
+            model.confirmDeviceRemoval(forget); f.idle(model)
+            assertEquals(2, f.writes.get())
+            assertEquals(other, f.removed.get())
+            assertEquals(listOf(own), model.devices.map { it.id })
+            assertTrue(model.trusted.isEmpty())
+            assertFalse(model.mustSignIn)
+            assertEquals("Device removed. Its name is available again.", model.notice)
+            model.confirmDeviceRemoval(forget); f.idle(model)
+            assertEquals(2, f.writes.get())
         }
     }
 
-    private inner class Fixture : AutoCloseable {
+    @Test fun removalRequiresTheRegistrationToDisappearEvenAfterASuccessResponse() {
+        Fixture(onlyRevoke = true).use { f ->
+            val model = f.model()
+            model.open("devices"); f.idle(model)
+            model.confirmDeviceRemoval(requireNotNull(model.deviceRemoval(other, AdminDeviceAction.Remove)))
+            f.idle(model)
+            assertTrue(model.error)
+            assertEquals("revoked", model.devices.single { it.id == other }.status)
+            assertFalse(model.mustSignIn)
+            assertEquals(1, f.writes.get())
+        }
+    }
+
+    @Test fun removingThisDeviceEndsTheSessionWithoutAnotherReadThroughTheRetiredBearer() {
+        Fixture().use { f ->
+            val model = f.model()
+            model.open("devices"); f.idle(model)
+            val reads = f.reads.get()
+            val removal = requireNotNull(model.deviceRemoval(own, AdminDeviceAction.Remove))
+            assertTrue(accountDeviceRemovalBody(removal).contains("Your current session will end."))
+            model.confirmDeviceRemoval(removal); f.idle(model)
+            assertEquals(own, f.removed.get())
+            assertEquals(reads, f.reads.get())
+            assertTrue(model.mustSignIn)
+            assertFalse(model.error)
+            assertTrue(model.devices.isEmpty() && model.trusted.isEmpty())
+        }
+    }
+
+    private inner class Fixture(private val onlyRevoke: Boolean = false) : AutoCloseable {
         private val server = MockWebServer()
         private val owners = ViewModelStore()
         private val saved = SavedStateHandle()
@@ -160,6 +202,8 @@ class AdminDeviceIdentityTest {
         val currentDevice = AtomicReference<String?>(own)
         val writes = AtomicInteger()
         val writtenDevice = AtomicReference<String?>()
+        val removed = AtomicReference<String?>()
+        val reads = AtomicInteger()
         private val transport: AdminTransport
 
         init {
@@ -167,12 +211,20 @@ class AdminDeviceIdentityTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val json = FerrexApiClient.DefaultJson
                     fun response(data: String) = MockResponse().setBody("""{"status":"success","data":$data}""")
+                    if (request.method == "GET") reads.incrementAndGet()
                     return when {
                         request.path!!.endsWith("/permissions") -> response("""{"user_id":"${bound.get()?.userId}","permissions":{}}""")
-                        request.path == "/api/v1/auth/device/list" -> response(json.encodeToString(devices.map {
+                        request.path == "/api/v1/auth/device/list" -> response(json.encodeToString(devices.filterNot { it.id == removed.get() }.map {
                             if (it.id == writtenDevice.get()) it.copy(status = "revoked") else it
                         }))
-                        request.path == "/api/v1/auth/device/trusted" -> response(json.encodeToString(misleadingTrust))
+                        request.path == "/api/v1/auth/device/trusted" -> response(json.encodeToString(misleadingTrust.filterNot { it.device_id == writtenDevice.get() }))
+                        request.path == "/api/v1/auth/device/remove" && request.method == "POST" -> {
+                            writes.incrementAndGet()
+                            val id = json.parseToJsonElement(request.body.readUtf8()).objectValue().text("device_id")
+                            writtenDevice.set(id)
+                            if (!onlyRevoke) removed.set(id)
+                            response("null")
+                        }
                         request.path == "/api/v1/auth/device/revoke" && request.method == "POST" -> {
                             writes.incrementAndGet()
                             writtenDevice.set(json.parseToJsonElement(request.body.readUtf8()).objectValue().text("device_id"))

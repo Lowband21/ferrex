@@ -1,5 +1,6 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.core.admin.AdminDeviceAction
 import com.ferrex.android.core.admin.AdminDeviceRemoval
 import com.ferrex.android.core.admin.AdminDeviceRow
 import java.time.Instant
@@ -26,9 +27,11 @@ internal fun accountDevicePresentation(row: AdminDeviceRow): AccountDevicePresen
 
 internal fun accountDeviceRemovalBody(removal: AdminDeviceRemoval): String {
     val target = removal.target
-    val action = if (removal.trustOnly)
-        "Forget this account’s remembered trust on the device and end its sessions there."
-        else "Remove this account’s access to the device and end its sessions there."
+    val action = when (removal.action) {
+        AdminDeviceAction.Revoke -> "End this device’s sessions. It will stay on the list and keep its name."
+        AdminDeviceAction.ForgetTrust -> "Forget this account’s remembered trust on the device and end its sessions there."
+        AdminDeviceAction.Remove -> "Remove this device from your account and free its name. Any active sessions on it will end."
+    }
     val effect = when {
         target.isCurrent -> "\nYour current session will end. Sign in with your password to continue."
         target.currentDeviceSessionId == null -> "\nIf you are using this device, you will be signed out."
