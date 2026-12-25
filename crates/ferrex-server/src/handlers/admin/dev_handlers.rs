@@ -4,20 +4,16 @@
 //! including database reset functionality. Reset functionality requires
 //! admin permissions to prevent accidental data loss.
 
-use ferrex_model::MovieReferenceBatchSize;
-
 use ferrex_core::{
     api::types::{
         ApiResponse,
         admin::{ResetDatabaseRequest, ResetDatabaseResult},
     },
     domain::users::user::User,
-    types::{LibraryId, LibraryType, library::Library},
 };
 
 use crate::{
     handlers::media::handle_library::delete_library_with_runtime_cleanup,
-    handlers::users::{UserService, user_service::CreateUserParams},
     infra::{
         app_state::AppState,
         demo_mode,
@@ -26,9 +22,8 @@ use crate::{
 };
 
 use axum::{Extension, Json, extract::State};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::PgPool;
-use std::path::PathBuf;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -577,147 +572,6 @@ pub async fn reset_database(
     }
 
     info!("Database reset completed successfully");
-
-    Ok(Json(ApiResponse::success(result)))
-}
-
-/// Seed the database with test data
-///
-/// This endpoint can be used to quickly populate the database
-/// with test data for development purposes.
-#[derive(Debug, Deserialize)]
-pub struct SeedDatabaseRequest {
-    /// Number of test users to create
-    pub user_count: usize,
-    /// Create a test library
-    pub create_library: bool,
-    /// Library path (if create_library is true)
-    pub library_path: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SeedResult {
-    /// Users created
-    pub users_created: usize,
-    /// Libraries created
-    pub libraries_created: usize,
-}
-
-pub async fn seed_database(
-    State(state): State<AppState>,
-    Extension(user): Extension<User>,
-    Json(request): Json<SeedDatabaseRequest>,
-) -> AppResult<Json<ApiResponse<SeedResult>>> {
-    // Check permissions
-    let perms = state
-        .unit_of_work()
-        .rbac
-        .get_user_permissions(user.id)
-        .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to get permissions: {}", e))
-        })?;
-
-    if !perms.has_permission("server:seed_database") && !perms.has_role("admin")
-    {
-        return Err(AppError::forbidden(
-            "Database seeding requires admin permissions",
-        ));
-    }
-
-    let mut result = SeedResult {
-        users_created: 0,
-        libraries_created: 0,
-    };
-
-    // Create test users
-    if request.user_count > 0 {
-        use uuid::Uuid;
-
-        let user_service = UserService::new(&state);
-
-        // Create a test admin first
-        let admin_id = match user_service
-            .create_user(CreateUserParams {
-                username: "testadmin".to_string(),
-                display_name: "Test Admin".to_string(),
-                password: "AdminPass123".to_string(),
-                email: None,
-                avatar_url: None,
-                role_ids: Vec::new(),
-                is_active: true,
-                created_by: None,
-            })
-            .await
-        {
-            Ok(admin) => {
-                // Assign admin role
-                let admin_role_id =
-                    Uuid::parse_str("00000000-0000-0000-0000-000000000001")
-                        .expect("Invalid admin role UUID");
-                user_service
-                    .assign_role(admin.id, admin_role_id, admin.id)
-                    .await?;
-                result.users_created += 1;
-                admin.id
-            }
-            Err(e) => {
-                warn!("Failed to create test admin (may already exist): {}", e);
-                Uuid::nil()
-            }
-        };
-
-        // Create regular test users
-        for i in 1..request.user_count {
-            match user_service
-                .create_user(CreateUserParams {
-                    username: format!("testuser{}", i),
-                    display_name: format!("Test User {}", i),
-                    password: format!("{:04}", i), // 4-digit PIN
-                    email: None,
-                    avatar_url: None,
-                    role_ids: Vec::new(),
-                    is_active: true,
-                    created_by: Some(admin_id),
-                })
-                .await
-            {
-                Ok(_) => result.users_created += 1,
-                Err(e) => warn!("Failed to create test user {}: {}", i, e),
-            }
-        }
-    }
-
-    // Create test library
-    if request.create_library
-        && let Some(path) = request.library_path
-    {
-        let library = Library {
-            id: LibraryId::new(),
-            name: "Test Library".to_string(),
-            library_type: LibraryType::Movies,
-            paths: vec![PathBuf::from(path.clone())],
-            scan_interval_minutes: 60,
-            last_scan: None,
-            enabled: true,
-            auto_scan: true,
-            watch_for_changes: false,
-            analyze_on_scan: true,
-            max_retry_attempts: 3,
-            movie_ref_batch_size: MovieReferenceBatchSize::default(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            media: None,
-        };
-
-        match state.unit_of_work().libraries.create_library(library).await {
-            Ok(_) => {
-                result.libraries_created = 1;
-                info!("Created test library at path: {}", path);
-            }
-            Err(e) => warn!("Failed to create test library: {}", e),
-        }
-    }
 
     Ok(Json(ApiResponse::success(result)))
 }

@@ -798,8 +798,7 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             v1::admin::security::SETTINGS,
             get(security_settings_handlers::get_security_settings)
                 .put(security_settings_handlers::update_security_settings),
-        )
-        .route(v1::admin::dev::SEED, post(dev_handlers::seed_database));
+        );
 
     #[cfg(feature = "demo")]
     let router = router
