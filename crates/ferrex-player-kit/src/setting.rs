@@ -218,12 +218,11 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
             text: Some(kit.ink(Ink::Text)),
             ..Paint::default()
         };
-        // The words stand clear of the line that marks the row.
         let padding = Padding {
             top: kit.px(13.0),
             right: kit.px(space::GAP),
             bottom: kit.px(13.0),
-            left: kit.px(21.0),
+            left: kit.px(space::EDGE),
         };
         let Some(message) = setting.on_press else {
             return surface(paint(Status::default()), cells)

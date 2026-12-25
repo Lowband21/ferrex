@@ -489,9 +489,9 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
             .width(Length::Fill)
             .padding(iced::Padding {
                 top: kit.px(20.0),
-                right: kit.px(space::WIDE),
+                right: kit.px(space::EDGE),
                 bottom: kit.px(16.0),
-                left: kit.px(space::WIDE),
+                left: kit.px(space::EDGE),
             })
             .into()
     }

@@ -73,7 +73,7 @@ pub mod space {
     pub const GAP: f32 = 12.0;
     /// From the edge of a panel to its content.
     pub const EDGE: f32 = 18.0;
-    /// From the edge of a page to its statement.
+    /// Around what stands on its own, and between blocks.
     pub const WIDE: f32 = 24.0;
 }
 

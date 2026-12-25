@@ -294,6 +294,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         // The cell at the right end, with a line before it.
         let end: Option<Element<'a, Message>> = match self.kind {
             Kind::Text | Kind::Search => None,
+            Kind::Number(unit) if unit.is_empty() => None,
             Kind::Number(unit) => Some(
                 surface(
                     Paint::none(),
