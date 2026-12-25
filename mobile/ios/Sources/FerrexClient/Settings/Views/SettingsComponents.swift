@@ -210,6 +210,7 @@ extension SettingsRoute {
         case .diagnostics: "Diagnostics"
         case .about: "About"
         case .notice: "Notice"
+        case .server: "Server"
         case .administration(let page): page.settingsTitle
         }
     }
@@ -223,6 +224,7 @@ extension SettingsRoute {
         case .diagnostics: "stethoscope"
         case .about: "info.circle"
         case .notice: "doc.text"
+        case .server: "server.rack"
         case .administration(let page): page.settingsSymbol
         }
     }
@@ -236,6 +238,7 @@ extension SettingsRoute {
         case .diagnostics: "Connection and playback information"
         case .about: nil
         case .notice: nil
+        case .server: "How it is, who is watching and what it does"
         case .administration(let page): page.settingsDetail
         }
     }

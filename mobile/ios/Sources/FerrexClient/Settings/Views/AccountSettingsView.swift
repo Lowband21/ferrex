@@ -68,6 +68,7 @@ struct AccountHubView: View {
             }
             if !model.administrationPages.isEmpty {
                 Section {
+                    if model.showsServer { serverLink }
                     ForEach(model.administrationPages, id: \.self) { page in
                         hubLink(.administration(page))
                     }
@@ -85,6 +86,19 @@ struct AccountHubView: View {
         .settingsList()
         .refreshable { await model.loadOverview() }
         .settingsPage("Account")
+    }
+
+    private var serverLink: some View {
+        let calls = model.server?.calls ?? 0
+        return NavigationLink(value: SettingsRoute.server) {
+            HStack(spacing: 8) {
+                SettingsRowLabel(title: SettingsRoute.server.settingsTitle,
+                                 detail: calls > 0 ? ServerWords.needsYou(calls) : SettingsRoute.server.settingsDetail,
+                                 symbol: SettingsRoute.server.settingsSymbol)
+                ServerSign(calls: calls)
+            }
+        }
+        .settingsRow()
     }
 
     private func hubLink(_ route: SettingsRoute) -> some View {
@@ -181,6 +195,12 @@ struct SettingsRouteView: View {
         case .sessions:
             if model.canManageAccount, let source = model.signInsSource {
                 AccountSignInsView(model: model, source: source)
+            } else {
+                unavailable
+            }
+        case .server:
+            if model.showsServer, let watch = model.server {
+                ServerPageView(watch: watch, address: model.session?.state.server)
             } else {
                 unavailable
             }

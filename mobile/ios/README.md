@@ -307,6 +307,20 @@ composition have no real phone grant, recorder or TV transport.
   for sending the server connection to the TV. It cannot approve sign-in.
   Closing the flow cancels local work. A decision already received by the
   server can still take effect. **Check result** reads status without resending.
+- **Account → Server.** For administrators who signed in with a password. The
+  page says how the server is and what needs somebody, who is watching, and
+  what is being scanned and worked on. It can stop a stream, order a scan and
+  have failed work tried again. Everything else opens the console in the
+  browser. The sentences are those of `crates/ferrex-console`, kept in
+  `Settings/ServerWords.swift`. While the page is open and the app is in
+  front, it asks every 5 seconds and every 15 how the server is. The number
+  on the Account icon counts what needs somebody. It is asked for when the
+  app comes to the front and every 5 minutes after that. A 404 means an older
+  server, and a 403 leaves that part out. The page also asks once at the
+  server's own address, without the login, what a browser would find there. A
+  404 means that the server has no console yet, so the page says that and has
+  no button that leads there. A direct connection has no address that a browser
+  could open, and the page says that instead.
 - **Account → App & connection → Diagnostics** or **Export diagnostics** in
   connection recovery. The user can review counts, clear just diagnostics, or
   prepare a ZIP for the iOS share sheet. No automatic upload runs. The recorder

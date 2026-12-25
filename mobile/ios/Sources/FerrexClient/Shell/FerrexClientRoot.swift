@@ -24,6 +24,7 @@ public struct FerrexClientRoot: View {
 
     public var body: some View {
         @Bindable var integrations = app.integrations
+        let glance = ServerGlance(inFront: scenePhase == .active, watch: app.account.server.map { ObjectIdentifier($0) })
         SessionGateView(model: app.session) {
             PhoneShellView(model: app.shell)
                 .environment(app.player)
@@ -69,6 +70,9 @@ public struct FerrexClientRoot: View {
         .tint(.ferrex(.accent))
         .foregroundStyle(.ferrex(.text))
         .preferredColorScheme(.dark)
+        .task(id: glance) {
+            if glance.inFront { await app.account.server?.glance() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Android saves at onSaveInstanceState; iOS can end a suspended app
             // without notice, so the app saves whenever the scene leaves the foreground.
@@ -81,6 +85,12 @@ public struct FerrexClientRoot: View {
             if phase != .active { app.saveState() }
         }
     }
+}
+
+/// The sign on Account is asked for when the app comes to the front or another login is ready.
+private struct ServerGlance: Hashable {
+    let inFront: Bool
+    let watch: ObjectIdentifier?
 }
 
 /// A page can present its own sheet or confirmation without changing the

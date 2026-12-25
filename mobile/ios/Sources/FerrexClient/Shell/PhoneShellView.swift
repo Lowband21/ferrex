@@ -18,6 +18,7 @@ enum ShellPalette {
 struct PhoneShellView: View {
     let model: PhoneShellModel
     @Environment(BrowseStore.self) private var store: BrowseStore?
+    @Environment(AccountSettingsModel.self) private var account: AccountSettingsModel?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,7 +30,7 @@ struct PhoneShellView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 ShellNowPlayingBar(model: model)
-                DestinationBar(selected: model.view.destination) { model.select($0) }
+                DestinationBar(selected: model.view.destination, serverCalls: account?.server?.calls ?? 0) { model.select($0) }
             }
         }
         .background { ShellPalette.canvas.ignoresSafeArea() }
@@ -65,6 +66,8 @@ struct ShellContent: View {
 /// The six destinations as icons; VoiceOver reads each name and selection.
 struct DestinationBar: View {
     let selected: NavDestination
+    /// How many things on the server need its administrator. Account leads there.
+    var serverCalls = 0
     let select: @MainActor (NavDestination) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -72,6 +75,7 @@ struct DestinationBar: View {
         HStack(spacing: 0) {
             ForEach(NavDestination.phoneOrder, id: \.self) { destination in
                 let isSelected = destination == selected
+                let calls = destination == .account ? serverCalls : 0
                 Button {
                     select(destination)
                 } label: {
@@ -85,10 +89,16 @@ struct DestinationBar: View {
                                 .frame(height: 2)
                                 .opacity(isSelected ? 1 : 0)
                         }
+                        .overlay(alignment: .top) {
+                            ServerSign(calls: calls)
+                                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                                .offset(x: 14, y: 5)
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(destination.shellTitle)
+                .accessibilityValue(calls > 0 ? "\(ServerWords.needsYou(calls)) on the server" : "")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

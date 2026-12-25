@@ -15,6 +15,8 @@ public enum SettingsRoute: Hashable, Sendable {
     case about
     /// A `ThirdPartyNotice` by id.
     case notice(String)
+    /// How the server is, who is watching and what it does.
+    case server
     case administration(AdministrationPage)
 }
 
@@ -72,6 +74,8 @@ public struct AccountSettingsDependencies {
     public var devices: (any AccountDevicesSource)?
     public var signIns: (any AccountSignInsSource)?
     public var administration: (any AdministrationSource)?
+    /// The server itself, for its administrators.
+    var server: (any ServerSource)?
     public var diagnostics: any DiagnosticsSource
     public var build: AppBuildInfo
     public var notices: [ThirdPartyNotice]
@@ -153,6 +157,10 @@ public final class AccountSettingsModel {
     public let devicesSource: (any AccountDevicesSource)?
     public let signInsSource: (any AccountSignInsSource)?
     public let administrationSource: (any AdministrationSource)?
+    private let serverSource: (any ServerSource)?
+    /// This login's look at the server, for the Server page and the sign on the way to it. Nobody
+    /// knows yet whether the account may look after the server: the server says so.
+    private(set) var server: ServerWatch?
     public let diagnostics: any DiagnosticsSource
     public let build: AppBuildInfo
     public let notices: [ThirdPartyNotice]
@@ -176,6 +184,7 @@ public final class AccountSettingsModel {
         devicesSource = dependencies.devices
         signInsSource = dependencies.signIns
         administrationSource = dependencies.administration
+        serverSource = dependencies.server
         diagnostics = dependencies.diagnostics
         build = dependencies.build
         notices = dependencies.notices
@@ -258,6 +267,12 @@ public final class AccountSettingsModel {
         return pages
     }
 
+    /// The Server page is there for administrators.
+    public var showsServer: Bool {
+        guard server != nil, canManageAccount, case .loaded(let overview) = overview else { return false }
+        return overview.permissions.isAdministrator
+    }
+
     public var canOpenPINSetup: Bool { openPINSetup != nil && canManageAccount }
 
     public func openPINSetupFlow() {
@@ -309,6 +324,7 @@ public final class AccountSettingsModel {
         endAccount()
         bound = true
         boundScope = scope
+        if let serverSource, canManageAccount { server = ServerWatch(source: serverSource, isCurrent: accountFence()) }
     }
 
     func endAccount() {
@@ -318,6 +334,7 @@ public final class AccountSettingsModel {
         overviewRequest &+= 1
         subtitleRequest &+= 1
         path = []
+        server = nil
         overview = .idle
         overviewRefreshFailed = false
         subtitles = SubtitlePreferenceState()
@@ -653,6 +670,7 @@ public final class AccountSettingsModel {
     public func open(_ route: SettingsRoute) {
         switch route {
         case .profile, .devices, .sessions: guard canManageAccount else { return }
+        case .server: guard showsServer else { return }
         case .administration(let page): guard administrationPages.contains(page) else { return }
         default: break
         }
