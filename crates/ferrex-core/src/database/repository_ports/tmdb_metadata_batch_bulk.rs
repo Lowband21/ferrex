@@ -710,7 +710,7 @@ async fn load_movie_details_for_batch_with_connection(
             poster_path: row.poster_path.clone(),
             backdrop_path: row.backdrop_path.clone(),
             logo_path: row.logo_path.clone(),
-            primary_poster_iid: Some(row.primary_poster_image_id),
+            primary_poster_iid: row.primary_poster_image_id,
             primary_backdrop_iid: row.primary_backdrop_image_id,
             images: MediaImages::default(),
             cast: cast_map.remove(&movie_id).unwrap_or_default(),

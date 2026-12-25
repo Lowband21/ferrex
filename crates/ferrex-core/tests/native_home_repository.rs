@@ -2418,7 +2418,15 @@ async fn home_card_fields_match_full_media_reference_per_member(
     let series_snapshot = series("Snapshot series", 72).await?;
     snapshot("series", series_snapshot, json!({"first_air_date":"2011-04-17","vote_average":8.4,"runtime":55,"release_date":"ignored"})).await?;
     let series_bare = series("Bare series", 73).await?;
+    // TMDB has no poster for these, which is no reason to miss the rest.
+    let no_poster = movie(&pool, lib, "No poster", 10, 0).await?;
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,release_date) VALUES($1,$2,1,10,'Normalized','1961-03-03')").bind(*no_poster.as_uuid()).bind(lib.0).execute(&pool).await?;
+    let series_no_poster = series("Series without poster", 74).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,first_air_date) VALUES($1,74,'Ignored name','1974-05-05')").bind(series_no_poster).execute(&pool).await?;
+    let series_no_poster = MediaID::Series(SeriesID(series_no_poster));
     let members = [
+        no_poster,
+        series_no_poster,
         null_poster,
         normalized,
         odd,
@@ -2436,9 +2444,9 @@ async fn home_card_fields_match_full_media_reference_per_member(
         .media_card_fields(&members)
         .await?;
     // Season and Episode members stay on the full reference read.
-    assert_eq!(cards.len(), 10);
+    assert_eq!(cards.len(), 12);
     let full = PostgresMediaReferencesRepository::new(pool.clone());
-    for member in &members[..10] {
+    for member in &members[..12] {
         let card = &cards[member];
         match (full.get_media_reference(member).await, card) {
             (Ok(Media::Movie(m)), Ok(card)) => assert_eq!(
@@ -2474,6 +2482,13 @@ async fn home_card_fields_match_full_media_reference_per_member(
         }
     }
     let ok = |id: &MediaID| cards[id].as_ref().unwrap().clone();
+    for (id, date) in
+        [(no_poster, "1961-03-03"), (series_no_poster, "1974-05-05")]
+    {
+        let card = ok(&id);
+        assert_eq!(card.poster_iid, None);
+        assert_eq!(card.release_date.as_deref(), Some(date));
+    }
     assert_eq!(ok(&null_poster).poster_iid, None);
     assert!(ok(&null_poster).backdrop_iid.is_some());
     assert_eq!(ok(&normalized).release_date.as_deref(), Some("1999-03-31"));

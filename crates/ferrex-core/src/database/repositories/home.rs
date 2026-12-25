@@ -1140,6 +1140,7 @@ impl HomeRepository {
                     END,
                     'vote_average', snap.payload->'vote_average'
                 ) END AS "snapshot?",
+                COALESCE(md.is_known, FALSE) AS "is_known!",
                 md.poster AS "poster?",
                 md.backdrop AS "backdrop?",
                 md.date AS "date?",
@@ -1159,14 +1160,15 @@ impl HomeRepository {
             LEFT JOIN media_metadata_snapshots snap
               ON snap.media_kind = m.kind AND snap.media_id = m.id
             LEFT JOIN LATERAL (
-                SELECT primary_poster_image_id AS poster,
+                SELECT TRUE AS is_known, primary_poster_image_id AS poster,
                        primary_backdrop_image_id AS backdrop,
                        release_date AS date, runtime, vote_average
                 FROM movie_metadata
                 WHERE m.kind = 'movie' AND movie_id = m.id
                 UNION ALL
-                SELECT primary_poster_image_id, primary_backdrop_image_id,
-                       first_air_date, NULL::integer, vote_average
+                SELECT TRUE, primary_poster_image_id,
+                       primary_backdrop_image_id, first_air_date,
+                       NULL::integer, vote_average
                 FROM series_metadata
                 WHERE m.kind = 'series' AND series_id = m.id
             ) md ON TRUE
@@ -1187,6 +1189,7 @@ impl HomeRepository {
                     r.library_id,
                     r.batch_id,
                     r.snapshot,
+                    r.is_known,
                     r.poster,
                     r.backdrop,
                     r.date,
@@ -1353,6 +1356,7 @@ type MediaCardRow = (
     Option<Uuid>,
     Option<i64>,
     Option<serde_json::Value>,
+    bool,
     Option<Uuid>,
     Option<Uuid>,
     Option<chrono::NaiveDate>,
@@ -1382,6 +1386,7 @@ fn media_card_fields_from_row(
         library_id,
         batch_id,
         snapshot,
+        is_known,
         poster,
         backdrop,
         date,
@@ -1424,21 +1429,18 @@ fn media_card_fields_from_row(
                         fields.vote_average,
                     )
                 }
-                // primary_poster_image_id is NOT NULL: None means no row.
-                None => match poster {
-                    Some(poster) => (
-                        Some(poster),
-                        backdrop,
-                        date.map(|d| d.to_string()),
-                        runtime.map(|r| r as u32),
-                        vote_average,
-                    ),
-                    None => {
-                        return Err(MediaError::NotFound(format!(
-                            "{kind} metadata {id} not found"
-                        )));
-                    }
-                },
+                None if is_known => (
+                    poster,
+                    backdrop,
+                    date.map(|d| d.to_string()),
+                    runtime.map(|r| r as u32),
+                    vote_average,
+                ),
+                None => {
+                    return Err(MediaError::NotFound(format!(
+                        "{kind} metadata {id} not found"
+                    )));
+                }
             };
         if title.is_empty() {
             return Err(MediaError::Internal(format!(

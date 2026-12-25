@@ -217,6 +217,8 @@ pub struct TmdbApiProvider {
 /// under way; each of them keeps what it started with.
 struct Access {
     client: Client<ReqwestClient>,
+    /// Where TMDB is.
+    address: String,
     api_key: String,
     language: Option<String>,
     region: Option<String>,
@@ -224,10 +226,22 @@ struct Access {
 }
 
 impl Access {
-    fn new(choice: MetadataChoice) -> Self {
+    fn new(choice: MetadataChoice, address: String) -> Self {
         let api_key = choice.api_key.unwrap_or_default();
+        let usual = Client::<ReqwestClient>::new(api_key.clone());
+        let client = if address == TMDB_V3_BASE {
+            usual
+        } else {
+            let elsewhere = Client::<ReqwestClient>::builder()
+                .with_api_key(api_key.clone())
+                .with_base_url(address.clone())
+                .build();
+            // A key is all that could be missing.
+            elsewhere.unwrap_or(usual)
+        };
         Self {
-            client: Client::<ReqwestClient>::new(api_key.clone()),
+            client,
+            address,
             api_key,
             language: choice.language,
             region: choice.region,
@@ -272,14 +286,36 @@ impl TmdbApiProvider {
                 .ok(),
             episode_indexes: Default::default(),
             alternate_indexes: Default::default(),
-            access: RwLock::new(Arc::new(Access::new(choice))),
+            access: RwLock::new(Arc::new(Access::new(
+                choice,
+                TMDB_V3_BASE.into(),
+            ))),
         }
     }
 
     /// Uses another key, language or region from now on.
     pub fn choose(&self, choice: MetadataChoice) {
-        let access = Arc::new(Access::new(choice));
-        *self.access.write().unwrap_or_else(PoisonError::into_inner) = access;
+        let address = self.access().address.clone();
+        self.ask_with(Access::new(choice, address));
+    }
+
+    /// Asks a server at another address in the place of TMDB from now on, also
+    /// after somebody chose another key. Tests do that, since nobody should
+    /// need the internet to try something.
+    pub fn ask_at(&self, address: &str) {
+        let now = self.access();
+        let choice = MetadataChoice {
+            api_key: Some(now.api_key.clone()),
+            language: now.language.clone(),
+            region: now.region.clone(),
+            tvdb_token: now.tvdb_token.clone(),
+        };
+        self.ask_with(Access::new(choice, address.into()));
+    }
+
+    fn ask_with(&self, access: Access) {
+        *self.access.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(access);
     }
 
     /// The language and region that requests are made in.
@@ -456,6 +492,11 @@ impl TmdbApiProvider {
         Q: Serialize + ?Sized,
         T: DeserializeOwned,
     {
+        let access = self.access();
+        let url = match url.strip_prefix(TMDB_V3_BASE) {
+            Some(path) => format!("{}{path}", access.address),
+            None => url.to_owned(),
+        };
         let response =
             self.http
                 .get(url)

@@ -262,8 +262,8 @@ async fn native_poster_scalars_use_valid_owned_artwork_and_revision_fences(
         missing.items[1].summary.as_ref().unwrap().number_of_seasons,
         None
     );
-    // Normalized metadata requires a real poster variant owned by this Series.
-    // Keep that FK and NOT NULL contract while testing snapshot precedence.
+    // A poster in normalized metadata is a real variant owned by this Series.
+    // Keep that FK contract while testing snapshot precedence.
     let fallback_poster = id(90002);
     sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt,is_primary) VALUES($1,'poster','/fixture/series-fallback.jpg',$2,'series',100,150,0,0,true)").bind(fallback_poster).bind(id(1)).execute(&pool).await?;
     sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,number_of_seasons,primary_poster_image_id) VALUES($1,2797,'Fallback',9,$2)").bind(id(1)).bind(fallback_poster).execute(&pool).await?;

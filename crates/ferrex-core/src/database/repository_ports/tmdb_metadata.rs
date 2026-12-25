@@ -3588,7 +3588,7 @@ async fn load_series_details(
     let cast = load_series_cast(pool, series_id).await?;
     let crew = load_series_crew(pool, series_id).await?;
 
-    let primary_poster_iid = Some(row.primary_poster_image_id);
+    let primary_poster_iid = row.primary_poster_image_id;
     let primary_backdrop_iid = row.primary_backdrop_image_id;
 
     let details = EnhancedSeriesDetails {
@@ -3924,7 +3924,7 @@ async fn load_movie_details(
         poster_path: row.poster_path.clone(),
         backdrop_path: row.backdrop_path.clone(),
         logo_path: row.logo_path.clone(),
-        primary_poster_iid: Some(primary_poster_iid),
+        primary_poster_iid,
         primary_backdrop_iid,
         images: MediaImages::default(),
         cast,
@@ -5181,8 +5181,7 @@ pub async fn refresh_metadata_snapshot(
             if details.primary_poster_iid.is_none() {
                 let ids=sqlx::query!("SELECT primary_poster_image_id,primary_backdrop_image_id FROM movie_metadata WHERE movie_id=$1" , media_id).fetch_optional(&mut *tx).await.map_err(|e|MediaError::Internal(e.to_string()))?;
                 if let Some(ids) = ids {
-                    details.primary_poster_iid =
-                        Some(ids.primary_poster_image_id);
+                    details.primary_poster_iid = ids.primary_poster_image_id;
                     details.primary_backdrop_iid =
                         ids.primary_backdrop_image_id;
                 }
@@ -5211,8 +5210,7 @@ pub async fn refresh_metadata_snapshot(
             if details.primary_poster_iid.is_none() {
                 let ids=sqlx::query!("SELECT primary_poster_image_id,primary_backdrop_image_id FROM series_metadata WHERE series_id=$1" , media_id).fetch_optional(&mut *tx).await.map_err(|e|MediaError::Internal(e.to_string()))?;
                 if let Some(ids) = ids {
-                    details.primary_poster_iid =
-                        Some(ids.primary_poster_image_id);
+                    details.primary_poster_iid = ids.primary_poster_image_id;
                     details.primary_backdrop_iid =
                         ids.primary_backdrop_image_id;
                 }
