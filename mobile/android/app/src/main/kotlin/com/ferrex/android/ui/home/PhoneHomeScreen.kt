@@ -3,35 +3,20 @@ package com.ferrex.android.ui.home
 import androidx.activity.compose.BackHandler
 import com.ferrex.presentation.core.BackAction
 import com.ferrex.presentation.core.BackSource
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,7 +57,6 @@ import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.displayTitle
 import com.ferrex.android.core.detail.DetailPageActionKind
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
@@ -80,40 +64,24 @@ import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.channels.containsProgramme
 import com.ferrex.android.ui.collections.CollectionSaveDialog
 import com.ferrex.android.ui.collections.PhoneCollectionsScreen
-import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.connection.SignedInSession
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
-import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.HomeLibraryTab
-import com.ferrex.android.core.browse.LibraryBrowseModels
 import com.ferrex.android.core.browse.LibraryIndexResult
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.MediaRouteArgs
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
-import com.ferrex.android.core.browse.SeriesSortMode
-import com.ferrex.android.core.browse.SeriesFilterMode
 import com.ferrex.android.core.browse.PhoneShellDestination
-import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.FerrexImagePipeline
 import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.image.ImageRequestKey
-import com.ferrex.android.core.image.ImageResolution
-import com.ferrex.android.core.image.VisibleImageRequestPlanner
 import com.ferrex.android.core.detail.DetailCache
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.withSourceSurface
 import com.ferrex.android.core.detail.hydrationFor
 import com.ferrex.android.core.detail.refreshDetailProgress
-import com.ferrex.android.core.mediaart.MediaArtGrounding
-import com.ferrex.android.core.mediaart.MediaArtObject
-import com.ferrex.android.core.mediaart.MediaArtRequest
-import com.ferrex.android.core.mediaart.MediaArtTargetIdentity
-import com.ferrex.android.core.mediaart.MediaRailItemIdentity
-import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackLaunchPolicy
 import com.ferrex.android.core.playback.toProgressResult
 import com.ferrex.android.core.playback.PlaybackProgressReporter
@@ -122,54 +90,20 @@ import com.ferrex.android.core.playback.PlaybackRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PlaybackStreamUrlFactory
 import com.ferrex.android.core.playback.PlaybackTicketTransport
-import com.ferrex.android.core.library.CachedMovieLibrary
-import com.ferrex.android.core.library.CachedSeriesLibrary
 import com.ferrex.android.core.library.LibraryFreshness
-import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.core.library.LibraryRepository
 import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.SearchDetailTarget
-import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.search.SearchMediaType
-import com.ferrex.android.core.search.DiscoveryReviewState
-import com.ferrex.android.core.search.acceptedCollectionResult
-import com.ferrex.android.core.search.collectionCapture
-import com.ferrex.android.core.search.completedCollectionResult
-import com.ferrex.android.core.search.completedCollectionTitle
-import com.ferrex.android.core.search.canSubmitCollection
-import com.ferrex.android.core.search.prepareCollectionRecoveryCheck
-import com.ferrex.android.core.search.acknowledgeCompletedCollection
-import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
-import com.ferrex.android.core.theaterplate.TheaterPlateColor
-import com.ferrex.android.core.theaterplate.TheaterPlateImageSource
-import com.ferrex.android.core.theaterplate.TheaterPlateImageSourceKind
-import com.ferrex.android.core.theaterplate.TheaterPlateSourceContext
-import com.ferrex.android.core.theaterplate.TheaterPlateViewport
-import com.ferrex.android.core.watch.ContinueWatchingCard
-import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.core.watch.ContinueWatchingRepository
-import com.ferrex.android.core.watch.ContinueWatchingState
-import com.ferrex.android.core.watch.ContinueWatchingStatus
 import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
-import com.ferrex.android.ui.components.FerrexActionButton
-import com.ferrex.android.ui.components.FerrexActionRole
-import com.ferrex.android.ui.components.FerrexMobileMediaCard
-import com.ferrex.android.ui.components.FerrexMobileMediaGrid
-import com.ferrex.android.ui.components.FerrexMobileMediaRail
-import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.rememberScopedImageLoader
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
-import com.ferrex.android.ui.components.MobileMediaCardLayout
-import com.ferrex.android.ui.components.MobileMediaCardState
-import com.ferrex.android.ui.components.MobileMediaWatchState
-import com.ferrex.android.ui.components.TheaterPlateDensityRole
-import com.ferrex.android.ui.components.TheaterPlateText
-import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.navigation.rememberPhoneRouteState
 import com.ferrex.android.navigation.PhoneShellViewModel
 import com.ferrex.android.navigation.PhoneViewport
@@ -181,25 +115,11 @@ import kotlinx.coroutines.flow.collectLatest
 import com.ferrex.android.ui.detail.PhoneDetailScreen
 import com.ferrex.android.ui.player.PlayerScreen
 import com.ferrex.android.ui.qa.FerrexQaTags
-import com.ferrex.android.ui.search.PhoneSearchPanel
-import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
-import com.ferrex.android.ui.theaterplate.FerrexStageSurface
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
-import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
-import com.ferrex.android.ui.theaterplate.TheaterPlateResolvedBackdrop
-import com.ferrex.android.ui.theaterplate.TheaterPlateStage
-import com.ferrex.android.ui.theaterplate.TheaterPlateStateLabel
-import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
-import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
-import com.ferrex.android.ui.theaterplate.tokens
-import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.home.*
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
-import com.ferrex.android.core.appearance.LocalSelectedBackground
 import okhttp3.OkHttpClient
 
 /** Save only chooser presentation, scoped to the current authenticated cache authority. */
@@ -1274,7 +1194,9 @@ internal fun PhoneHomeScreen(
             }
         }
     }
+    var builderOpen by rememberSaveable(scope.directoryName, state.sessionKey) { mutableStateOf(false) }
     fun selectRoot(destination: PhoneShellDestination) {
+        if (destination == PhoneShellDestination.Collections) builderOpen = false
         companionRoot.close()
         homePlayRequest = null
         libraryChooserRequested = false
@@ -1360,39 +1282,6 @@ internal fun PhoneHomeScreen(
 
     val searchVisible = approvedAuthoring.adding || (selectedDestination == PhoneShellDestination.Search &&
         selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null)
-    val emptyDiscoveryActor = remember { mutableStateOf(com.ferrex.android.core.collections.CollectionAuthoringState()) }
-    val discoveryActor by collectionAuthoringController?.state?.collectAsState() ?: emptyDiscoveryActor
-    val emptyDiscoveryReview = remember { mutableStateOf(DiscoveryReviewState()) }
-    val discoveryReview by shell?.retainedSearch?.review?.state?.collectAsState() ?: emptyDiscoveryReview
-    fun discoverySaveViewCurrent() = !approvedAuthoring.adding && routes.selectedDestination == PhoneShellDestination.Search &&
-        routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
-        collectionSaveController?.state?.value?.inspection == null && shell?.isAdmitted() == true &&
-        collectionAuthoringBinding != null && libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true
-    val acceptedDiscoverySave = collectionAuthoringBinding?.let { discoveryReview.acceptedCollectionResult(discoveryActor, it) }
-    val completedDiscoverySave = collectionAuthoringBinding?.let { discoveryReview.completedCollectionResult(discoveryActor, it) }
-    val discoverySavePending = discoveryActor.pendingProtocol == com.ferrex.android.core.collections.CollectionAuthoringProtocol.ProposalCreation
-    var discoveryCheckedPending by remember(collectionAuthoringBinding) { mutableStateOf<String?>(null) }
-    val discoverySaveState = com.ferrex.android.ui.search.PhoneDiscoveryCollectionSaveState(
-        canSubmit = discoverySaveViewCurrent() && collectionAuthoringBinding?.let { discoveryReview.canSubmitCollection(discoveryActor, it) } == true,
-        busy = discoveryActor.busy || discoverySavePending,
-        message = when {
-            discoveryActor.storageBlocked -> "Collection recovery could not be saved. Reopen the app before continuing."
-            discoverySavePending -> discoveryActor.message ?: "The collection Save is not confirmed. Check its result before continuing."
-            completedDiscoverySave != null -> when {
-                !completedDiscoverySave.receipt.collection_available -> "This Save completed, but the collection is no longer available."
-                acceptedDiscoverySave != null -> "Collection saved."
-                else -> "This Save already completed. Review its saved result to continue."
-            }
-            discoveryActor.pending != null || discoveryActor.draft != null -> "Finish your current collection change before saving these suggestions."
-            else -> null
-        },
-        canViewCollection = acceptedDiscoverySave?.receipt?.collection_available == true && discoverySaveViewCurrent(),
-        canCheckPending = discoverySavePending && !discoveryActor.busy && !discoveryActor.storageBlocked && discoveryActor.binding == collectionAuthoringBinding,
-        canRetryPending = discoveryActor.canRetryPendingProposal && discoveryActor.binding == collectionAuthoringBinding &&
-            discoveryCheckedPending == discoveryActor.pending?.command?.operation,
-        completed = completedDiscoverySave != null,
-        canReviewCompleted = completedDiscoverySave?.receipt?.collection_available == true && acceptedDiscoverySave == null && discoverySaveViewCurrent(),
-    )
     val searchPresentation = rememberPhoneSearchPresentation(
         shell = shell, repository = searchRepository, scope = scope, binding = indexBinding?.route,
         query = routes.searchQuery, resultTab = routes.selectedSearchResultTab,
@@ -1407,64 +1296,26 @@ internal fun PhoneHomeScreen(
         onOpenResult = ::openSearchResult,
         onSelectSource = if (approvedAuthoring.adding) approvedAuthoring.selectAdd else null,
         selectionVisitKey = approvedAuthoring.addVisitKey,
-        proposalSave = discoverySaveState,
-        onSaveProposal = { visitId, reviewed, title ->
-            val live = shell?.retainedSearch?.review?.state?.value
-            val actor = collectionAuthoringController?.state?.value
-            val expected = collectionAuthoringBinding
-            if (discoverySaveViewCurrent() && live?.visitId == visitId && live.saveReview() == reviewed &&
-                live.record?.saveTitle == title && actor != null && actor.generation == discoveryActor.generation && expected != null &&
-                live.canSubmitCollection(actor, expected)) {
-                live.collectionCapture(expected)?.let { collectionAuthoringController?.saveProposal(it) }
-            }
+    )
+
+    val builderAvailable = shell?.retainedBuilder?.review != null && collectionAuthoringController != null &&
+        collectionAuthoringBinding != null
+    val builderVisible = builderOpen && builderAvailable && selectedDestination == PhoneShellDestination.Collections &&
+        selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null
+    fun builderCurrent() = builderOpen && routes.selectedDestination == PhoneShellDestination.Collections &&
+        routes.navigation.collection == null && collectionSaveController?.state?.value?.inspection == null &&
+        !approvedAuthoring.adding && approvedAuthorityCurrent()
+    val builder = rememberCollectionBuilderPresentation(
+        shell?.retainedBuilder, scope, collectionAuthoringBinding, collectionAuthoringController,
+        collectionSaveController, imageRepository, imageLoader, builderVisible, state.online,
+        viewCurrent = ::builderCurrent,
+        onOpenResult = { target ->
+            target.toMediaRouteArgs()?.copy(sourceSurface = BrowseSourceSurface.LibraryGrid)?.let { routes.openDetail(it) }
         },
-        onViewSavedCollection = {
-            val live = shell?.retainedSearch?.review?.state?.value
-            val actor = collectionAuthoringController?.state?.value
-            val expected = collectionAuthoringBinding
-            val accepted = if (live != null && actor != null && expected != null) live.acceptedCollectionResult(actor, expected) else null
-            if (discoverySaveViewCurrent() && accepted != null && accepted == acceptedDiscoverySave && accepted.receipt.collection_available) {
-                collectionSaveController?.loadDirectory()
-                inspectCollection(accepted.receipt.collection_id, live?.completedCollectionTitle(accepted) ?: "Saved collection")
-            }
-        },
-        onCheckProposalSave = {
-            val actor = collectionAuthoringController?.state?.value
-            if (discoverySaveViewCurrent() && actor?.binding == collectionAuthoringBinding && actor?.generation == discoveryActor.generation &&
-                actor?.pending == discoveryActor.pending && actor?.pendingProtocol == com.ferrex.android.core.collections.CollectionAuthoringProtocol.ProposalCreation) {
-                val original = actor.pending
-                val generation = actor.generation
-                val recovery = collectionAuthoringBinding?.let { binding ->
-                    shell?.retainedSearch?.review?.state?.value?.prepareCollectionRecoveryCheck(actor, binding)
-                }
-                collectionAuthoringController?.checkPending()?.let { check -> coroutineScope.launch {
-                    check.join()
-                    val after = collectionAuthoringController.state.value
-                    if (discoverySaveViewCurrent() && after.binding == collectionAuthoringBinding && after.generation == generation && !after.busy && !after.storageBlocked) {
-                        if (after.pending == original) discoveryCheckedPending = original?.command?.operation
-                        else recovery?.confirmed(after)?.let { shell?.retainedSearch?.review?.acceptCollectionRecovery(it) }
-                    }
-                } }
-            }
-        },
-        onRetryProposalSave = {
-            val actor = collectionAuthoringController?.state?.value
-            if (discoverySaveViewCurrent() && actor?.binding == collectionAuthoringBinding && actor?.generation == discoveryActor.generation &&
-                actor?.pending == discoveryActor.pending && actor?.canRetryPendingProposal == true &&
-                discoveryCheckedPending == actor.pending?.command?.operation) {
-                discoveryCheckedPending = null
-                collectionAuthoringController?.retryPendingProposal()
-            }
-        },
-        onReviewCompletedSave = {
-            val reviewOwner = shell?.retainedSearch?.review
-            val live = reviewOwner?.state?.value
-            val actor = collectionAuthoringController?.state?.value
-            val expected = collectionAuthoringBinding
-            if (discoverySaveViewCurrent() && live != null && actor != null && expected != null && actor.generation == discoveryActor.generation &&
-                live.completedCollectionResult(actor, expected) == completedDiscoverySave)
-                live.acknowledgeCompletedCollection(actor, expected)?.let { reviewOwner.acceptCollectionRecovery(it) }
-        },
+        directoryVisible = builderAvailable && selectedDestination == PhoneShellDestination.Collections &&
+            selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null,
+        inspectCollection = { id, title -> builderOpen = false; inspectCollection(id, title) },
+        shell = shell,
     )
 
     fun closeCollection() {
@@ -1555,6 +1406,7 @@ internal fun PhoneHomeScreen(
         navigation.anchorOf = anchor@{
             if (routes.selectedDetailRoute != null) return@anchor detailList.value?.let(::phoneListAnchor)
             val grid = when {
+                builderVisible -> null
                 navigation.collection != null || routes.selectedDestination == PhoneShellDestination.Collections -> collectionGridState
                 routes.selectedDestination == PhoneShellDestination.Libraries -> libraryGridState
                 else -> null
@@ -1568,6 +1420,10 @@ internal fun PhoneHomeScreen(
         homePlayRequest = null
         if (collectionState.layer != null) {
             collectionSaveController?.dismiss(); return
+        }
+        if (builderVisible) {
+            builderOpen = false
+            return
         }
         routes.navigation.back(source)
     }
@@ -1785,7 +1641,7 @@ internal fun PhoneHomeScreen(
                             onChangeServer = onChangeServer, onResetConnection = onResetConnection, onOpenDiagnostics = onOpenDiagnostics)
                         collectionMemberEditingApproved && collectionLibrary.membersEditing && collectionAuthoringController != null -> com.ferrex.android.ui.collections.PhoneCollectionMemberEditLibrary(
                             collectionLibrary, collectionAuthoringController, collectionEditGrid, collectionMode, { next -> if (next != collectionMode) changeCollectionLayout(next) },
-                            onAdd = { shell?.retainedSearch?.cancelDiscovery(); approvedAuthoring.startAdd() }, onRename = approvedAuthoring.renameMembers,
+                            onAdd = { approvedAuthoring.startAdd() }, onRename = approvedAuthoring.renameMembers,
                             stagedFor = { approvedAuthoring.stagedTitles[it] },
                             cardFor = { item -> collectionEditDisplay.memberFor(item)?.let(::collectionCard) },
                             presentationFor = ::cardPresentation,
@@ -1944,7 +1800,9 @@ internal fun PhoneHomeScreen(
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
-                    PhoneShellDestination.Collections -> if (collectionSaveController != null) {
+                    PhoneShellDestination.Collections -> if (builderVisible) {
+                        PhoneCollectionBuilderScreen(contentPadding, builder, state.online) { builderOpen = false }
+                    } else if (collectionSaveController != null) {
                         LaunchedEffect(collectionSaveController, state.sessionKey) { collectionSaveController.loadDirectory() }
                         PhoneCollectionsScreen(collectionState, collectionSaveController, imageResolutions, imageLoader,
                             scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
@@ -1955,6 +1813,14 @@ internal fun PhoneHomeScreen(
                         presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope,
                         contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary)
                             PhoneHomeRecoveryContext(approvedAuthoring.homeRecovery) },
+                        builderEntry = if (builderAvailable) ({
+                            PhoneBuilderEntry(builder) {
+                                if (approvedAuthorityCurrent() && routes.selectedDestination == PhoneShellDestination.Collections &&
+                                    routes.navigation.collection == null) {
+                                    builderOpen = true
+                                }
+                            }
+                        }) else null,
                         destinationContent = { selected ->
                             val destination = com.ferrex.android.ui.collections.phoneCollectionDestinationBinding(collectionState, selected,
                                 { collectionSaveController.state.value }, ::admittedHome,

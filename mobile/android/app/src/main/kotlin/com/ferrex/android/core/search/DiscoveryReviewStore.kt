@@ -15,8 +15,16 @@ internal interface DiscoveryReviewStore {
     fun write(scope: DiscoveryReviewScope, record: DiscoveryReviewRecord)
 }
 
+/** A paused build is still unconfirmed. Keep its original bytes separate
+ * from the next idea. No collection creation operation lives in this store. */
+internal interface PausableDraftStore : DiscoveryReviewStore {
+    fun setAside(scope: DiscoveryReviewScope, expectedRequest: String?)
+    fun paused(scope: DiscoveryReviewScope): List<PausedDraft>
+    fun reopen(scope: DiscoveryReviewScope, key: String, current: DiscoveryReviewRecord?)
+}
+
 /** Private no-backup namespace. Durable intent is required before dispatch or replacement. */
-internal class FileDiscoveryReviewStore(rootProvider: () -> Path) : DiscoveryReviewStore {
+internal class FileDiscoveryReviewStore(rootProvider: () -> Path) : PausableDraftStore {
     private val root by lazy { rootProvider().toRealPath().resolve("ferrex/discovery-review/v1") }
     private val json = Json { encodeDefaults = true; explicitNulls = true }
     private fun file(scope: DiscoveryReviewScope): Path {
@@ -57,5 +65,53 @@ internal class FileDiscoveryReviewStore(rootProvider: () -> Path) : DiscoveryRev
         Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         FileChannel.open(root, StandardOpenOption.READ).use { it.force(true) }
     }
+    // Moves stay on the same private volume. Neither operation can overwrite
+    // another attempt or mark it resolved. Keys never contain query text.
+    @Synchronized override fun setAside(scope: DiscoveryReviewScope, expectedRequest: String?) {
+        val path = file(scope)
+        require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+        val record = runCatching { read(scope) }.getOrNull()
+        // An unreadable journal may be quarantined intact. A readable pending
+        // command must still be the exact one offered for this action.
+        require(record?.pending?.requestId == expectedRequest)
+        val key = java.util.UUID.randomUUID().toString()
+        val paused = root.resolve("${path.fileName}.paused-$key")
+        require(!Files.exists(paused, LinkOption.NOFOLLOW_LINKS))
+        Files.move(path, paused, StandardCopyOption.ATOMIC_MOVE)
+        FileChannel.open(root, StandardOpenOption.READ).use { it.force(true) }
+    }
+
+    @Synchronized override fun paused(scope: DiscoveryReviewScope): List<PausedDraft> {
+        val prefix = "${file(scope).fileName}.paused-"
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        return Files.newDirectoryStream(root, "$prefix*").use { paths ->
+            paths.asSequence().filter { path ->
+                Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) &&
+                    discoveryUuid(path.fileName.toString().removePrefix(prefix))
+            }.map { path ->
+                PausedDraft(path.fileName.toString().removePrefix(prefix),
+                    Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis())
+            }.sortedByDescending { it.updated }.toList()
+        }
+    }
+
+    @Synchronized override fun reopen(scope: DiscoveryReviewScope, key: String, current: DiscoveryReviewRecord?) {
+        val path = file(scope)
+        require(discoveryUuid(key) && current?.pending == null)
+        val paused = root.resolve("${path.fileName}.paused-$key")
+        require(Files.isRegularFile(paused, LinkOption.NOFOLLOW_LINKS))
+        // When switching between drafts, archive the previous completed
+        // review first. A crash between the moves leaves both drafts reachable.
+        if (current != null) {
+            val active = read(scope) ?: error("The draft has changed")
+            require(active.pending == null && active.current?.requestId == current.current?.requestId &&
+                active.resolvedRequestId == current.resolvedRequestId && active.authority == current.authority)
+            setAside(scope, null)
+        }
+        require(!Files.exists(path, LinkOption.NOFOLLOW_LINKS))
+        Files.move(paused, path, StandardCopyOption.ATOMIC_MOVE)
+        FileChannel.open(root, StandardOpenOption.READ).use { it.force(true) }
+    }
+
     private companion object { const val MAX_BYTES = 16L * 1024 * 1024 }
 }

@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,7 +26,6 @@ import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.PhoneSearchPresentation
 import com.ferrex.android.ui.search.PhoneSearchPanel
 import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
-import com.ferrex.android.ui.search.phoneDiscoveryNeedsCompactRefinement
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
@@ -56,8 +54,6 @@ internal fun SearchDestinationContent(
             .padding(contentPadding),
     ) {
         val compactEditing = phoneSearchNeedsCompactEditing(maxWidth, maxHeight)
-        val compactRefinement = presentation.state.mode == com.ferrex.android.core.search.PhoneSearchMode.Discovery &&
-            presentation.state.review?.record?.draft != null && phoneDiscoveryNeedsCompactRefinement(maxWidth, maxHeight)
         val viewport = remember(maxWidth, maxHeight) {
             TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value)
         }
@@ -84,7 +80,7 @@ internal fun SearchDestinationContent(
                 .testTag(FerrexQaTags.Phone.Search),
             contentDescription = "Search",
             showStateLabel = false,
-            contentPadding = if (compactEditing || compactRefinement) PaddingValues(horizontal = density.tokens().outerPaddingHorizontal) else null,
+            contentPadding = if (compactEditing) PaddingValues(horizontal = density.tokens().outerPaddingHorizontal) else null,
         ) {
             PhoneSearchPanel(
                 presentation = presentation,
@@ -96,7 +92,6 @@ internal fun SearchDestinationContent(
                 onResetConnection = onResetConnection,
                 density = density,
                 compactEditing = compactEditing,
-                compactRefinement = compactRefinement,
                 leadingContent = {
                     if (connectionStatus.visible) {
                         item(key = "search:connection", contentType = "status") {

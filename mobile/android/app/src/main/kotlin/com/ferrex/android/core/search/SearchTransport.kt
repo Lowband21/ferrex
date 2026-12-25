@@ -16,6 +16,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +28,7 @@ interface MediaSearchTransport {
     suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = ApiResult.ServerError("Discovery is unavailable")
-    /** Mobile review lifecycle. Defaults preserve existing TV/read-only test consumers. */
+    /** Shared phone and TV collection builder lifecycle. */
     suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> = ApiResult.ServerError("Discovery review is unavailable")
@@ -181,10 +182,8 @@ class OkHttpMediaSearchTransport(
 
     override suspend fun readConsidered(scope: ServerCacheScope, proposalId: String, cursor: String?, sort: DiscoveryConsideredSort): ApiResult<DiscoveryConsideredPage> {
         if (!discoveryUuid(proposalId) || cursor?.length?.let { it !in 1..4096 } == true) return ApiResult.ParseError("Invalid candidate page")
-        val url = "${ServerConfig.transportUrl(scope.canonicalServerUrl)}/api/v1/discovery/proposals/$proposalId/considered".toHttpUrl().newBuilder()
-            .addQueryParameter("page_size", CONSIDERED_PAGE_SIZE.toString()).addQueryParameter("sort", sort.name.lowercase())
-            .apply { cursor?.let { addQueryParameter("cursor", it) } }.build()
-        return scopedDiscoveryApi(scope, url.encodedPath + "?" + url.encodedQuery, null)
+        return scopedDiscoveryApi(scope, "/api/v1/discovery/proposals/$proposalId/considered", null,
+            mapOf("page_size" to CONSIDERED_PAGE_SIZE.toString(), "sort" to sort.name.lowercase(), "cursor" to cursor))
     }
     override suspend fun lookupConsidered(scope: ServerCacheScope, proposalId: String, mediaIds: List<SearchMediaId>): ApiResult<DiscoveryConsideredPage> {
         if (!discoveryUuid(proposalId) || mediaIds.size !in 1..CONSIDERED_PAGE_SIZE || mediaIds.distinct().size != mediaIds.size || mediaIds.any { !it.isDiscoveryWork() })
@@ -192,23 +191,41 @@ class OkHttpMediaSearchTransport(
         return scopedDiscoveryApi(scope, "/api/v1/discovery/proposals/$proposalId/considered:lookup", json.encodeToString(DiscoveryConsideredIdentitiesRequest(mediaIds)))
     }
 
-    private suspend inline fun <reified T> scopedDiscoveryApi(scope: ServerCacheScope, path: String, body: String?): ApiResult<T> {
-        val credentials = captureReview(scope) ?: return ApiResult.NetworkError("Library access changed; reconnect before checking Discovery.")
+    private suspend inline fun <reified T> scopedDiscoveryApi(
+        scope: ServerCacheScope, path: String, body: String?, query: Map<String, String?> = emptyMap(),
+    ): ApiResult<T> {
+        val credentials = captureReview(scope) ?: return ApiResult.NetworkError("Reconnect to check your draft.")
         if (!credentials.stillCurrent()) return ApiResult.NetworkError("Library access changed.")
+        // The journal uses the permanent server identity. A direct link routes
+        // through an ephemeral HTTP base with a private path. Resolve once and
+        // fence the entire request, including that path and any cursor.
         val origin = scope.canonicalServerUrl
+        val base = runCatching { ServerConfig.transportUrl(origin) }.getOrNull()
+            ?: return ApiResult.NetworkError("Reconnect to check your draft.")
+        val target = try {
+            (base.trimEnd('/') + path).toHttpUrl().newBuilder().apply {
+                query.forEach { (key, value) -> if (value != null) addQueryParameter(key, value) }
+            }.build()
+        } catch (_: IllegalArgumentException) {
+            return ApiResult.NetworkError("The collection server address is unavailable.")
+        }
+        val current = {
+            credentials.stillCurrent() && (!ServerConfig.isDirect(origin) ||
+                runCatching { ServerConfig.transportUrl(origin) == base }.getOrDefault(false))
+        }
         val client = reviewClient.newBuilder().addNetworkInterceptor { chain ->
-            if (!credentials.stillCurrent() || !chain.request().url.toString().startsWith(origin.trimEnd('/') + "/"))
-                throw IOException("Discovery authority changed")
+            if (!current() || chain.request().url != target)
+                throw com.ferrex.android.core.api.RequestFenced("Collection draft access changed")
             chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
         }.build()
-        return discoveryApi(path, body, origin, client, credentials.stillCurrent)
+        return discoveryApi(path, body, target, client, current)
     }
 
-    private suspend inline fun <reified T> discoveryApi(path: String, body: String?, origin: String = serverConfig.requireUrl(), client: OkHttpClient = httpClient,
+    private suspend inline fun <reified T> discoveryApi(path: String, body: String?, target: HttpUrl? = null, client: OkHttpClient = httpClient,
         crossinline admitted: () -> Boolean = { true }): ApiResult<T> = withContext(ioDispatcher) {
         try {
             if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")
-            val builder = Request.Builder().url("${ServerConfig.transportUrl(origin)}$path").header("Accept", JSON_MIME)
+            val builder = Request.Builder().url(target ?: (serverConfig.requireUrl() + path).toHttpUrl()).header("Accept", JSON_MIME)
             if (body == null) builder.get() else builder.post(body.toRequestBody(JSON_MEDIA_TYPE))
             client.newCall(builder.build()).execute().use { response ->
                 val raw = response.body?.byteStream()?.use { stream ->

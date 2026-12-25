@@ -37,26 +37,30 @@ internal class DiscoveryReviewController(
         cancelConsideredRead(); consideredTotal = null
         generation++; job?.cancel(); binding = b
         val token = generation
-        mutable.value = DiscoveryReviewState()
+        mutable.value = DiscoveryReviewState(canPause = store is PausableDraftStore)
         job = jobs.launch {
             val namespace = scope(b) ?: return@launch
             val restored = try { withContext(io) { store.read(namespace) } } catch (_: Exception) {
-                if (valid(b, token)) mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Blocked, message = "Discovery recovery could not be read. Reopen the app before starting another request.")
+                if (valid(b, token)) mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Blocked, message = "This draft could not be read. Try again or set it aside.")
                 return@launch
             }
             if (!valid(b, token)) return@launch
+            val paused = withContext(io) { runCatching { (store as? PausableDraftStore)?.paused(namespace) }.getOrNull().orEmpty() }
+            if (!valid(b, token)) return@launch
+            mutable.value = state.value.copy(paused = paused)
             if (restored == null) {
-                mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Ready); return@launch
+                mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Ready)
+                return@launch
             }
             if (!restored.authority.matches(grant(b)!!)) {
                 // No old cards or executable commands enter a replacement access epoch.
                 if (restored.pending == null) mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Ready,
-                    message = "Library access changed. Start a new Discover request to review current suggestions.")
+                    message = "Library access changed. Start a new draft to review available titles.")
                 else {
                     mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Blocked, busy = true,
                         record = restored.copy(current = null, retainedChoices = emptyList(), selected = emptyList(), kept = emptyList(),
                             excluded = emptyList(), history = emptyList(), draft = null, saveTitle = null, savePinned = emptyList(), additions = emptyList(), consideredView = null),
-                        message = "Library access changed. Only checking the original request is available.")
+                        message = "Library access changed. Check the original draft or set it aside.")
                     reconcile(b, token, retry = false)
                 }
                 return@launch
@@ -83,10 +87,10 @@ internal class DiscoveryReviewController(
                             mutable.value = state.value.copy(record = admitted, phase = DiscoveryReviewPhase.Ready, busy = false, additionsVerified = true)
                             fetchConsidered()
                         } else mutable.value = state.value.copy(record = null, phase = DiscoveryReviewPhase.Blocked, busy = false,
-                            message = error ?: "This saved Discover result is no longer available.")
+                            message = error ?: "This saved draft is no longer available.")
                     }
                     else -> if (valid(b, token)) mutable.value = state.value.copy(record = null, phase = DiscoveryReviewPhase.Blocked, busy = false,
-                        message = "Reconnect to restore the reviewed Discover result.")
+                        message = "Reconnect to restore your draft.")
                 }
             } else mutable.value = state.value.copy(record = restored, phase = DiscoveryReviewPhase.Ready, busy = false)
         }
@@ -94,14 +98,16 @@ internal class DiscoveryReviewController(
 
     fun start(query: String, filters: SearchMediaFilters) {
         val b = binding?.takeIf(current) ?: return
-        if (state.value.busy || state.value.pending || !state.value.additionsVerified || state.value.phase == DiscoveryReviewPhase.Blocked) return
+        if (state.value.busy || state.value.pending || !state.value.additionsVerified || state.value.phase !in setOf(
+                DiscoveryReviewPhase.Ready, DiscoveryReviewPhase.Failed, DiscoveryReviewPhase.Retired)) return
+        if (query.trim().length < 2) return
         if (query.trim().toByteArray(Charsets.UTF_8).size > 2048) {
-            mutable.value = state.value.copy(message = "Use up to 2048 UTF-8 bytes for a Discover intention."); return
+            mutable.value = state.value.copy(message = "Try a shorter collection description."); return
         }
         val access = grant(b) ?: return
         val command = try { DiscoveryPreparedCommand.discover(DiscoveryRequest(prompt = query.trim(), pipeline = DiscoveryPipelineOptions(),
             libraryIds = filters.libraryIds, filters = filters.toDiscoveryFilters())) } catch (error: IllegalArgumentException) {
-            mutable.value = state.value.copy(message = error.message ?: "Discover cannot preserve these filters."); return
+            mutable.value = state.value.copy(message = error.message ?: "These filters can’t be used to build a collection."); return
         }
         val fresh = DiscoveryReviewRecord(origin = b.scope.canonicalServerUrl,
             authority = DiscoveryAuthority(access.accountId, access.serverId, access.policyRevision, access.corpusRevision),
@@ -120,19 +126,68 @@ internal class DiscoveryReviewController(
         mutable.value = state.value.copy(busy = true, message = null)
         job = jobs.launch {
             if (!persist(b, token, record)) return@launch
-            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running, activeStage = null)
+            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running,
+                progress = null, progressSequence = -1, progressRun = null, missedStatus = false)
             submit(b, token)
             if (valid(b, token)) reconcile(b, token, retry = false)
         }
     }
 
-    fun check() = recover(retry = false)
+    /** Read-only reattachment is available even after the first restore failed. */
+    fun check() {
+        val b = binding?.takeIf(current) ?: return
+        if (state.value.pending) recover(retry = false)
+        else if (state.value.stalled) {
+            binding = null
+            bind(b)
+        }
+    }
+
+    fun setAside(visit: String) {
+        val shown = state.value
+        if (!shown.canSetAside || shown.visitId != visit) return
+        moveDraft { journal, namespace -> journal.setAside(namespace, shown.record?.pending?.requestId) }
+    }
+
+    fun reopen(visit: String, key: String) {
+        val shown = state.value
+        if (!shown.canReopen || shown.visitId != visit || shown.paused.none { it.key == key }) return
+        moveDraft { journal, namespace -> journal.reopen(namespace, key, shown.record) }
+    }
+
+    private fun moveDraft(action: (PausableDraftStore, DiscoveryReviewScope) -> Unit) {
+        val b = binding?.takeIf(current) ?: return
+        val journal = store as? PausableDraftStore ?: return
+        val namespace = scope(b) ?: return
+        generation++
+        val token = generation
+        job?.cancel()
+        cancelConsideredRead()
+        mutable.value = state.value.copy(busy = true, phase = DiscoveryReviewPhase.Restoring)
+        job = jobs.launch {
+            try {
+                writes.withLock {
+                    if (valid(b, token)) withContext(io) { action(journal, namespace) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (valid(b, token)) unknown("The stored draft changed. Check again to reload it.", blocked = true)
+                return@launch
+            }
+            if (!valid(b, token)) return@launch
+            binding = null
+            bind(b)
+        }
+    }
+
     fun retryOriginal() = recover(retry = true)
     private fun recover(retry: Boolean) {
         val b = binding?.takeIf(current) ?: return
         if (state.value.busy || !state.value.pending) return
+        if (retry && (state.value.record?.cancelRequested == true || state.value.phase != DiscoveryReviewPhase.Unknown)) return
         if (retry && state.value.record?.authority?.matches(grant(b) ?: return) != true) {
-            unknown("Library access changed. Only checking the original request is available.", blocked = true); return
+            unknown("Library access changed. Check the original draft or set it aside.", blocked = true); return
         }
         generation++; job?.cancel(); val token = generation
         mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Running, busy = true, message = null)
@@ -169,6 +224,7 @@ internal class DiscoveryReviewController(
     private suspend fun reconcile(b: PhoneSearchBinding, token: Long, retry: Boolean) {
         var allowRetry = retry
         var cancellationSent: String? = null
+        var cancellationUnconfirmed = false
         var tracking = false
         while (valid(b, token)) {
             val record = state.value.record ?: return
@@ -180,22 +236,44 @@ internal class DiscoveryReviewController(
             if (tracking && (result is ApiResult.NetworkError ||
                     result is ApiResult.HttpError && result.code in listOf(408, 502, 503, 504))) {
                 tracking = false
+                mutable.value = state.value.copy(missedStatus = true)
                 delay(2 * pollMillis)
                 continue
             }
             when (result) {
                 is ApiResult.Success -> {
                     if (!valid(b, token)) return
-                    val operation = result.data
-                    val error = admission(operation, record, command.requestId, b)
+                    val incoming = result.data
+                    val error = admission(incoming, record, command.requestId, b)
                     if (error != null) { unknown(error, blocked = true); return }
+                    val last = state.value
+                    if (last.progressRun != null && incoming.record.runId != last.progressRun) {
+                        unknown("The draft no longer matches the original run.", blocked = true)
+                        return
+                    }
+                    // A status read can update the sampled time without advancing
+                    // the event sequence. Do not apply an older measurement.
+                    val delayed = incoming.progress?.let { it.sequence < last.progressSequence } == true
+                    val operation = if (delayed) incoming.copy(progress = null) else incoming
                     when (operation.record.status) {
                         "queued", "running" -> {
                             tracking = true
-                            mutable.value = state.value.copy(activeStage = operation.activeStage)
+                            mutable.value = last.copy(
+                                progress = if (delayed) last.progress else operation.progress,
+                                progressSequence = operation.progress?.sequence ?: last.progressSequence,
+                                progressRun = operation.record.runId, missedStatus = false,
+                            )
                             val proposal = operation.record.proposalId!!
                             if (record.cancelRequested && cancellationSent != proposal) {
-                                transport.cancelReviewedDiscovery(b.scope, proposal); cancellationSent = proposal
+                                val cancellation = transport.cancelReviewedDiscovery(b.scope, proposal)
+                                if (!valid(b, token)) return
+                                cancellationSent = proposal
+                                cancellationUnconfirmed = cancellation !is ApiResult.Success
+                            } else if (cancellationUnconfirmed) {
+                                // A lost cancellation response may still have taken effect.
+                                // We have now checked the operation again and it is still running.
+                                unknown("Cancellation hasn’t been confirmed. Check again or set the draft aside.")
+                                return
                             }
                         }
                         "succeeded", "failed", "cancelled" -> {
@@ -214,41 +292,51 @@ internal class DiscoveryReviewController(
                                 history = if (success) record.archivedCurrent() else record.history,
                                 additions = if (success) emptyList() else record.additions, consideredView = null)
                             if (!persist(b, token, settled)) return
-                            mutable.value = state.value.copy(record = settled, busy = false, activeStage = null,
+                            mutable.value = state.value.copy(record = settled, busy = false, progress = null,
+                                progressRun = null, progressSequence = -1, missedStatus = false,
                                 phase = if (settled.current != null) DiscoveryReviewPhase.Ready else DiscoveryReviewPhase.Failed,
                                 additionsVerified = success || state.value.additionsVerified,
-                                message = when { success -> null; record.cancelRequested -> "Discover cancelled. Your previous review is retained."
-                                    else -> operation.record.error?.take(512) ?: "Discover could not complete. Your previous review is retained." })
+                                message = when {
+                                    success -> null
+                                    record.cancelRequested || operation.record.status == "cancelled" ->
+                                        if (record.current == null) "Draft cancelled." else "Change cancelled. Your previous picks are still here."
+                                    record.current == null -> "The draft could not be completed. Try another description."
+                                    else -> "This change could not be completed. Your previous picks are still here."
+                                })
                             return
                         }
-                        else -> { unknown("The server returned an unsupported Discover state.", blocked = true); return }
+                        else -> { unknown("The server returned an unknown draft status.", blocked = true); return }
                     }
                 }
                 is ApiResult.HttpError -> {
                     if (!valid(b, token)) return
                     when {
-                        result.code in listOf(401, 403) -> { if (result.code == 403) ContentAccessAuthority.stale(b.scope); return }
+                        result.code in listOf(401, 403) -> {
+                            unknown("Reconnect to check this draft, or set it aside to work on another idea.", blocked = true)
+                            if (result.code == 403) ContentAccessAuthority.stale(b.scope)
+                            return
+                        }
                         result.code == 410 -> {
                             val retired = record.copy(pending = null, cancelRequested = false, resolvedRequestId = command.requestId)
                             if (!persist(b, token, retired)) return
                             mutable.value = state.value.copy(record = retired, phase = if (retired.current == null) DiscoveryReviewPhase.Retired else DiscoveryReviewPhase.Ready,
-                                busy = false, message = "This Discover request has retired. Your previous review is retained."); return
+                                busy = false, message = "This draft request has expired. You can start another draft."); return
                         }
                         result.code == 404 && record.submissionRejected && record.authority.matches(grant(b)!!) -> {
                             val rejected = record.copy(pending = null, cancelRequested = false, resolvedRequestId = command.requestId)
                             if (!persist(b, token, rejected)) return
                             mutable.value = state.value.copy(record = rejected, busy = false,
                                 phase = if (rejected.current != null) DiscoveryReviewPhase.Ready else DiscoveryReviewPhase.Failed,
-                                message = "The server refused this Discover request. Edit the intention before trying again."); return
+                                message = "The server declined this draft. Edit your description and try again."); return
                         }
                         result.code == 404 && allowRetry -> {
                             allowRetry = false; submit(b, token)
                         }
-                        else -> { unknown(if (result.code == 409) "Library access changed. This request remains unresolved." else
-                            "The result is not confirmed. Check its status before continuing.", blocked = result.code == 409 || !record.authority.matches(grant(b)!!)); return }
+                        else -> { unknown(if (result.code == 409) "Your library changed. Check again or set this draft aside." else
+                            "The server hasn’t confirmed this draft. Check its status or set it aside.", blocked = result.code == 409 || !record.authority.matches(grant(b)!!)); return }
                     }
                 }
-                else -> { if (valid(b, token)) unknown("The result is not confirmed. Check its status before continuing.", blocked = !record.authority.matches(grant(b)!!)); return }
+                else -> { if (valid(b, token)) unknown("The server hasn’t confirmed this draft. Check its status or set it aside.", blocked = !record.authority.matches(grant(b)!!)); return }
             }
             delay(pollMillis)
         }
@@ -257,16 +345,22 @@ internal class DiscoveryReviewController(
     private fun admission(operation: DiscoveryOperation, record: DiscoveryReviewRecord, requestId: String, b: PhoneSearchBinding): String? {
         val access = grant(b) ?: return "Library access changed."
         operation.admissionError(access, requestId)?.let { return it }
-        val requestedFilters = record.filters.toDiscoveryFilters()
+        val requestedFilters = try {
+            record.filters.toDiscoveryFilters()
+        } catch (_: IllegalArgumentException) {
+            // Older journals may still contain search-only filters. Preserve
+            // their exact command but never render or submit a different one.
+            return "This draft uses unsupported filters. Set it aside to start a new idea."
+        }
         if (operation.rule.prompt != record.query || operation.rule.libraryIds.toSet() != record.filters.libraryIds.toSet() ||
             operation.rule.useWatchHistory || !operation.rule.filters.preserves(requestedFilters) ||
             operation.rule.originalFilters?.preserves(requestedFilters) != true)
-            return "Discover could not preserve the reviewed intention and filters."
+            return "The draft’s description or filters changed. Check the original request."
         if (record.pending?.kind == DiscoveryCommandKind.Discover) {
             val requested = DiscoveryCommandJson.decodeFromString<DiscoveryRequest>(record.pending.body)
             if (operation.refinement != null || operation.rule.pipeline != requested.pipeline || operation.rule.targetCount != requested.targetCount ||
                 operation.rule.referenceMediaIds != requested.referenceMediaIds || operation.rule.language != requested.language)
-                return "Discovery returned a different request contract."
+                return "These settings don’t match the draft you requested."
         }
         if (record.pending?.kind == DiscoveryCommandKind.Refine) {
             val requested = DiscoveryCommandJson.decodeFromString<DiscoveryRefinementRequest>(record.pending.body)
@@ -278,7 +372,7 @@ internal class DiscoveryReviewController(
     }
 
     private fun unknown(message: String, blocked: Boolean = false) {
-        mutable.value = state.value.copy(phase = if (blocked) DiscoveryReviewPhase.Blocked else DiscoveryReviewPhase.Unknown, busy = false, message = message, considered = state.value.considered.copy(loading = false))
+        mutable.value = state.value.copy(phase = if (blocked) DiscoveryReviewPhase.Blocked else DiscoveryReviewPhase.Unknown, busy = false, message = message, missedStatus = false, considered = state.value.considered.copy(loading = false))
     }
     private suspend fun persist(b: PhoneSearchBinding, token: Long, record: DiscoveryReviewRecord): Boolean {
         if (!valid(b, token)) return false
@@ -288,7 +382,7 @@ internal class DiscoveryReviewController(
             valid(b, token)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
-            if (valid(b, token)) unknown("Discovery recovery could not be saved. Reopen the app before continuing.", blocked = true)
+            if (valid(b, token)) unknown("Couldn’t store your changes. Check the saved draft before continuing.", blocked = true)
             false
         }
     }
@@ -321,7 +415,7 @@ internal class DiscoveryReviewController(
             val earlier = record.history.lastOrNull { checkpoint -> (checkpoint.operation.record.proposal?.choices.orEmpty().map { it.mediaId } + checkpoint.additions.map { it.mediaId }).contains(id) &&
                 id !in checkpoint.operation.rule.filters.excludeMediaIds }
             if (earlier != null) visitHistory(earlier.operation.requestId, reconsider = id)
-            else mutable.value = state.value.copy(message = "This title was excluded by the original intention. Run Discover again to change that intention.")
+            else mutable.value = state.value.copy(message = "Your original description excluded this title. Start a new idea to include it.")
         } else edit { it.copy(excluded = it.excluded - id, saveTitle = null) }
     }
 

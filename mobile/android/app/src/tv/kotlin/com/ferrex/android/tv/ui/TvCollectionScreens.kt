@@ -133,9 +133,14 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     showHeader: Boolean = true,
     directoryList: LazyListState = rememberLazyListState(),
     directoryRestorer: TvFocusRestorer = restorer,
+    builderLabel: String = "Build a collection",
+    builderSummary: String = "",
+    onBuild: (() -> Unit)? = null,
 ) {
     RememberTvFocusEntry(restorer)
     val inspection=state.inspection
+    val builderSelected = inspection == null && onBuild != null &&
+        directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == "builder"
     val snapshot = inspection?.snapshot ?: directoryPreview?.snapshot.takeIf { inspection == null }
     val shownCollectionId = inspection?.collectionId ?: directoryPreview?.collectionId
     val loading = inspection?.loading ?: directoryPreview?.loading ?: false
@@ -184,8 +189,9 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             Column(Modifier.width(TvCompactGeometry.directoryWidth).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if (state.directoryLoading) TvCompactText("Loading collections…")
             state.directoryError?.let { TvCompactText("Couldn't load collections · Refresh to retry") }
-            if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) TvCompactText("No collections")
-            val entries=state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
+            if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) TvCompactText("No saved collections yet")
+            val entries = listOfNotNull(onBuild?.let { TvCollectionAction("builder", builderLabel, select = it) }) +
+                state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
                 state.save.recent.map { op -> TvCollectionAction("receipt:${op.op}","${op.title} · ${op.status.short}", failed = op.phase == SavePhase.FAILED) { if (controller.state.value.authority==state.authority) controller.reopen(op.op) } }
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
             val target=remember(directoryRestorer,keys) { derivedStateOf { keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) } } }.value
@@ -193,7 +199,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             LaunchedEffect(allowed,target,keys) { if (allowed && lastSurface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
             LazyColumn(Modifier.weight(1f).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
                 event.type == KeyEventType.KeyDown && when(event.key) {
-                    Key.DirectionRight -> runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
+                    Key.DirectionRight -> !builderSelected && runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
                     Key.DirectionUp -> if (directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
                     else -> false
                 }
@@ -219,6 +225,14 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            if (builderSelected) {
+                Spacer(Modifier.height(TvCompactGeometry.pageVerticalInset))
+                TvCompactText("COLLECTION BUILDER", TvCompactTextRole.Metadata, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
+                TvCompactText(builderLabel, TvCompactTextRole.Heading)
+                TvCompactText(builderSummary, maxLines = 4)
+                TvCompactText("You choose what to keep. Nothing is saved until you confirm.", TvCompactTextRole.Metadata, maxLines = 3)
+                return@Column
+            }
             val summary = state.destinations.firstOrNull {
                 it.identity.id == shownCollectionId && it.owner.type == "user" && it.kind != "system"
             }

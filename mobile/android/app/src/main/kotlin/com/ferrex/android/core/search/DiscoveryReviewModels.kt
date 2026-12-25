@@ -3,6 +3,8 @@
 package com.ferrex.android.core.search
 
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
+import com.ferrex.connectivity.BuilderProgress
+import com.ferrex.connectivity.decodeBuilderProgress
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.KSerializer
@@ -83,7 +85,7 @@ data class DiscoveryOperation(
     val canonicalAuthority: JsonObject = DiscoveryCommandJson.encodeToJsonElement(authority).jsonObject,
     val canonicalRule: JsonObject = DiscoveryCommandJson.encodeToJsonElement(rule).jsonObject,
     // Status only for this read. Never part of a saved proposal or rule.
-    val activeStage: String? = null,
+    val progress: BuilderProgress? = null,
 ) {
     val interpretation: String? get() = (record.proposal?.queryPlan?.get("assumptions") as? JsonArray)
         ?.filterIsInstance<JsonObject>()?.firstOrNull { (it["id"] as? JsonPrimitive)?.contentOrNull == "summary" }
@@ -100,20 +102,17 @@ object DiscoveryOperationSerializer : KSerializer<DiscoveryOperation> {
         val rule = objectValue.getValue("rule").jsonObject
         val id = objectValue.getValue("request_id").jsonPrimitive.content
         val record = input.json.decodeFromJsonElement<DiscoveryRunRecord>(objectValue.getValue("record"))
-        val snapshot = (objectValue["progress"] as? JsonObject)?.get("snapshot") as? JsonObject
-        // Ignore unknown or mismatched progress without hiding an authoritative result.
-        val active = snapshot?.takeIf { record.status in setOf("queued", "running") && record.runId != null &&
-            (it["schema_version"] as? JsonPrimitive)?.intOrNull == 1 &&
-            (it["request_id"] as? JsonPrimitive)?.contentOrNull == id &&
-            (it["run_id"] as? JsonPrimitive)?.contentOrNull == record.runId }
-            ?.let { it["stages"] as? JsonArray }?.filterIsInstance<JsonObject>()
-            ?.lastOrNull { !(it["active"] as? JsonArray).isNullOrEmpty() }
-            ?.let { (it["stage"] as? JsonPrimitive)?.contentOrNull }
+        // Progress is advisory. Use the same identity, stage and elapsed-time
+        // checks as the player and iOS. Never serialize it into the journal.
+        val progress = (objectValue["progress"] as? JsonObject)?.let { sample ->
+            val run = record.runId ?: return@let null
+            decodeBuilderProgress(id, run, record.status == "running", sample.toString().toByteArray())
+        }
         return DiscoveryOperation(id,
             input.json.decodeFromJsonElement(authority), record,
             objectValue["proposal_revision"]?.jsonPrimitive?.contentOrNull,
             input.json.decodeFromJsonElement(rule),
-            objectValue["refinement"]?.takeUnless { it == JsonNull }?.let { input.json.decodeFromJsonElement(it) }, authority, rule, active)
+            objectValue["refinement"]?.takeUnless { it == JsonNull }?.let { input.json.decodeFromJsonElement(it) }, authority, rule, progress)
     }
     override fun serialize(encoder: Encoder, value: DiscoveryOperation) {
         val output = encoder as? JsonEncoder ?: throw SerializationException("Discovery requires JSON")
@@ -152,17 +151,17 @@ internal fun SearchMediaId.isDiscoveryWork() = type in setOf(SearchMediaType.Mov
 internal fun DiscoveryOperation.admissionError(grant: ContentAccessSnapshot, expectedRequest: String): String? {
     if (!authority.matches(grant) || requestId != expectedRequest || !discoveryUuid(requestId)) return "Library access or request changed."
     if (runCatching { DiscoveryCommandJson.decodeFromJsonElement<DiscoveryAuthority>(canonicalAuthority) != authority ||
-        DiscoveryCommandJson.decodeFromJsonElement<DiscoveryRule>(canonicalRule) != rule }.getOrDefault(true)) return "Discovery returned an unsupported executable rule."
+        DiscoveryCommandJson.decodeFromJsonElement<DiscoveryRule>(canonicalRule) != rule }.getOrDefault(true)) return "This draft uses an unsupported rule."
     if (!discoveryUuid(authority.ownerId) || !discoveryUuid(authority.serverId) || rule.version != 1) return "This review uses an unsupported contract."
-    if (!discoveryUuid(record.proposalId.orEmpty()) || !discoveryUuid(record.runId.orEmpty())) return "Discovery returned an incomplete operation."
-    val p = record.proposal ?: return if (record.status == "succeeded") "Discovery finished without a proposal." else null
+    if (!discoveryUuid(record.proposalId.orEmpty()) || !discoveryUuid(record.runId.orEmpty())) return "The server returned an incomplete draft."
+    val p = record.proposal ?: return if (record.status == "succeeded") "The server returned no draft." else null
     if (p.id != record.proposalId || p.runId != record.runId || p.ownerId != authority.ownerId || p.serverId != authority.serverId ||
         p.policyRevision != authority.policyRevision || p.corpusRevision != authority.corpusRevision || p.request?.requestId != requestId ||
-        proposalRevision.isNullOrBlank() || proposalRevision.length > 128) return "Discovery returned a mismatched proposal."
+        proposalRevision.isNullOrBlank() || proposalRevision.length > 128) return "This draft belongs to a different request."
     if (p.choices.map { it.mediaId }.distinct().size != p.choices.size || p.choices.any { choice ->
         val card = choice.card
         !choice.mediaId.isDiscoveryWork() || card == null || card.mediaId != choice.mediaId || card.libraryId !in grant.permittedLibraryIds
-    }) return "Discovery returned unavailable or invalid titles."
+    }) return "The draft contains unavailable titles."
     if (rule.libraryIds.any { it !in grant.permittedLibraryIds }) return "These libraries are no longer available."
     return null
 }

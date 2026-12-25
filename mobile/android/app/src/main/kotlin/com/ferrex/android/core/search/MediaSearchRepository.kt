@@ -414,13 +414,13 @@ data class SearchDetailTarget(
 /** Fail before dispatch when a hard Search filter cannot be represented exactly. */
 internal fun SearchMediaFilters.toDiscoveryFilters(): DiscoveryHardFilters {
     require(watchStatus == null && ratingRange == null && resolutionRange == null) {
-        "Discover does not support rating, resolution, or watch-status filters yet. Clear those filters or use Search."
+        "Start a new idea without rating, resolution or watch-status filters."
     }
     val kinds = when (mediaType?.lowercase()) {
         null -> emptyList()
         "movie" -> listOf("movie")
         "series" -> listOf("series")
-        else -> throw IllegalArgumentException("Discover selects movies and series. Clear the episode or season filter or use Search.")
+        else -> throw IllegalArgumentException("Collections include movies and series. Start a new idea without episode or season filters.")
     }
     val range = yearRange?.let { raw ->
         val obj = raw as? JsonObject ?: throw IllegalArgumentException("The year filter is invalid. Adjust it or use Search.")
@@ -459,7 +459,7 @@ internal fun DiscoveryProposal.searchOutcome(query: String): MediaSearchOutcome.
     val explanations = if (supportsCurrentExplanation) choices.mapNotNull { choice ->
         choice.selectionRationale?.displayText()?.let { choice.mediaId to it }
     }.toMap() else emptyMap()
-    val rows = choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = if (selectionContractVersion == 2L) choice.interpretation else explanations[choice.mediaId]) }
+    val rows = choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = if (selectionContractVersion == 2L) choice.interpretation else explanations[choice.mediaId]) }
     return MediaSearchOutcome.Results(query, rows, staleCache = false, totalGroups = rows.size,
         discoveryCoverage = buildList {
             add("${coverage.scannedWorks} scanned")

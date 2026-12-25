@@ -119,38 +119,22 @@ class PhoneSearchControllerTest {
         assertNotNull(owner.state.value.appendError)
         owner.close()
     }
-    @Test fun discoveryProjectsOnlyTerminalChoicesAndNeverRestartsForTabsBackOrGenericRetry() = runTest {
-        val terminal = CompletableDeferred<MediaSearchOutcome>()
-        var paid = 0
-        val owner = owner(search = { _, q, _, _ -> result(q, row("normal")) }, discover = { _, _, _ -> paid++; terminal.await() })
-        bind(owner, "Signal"); runCurrent(); assertEquals(0, paid)
-        owner.discover(); runCurrent(); owner.selectTab(PhoneSearchResultTab.Series)
-        assertEquals(PhoneDiscoveryStatus.Running, owner.state.value.discoveryStatus); assertTrue(owner.state.value.rows.isEmpty())
-        terminal.complete(result("Signal", row("movie"), row("series", SearchMediaType.Series)).copy(discoveryCoverage = "Complete", discoverySelectionContractVersion = 2)); runCurrent()
-        assertEquals(1, owner.state.value.rows.size)
-        assertEquals(2, (owner.state.value.outcome as MediaSearchOutcome.Results).rows.size)
-        owner.bind(binding, "Signal", PhoneSearchResultTab.Series, SearchMediaFilters(), false)
-        bind(owner, "Signal", PhoneSearchResultTab.Series); owner.retry(); owner.selectTab(PhoneSearchResultTab.Movies); runCurrent()
-        assertEquals(1, paid); assertEquals("movie", (owner.state.value.rows.single().row as SearchResultRow.Resolved).title)
-        owner.rerunDiscovery(); runCurrent(); assertEquals(2, paid)
-        owner.close()
-    }
-    @Test fun discoveryCancelAndAuthorityChangeDiscardLateResultsWithoutStartingInferenceAgain() = runTest {
-        val terminal = CompletableDeferred<MediaSearchOutcome>()
-        var paid = 0
-        var cancellations = 0
-        val owner = owner(search = { _, q, _, _ -> result(q, row("normal")) }, discover = { _, _, _ ->
-            paid++
-            try { withContext(NonCancellable) { terminal.await() } } finally { cancellations++ }
-        })
-        bind(owner, "Signal"); runCurrent(); owner.discover(); runCurrent(); owner.cancelDiscovery(); runCurrent()
+    @Test fun staleBuilderActionsCannotChangeLookupOrCancelARead() = runTest {
+        val pending = CompletableDeferred<MediaSearchOutcome>()
+        val owner = owner(search = { _, _, _, _ -> pending.await() })
+        bind(owner, "Signal"); runCurrent()
+        val reading = owner.state.value
+        assertFalse(reading.canDiscover)
+        owner.discover(); owner.rerunDiscovery(); owner.cancelDiscovery()
+        runCurrent()
+        assertEquals(reading, owner.state.value)
+        pending.complete(result("Signal", row("normal"))); runCurrent()
         assertEquals("normal", (owner.state.value.rows.single().row as SearchResultRow.Resolved).title)
-        owner.bind(null, "Signal", PhoneSearchResultTab.Movies, SearchMediaFilters(), true)
-        terminal.complete(result("Signal", row("late"))); runCurrent()
-        assertTrue(owner.state.value.rows.isEmpty()); assertEquals(PhoneSearchPhase.Unavailable, owner.state.value.phase)
-        assertEquals(1, paid); assertEquals(1, cancellations)
+        assertNull(owner.state.value.review)
+        assertFalse(owner.state.value.canDiscover)
         owner.close()
     }
+
     @Test fun artworkDemandReachesLateRowsAndKeepsEveryVisibleImageWithinTheBound() {
         val rows = (0..9999).map { index -> PhoneSearchRow("row-$index", row("$index").copy(imageKey = ImageRequestKey("image-$index", BrowseImageCategory.Poster)), null) }
         val demand = PhoneSearchArtworkDemand(rows)
@@ -174,32 +158,21 @@ class PhoneSearchControllerTest {
         assertTrue(filters.last().genres.isEmpty())
         owner.close()
     }
-    @Test fun cancellingDiscoveryDuringNormalFirstPageOrAppendDoesNotRestoreADeadLoadingJob() = runTest {
-        for (duringAppend in listOf(false, true)) {
-            val pending = CompletableDeferred<MediaSearchOutcome>()
-            var normal = 0
-            var paid = 0
-            val owner = owner(search = { _, q, cursor, _ ->
-                normal++
-                if (!duringAppend && normal == 1 || duringAppend && cursor != null) pending.await()
-                else result(q, row("normal"), cursor = "next".takeIf { duringAppend })
-            }, discover = { _, _, _ -> paid++; awaitCancellation() })
-            bind(owner, "Signal"); runCurrent()
-            if (duringAppend) { owner.loadMore(); runCurrent(); assertTrue(owner.state.value.appending) }
-            owner.discover(); runCurrent(); owner.cancelDiscovery(); runCurrent()
-            assertEquals(PhoneSearchPhase.Ready, owner.state.value.phase)
-            assertFalse(owner.state.value.appending)
-            assertEquals(1, owner.state.value.rows.size)
-            assertEquals(1, paid)
-            assertEquals(2, normal)
-            if (duringAppend) assertTrue(owner.state.value.canLoadMore)
-            owner.close()
-        }
+    @Test fun anUnavailableBuilderNeverFallsBackToLibrarySearch() = runTest {
+        var calls = 0
+        val owner = PhoneSearchController(backgroundScope, { _, q, _, _ -> calls++; result(q, row("wrong")) },
+            current = { true }, debounceMillis = 0, building = true)
+        bind(owner, "Signal"); runCurrent()
+        owner.discover(); owner.retry(); owner.visibleRows(emptyList()); runCurrent()
+        assertEquals(0, calls)
+        assertEquals(PhoneSearchMode.CollectionIdea, owner.state.value.mode)
+        assertFalse(owner.state.value.canDiscover)
+        owner.close()
     }
+
     private fun TestScope.owner(
         search: suspend (ServerCacheScope, String, String?, SearchMediaFilters) -> MediaSearchOutcome,
-        discover: suspend (ServerCacheScope, String, SearchMediaFilters) -> MediaSearchOutcome = { _, _, _ -> error("Inference must be explicit") },
-    ) = PhoneSearchController(backgroundScope, search, discover, current = { true }, permitted = { _, _ -> true }, debounceMillis = 0)
+    ) = PhoneSearchController(backgroundScope, search, current = { true }, permitted = { _, _ -> true }, debounceMillis = 0)
     private fun bind(owner: PhoneSearchController, query: String, tab: PhoneSearchResultTab = PhoneSearchResultTab.Movies) =
         owner.bind(binding, query, tab, SearchMediaFilters(), true)
     private fun row(id: String, type: SearchMediaType = SearchMediaType.Movie, group: String = id) = SearchResultRow.Resolved(

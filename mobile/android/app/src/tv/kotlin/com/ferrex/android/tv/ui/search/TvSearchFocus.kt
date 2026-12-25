@@ -15,7 +15,7 @@ internal fun rememberTvSearchFocus(authority: CollectionAuthority?): TvFocusRest
     val saver = listSaver<TvFocusRestorer, String>(save = { focus ->
         val known = listOf(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.SURFACE_RESULTS,
             TvSearchFocusPolicy.SURFACE_ACTIONS, TvSearchFocusPolicy.SURFACE_RESULTS_RECOVERY,
-            "search-tabs", "search-load-more", "search-page-recovery", "search-rerun")
+            "search-tabs", "search-load-more", "search-page-recovery")
             .mapNotNull { focus.state.rememberedTarget(screen, it) }
         listOf(authorityKey) + (known + listOfNotNull(focus.state.lastTarget(screen))).flatMap { listOf(it.surface, it.item) }
     }, restore = { saved ->

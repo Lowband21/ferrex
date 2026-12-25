@@ -94,6 +94,7 @@ class TvMainActivity : ComponentActivity() {
                     shellNavigation = shellNavigation,
                     layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,
+                    collectionAuthoringController = dependencies.collectionAuthoringController,
                     collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,

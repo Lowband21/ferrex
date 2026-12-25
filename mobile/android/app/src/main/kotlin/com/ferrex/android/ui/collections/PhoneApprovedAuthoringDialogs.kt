@@ -57,7 +57,7 @@ internal fun PhoneApprovedAuthoringDialogs(
                         TextButton(onClick = feature.cancelAdd) { Text("Back") }
                         Text("Add titles", modifier = Modifier.padding(vertical = 14.dp))
                     }
-                    PhoneSearchPanel(search, Modifier.weight(1f), rowActionLabel = "Add", showDiscovery = false)
+                    PhoneSearchPanel(search, Modifier.weight(1f), rowActionLabel = "Add")
                 }
             }
         }

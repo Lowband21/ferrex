@@ -50,6 +50,7 @@ class DiscoveryReviewControllerTest {
         val operations = mutableMapOf<String, DiscoveryOperation>()
         var unknown = false
         var cancels = 0
+        var loseCancellation = false
         var delayedRead: CompletableDeferred<DiscoveryOperation>? = null
         var readError: Int? = null
         override suspend fun queryMedia(searchText: String, limit: Int) = ApiResult.Success(emptyList<SearchMediaWithStatus>())
@@ -69,6 +70,7 @@ class DiscoveryReviewControllerTest {
         override suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> {
             assertTrue(store.record!!.cancelRequested)
             cancels++
+            if (loseCancellation) return ApiResult.NetworkError("lost response")
             val pending = store.record!!.pending!!
             operations[pending.requestId] = operation(pending, "cancelled")
             return ApiResult.Success(buildJsonObject { put("cancelled", true) })
@@ -76,6 +78,24 @@ class DiscoveryReviewControllerTest {
     }
     private fun TestScope.owner(store: Store, transport: Transport, current: () -> Boolean = { true }) =
         DiscoveryReviewController(backgroundScope, transport, store, { current() }, { access }, StandardTestDispatcher(testScheduler), pollMillis = 1)
+
+    private fun measured(operation: DiscoveryOperation, sequence: Int, run: String = id(22)): DiscoveryOperation {
+        val progress = Json.parseToJsonElement("""{
+            "sequence": $sequence, "server_observed_at_epoch_ms": 5000,
+            "snapshot": {
+                "schema_version": 1, "request_id": "${operation.requestId}", "run_id": "$run",
+                "execution": "planned", "state": "running", "queued_at_epoch_ms": 1000,
+                "observed_at_epoch_ms": 3000, "elapsed_ms": 2000, "timing_complete": true,
+                "stages": [{"stage":"evidence","started_at_epoch_ms":2500,"elapsed_ms":500,
+                    "timing_complete":true,"visits":2,"reported_retries":1,
+                    "finished_activities":0,"failed_activities":1,"cancelled_activities":0,"interrupted_activities":0,
+                    "active":[{"activity_id":"${id(55)}","activity":"provider_request",
+                        "started_at_epoch_ms":2500,"waiting_for_provider":true}]}]
+            }
+        }""")
+        val json = DiscoveryCommandJson.encodeToJsonElement(operation).jsonObject
+        return DiscoveryCommandJson.decodeFromJsonElement(JsonObject(json + ("progress" to progress)))
+    }
 
     @Test fun longRunningDiscoverySettlesWithoutResubmissionOrManualCheck() = runTest {
         val store = Store()
@@ -85,17 +105,28 @@ class DiscoveryReviewControllerTest {
         owner.bind(binding); runCurrent()
         owner.start(query, filters); runCurrent()
         val command = transport.posts.single()
-        val running = operation(command, "running").copy(activeStage = "evidence")
+        val running = measured(operation(command, "running"), 9)
+        assertNull(measured(running, 10, id(23)).progress)
+        assertFalse(DiscoveryCommandJson.encodeToJsonElement(running).jsonObject.containsKey("progress"))
         transport.operations[command.requestId] = running
         transport.delayedRead = null
         first.complete(running)
         advanceTimeBy(300_000L)
-        assertEquals("evidence", owner.state.value.activeStage)
+        val progress = requireNotNull(owner.state.value.progress)
+        assertEquals("Total 4s elapsed", progress.total)
+        assertEquals(3, progress.stages.size)
+        assertEquals("Waiting for provider · 2s", progress.stages[1].status)
+        transport.operations[command.requestId] = measured(running, 8)
+        advanceTimeBy(500L)
+        assertEquals(9, owner.state.value.progress?.sequence)
         transport.readError = 503
         runCurrent()
+        assertTrue(owner.state.value.missedStatus)
         transport.readError = null
         transport.operations[command.requestId] = operation(command)
         advanceTimeBy(1500L); runCurrent()
+        assertNull(owner.state.value.progress)
+        assertFalse(owner.state.value.missedStatus)
         assertEquals(command.requestId, store.record!!.current?.requestId)
         assertEquals(DiscoveryReviewPhase.Ready, owner.state.value.phase)
         assertEquals(listOf(command), transport.posts)
@@ -144,6 +175,25 @@ class DiscoveryReviewControllerTest {
         assertTrue(work(12) in owner.state.value.reviewedIds)
         assertEquals(posts, transport.posts.size)
         assertTrue(owner.state.value.record!!.history.any { it.operation.record.proposalId == id(21) })
+    }
+
+    @Test fun incompatibleSavedFiltersDoNotCrashRestoreOrReplayTheRequest() = runTest {
+        val store = Store()
+        val transport = Transport(store).apply { unknown = true }
+        val first = owner(store, transport)
+        first.bind(binding); runCurrent(); first.start(query, filters); runCurrent()
+        first.close()
+        val original = store.record!!.pending!!
+        store.record = store.record!!.copy(filters = filters.copy(mediaType = "episode"))
+        transport.operations[original.requestId] = operation(original)
+        val restored = owner(store, transport)
+        restored.bind(binding); runCurrent()
+        assertEquals(DiscoveryReviewPhase.Blocked, restored.state.value.phase)
+        assertFalse(restored.state.value.busy)
+        restored.retryOriginal(); runCurrent()
+        assertEquals(listOf(original), transport.posts)
+        assertEquals(original, store.record!!.pending)
+        restored.close()
     }
 
     @Test fun unknownRestoreReadsOnlyAndExplicitRetryUsesExactlyTheSameCommand() = runTest {
@@ -213,19 +263,19 @@ class DiscoveryReviewControllerTest {
         } finally { directory.toFile().deleteRecursively() }
     }
 
-    @Test fun phoneTabsDetailReattachmentAndRecreationKeepOneMixedReviewWithoutInferenceReplay() = runTest {
+    @Test fun phoneAndTvReviewPreservesMixedOrderThroughReattachmentWithoutInferenceReplay() = runTest {
         val store = Store(); val transport = Transport(store)
         fun phone(review: DiscoveryReviewController) = PhoneSearchController(backgroundScope,
-            search = { _, query, _, _ -> MediaSearchOutcome.NoResults(query) }, discover = { _, _, _ -> error("legacy inference must not run") },
+            search = { _, _, _, _ -> error("A builder cannot issue title queries") },
             current = { true }, permitted = { _, _ -> true }, debounceMillis = 0, review = review)
         val review = owner(store, transport); val phone = phone(review)
         phone.bind(binding, query, PhoneSearchResultTab.Movies, filters, true); runCurrent()
         phone.discover(); runCurrent()
-        assertEquals(2, phone.state.value.rows.size)
+        assertEquals(3, phone.state.value.rows.size)
         review.toggleKeep(work(11)); review.toggleSelection(work(12)); runCurrent()
         phone.selectTab(PhoneSearchResultTab.Series); runCurrent()
         val before = phone.state.value
-        assertEquals(1, before.rows.size); assertEquals(work(12), before.rows.single().row.sourceId)
+        assertEquals(listOf(work(11), work(12), work(13)), before.rows.map { it.row.sourceId })
         phone.bind(binding, query, PhoneSearchResultTab.Series, filters, false)
         phone.bind(binding, query, PhoneSearchResultTab.Series, filters, true); runCurrent()
         assertEquals(before.rows, phone.state.value.rows)
@@ -240,7 +290,7 @@ class DiscoveryReviewControllerTest {
         restored.close()
     }
 
-    @Test fun freshBlankSearchCanResumeDurableReviewWithoutRestartRepeatedReadsOrWrites() = runTest {
+    @Test fun blankBuilderCanResumeDurableReviewWithoutRestartRepeatedReadsOrWrites() = runTest {
         val directory = Files.createTempDirectory("discovery-reentry")
         try {
             val seed = Store(); val transport = Transport(seed); val original = owner(seed, transport)
@@ -264,19 +314,23 @@ class DiscoveryReviewControllerTest {
             val review = DiscoveryReviewController(backgroundScope, transport, durable, { true }, { currentAccess },
                 StandardTestDispatcher(testScheduler), pollMillis = 1)
             val phone = PhoneSearchController(backgroundScope,
-                search = { _, text, _, _ -> MediaSearchOutcome.NoResults(text) }, discover = { _, _, _ -> error("legacy inference must not run") },
+                search = { _, _, _, _ -> error("A builder cannot issue title queries") },
                 current = { true }, permitted = { _, _ -> true }, debounceMillis = 0, review = review)
             phone.bind(binding, "", PhoneSearchResultTab.Movies, SearchMediaFilters(), true); runCurrent()
             assertEquals("", phone.state.value.query)
-            assertEquals(PhoneSearchMode.Search, phone.state.value.mode)
+            assertEquals(PhoneSearchMode.CollectionIdea, phone.state.value.mode)
             assertEquals(expected, phone.state.value.review!!.record)
 
             phone.editQuery("A"); runCurrent(); phone.editQuery("Alien"); runCurrent()
             phone.editFilters(SearchMediaFilters(genres = listOf("Drama"))); runCurrent()
             phone.editQuery(query); runCurrent()
-            assertEquals(PhoneSearchMode.Search, phone.state.value.mode)
+            assertEquals(PhoneSearchMode.CollectionIdea, phone.state.value.mode)
             assertEquals(listOf("Drama"), phone.state.value.hardFilters.genres)
             assertEquals(expected, phone.state.value.review!!.record)
+            // Typing a matching idea must leave the field editable until explicitly opened.
+            phone.editFilters(filters); runCurrent()
+            assertEquals(PhoneSearchMode.CollectionIdea, phone.state.value.mode)
+            assertTrue(phone.editQuery(query + " for tonight")); runCurrent()
             assertEquals(1, reads)
             assertEquals(listOf(expected.current!!.requestId), transport.reads)
 
@@ -285,13 +339,13 @@ class DiscoveryReviewControllerTest {
             assertEquals(filters, phone.state.value.hardFilters)
             assertEquals(PhoneSearchMode.Discovery, phone.state.value.mode)
             assertEquals(expected, phone.state.value.review!!.record)
-            assertEquals(2, phone.state.value.rows.size)
+            assertEquals(3, phone.state.value.rows.size)
             phone.selectTab(PhoneSearchResultTab.Series); runCurrent()
             val before = phone.state.value.rows
             phone.bind(binding, query, PhoneSearchResultTab.Series, filters, false)
             phone.bind(binding, query, PhoneSearchResultTab.Series, filters, true); runCurrent()
             assertEquals(before, phone.state.value.rows)
-            assertEquals(listOf(work(12)), before.map { it.row.sourceId })
+            assertEquals(listOf(work(11), work(12), work(13)), before.map { it.row.sourceId })
             assertEquals(1, reads); assertEquals(1, transport.reads.size)
             assertEquals(1, transport.posts.size); assertEquals(0, writes)
             assertArrayEquals(bytes, Files.readAllBytes(path))
@@ -305,6 +359,169 @@ class DiscoveryReviewControllerTest {
             assertArrayEquals(bytes, Files.readAllBytes(path))
             phone.close()
         } finally { directory.toFile().deleteRecursively() }
+    }
+
+    @Test fun stalledDraftSurvivesRelaunchWithoutLockingSearchOrRepostingOnReopen() = runTest {
+        val directory = Files.createTempDirectory("builder-offline")
+        try {
+            val files = FileDiscoveryReviewStore { directory }
+            val namespace = DiscoveryReviewScope(scope.canonicalServerUrl, id(2), id(1))
+            val seed = Store()
+            val transport = Transport(seed).apply { unknown = true }
+            val first = owner(seed, transport)
+            first.bind(binding); runCurrent()
+            first.start(query, filters); runCurrent()
+            val original = seed.record!!
+            first.close()
+            files.write(namespace, original)
+            val journal = Files.walk(directory).use { it.filter { path -> path.toString().endsWith(".json") }.findFirst().get() }
+            val bytes = Files.readAllBytes(journal)
+
+            val calls = mutableListOf<String>()
+            val search = PhoneSearchController(backgroundScope, { _, text, _, _ ->
+                calls += text
+                MediaSearchOutcome.NoResults(text)
+            }, current = { true }, debounceMillis = 0)
+            val review = DiscoveryReviewController(backgroundScope, transport, files, { true }, { access },
+                StandardTestDispatcher(testScheduler), pollMillis = 1)
+            val builder = PhoneSearchController(backgroundScope, { _, _, _, _ -> error("Unexpected title search") },
+                current = { true }, permitted = { _, _ -> true }, review = review)
+            transport.readError = 401
+            builder.bind(binding, "", PhoneSearchResultTab.Movies, SearchMediaFilters(), true)
+            search.bind(binding, "one", PhoneSearchResultTab.Movies, SearchMediaFilters(), true)
+            runCurrent()
+            assertTrue(review.state.value.canSetAside)
+            assertFalse(review.state.value.busy)
+            assertEquals(query, builder.resumeReviewedDiscovery())
+            assertTrue(search.editQuery("two")); runCurrent()
+            assertNull(search.state.value.review)
+            assertEquals(listOf("one", "two"), calls)
+            assertEquals("two", search.state.value.query)
+            transport.readError = 409
+            review.check(); runCurrent()
+            assertTrue(review.state.value.canSetAside)
+            val blocked = review.state.value
+            review.setAside("stale-visit"); runCurrent()
+            assertEquals(original, files.read(namespace))
+            review.setAside(blocked.visitId); runCurrent()
+            assertTrue(review.state.value.canReopen)
+            assertNull(files.read(namespace))
+            assertTrue(files.paused(namespace.copy(account = id(8))).isEmpty())
+            assertTrue(builder.editQuery("A new idea")); runCurrent()
+            assertTrue(builder.state.value.canDiscover)
+            assertTrue(builder.state.value.rows.isEmpty())
+            assertEquals("two", search.state.value.query)
+            assertEquals(1, transport.posts.size)
+            review.reopen(review.state.value.visitId, review.state.value.paused.single().key); runCurrent()
+            assertArrayEquals(bytes, Files.readAllBytes(journal))
+            assertEquals(original.pending, review.state.value.record?.pending)
+            assertEquals(1, transport.posts.size)
+
+            transport.readError = null
+            val command = requireNotNull(original.pending)
+            transport.operations[command.requestId] = operation(command)
+            review.check(); runCurrent()
+            assertTrue(review.state.value.editable)
+            assertEquals(query, builder.resumeReviewedDiscovery())
+            review.exclude(work(11)); runCurrent()
+            assertEquals(listOf(work(12), work(13)), review.state.value.reviewedIds)
+            assertEquals(1, transport.posts.size)
+            // Switching back from a different completed draft must preserve both files.
+            val completed = requireNotNull(files.read(namespace))
+            val completedBytes = Files.readAllBytes(journal)
+            files.setAside(namespace, null)
+            val key = files.paused(namespace).single().key
+            val other = completed.copy(excluded = emptyList())
+            files.write(namespace, other)
+            files.reopen(namespace, key, other)
+            assertArrayEquals(completedBytes, Files.readAllBytes(journal))
+            files.reopen(namespace, files.paused(namespace).single().key, completed)
+            assertEquals(other, files.read(namespace))
+            assertNull(search.state.value.review)
+            builder.close()
+            search.close()
+        } finally { directory.toFile().deleteRecursively() }
+    }
+
+    @Test fun runningBuildCanBeSetAsideWithoutCancellingOrPostingAgain() = runTest {
+        val directory = Files.createTempDirectory("builder-running")
+        try {
+            val files = FileDiscoveryReviewStore { directory }
+            val namespace = DiscoveryReviewScope(scope.canonicalServerUrl, id(2), id(1))
+            val seed = Store()
+            val transport = Transport(seed).apply { unknown = true }
+            val first = owner(seed, transport)
+            first.bind(binding); runCurrent()
+            first.start(query, filters); runCurrent()
+            first.close()
+            val original = requireNotNull(seed.record)
+            val command = requireNotNull(original.pending)
+            files.write(namespace, original)
+            transport.operations[command.requestId] = operation(command, "running")
+            val restored = DiscoveryReviewController(backgroundScope, transport, files, { true }, { access },
+                StandardTestDispatcher(testScheduler), pollMillis = 10)
+            restored.bind(binding); runCurrent()
+            assertTrue(restored.state.value.canSetAside)
+            restored.setAside(restored.state.value.visitId); runCurrent()
+            val before = transport.reads.size
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(before, transport.reads.size)
+            assertEquals(0, transport.cancels)
+            assertTrue(restored.state.value.canReopen)
+            val key = restored.state.value.paused.single().key
+            transport.operations[command.requestId] = operation(command)
+            restored.reopen(restored.state.value.visitId, key); runCurrent()
+            assertTrue(restored.state.value.editable)
+            assertEquals(command.requestId, restored.state.value.record?.current?.requestId)
+            assertEquals(1, transport.posts.size)
+            restored.close()
+        } finally { directory.toFile().deleteRecursively() }
+    }
+
+    @Test fun lostCancelResponseChecksOnceBeforeOfferingRecovery() = runTest {
+        val store = Store()
+        val transport = Transport(store).apply { unknown = true }
+        val controller = owner(store, transport)
+        controller.bind(binding); runCurrent()
+        controller.start(query, filters); runCurrent()
+        val command = transport.posts.single()
+        transport.operations[command.requestId] = operation(command, "running")
+        transport.loseCancellation = true
+        controller.cancel(); runCurrent()
+        advanceTimeBy(10); runCurrent()
+        assertTrue(controller.state.value.stalled)
+        assertTrue(controller.state.value.record!!.cancelRequested)
+        assertEquals(1, transport.cancels)
+        assertEquals(1, transport.posts.size)
+        transport.operations[command.requestId] = operation(command, "cancelled")
+        controller.check(); runCurrent()
+        assertFalse(controller.state.value.pending)
+        assertEquals(1, transport.cancels)
+        controller.close()
+    }
+
+    @Test fun failedRestoreHasAReadOnlyRetryAndCancelCannotReissueAnUnconfirmedRequest() = runTest {
+        val store = Store()
+        val transport = Transport(store)
+        val first = owner(store, transport)
+        first.bind(binding); runCurrent()
+        first.start(query, filters); runCurrent()
+        first.close()
+        val restored = owner(store, transport)
+        transport.readError = 503
+        restored.bind(binding); runCurrent()
+        assertTrue(restored.state.value.stalled)
+        transport.readError = null
+        restored.check(); runCurrent()
+        assertTrue(restored.state.value.editable)
+        assertEquals(1, transport.posts.size)
+        transport.unknown = true
+        restored.start(query, filters); runCurrent()
+        restored.cancel(); runCurrent()
+        assertTrue(store.record!!.cancelRequested)
+        restored.retryOriginal(); runCurrent()
+        assertEquals(2, transport.posts.size)
+        restored.close()
     }
 
     @Test fun failedIntentStoragePreventsAnySubmission() = runTest {

@@ -20,6 +20,7 @@ import com.ferrex.android.ui.search.PhoneSearchPresentation
 internal class TvSearchViewModel : ViewModel() {
     private var repository: MediaSearchRepository? = null
     private var binding: RouteRestoreBinding? = null
+    private var building = false
     private var controller: PhoneSearchController? = null
     var tab: PhoneSearchResultTab = PhoneSearchResultTab.Movies
         private set
@@ -31,12 +32,13 @@ internal class TvSearchViewModel : ViewModel() {
         }
     }
 
-    fun attach(repository: MediaSearchRepository?, binding: RouteRestoreBinding?): PhoneSearchController? {
-        if (this.repository !== repository) {
+    fun attach(repository: MediaSearchRepository?, binding: RouteRestoreBinding?, buildCollections: Boolean = false): PhoneSearchController? {
+        if (this.repository !== repository || building != buildCollections) {
+            building = buildCollections
             controller?.close()
             lists.clear()
             this.repository = repository
-            controller = repository?.let { repo -> PhoneSearchController(viewModelScope, repo) {
+            controller = repository?.let { repo -> PhoneSearchController(viewModelScope, repo, buildCollections = buildCollections) {
                 this.binding == it.route && ContentAccessAuthority.isCurrent(it.scope)
             } }
         }

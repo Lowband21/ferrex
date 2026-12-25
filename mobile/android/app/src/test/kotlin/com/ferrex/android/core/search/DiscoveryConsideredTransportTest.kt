@@ -19,8 +19,8 @@ class DiscoveryConsideredTransportTest {
             server.start()
             val result = DiscoveryConsideredPage(1, id(6), "proposal-v1", "evidence-v1", emptyList(), null, 0)
             repeat(2) { server.enqueue(MockResponse().setResponseCode(200).setBody("{\"status\":\"success\",\"data\":${Json.encodeToString(result)}}")) }
-            val scope = ServerCacheScope.from(server.url("/").toString(), id(1))
-            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
+            val scope = ServerCacheScope.from(server.url("/gateway/").toString(), id(1))
+            val config = ServerConfig().apply { setUrl(server.url("/gateway/").toString()) }
             var current = true
             val transport = OkHttpMediaSearchTransport(OkHttpClient(), config, captureReview = { DiscoveryReviewCredentials("fixture-token") { current } })
             config.setUrl("http://replacement.invalid")
@@ -28,13 +28,13 @@ class DiscoveryConsideredTransportTest {
             assertTrue(transport.readConsidered(scope, id(6), cursor, DiscoveryConsideredSort.Year) is ApiResult.Success)
             val get = server.takeRequest()
             assertEquals("GET", get.method); assertEquals(0, get.bodySize)
-            assertEquals("/api/v1/discovery/proposals/${id(6)}/considered", get.requestUrl!!.encodedPath)
+            assertEquals("/gateway/api/v1/discovery/proposals/${id(6)}/considered", get.requestUrl!!.encodedPath)
             assertEquals(cursor, get.requestUrl!!.queryParameter("cursor")); assertEquals("year", get.requestUrl!!.queryParameter("sort"))
             assertEquals("40", get.requestUrl!!.queryParameter("page_size")); assertEquals("Bearer fixture-token", get.getHeader("Authorization"))
             val ids = listOf(SearchMediaId(SearchMediaType.Movie, id(20)))
             assertTrue(transport.lookupConsidered(scope, id(6), ids) is ApiResult.Success)
             val lookup = server.takeRequest()
-            assertEquals("POST", lookup.method); assertEquals("/api/v1/discovery/proposals/${id(6)}/considered:lookup", lookup.path)
+            assertEquals("POST", lookup.method); assertEquals("/gateway/api/v1/discovery/proposals/${id(6)}/considered:lookup", lookup.path)
             assertEquals(Json.parseToJsonElement(Json.encodeToString(DiscoveryConsideredIdentitiesRequest(ids))), Json.parseToJsonElement(lookup.body.readUtf8()))
             assertEquals("Bearer fixture-token", lookup.getHeader("Authorization"))
             current = false

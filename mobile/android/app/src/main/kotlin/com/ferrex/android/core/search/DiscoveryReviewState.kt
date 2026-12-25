@@ -2,6 +2,7 @@
 
 package com.ferrex.android.core.search
 
+import com.ferrex.connectivity.BuilderProgress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.json.*
@@ -73,6 +74,12 @@ internal enum class DiscoveryReviewPhase { Restoring, Ready, Running, Unknown, F
     fun archivedCurrent() = (history + listOfNotNull(checkpoint())).asReversed().distinctBy { it.operation.requestId }.asReversed().takeLast(50)
 }
 
+/** No query text or artwork from an older access grant is exposed in the picker. */
+internal data class PausedDraft(val key: String, val updated: Long) {
+    val label: String get() = java.text.DateFormat.getDateTimeInstance(
+        java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(updated))
+}
+
 internal data class DiscoveryReviewState(
     val phase: DiscoveryReviewPhase = DiscoveryReviewPhase.Restoring,
     val record: DiscoveryReviewRecord? = null,
@@ -84,8 +91,20 @@ internal data class DiscoveryReviewState(
     val collectionRecovery: DiscoveryCollectionRecoveryOutcome? = null,
     val considered: DiscoveryConsideredState = DiscoveryConsideredState(),
     val additionsVerified: Boolean = true,
-    val activeStage: String? = null,
+    /** Scoped to the pending command. Completed measurements live on its verified operation. */
+    val progress: BuilderProgress? = null,
+    val progressSequence: Int = -1,
+    val progressRun: String? = null,
+    val missedStatus: Boolean = false,
+    val canPause: Boolean = false,
+    val paused: List<PausedDraft> = emptyList(),
 ) {
+    val stalled get() = !busy && phase in setOf(DiscoveryReviewPhase.Unknown, DiscoveryReviewPhase.Blocked)
+    // The server may keep reporting "running" after a lost cancellation.
+    // A confirmed local pause only stops observation. It preserves the command.
+    val canSetAside get() = canPause && (stalled || pending && phase == DiscoveryReviewPhase.Running)
+    val canReopen get() = paused.isNotEmpty() && !pending && !busy &&
+        phase in setOf(DiscoveryReviewPhase.Ready, DiscoveryReviewPhase.Failed, DiscoveryReviewPhase.Retired)
     val editable get() = phase == DiscoveryReviewPhase.Ready && additionsVerified && !busy && record?.pending == null && record?.current != null
     val pending get() = record?.pending != null
     val choices get() = record?.current?.record?.proposal?.choices.orEmpty() + if (additionsVerified) record?.additions.orEmpty().map { it.choice() } else emptyList()
@@ -98,14 +117,14 @@ internal data class DiscoveryReviewState(
     val canSave get() = editable && reviewedIds.isNotEmpty() && record?.current?.rule?.useWatchHistory == false
     val draftError: String? get() {
         val draft = record?.draft ?: return null
-        if (record.current?.rule?.steering.orEmpty().size >= 8) return "Start a new discovery to make more changes."
+        if (record.current?.rule?.steering.orEmpty().size >= 8) return "Start a new draft to make more changes."
         if (draft.instruction.isBlank()) return "Describe what should change."
         if (draft.instruction.toByteArray(Charsets.UTF_8).size > 512) return "Use up to 512 UTF-8 bytes."
         val quality = (draft.target as? DiscoveryRefinementTarget.Quality)?.quality
         if (quality != null && (quality.isBlank() || quality.toByteArray(Charsets.UTF_8).size > 160)) return "Use up to 160 UTF-8 bytes for a quality."
         if (draft.scope == DiscoveryDraftScope.Selection && record.selected.none { it in reviewedIds }) return "Select at least one title."
         if (draft.scope == DiscoveryDraftScope.Selection && record.excluded.any { id -> choices.any { it.mediaId == id } })
-            return "Refine remaining suggestions to apply your exclusions."
+            return "Refine the remaining picks to apply removals."
         return null
     }
     fun saveReview(): ReviewedDiscoveryForSave? {

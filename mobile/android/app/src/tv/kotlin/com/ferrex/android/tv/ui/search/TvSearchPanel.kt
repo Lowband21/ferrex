@@ -2,7 +2,6 @@ package com.ferrex.android.tv.ui.search
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,6 +17,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
@@ -41,7 +41,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 
-/** Approved003 controlled adaptation. No request, controller, decoder, mutation or root registration. */
+/** Retain the caret and D-pad return target separately from builder editing. */
 @Composable
 internal fun TvSearchPanel(
     presentation: TvSearchPresentation,
@@ -64,6 +64,7 @@ internal fun TvSearchPanel(
         }
     }
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val allowed = LocalTvFocusAllowed.current
@@ -104,15 +105,21 @@ internal fun TvSearchPanel(
                         queryFocused = it.isFocused
                         if (it.isFocused) focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY)
                     },
-                enabled = p.enabled, singleLine = true, label = { Text("Search") },
+                enabled = p.enabled, singleLine = true, label = { Text("Movie, series or episode title") },
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ModernBrowseTheme.Teal,
                     unfocusedBorderColor = ModernBrowseTheme.Muted.copy(alpha = .4f), cursorColor = ModernBrowseTheme.Teal),
                 textStyle = TextStyle(fontSize = 14.sp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { p.actions.submit() }))
+                keyboardActions = KeyboardActions(onSearch = {
+                    keyboard?.hide()
+                    if (p.canSubmit) p.actions.submit()
+                }))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 p.typedTab?.let { tab ->
                     TvButtonRow(actions = PhoneSearchResultTab.entries.map { value ->
-                        TvButtonAction("tab:${value.name}", value.label, TvActionRole.Cache, selected = value == tab,
+                        val matches = (p.uiState as? TvSearchUiState.Loaded)?.outcome as? MediaSearchOutcome.Results
+                        val count = matches?.totalGroups?.takeIf { value == tab && it > 0 }
+                        val label = if (count == null) value.label else "${value.label} · $count"
+                        TvButtonAction("tab:${value.name}", label, TvActionRole.Cache, selected = value == tab,
                             enabled = p.enabled) { p.actions.selectTab(value) }
                     }, modifier = Modifier.weight(1f), focusRestorer = focus, surfaceKey = "search-tabs",
                         autoFocus = preferred == "search-tabs", compact = true)
@@ -126,16 +133,14 @@ internal fun TvSearchPanel(
                             runCatching { input.requestFocus() }
                         }
                     },
-                    TvButtonAction("discover", if (p.discoveryRunning) "Cancel Discover" else "Discover", TvActionRole.Retry,
-                        enabled = p.canDiscover, onSelect = p.actions.discoverOrCancel),
-                ), modifier = Modifier.width(if (p.discoveryRunning) 216.dp else 188.dp),
+                ), modifier = Modifier.width(104.dp),
                     focusRestorer = focus, surfaceKey = TvSearchFocusPolicy.SURFACE_ACTIONS,
                     autoFocus = preferred == TvSearchFocusPolicy.SURFACE_ACTIONS, compact = true)
             }
             when (val state = p.uiState) {
-                TvSearchUiState.Idle -> TvCompactText("Enter a title to search")
+                TvSearchUiState.Idle -> TvCompactText("Type two or more characters. Choose Series to find episodes.")
                 TvSearchUiState.KeepTyping -> TvCompactText("Enter at least two characters")
-                TvSearchUiState.Unavailable -> TvCompactText("Search unavailable")
+                TvSearchUiState.Unavailable -> TvCompactText("Connect to your server to search the library.")
                 is TvSearchUiState.Loading -> TvCompactText("Searching…")
                 is TvSearchUiState.Loaded -> if (state.outcome is MediaSearchOutcome.Results) {
                     p.appendError?.let {
@@ -149,9 +154,11 @@ internal fun TvSearchPanel(
                 } else {
                     val failure = state.outcome as? MediaSearchOutcome.Failure
                     TvCompactText(if (failure != null) "Search unavailable" else "No results for “${p.query.trim()}”", TvCompactTextRole.Section)
-                    TvCompactText(failure?.message ?: "Try a shorter title or another spelling.", maxLines = 3)
+                    val other = if (p.typedTab == PhoneSearchResultTab.Movies) PhoneSearchResultTab.Series else PhoneSearchResultTab.Movies
+                    TvCompactText(failure?.message ?: "Try another spelling or switch to ${other.label}.", maxLines = 3)
                     TvButtonRow(listOf(
-                        TvButtonAction("retry", "Retry", TvActionRole.Retry, enabled = p.canSubmit, onSelect = p.actions.submit),
+                        if (failure != null) TvButtonAction("retry", "Retry", TvActionRole.Retry, enabled = p.canSubmit, onSelect = p.actions.submit)
+                        else TvButtonAction("other", "Search ${other.label}", TvActionRole.Cache) { p.actions.selectTab(other) },
                         TvButtonAction("edit", "Edit search", TvActionRole.Cache) { runCatching { input.requestFocus() } },
                     ), focusRestorer = focus, surfaceKey = TvSearchFocusPolicy.SURFACE_RESULTS_RECOVERY,
                         autoFocus = TvSearchFocusPolicy.shouldAutoFocusRecovery(preferred), compact = true)
@@ -166,9 +173,6 @@ internal fun TvSearchPanel(
 @Composable
 private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferred: String,
     onDiagnostics: () -> Unit, modifier: Modifier) {
-    val outcome = (p.uiState as? TvSearchUiState.Loaded)?.outcome as? MediaSearchOutcome.Results
-    val notices = listOfNotNull(outcome?.discoveryCoverage, outcome?.discoveryRequirements, outcome?.discoveryExplanationNotice) + outcome?.discoveryNotices.orEmpty()
-    val leading = if (notices.isEmpty()) 0 else 1
     val keys = p.rows.map(p.rowKey)
     val allowed = LocalTvFocusAllowed.current
     val recoveryTarget = p.rows.firstOrNull { row ->
@@ -186,25 +190,17 @@ private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferre
             val visible = snapshotFlow { p.list.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
                 .first { current -> current.any { it in keys } }
             // Preserve the exact retained offset when the caller row remains visible.
-            if (target !in visible) keys.indexOf(target).takeIf { it >= 0 }?.let { p.list.scrollToItem(it + leading) }
+            if (target !in visible) keys.indexOf(target).takeIf { it >= 0 }?.let { p.list.scrollToItem(it) }
         }
     }
     // Lazy composition owns requesters only for currently composed rows.
     LazyColumn(modifier.tvCompactFocusViewport(), state = p.list,
         contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (notices.isNotEmpty()) item(key = "search:discovery-notices") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                notices.forEach { TvCompactText(it, maxLines = 3) }
-                if (outcome?.discoveryExplanationNotice != null) TvButtonRow(
-                    listOf(TvButtonAction("rerun", "Run Discover again", TvActionRole.Retry, onSelect = p.actions.rerunDiscovery)),
-                    focusRestorer = focus, surfaceKey = "search-rerun", autoFocus = preferred == "search-rerun", compact = true)
-            }
-        }
         if (p.rows.isEmpty() && !p.appending) item(key = "search:no-typed-results") {
             TvCompactText(when (p.typedTab) {
-                PhoneSearchResultTab.Movies -> "No movie matches in these results"
-                PhoneSearchResultTab.Series -> "No series matches in these results"
+                PhoneSearchResultTab.Movies -> "No movies found. Try Series or a shorter title."
+                PhoneSearchResultTab.Series -> "No series or episodes found. Try Movies or a shorter title."
                 null -> "No matches in these results"
             })
         }

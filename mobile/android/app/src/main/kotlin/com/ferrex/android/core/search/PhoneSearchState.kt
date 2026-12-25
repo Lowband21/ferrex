@@ -1,6 +1,6 @@
 package com.ferrex.android.core.search
 
-internal enum class PhoneSearchMode { Search, Discovery }
+internal enum class PhoneSearchMode { Search, CollectionIdea, Discovery }
 internal enum class PhoneSearchPhase { Idle, KeepTyping, Unavailable, LoadingFirst, Ready }
 internal enum class PhoneDiscoveryStatus { Inactive, Running, Complete, Failed, Cancelled }
 

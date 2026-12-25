@@ -10,6 +10,8 @@ import com.ferrex.android.core.companion.CompanionHttpBinding
 import com.ferrex.android.core.image.artworkBase
 import com.ferrex.android.core.image.directArtworkClient
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.search.DiscoveryReviewCredentials
+import com.ferrex.android.core.search.OkHttpMediaSearchTransport
 import com.ferrex.android.core.remote.RemoteLink
 import java.util.UUID
 import com.ferrex.android.core.playback.PlaybackStreamUrlFactory
@@ -58,6 +60,15 @@ class DirectNativeTransportTest {
             val http = client.newBuilder().addInterceptor(auth).build()
             val api = FerrexApiClient(http, config)
             assertTrue((api.getSetupStatus(identity) as ApiResult.Success).data.canUsePasswordLogin)
+            // This peer intentionally has no draft endpoint. A real 404 proves
+            // the request cleared the direct route fence and reached the peer.
+            val drafts = OkHttpMediaSearchTransport(client, config, captureReview = {
+                DiscoveryReviewCredentials("fixture") { true }
+            })
+            val draftScope = ServerCacheScope.from(identity, "fixture-account")
+            val requestId = UUID.randomUUID().toString()
+            val status = drafts.readDiscoveryOperation(draftScope, requestId)
+            assertEquals(404, (status as? ApiResult.HttpError)?.code)
             val external = okhttp3.mockwebserver.MockWebServer()
             external.start()
             try {

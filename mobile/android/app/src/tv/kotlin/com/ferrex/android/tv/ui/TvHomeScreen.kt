@@ -1,6 +1,11 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.channels.tvProgrammePosters
+import com.ferrex.android.tv.ui.search.TvCollectionBuilder
+import com.ferrex.android.tv.ui.search.TvSearchViewModel
+import com.ferrex.android.ui.home.builderLabel
+import com.ferrex.android.ui.home.builderSummary
+import com.ferrex.android.ui.home.rememberCollectionBuilderPresentation
 
 import com.ferrex.android.tv.ui.channels.inspectableTurn
 
@@ -140,6 +145,7 @@ internal fun TvHomeScreen(
     onRetryConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit = {},
     collectionSaveController: CollectionSaveController? = null,
+    collectionAuthoringController: CollectionAuthoringController? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     /** Debug QA journals only; when null no navigation observation is composed at all. */
     onCollectionNavigationObserved: ((String) -> Unit)? = null,
@@ -377,6 +383,15 @@ internal fun TvHomeScreen(
     val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val inspection = collectionState.inspection
+    val authoringBinding = indexBinding?.let { index ->
+        collectionState.authority?.let { runCatching { CollectionAuthoringBinding(it, index) }.getOrNull() }
+    }
+    val builderOwner = androidx.lifecycle.viewmodel.compose.viewModel<TvSearchViewModel>(key = "collection-builder")
+    val builderReader = builderOwner.attach(searchRepository, authoringBinding?.index?.route, buildCollections = true)
+    val builderAvailable = authoringBinding != null && collectionAuthoringController != null && builderReader?.review != null
+    var builderOpen by rememberSaveable(scope.directoryName, state.sessionKey) { mutableStateOf(false) }
+    val builderShown = builderAvailable && builderOpen && childScreen == TvHomeChild.Collections && inspection == null
+    val builderFocus = remember(scope, state.sessionKey) { TvFocusRestorer("collection-builder") }
     // A collection's members are keyed by their frame, so a reloaded inspection keeps its layout.
     fun collectionVisitOf(live: CollectionSaveState) = nav.collectionFrame()?.let { "inspection:frame:$it" }
         ?: live.inspection?.let { "inspection:${it.navigationId}" }
@@ -837,6 +852,10 @@ internal fun TvHomeScreen(
     fun handleBack(source: BackSource) {
         browsePlayRequest = null
         homePlayRequest = null
+        if (builderShown && nav.playback == null && nav.collectionFrame() == null && !modalVisible) {
+            builderOpen = false
+            return
+        }
         // A channel board opened from the channel directory closes back to it (Phase 2 channels).
         val scene = channelFeature?.feature?.currentFence()?.scene
         if (childScreen == TvHomeChild.Channels && nav.playback == null && homeChannelReturnId != scene?.channelId &&
@@ -1076,7 +1095,11 @@ internal fun TvHomeScreen(
         nav.selectDestination(when (destination) {
             "home" -> NavDestination.HOME
             "browse" -> NavDestination.LIBRARIES
-            "collections" -> { collectionSaveController?.loadDirectory(); NavDestination.COLLECTIONS }
+            "collections" -> {
+                builderOpen = false
+                collectionSaveController?.loadDirectory()
+                NavDestination.COLLECTIONS
+            }
             "channels" -> if (channelFeature != null) { channelFeature.feature.controller.showDirectory(); NavDestination.CHANNELS } else return
             "search" -> NavDestination.SEARCH
             "account" -> NavDestination.ACCOUNT
@@ -1320,10 +1343,25 @@ internal fun TvHomeScreen(
             state, scope, searchRepository, imageRepository, imageLoader, searchQuery, { searchQuery = it }, searchVisible,
             viewCurrent = { childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }, onOpen = openSearchResult)
+    fun builderCurrent() = builderShown && builderOpen && !modalVisible && playbackSession?.activeRoute == null &&
+        nav.collectionFrame() == null && admittedCollectionAuthority() != null &&
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+    val builder = rememberCollectionBuilderPresentation(
+        builderReader, scope, authoringBinding, collectionAuthoringController, collectionSaveController,
+        imageRepository, imageLoader, builderCurrent(), state.online, viewCurrent = ::builderCurrent,
+        onOpenResult = { target ->
+            target.toMediaRouteArgs()?.copy(sourceSurface = com.ferrex.android.core.browse.BrowseSourceSurface.LibraryGrid)
+                ?.let { openDetail(it) }
+        },
+        directoryVisible = builderAvailable && childScreen == TvHomeChild.Collections && inspection == null &&
+            playbackSession?.activeRoute == null,
+        inspectCollection = { id, title -> builderOpen = false; inspectCollection(id, title) },
+        retainedList = builderOwner.listFor,
+    )
     val currentDetail = childScreen as? TvHomeChild.Detail
     val currentDetailFocus = currentDetail?.let { shell.details.focus(it.frame) }
     val currentDetailScroll = currentDetail?.let { shell.details.scroll(it.frame) }
-    val focus = when(childScreen) { is TvHomeChild.Detail -> currentDetailFocus; TvHomeChild.Collections -> currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Channels -> channelFocus; TvHomeChild.Account -> null; null -> homeFocusRestorer }
+    val focus = when(childScreen) { is TvHomeChild.Detail -> currentDetailFocus; TvHomeChild.Collections -> if (builderShown) builderFocus else currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Channels -> channelFocus; TvHomeChild.Account -> null; null -> homeFocusRestorer }
     onCollectionNavigationObserved?.let { observer ->
         TvCollectionNavigationObservation(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; TvHomeChild.Grid -> "grid:${selectedTab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; null -> "home" },
             focus, libraryGridState, currentCollectionGrid, currentDetailScroll, appliedBrowseQuery.identityKey,
@@ -1348,12 +1386,12 @@ internal fun TvHomeScreen(
     }
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
-    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
+    TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> if (builderShown) "Build a collection" else "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
         enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible,
-        headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
-        onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
+        headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(builderShown || nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
+        onRefresh = if(!builderShown && childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
-        modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
+        modernTypography = builderShown || childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
         onWatchParty = watchParty?.let { it::openDevices },
         homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     // Home and its rows preview: the same stage, each with its own place and focus.
@@ -1430,9 +1468,15 @@ internal fun TvHomeScreen(
             selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()),
             adminTransport = adminTransport, preferenceIdentity = com.ferrex.android.core.admin.AdminIdentity(state.serverUrl, state.user.id, state.sessionKey),
             homeRows = homeRows, onAdjustHomeRows = openPreview, focusActions = focusActions) }
-        TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
+        TvHomeChild.Collections -> if (builderShown) {
+            TvCollectionBuilder(builder, builderFocus, rootPadding) { handleBack(BackSource.EXPLICIT) }
+        } else collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack={ handleBack(BackSource.EXPLICIT) },
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
+            builderLabel = builder.builderLabel, builderSummary = builder.builderSummary,
+            onBuild = if (builderAvailable) ({
+                if (admittedCollectionAuthority() == collectionState.authority && !modalVisible) builderOpen = true
+            }) else null,
             directoryPreview=collectionState.preview,directoryList=collectionDirectoryList,directoryRestorer=directoryFocus,
             onPreview={id,_ -> if(admittedCollectionAuthority()!=null && childScreen==TvHomeChild.Collections) controller.preview(id)},
             memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},showHeader=false) }

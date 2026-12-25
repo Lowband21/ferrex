@@ -70,7 +70,7 @@ class DiscoveryConsideredControllerTest {
         var current = true
         var grant = access
         val owner = DiscoveryReviewController(test.backgroundScope, port, store, { current }, { grant }, StandardTestDispatcher(test.testScheduler), pollMillis = 1)
-        val phone = PhoneSearchController(test.backgroundScope, { _, text, _, _ -> MediaSearchOutcome.NoResults(text) }, { _, _, _ -> error("no legacy inference") },
+        val phone = PhoneSearchController(test.backgroundScope, { _, text, _, _ -> MediaSearchOutcome.NoResults(text) },
             current = { current }, permitted = { _, _ -> true }, debounceMillis = 0, review = owner)
         init { phone.bind(binding, query, PhoneSearchResultTab.Movies, filters, true) }
     }

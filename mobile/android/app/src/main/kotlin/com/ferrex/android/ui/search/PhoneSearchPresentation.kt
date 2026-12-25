@@ -37,6 +37,8 @@ internal data class PhoneSearchActions(
     val onCancelSave: () -> Unit = {},
     val onSaveProposal: () -> Unit = {},
     val onCheckDiscovery: () -> Unit = {},
+    val onSetAsideDraft: () -> Unit = {},
+    val onReopenDraft: (String) -> Unit = {},
     val onRetryOriginalDiscovery: () -> Unit = {},
     val onViewSavedCollection: () -> Unit = {},
     val onCheckProposalSave: () -> Unit = {},
@@ -83,4 +85,5 @@ internal data class PhoneSearchPresentation(
     val queryIdentity: Any? = artwork.scope.directoryName,
     val queryCurrent: () -> Boolean = { true },
     val opensDetail: Boolean = true,
+    val online: Boolean = true,
 )

@@ -33,8 +33,9 @@ internal fun rememberPhoneSearchRowArtwork(artwork: PhoneSearchArtwork, row: Pho
     val resolved = row.row as? SearchResultRow.Resolved
     val imageKey = resolved?.imageKey
     val resolution = imageKey?.let(artwork.resolutionFor)
-    val art = remember(imageKey) { MediaArtObject.forCategory(imageKey?.category ?: BrowseImageCategory.Poster,
-        request = imageKey?.let { MediaArtRequest(it) }, fallbackLabel = if (imageKey?.category == BrowseImageCategory.Episode) "No still" else "No poster") }
+    val category = imageKey?.category ?: if (resolved?.isEpisodeMatch == true) BrowseImageCategory.Episode else BrowseImageCategory.Poster
+    val art = remember(imageKey, category) { MediaArtObject.forCategory(category,
+        request = imageKey?.let { MediaArtRequest(it) }, fallbackLabel = if (category == BrowseImageCategory.Episode) "No still" else "No poster") }
     val owner = rememberMediaArtImageState(artwork.scope, artwork.imageLoader, reflectionEnabled = true)
     val loaded = MediaArtVisualState.from(art, resolution, null) as? MediaArtVisualState.Loaded
     val binding = MediaArtImageBinding(imageKey, resolution, loaded?.url, loaded?.quality?.name, art.treatment.category)

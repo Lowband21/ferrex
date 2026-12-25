@@ -155,6 +155,7 @@ fun PhoneCollectionsScreen(
     metadataLoading: Boolean = false,
     metadataError: String? = null,
     contextContent: (@Composable () -> Unit)? = null,
+    builderEntry: (@Composable () -> Unit)? = null,
     destinationContent: (@Composable (CollectionSummary) -> Unit)? = null,
 ) {
     val inspection = state.inspection
@@ -191,6 +192,13 @@ fun PhoneCollectionsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(if (inspection == null) 0.dp else 16.dp),
             ) {
                 if (inspection == null) {
+                    if (builderEntry != null) item("collection-builder", span = { GridItemSpan(maxLineSpan) }) { builderEntry() }
+                    if (!state.directoryLoading && state.directoryError == null && state.destinations.isEmpty()) {
+                        item("empty-directory", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("Your saved collections will appear here.", modifier = Modifier.padding(vertical = 16.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     if (state.directoryLoading) item("collections-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     state.directoryError?.let { error -> item("collections-error", span = { GridItemSpan(maxLineSpan) }) {
                         Column {
@@ -224,7 +232,6 @@ fun PhoneCollectionsScreen(
                             HorizontalDivider(Modifier.padding(top = 12.dp), color = PhoneMediaColors.Line)
                         }
                     }
-                    if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item("collections-empty") { Text("No collections yet. Save a filtered library view or add titles while browsing.", modifier = Modifier.padding(vertical = 16.dp)) }
                     if (state.save.recent.isNotEmpty()) item("recent-saves") { PhoneSectionHeading("Recent saves") }
                     items(state.save.recent, key = { "save:${it.op}" }) { recent ->
                         TextButton(onClick = { controller.reopen(recent.op) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {

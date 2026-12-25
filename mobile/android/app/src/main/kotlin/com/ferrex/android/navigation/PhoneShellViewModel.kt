@@ -77,8 +77,11 @@ class PhoneShellViewModel internal constructor(
     private var layoutState by mutableStateOf(LayoutPreferenceState())
     internal var admissionGeneration by mutableStateOf(0L)
         private set
-    internal val retainedSearch = searchRepository?.let { repository ->
-        com.ferrex.android.core.search.PhoneSearchController(viewModelScope, repository, reviewedDiscovery = true) { captured ->
+    internal val retainedSearch = retainedReader(searchRepository, builder = false)
+    internal val retainedBuilder = retainedReader(searchRepository, builder = true)
+
+    private fun retainedReader(repository: com.ferrex.android.core.search.MediaSearchRepository?, builder: Boolean) = repository?.let { source ->
+        com.ferrex.android.core.search.PhoneSearchController(viewModelScope, source, buildCollections = builder) { captured ->
             accepts(captured.route) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(captured.scope)
         }
     }
@@ -132,6 +135,7 @@ class PhoneShellViewModel internal constructor(
         admissionGeneration++
         readJob?.cancel()
         retainedSearch?.invalidate()
+        retainedBuilder?.invalidate()
         binding = next
         val authenticated = session
         // The lifecycle withdrew the session it bound (D6 `AuthorityChanged(none)`).
@@ -311,6 +315,7 @@ class PhoneShellViewModel internal constructor(
         binding = null
         readJob?.cancel()
         retainedSearch?.close()
+        retainedBuilder?.close()
         super.onCleared()
     }
 

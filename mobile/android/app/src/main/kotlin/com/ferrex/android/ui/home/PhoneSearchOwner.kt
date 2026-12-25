@@ -37,6 +37,7 @@ internal fun rememberPhoneSearchPresentation(
     onSelectSource: ((SearchResultRow.Resolved) -> Unit)? = null,
     selectionVisitKey: String? = null,
     retainedController: PhoneSearchController? = null,
+    buildCollections: Boolean = false,
     retainedList: ((String) -> LazyListState)? = null,
     proposalSave: PhoneDiscoveryCollectionSaveState = PhoneDiscoveryCollectionSaveState(),
     onSaveProposal: ((String, ReviewedDiscoveryForSave, String) -> Unit)? = null,
@@ -46,9 +47,13 @@ internal fun rememberPhoneSearchPresentation(
     onReviewCompletedSave: (() -> Unit)? = null,
 ): PhoneSearchPresentation {
     val jobs = rememberCoroutineScope()
-    val fallback = remember(shell, repository, retainedController) { if (shell == null && retainedController == null) repository?.let { PhoneSearchController(jobs, it, reviewedDiscovery = true) } else null }
+    val fallback = remember(shell, repository, retainedController, buildCollections) {
+        if (shell == null && retainedController == null) repository?.let {
+            PhoneSearchController(jobs, it, buildCollections = buildCollections)
+        } else null
+    }
     DisposableEffect(fallback) { onDispose { fallback?.close() } }
-    val owner = retainedController ?: shell?.retainedSearch ?: fallback
+    val owner = retainedController ?: (if (buildCollections) shell?.retainedBuilder else shell?.retainedSearch) ?: fallback
     val active = remember(owner) { booleanArrayOf(true) }
     DisposableEffect(active) { onDispose { active[0] = false } }
     val authority by ContentAccessAuthority.state.collectAsState()
@@ -85,7 +90,8 @@ internal fun rememberPhoneSearchPresentation(
     var visibleRows by remember(display.identityKey, display.generation, display.resultTab) { mutableStateOf(emptyList<String>()) }
     val imageKeys = remember(demand, visibleRows, visible, admitted) { if (visible && admitted) demand.keys(visibleRows) else emptyList() }
     val images = rememberVisibleImageResolutionState(scope, imageRepository, imageKeys, maximumReadyEntries = PhoneSearchArtworkDemand.MAX_READY)
-    val viewportKey = "${display.identityKey}:${display.resultTab.name}"
+    val viewportKey = if (buildCollections && display.review?.consideredOpen != true) display.identityKey
+        else "${display.identityKey}:${display.resultTab.name}"
     val list = remember(shell, retainedList, viewportKey, scope.authorizationEpoch) {
         val saved = shell?.viewport(viewportKey)
         retainedList?.invoke(viewportKey) ?: LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
@@ -194,6 +200,19 @@ internal fun rememberPhoneSearchPresentation(
         review.refine(target)
         if (review.state.value.record?.draft?.target == target && visit == currentRefinementVisit()) refinementCaller = caller
     }
+    // Reopening a completed stored draft should go straight to its picks
+    // once the server has revalidated it. Never attach a different visit.
+    var reopening by remember(owner, captured) { mutableStateOf<String?>(null) }
+    val review = display.review
+    LaunchedEffect(reopening, review?.visitId, review?.busy, review?.phase) {
+        val previous = reopening ?: return@LaunchedEffect
+        if (review == null || review.busy || review.phase == DiscoveryReviewPhase.Restoring ||
+            (previous == review.visitId && !review.stalled)) return@LaunchedEffect
+        if (review.visitId != previous && review.record?.current != null && owner?.review?.state?.value?.visitId == review.visitId) {
+            owner.resumeReviewedDiscovery()?.let(liveQuery)
+        }
+        reopening = null
+    }
     val callbacks = PhoneSearchActions(
         onQueryChange = { value -> if (bound() && !liveSaveState.busy && owner?.editQuery(value) == true) liveQuery(value) },
         onResultTab = { tab -> if (bound()) { owner?.selectTab(tab); liveTab(tab) } },
@@ -246,6 +265,22 @@ internal fun rememberPhoneSearchPresentation(
             review.saveReview()?.let { capture -> review.record?.saveTitle?.let { title -> liveSave?.invoke(review.visitId, capture, title) } }
         } },
         onCheckDiscovery = { if (online && action()) owner?.review?.check() },
+        onSetAsideDraft = {
+            if (reviewAction()) display.review?.let { review ->
+                if (review.canSetAside && owner?.review?.state?.value?.visitId == review.visitId) {
+                    owner?.review?.setAside(review.visitId)
+                    liveQuery("")
+                }
+            }
+        },
+        onReopenDraft = { key ->
+            if (reviewAction()) display.review?.let {
+                if (it.canReopen && it.paused.any { entry -> entry.key == key }) {
+                    owner?.review?.reopen(it.visitId, key)
+                    reopening = it.visitId
+                }
+            }
+        },
         onRetryOriginalDiscovery = { if (online && action()) owner?.review?.retryOriginal() },
         onViewSavedCollection = { if (online && action() && liveSaveState.canViewCollection) liveViewSaved?.invoke() },
         onCheckProposalSave = { if (online && action() && liveSaveState.canCheckPending) liveCheckSave?.invoke() },
@@ -267,7 +302,7 @@ internal fun rememberPhoneSearchPresentation(
         if (ContentAccessAuthority.isCurrent(scope) && images.controllerState.scope == scope) images.controllerState.resolutionFor(key) else null
     }
     return PhoneSearchPresentation(display, callbacks, list, artwork, proposalSave,
-        queryIdentity = captured to selectionVisitKey, queryCurrent = ::bound, opensDetail = onSelectSource == null)
+        queryIdentity = Triple(captured, selectionVisitKey, buildCollections), queryCurrent = ::bound, opensDetail = onSelectSource == null, online = online)
 }
 
 /** Resolve an existing shell viewport against the rendered Search item keys. */

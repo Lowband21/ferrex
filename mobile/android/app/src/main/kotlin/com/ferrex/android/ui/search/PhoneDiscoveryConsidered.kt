@@ -31,7 +31,7 @@ internal fun PhoneDiscoveryConsideredPanel(presentation: PhoneSearchPresentation
             contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "search:considered:heading") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FerrexActionButton(if (record.saveTitle != null) "Back to Save review" else "Back to suggestions", actions.onCloseConsidered,
+                    FerrexActionButton(if (record.saveTitle != null) "Back to save review" else "Back to picks", actions.onCloseConsidered,
                         enabled = !presentation.proposalSave.busy, role = FerrexActionRole.Secondary, testTag = "phone-considered-back")
                     Text("Also considered", style = MaterialTheme.typography.titleLarge)
                     Text(record.query, style = MaterialTheme.typography.titleMedium)
@@ -100,9 +100,9 @@ internal fun LazyListScope.discoverySaveMembers(presentation: PhoneSearchPresent
     }
     item(key = "search:save-actions") {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FerrexActionButton(if (save.completed) "Saved" else if (save.busy) "Saving…" else "Save collection", presentation.actions.onSaveProposal,
+            FerrexActionButton(if (save.completed) "Saved" else if (save.canCheckPending) "Save unconfirmed" else if (save.busy) "Saving…" else "Save collection", presentation.actions.onSaveProposal,
                 enabled = enabled && save.canSubmit && title.isNotBlank() && title.trim().toByteArray().size <= 512, testTag = "phone-discovery-save")
-            FerrexActionButton("Cancel", presentation.actions.onCancelSave, enabled = enabled, role = FerrexActionRole.Secondary)
+            FerrexActionButton(if (save.completed) "Back to picks" else "Edit picks", presentation.actions.onCancelSave, enabled = enabled, role = FerrexActionRole.Secondary)
         }
     }
 }
