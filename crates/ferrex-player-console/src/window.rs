@@ -3,6 +3,7 @@
 
 use ferrex_console::{
     ask::Ask,
+    day,
     desk::{self, Desk, Place},
     machine::Samples,
 };
@@ -18,6 +19,8 @@ pub struct Window {
     pub(crate) panes: Panes,
     /// The machine's measurements, ready to draw.
     pub(crate) lanes: Vec<Samples>,
+    /// The times below the last day.
+    pub(crate) times: [String; 5],
     pictures: BTreeMap<Uuid, Handle>,
 }
 
@@ -66,13 +69,20 @@ impl Window {
     pub fn update(&mut self, message: Message) -> Vec<Effect> {
         match message {
             Message::Desk(message) => {
-                let measured =
-                    matches!(message, desk::Message::Answered(Ask::Machine, _));
+                let news = match &message {
+                    desk::Message::Answered(ask, _) => Some(ask.clone()),
+                    _ => None,
+                };
                 let open = !self.panes.is_collapsed(&STRIP);
                 self.desk.console.open_log(open);
                 let effects = self.desk.update(message);
-                if measured {
-                    self.lanes = self.desk.console.machine.samples();
+                let console = &self.desk.console;
+                match news {
+                    Some(Ask::Machine) => {
+                        self.lanes = console.machine.samples()
+                    }
+                    Some(Ask::Day) => self.times = day::times(console.clock()),
+                    _ => {}
                 }
                 effects.into_iter().map(Effect::Desk).collect()
             }

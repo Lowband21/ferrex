@@ -1,0 +1,581 @@
+//! Libraries: what they hold, where their files are, and their scans.
+
+use super::{Parts, ink, known};
+use crate::window::Window;
+use ferrex_console::{
+    capital,
+    desk::{Message, Subject},
+    libraries::{
+        Draft, Edit, Ended, Folder, How, Kind, Libraries, Library, Order,
+        Place, size,
+    },
+    question::Question,
+};
+use ferrex_player_kit::{
+    Elide, Icon, Ink, Kit, Seam, Type, action, actions, attention, bar, empty,
+    entry, field, footer, icon,
+    instrument::{Part, capacity, legend, meter},
+    label,
+    paint::{Paint, Side},
+    panel, prose, ruled, scroll, segments, space, statement, surface, switch,
+    tone,
+    workbench::inspector_seam,
+};
+use iced::{
+    Alignment, Element, Length,
+    widget::{Column, Row, Space, column},
+};
+
+const DETAILS: Seam = inspector_seam("libraries.details");
+/// Room for a name, what is in it and how its scan goes.
+const SHELF: f32 = 104.0;
+/// Folders to choose from, of which about six can be seen.
+const PLACE: f32 = 232.0;
+
+pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
+    let Some(all) = &desk.console.libraries else {
+        return Parts::waiting(desk, kit);
+    };
+    let add = action(kit, "Add a library")
+        .icon(Icon::Plus)
+        .on_press(Message::WriteLibrary(None));
+    let list: Element<'_, Message> = if all.all.is_empty() {
+        let words = "Add one with your films or series. Ferrex only reads the \
+                     files and never changes them.";
+        let title = "There is no library yet";
+        empty(kit, Icon::Library, title, words)
+            .action(add.lead())
+            .into()
+    } else {
+        let idle = all.idle().next().is_some();
+        let every = action(kit, "Scan all")
+            .on_press_maybe(idle.then_some(Message::ScanAll));
+        let head =
+            statement(kit, all.summary()).trail(actions(kit, [every, add]));
+        let shelves = all.all.iter().map(|one| shelf(desk, kit, one));
+        let disks = all.disks.iter().enumerate();
+        let disks = disks.map(|(at, _)| disk(kit, all, at));
+        let content = Column::new()
+            .push(head)
+            .extend(shelves)
+            .push(bar(kit, "Where they are"))
+            .extend(disks);
+        scroll(kit, content).into()
+    };
+    let chosen = all
+        .all
+        .iter()
+        .find(|one| desk.is_subject(&Subject::Library(one.id)));
+    let details = match &desk.library {
+        Some(draft) => Some(form(desk, kit, draft)),
+        None => chosen.map(|one| explained(desk, kit, all, one)),
+    };
+    Parts::new(panel(list)).inspector(DETAILS, details)
+}
+
+fn sign(kind: Kind) -> Icon {
+    match kind {
+        Kind::Films => Icon::Film,
+        Kind::Series => Icon::Tv,
+    }
+}
+
+/// One library in the list.
+fn shelf<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    one: &'a Library,
+) -> Element<'a, Message> {
+    let subject = Subject::Library(one.id);
+    let selected = desk.is_subject(&subject);
+    let kit = &kit.lit(selected);
+    let (status, mood) = one.status(desk.console.clock());
+    let place = one.looks_at().map(|place| {
+        label(kit, place)
+            .size(Type::Small)
+            .ink(Ink::Dim)
+            .elide(Elide::Middle)
+            .fill()
+    });
+    let status = Row::new()
+        .push(label(kit, status).size(Type::Small).ink(ink(mood)))
+        .push(place)
+        .spacing(kit.px(space::GAP));
+    let problems = one.problems().filter(|_| one.scan.is_none()).map(|words| {
+        Row::new()
+            .push(
+                icon(kit, Icon::TriangleAlert)
+                    .size(15.0)
+                    .ink(Ink::Attention),
+            )
+            .push(
+                label(kit, words)
+                    .size(Type::Small)
+                    .ink(Ink::Attention)
+                    .fill(),
+            )
+            .spacing(kit.px(space::SMALL))
+            .align_y(Alignment::Center)
+    });
+    let words = Column::new()
+        .push(
+            label(kit, one.name.as_str())
+                .size(Type::Heading)
+                .strong()
+                .fill(),
+        )
+        .push(
+            label(kit, one.holds())
+                .size(Type::Small)
+                .ink(Ink::Soft)
+                .fill(),
+        )
+        .push(status)
+        .push(problems)
+        .width(Length::Fill);
+    let content = Row::new()
+        .push(icon(kit, sign(one.kind)).size(26.0).ink(Ink::Dim))
+        .push(words)
+        .push(orders(desk, kit, one, true))
+        .spacing(kit.px(space::EDGE))
+        .align_y(Alignment::Center);
+    let share = one.scan.as_ref().and_then(|scan| scan.share());
+    ruled(kit, content)
+        .height(SHELF)
+        .selected(selected)
+        .progress(share)
+        .id(format!("library:{}", one.id))
+        .on_press(Message::Look(subject))
+        .into()
+}
+
+/// The buttons for the scan of a library, small ones in the list.
+fn orders<'a>(
+    desk: &Window,
+    kit: &Kit,
+    one: &Library,
+    small: bool,
+) -> Option<Element<'a, Message>> {
+    // Nothing can be done about one that is switched off.
+    if one.orders().is_empty() {
+        return None;
+    }
+    let busy = desk.console.is_busy(&format!("scan {}", one.id));
+    let orders = one.orders().iter().map(|order| {
+        let sign = match order {
+            Order::Start => Icon::RefreshCw,
+            Order::Pause => Icon::Pause,
+            Order::Resume => Icon::Play,
+            Order::Stop => Icon::Square,
+        };
+        let button = action(kit, order.word())
+            .id(format!("scan:{}:{}", one.id, order.word()))
+            .busy(busy)
+            .on_press(Message::Scan(one.id, *order));
+        if small {
+            button.only_icon(sign)
+        } else {
+            button.icon(sign)
+        }
+    });
+    Some(actions(kit, orders).into())
+}
+
+/// What is on a disk and how much more fits.
+fn disk<'a>(kit: &Kit, all: &'a Libraries, at: usize) -> Element<'a, Message> {
+    let one = &all.disks[at];
+    let mut parts: Vec<_> = all
+        .parts(at)
+        .into_iter()
+        .map(|part| {
+            let name = part.name.unwrap_or_else(|| "Other files".into());
+            Part::used(name, size(part.bytes), part.bytes as f32)
+        })
+        .collect();
+    parts.push(Part::free("Free", size(one.free), one.free as f32));
+    let room = if one.is_full() {
+        Ink::Attention
+    } else {
+        Ink::Dim
+    };
+    let head = Row::new()
+        .push(icon(kit, Icon::HardDrive).ink(Ink::Dim))
+        .push(
+            label(kit, one.place.as_str())
+                .strong()
+                .elide(Elide::Middle)
+                .fill(),
+        )
+        .push(label(kit, one.room()).size(Type::Small).ink(room))
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    let names = legend(kit, &parts);
+    let words = Column::new()
+        .push(head)
+        .push(capacity(kit, parts).height(kit.px(56.0)))
+        .push(names)
+        .spacing(kit.px(space::GAP));
+    surface(Paint::none(), words)
+        .padding(kit.pad(space::EDGE, space::EDGE))
+        .width(Length::Fill)
+        .edge(Side::Bottom, tone::SEAM)
+        .into()
+}
+
+fn title<'a>(kit: &Kit, words: &'a str) -> Element<'a, Message> {
+    surface(Paint::none(), label(kit, words).strong())
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill)
+        .edge(Side::Top, tone::SEAM)
+        .into()
+}
+
+fn explained<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    all: &'a Libraries,
+    one: &'a Library,
+) -> Element<'a, Message> {
+    let clock = desk.console.clock();
+    let (status, mood) = one.status(clock);
+    let share = one.scan.as_ref().and_then(|scan| scan.share());
+    let place = one.looks_at().map(|place| {
+        label(kit, place)
+            .size(Type::Small)
+            .ink(Ink::Dim)
+            .elide(Elide::Middle)
+            .fill()
+    });
+    let now = Column::new()
+        .push(prose(kit, status, Type::Body, ink(mood)))
+        .push(place)
+        .push(share.map(|share| meter(kit, share)))
+        .push(orders(desk, kit, one, false))
+        .spacing(kit.px(space::GAP));
+    let now = surface(Paint::none(), now)
+        .padding(kit.px(space::EDGE))
+        .width(Length::Fill);
+    let problems = one.problems().map(|words| {
+        let detail = "They are missing until that is solved.";
+        attention(kit, words, detail)
+    });
+    let facts = surface(Paint::none(), known(kit, one.facts()))
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill)
+        .edge(Side::Top, tone::SEAM);
+    let folders = one.folders.iter().map(|folder| place_of(kit, all, folder));
+    let scans = one.ended.iter().map(|scan| {
+        let bad = scan.how == How::Failed || scan.problems > 0;
+        let ink = if bad { Ink::Attention } else { Ink::Dim };
+        entry(kit, scan.title(clock))
+            .icon(sign_of(scan))
+            .detail(scan.detail(), ink)
+            .aside(capital(&clock.say(&scan.at)), "")
+            .into()
+    });
+    let content = Column::new()
+        .push(now)
+        .push(problems)
+        .push(facts)
+        .push(title(kit, "Folders"))
+        .extend(folders)
+        .push((!one.ended.is_empty()).then(|| title(kit, "Last scans")))
+        .extend(scans);
+    let (id, name) = (one.id, one.name.clone());
+    let remove = Question::RemoveLibrary {
+        id,
+        name: name.clone(),
+    };
+    let again = Question::ResetLibrary { id, name };
+    let actions = [
+        action(kit, "Delete")
+            .danger()
+            .busy(desk.console.is_busy(&remove.about()))
+            .on_press(Message::Ask(remove)),
+        action(kit, "Start over")
+            .busy(desk.console.is_busy(&again.about()))
+            .on_press(Message::Ask(again)),
+        action(kit, "Change").on_press(Message::WriteLibrary(Some(id))),
+    ];
+    let all = column![
+        bar(kit, one.name.as_str()),
+        scroll(kit, content),
+        footer(kit, actions),
+    ];
+    surface(Paint::fill(tone::RAISED), all).fill().into()
+}
+
+fn sign_of(scan: &Ended) -> Icon {
+    match scan.how {
+        How::Done => Icon::Check,
+        How::Stopped => Icon::Square,
+        How::Failed => Icon::TriangleAlert,
+    }
+}
+
+fn place_of<'a>(
+    kit: &Kit,
+    all: &'a Libraries,
+    folder: &'a Folder,
+) -> Element<'a, Message> {
+    let detail = match (&folder.wrong, all.disk_of(folder)) {
+        (Some(wrong), _) => (capital(wrong), Ink::Attention),
+        (None, Some(disk)) if disk.is_full() => (disk.room(), Ink::Attention),
+        (None, Some(disk)) => (disk.room(), Ink::Dim),
+        (None, None) => (String::new(), Ink::Dim),
+    };
+    let words = column![
+        label(kit, folder.path.as_str()).elide(Elide::Middle).fill(),
+        label(kit, detail.0).size(Type::Small).ink(detail.1).fill(),
+    ]
+    .width(Length::Fill);
+    let line = Row::new()
+        .push(icon(kit, Icon::Folder).ink(Ink::Dim))
+        .push(words)
+        .push(
+            label(kit, size(folder.bytes))
+                .size(Type::Small)
+                .ink(Ink::Soft),
+        )
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    ruled(kit, line).height(56.0).into()
+}
+
+/// A new library, or one that somebody changes.
+fn form<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    draft: &'a Draft,
+) -> Element<'a, Message> {
+    let asked = |name: &'static str, control: Element<'a, Message>| {
+        let name = label(kit, name).size(Type::Small).ink(Ink::Dim);
+        column![name, control].spacing(kit.px(space::TINY))
+    };
+    let new = draft.id.is_none();
+    // What is in a library is decided once.
+    let kind = new.then(|| {
+        let kinds = Kind::ALL.map(|kind| (kind, kind.title()));
+        let choice = segments(kit, kinds, &draft.kind, |kind| {
+            Message::EditLibrary(Edit::Kind(kind))
+        });
+        column![
+            asked("It has", choice.into()),
+            prose(kit, draft.kind.help(), Type::Small, Ink::Dim),
+        ]
+        .spacing(kit.px(space::SMALL))
+    });
+    let name = field::text(kit, &draft.name)
+        .id("library:name")
+        .on_input(|text| Message::EditLibrary(Edit::Name(text)))
+        .on_submit(Message::SaveLibrary);
+    let head = Column::new()
+        .push(kind)
+        .push(asked("Name", name.into()))
+        .spacing(kit.px(space::GAP));
+    let head = surface(Paint::none(), head)
+        .padding(kit.px(space::EDGE))
+        .width(Length::Fill);
+
+    let folders = draft.folders.iter().map(|path| {
+        let line = Row::new()
+            .push(icon(kit, Icon::Folder).ink(Ink::Dim))
+            .push(label(kit, path.as_str()).elide(Elide::Middle).fill())
+            .push(
+                action(kit, "Leave out")
+                    .quiet()
+                    .only_icon(Icon::X)
+                    .id(format!("leave:{path}"))
+                    .on_press(Message::EditLibrary(Edit::Leave(path.clone()))),
+            )
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        ruled(kit, line).into()
+    });
+    let look = action(kit, "Add a folder")
+        .icon(Icon::FolderPlus)
+        .id("library:folder")
+        .on_press(Message::LookInto(None));
+    let look = surface(Paint::none(), look)
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill);
+    let chooser: Element<'_, Message> = match &draft.place {
+        Some(place) => choose_in(kit, draft, place),
+        None => look.into(),
+    };
+
+    let turn =
+        |edit: fn(bool) -> Edit| move |on| Message::EditLibrary(edit(on));
+    let every = draft.regular.then(|| {
+        let minutes = field::number(kit, &draft.every_minutes, "minutes")
+            .id("library:every")
+            .on_input(|text| Message::EditLibrary(Edit::Every(text)))
+            .on_submit(Message::SaveLibrary);
+        asked("Every", minutes.into())
+    });
+    let more = draft.on.then(|| {
+        Column::new()
+            .push(turned(
+                kit,
+                "Notice new files at once",
+                "Works for disks in the server and for many network shares",
+                draft.watches,
+                turn(Edit::Watches),
+            ))
+            .push(turned(
+                kit,
+                "Scan regularly",
+                "Finds what was missed, and files that are gone",
+                draft.regular,
+                turn(Edit::Regular),
+            ))
+            .push(every)
+            .spacing(kit.px(space::GAP))
+    });
+    let rules = Column::new()
+        .push(turned(
+            kit,
+            "Keep it up to date",
+            "Without it, nothing is scanned and nothing new is found",
+            draft.on,
+            turn(Edit::On),
+        ))
+        .push(more)
+        .spacing(kit.px(space::GAP));
+    let rules = surface(Paint::none(), rules)
+        .padding(kit.px(space::EDGE))
+        .width(Length::Fill);
+
+    let content = Column::new()
+        .push(head)
+        .push(title(kit, "Folders"))
+        .extend(folders)
+        .push(chooser)
+        .push(title(kit, "Scanning"))
+        .push(rules);
+    let wrong = draft.wrong.as_deref().map(|wrong| {
+        attention(kit, "It is not saved yet", format!("{wrong}."))
+    });
+    let head = match desk.console.libraries.as_ref().zip(draft.id) {
+        Some((all, id)) => {
+            let name = all.library(id).map_or("", |one| one.name.as_str());
+            format!("Change {name}")
+        }
+        None => "New library".into(),
+    };
+    let actions = [
+        action(kit, "Cancel").on_press(Message::Close),
+        action(kit, "Save")
+            .lead()
+            .busy(draft.sending)
+            .on_press(Message::SaveLibrary),
+    ];
+    let all = Column::new()
+        .push(bar(kit, head))
+        .push(scroll(kit, content))
+        .push(wrong)
+        .push(footer(kit, actions));
+    surface(Paint::fill(tone::RAISED), all).fill().into()
+}
+
+/// The folders of the server, to go into them and take one.
+fn choose_in<'a>(
+    kit: &Kit,
+    draft: &'a Draft,
+    place: &'a Place,
+) -> Element<'a, Message> {
+    let above = place
+        .above
+        .clone()
+        .map(|above| Message::LookInto(Some(above)));
+    let head = Row::new()
+        .push(
+            action(kit, "One folder up")
+                .quiet()
+                .only_icon(Icon::ArrowUp)
+                .id("place:up")
+                .on_press_maybe(above),
+        )
+        .push(
+            label(kit, place.path.as_str())
+                .strong()
+                .elide(Elide::Middle)
+                .fill(),
+        )
+        .spacing(kit.px(space::SMALL))
+        .align_y(Alignment::Center);
+    let folders = place.folders.iter().map(|name| {
+        let line = Row::new()
+            .push(icon(kit, Icon::Folder).ink(Ink::Dim))
+            .push(label(kit, name.as_str()).fill())
+            .push(icon(kit, Icon::ChevronRight).size(15.0).ink(Ink::Dim))
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        ruled(kit, line)
+            .height(38.0)
+            .id(format!("place:{name}"))
+            .on_press(Message::LookInto(Some(place.inside(name))))
+            .into()
+    });
+    let list =
+        surface(Paint::well(), scroll(kit, Column::with_children(folders)))
+            .width(Length::Fill)
+            .height(kit.px(PLACE));
+    let take = Edit::Take(place.path.clone());
+    let below = Row::new()
+        .push(
+            label(kit, place.holds())
+                .size(Type::Small)
+                .ink(Ink::Dim)
+                .fill(),
+        )
+        .push(
+            action(kit, "Take this folder")
+                .id("place:take")
+                .on_press(Message::EditLibrary(take)),
+        )
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    let typed = Edit::Take(draft.path.clone());
+    let typed = Row::new()
+        .push(
+            field::text(kit, &draft.path)
+                .placeholder("Or type its path")
+                .id("library:path")
+                .on_input(|text| Message::EditLibrary(Edit::Path(text)))
+                .on_submit(Message::EditLibrary(typed.clone())),
+        )
+        .push(
+            action(kit, "Add").on_press_maybe(
+                (!draft.path.trim().is_empty())
+                    .then_some(Message::EditLibrary(typed)),
+            ),
+        )
+        .spacing(kit.px(space::SMALL));
+    let all = column![head, list, below, typed].spacing(kit.px(space::GAP));
+    surface(Paint::none(), all)
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill)
+        .into()
+}
+
+/// A name and what it means, with a switch at its end.
+fn turned<'a>(
+    kit: &Kit,
+    name: &'static str,
+    help: &'static str,
+    on: bool,
+    turn: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    let words = column![
+        label(kit, name).fill(),
+        prose(kit, help, Type::Small, Ink::Dim),
+    ]
+    .width(Length::Fill);
+    Row::new()
+        .push(words)
+        .push(Space::new().width(kit.px(space::GAP)))
+        .push(switch(kit, on, turn).id(format!("library:{name}")))
+        .align_y(Alignment::Center)
+        .into()
+}

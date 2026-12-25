@@ -6,7 +6,7 @@ use crate::window::{Message, Window};
 use ferrex_console::{
     clock::Clock,
     console::Notice,
-    desk::Message as Do,
+    desk::{Message as Do, Subject},
     page::{MENU, Page},
 };
 use ferrex_player_kit::{
@@ -192,5 +192,11 @@ fn bottom<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         Icon::ChevronUp
     };
     let log = action(kit, "Log").icon(sign).on_press(Message::Strip);
-    foot(kit, time, words, [log])
+    let scans = desk.console.scanned().filter_map(|library| {
+        let percent = library.scan.as_ref()?.percent();
+        let open = Do::Look(Subject::Library(library.id));
+        let words = format!("{} {percent}%", library.name);
+        Some(action(kit, words).on_press(Message::Desk(open)))
+    });
+    foot(kit, time, words, scans.take(2).chain([log]))
 }

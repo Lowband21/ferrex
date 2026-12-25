@@ -6,11 +6,12 @@
 use ferrex_console::{
     ask::{Answer, Ask},
     desk::{self, Message as Do, Place, Subject, Tab},
+    libraries::Edit as Change,
     page::Page,
     people::Edit,
     sample::{
-        answer, coverage, devices, history, jobs, key, news, people, settings,
-        statistics,
+        answer, coverage, devices, history, jobs, key, libraries, news, people,
+        place, settings, statistics,
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
@@ -123,15 +124,32 @@ fn every_page_can_be_drawn() {
     act(&mut desk, Do::Look(Subject::Backup(backup.into())));
     keep("backups", &desk, &kit, usual);
 
-    act(&mut desk, Do::Open(Page::Libraries));
+    let shelves = libraries().all;
+    act(&mut desk, Do::Look(Subject::Library(shelves[1].id)));
+    assert_eq!(desk.page(), Page::Libraries, "a tile leads to its details");
+    keep("libraries", &desk, &kit, usual);
+    keep("libraries-small", &desk, &kit, Size::new(900.0, 640.0));
+    act(&mut desk, Do::Look(Subject::Library(shelves[2].id)));
+    keep("libraries-trouble", &desk, &kit, usual);
+    act(&mut desk, Do::WriteLibrary(None));
+    let begin = Ask::Folders(String::new());
+    act(&mut desk, Do::Answered(begin, ok(&place())));
+    act(
+        &mut desk,
+        Do::EditLibrary(Change::Take("/mnt/media/Films".into())),
+    );
+    act(&mut desk, Do::LookInto(None));
+    let again = Ask::Folders(String::new());
+    act(&mut desk, Do::Answered(again, ok(&place())));
+    keep("libraries-new", &desk, &kit, usual);
+    act(&mut desk, Do::Tab(Tab::Scanning));
     act(
         &mut desk,
         Do::Type("scanning.watch.every".into(), "5".into()),
     );
     let history = Ask::History("scanning.watch.every".into());
     act(&mut desk, Do::Answered(history, ok(&Vec::<()>::new())));
-    keep("libraries", &desk, &kit, usual);
-    keep("libraries-small", &desk, &kit, Size::new(900.0, 640.0));
+    keep("libraries-scanning", &desk, &kit, usual);
 
     act(&mut desk, Do::Open(Page::AllSettings));
     act(&mut desk, Do::Section("sign_in".into()));
@@ -207,6 +225,29 @@ fn stopping_a_film_asks_first() {
 }
 
 #[test]
+fn a_library_is_added_and_its_scan_is_stopped() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::Libraries));
+    press(&mut stage, &mut desk, "Films");
+    let effects = press(&mut stage, &mut desk, "Stop");
+    let films = libraries().all[1].id;
+    let scan = format!("POST /api/v1/admin/libraries/{films}/scan");
+    assert_eq!(asked(&effects), [scan]);
+
+    let effects = press(&mut stage, &mut desk, "Add a library");
+    assert_eq!(asked(&effects), ["GET /api/v1/admin/folders"]);
+    let begin = Ask::Folders(String::new());
+    act(&mut desk, Do::Answered(begin, ok(&place())));
+    let effects = press(&mut stage, &mut desk, "Concerts");
+    let inside = "GET /api/v1/admin/folders?in=%2Fmnt%2Fmedia%2FConcerts";
+    assert_eq!(asked(&effects), [inside]);
+    press(&mut stage, &mut desk, "Take this folder");
+    let effects = press(&mut stage, &mut desk, "Save");
+    assert_eq!(asked(&effects), ["POST /api/v1/admin/libraries"]);
+}
+
+#[test]
 fn a_line_below_any_page_leads_to_the_log() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
@@ -273,6 +314,7 @@ fn a_setting_waits_until_it_is_applied() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
     press(&mut stage, &mut desk, "Libraries");
+    press(&mut stage, &mut desk, "Folders and scanning");
     act(
         &mut desk,
         Do::Type("scanning.watch.every".into(), "5".into()),

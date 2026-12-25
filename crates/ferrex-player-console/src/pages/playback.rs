@@ -28,7 +28,7 @@ const DEVICE: Seam = inspector_seam("playback.device");
 
 pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
     let console = &desk.console;
-    let mut all = Column::new();
+    let mut all = Column::with_children(settings::needed(desk, kit));
     if let Some(now) = &console.activity {
         // Both would be slower than they are.
         let free = now.conversions == 0 && !now.testing;

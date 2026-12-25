@@ -10,8 +10,8 @@ use ferrex_console::{
     settings::{Mark, may_change, say, step, when},
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Source, Type, above, action, bar, changes, choice,
-    code, entry, field, footer, label,
+    Icon, Ink, Kit, Seam, Source, Type, above, action, attention, bar, changes,
+    choice, code, entry, field, footer, label,
     paint::{Mark as Line, Paint, Side},
     panel, prose, scroll, segments,
     setting::{origin, setting},
@@ -63,7 +63,7 @@ pub(super) fn all<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         scroll(kit, Column::with_children(entries)),
     ];
     let sections: Vec<_> = open.into_iter().collect();
-    explained(desk, kit, &sections, None).list(SECTIONS, panel(list))
+    explained(desk, kit, &sections).list(SECTIONS, panel(list))
 }
 
 /// A page that consists of the settings it is about.
@@ -80,7 +80,22 @@ pub(super) fn page<'a>(
         .iter()
         .filter_map(|id| view.sections.iter().find(|one| one.id == *id))
         .collect();
-    explained(desk, kit, &sections, Some(page.title()))
+    explained(desk, kit, &sections)
+}
+
+/// What needs somebody on the open page.
+pub(super) fn needed<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+) -> impl Iterator<Item = Element<'a, Message>> {
+    let (kit, clock) = (*kit, *desk.console.clock());
+    desk.needs_on(desk.page()).map(move |need| {
+        let row = attention(&kit, need.title.as_str(), need.said(&clock));
+        match super::overview::remedy(desk, &kit, need) {
+            Some(remedy) => row.action(remedy).into(),
+            None => row.into(),
+        }
+    })
 }
 
 /// The rows of some sections, with the bar for what is not applied and the
@@ -89,14 +104,10 @@ fn explained<'a>(
     desk: &'a Window,
     kit: &Kit,
     sections: &[&'a SectionView],
-    title: Option<&'a str>,
 ) -> Parts<'a, Message> {
-    let mut rows = Column::new();
-    for (i, section) in sections.iter().enumerate() {
-        let head = match (i, title) {
-            (0, Some(title)) => statement(kit, title),
-            _ => statement(kit, section.title.as_str()),
-        };
+    let mut rows = Column::with_children(needed(desk, kit));
+    for section in sections {
+        let head = statement(kit, section.title.as_str());
         rows = rows
             .push(head.note(section.help.as_str(), Ink::Dim))
             .extend(self::rows(desk, kit, section));

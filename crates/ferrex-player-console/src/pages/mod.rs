@@ -4,6 +4,7 @@ mod activity;
 mod backups;
 mod found;
 mod jobs;
+mod libraries;
 pub(crate) mod log;
 mod overview;
 mod people;
@@ -126,6 +127,9 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::Playback => playback::view(desk, kit),
         Page::Backups => backups::view(desk, kit),
         Page::People if desk.tab == Tab::Accounts => people::view(desk, kit),
+        Page::Libraries if desk.tab == Tab::Libraries => {
+            libraries::view(desk, kit)
+        }
         Page::AllSettings => settings::all(desk, kit),
         page => settings::page(desk, kit, page),
     }
