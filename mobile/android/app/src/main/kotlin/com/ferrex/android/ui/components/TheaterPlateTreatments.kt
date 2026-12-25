@@ -195,7 +195,7 @@ fun TheaterPlateText(
 }
 
 @Composable
-private fun TheaterPlateTypographyRole.textStyle(densityRole: TheaterPlateDensityRole): TextStyle {
+internal fun TheaterPlateTypographyRole.textStyle(densityRole: TheaterPlateDensityRole): TextStyle {
     val typography = MaterialTheme.typography
     return when (this) {
         TheaterPlateTypographyRole.HeroEyebrow -> typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)

@@ -3,40 +3,35 @@ package com.ferrex.android.tv.ui
 import android.os.Bundle
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
-import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.detail.TvCouchPage
 import com.ferrex.presentation.core.ViewportAnchor
 
 /**
- * The visual half of each detail frame (I6), keyed by the navigation controller's FrameId: the
- * focus restorer and main scroll that the frame's focus key and anchor map onto, and its rails' list
+ * The visual half of each detail frame (I6), keyed by the navigation controller's FrameId: the rows
+ * and focus and the main scroll that the frame's focus key and anchor map onto, and its rails' list
  * states. The anchor and focus key are Rust's (they cross when the frame is left, at a state save
  * and in a Restore); only the rails' positions are host state, stored beside the stack.
  */
 internal class TvDetailVisitRetention {
-    private val focus = LinkedHashMap<ULong, TvFocusRestorer>()
+    private val couches = LinkedHashMap<ULong, TvCouchPage>()
     private val scroll = LinkedHashMap<ULong, ScrollState>()
     private val rails = LinkedHashMap<ULong, MutableMap<String, LazyListState>>()
 
-    fun focus(frame: ULong): TvFocusRestorer = focus.getOrPut(frame) { TvFocusRestorer("detail:$frame") }.also { trim(focus) }
+    fun couch(frame: ULong): TvCouchPage = couches.getOrPut(frame) { TvCouchPage() }.also { trim(couches) }
     fun scroll(frame: ULong): ScrollState = scroll.getOrPut(frame) { ScrollState(0) }.also { trim(scroll) }
     fun rails(frame: ULong): MutableMap<String, LazyListState> = rails.getOrPut(frame) { mutableMapOf() }.also { trim(rails) }
 
     /** The frame's viewport as the user leaves it: the main scroll offset. */
     fun anchor(frame: ULong): ViewportAnchor? = scroll[frame]?.let { ViewportAnchor(null, 0u, it.value.coerceAtLeast(0).toUInt()) }
 
-    /** The frame's focused item as the user leaves it, as "surface|item". */
-    fun focusKey(frame: ULong): String? = focus[frame]?.let { restorer ->
-        restorer.restorationState.lastTarget(restorer.screen)?.let { "${it.surface}|${it.item}" }
-    }
+    /** The frame's focused control as the user leaves it, as "row|index". */
+    fun focusKey(frame: ULong): String? = couches[frame]?.focusKey()
 
     /** A returning frame's anchor and focus key (NavEffect.Restore), mapped onto its native state. */
     fun restore(frame: ULong, anchor: ViewportAnchor?, focusKey: String?) {
         anchor?.offset?.toInt()?.takeIf { it >= 0 && scroll[frame]?.value != it }?.let { scroll[frame] = ScrollState(it) }
-        val surface = focusKey?.substringBefore('|', "")?.takeIf { it.isNotBlank() } ?: return
-        val item = focusKey.substringAfter('|').takeIf { it.isNotBlank() } ?: return
-        val restorer = focus(frame)
-        val last = restorer.state.lastTarget(restorer.screen)
-        if (last?.surface != surface || last.item != item) restorer.record(surface, item)
+        // A live frame already has its focus; a key from a stored stack waits for the page's rows.
+        if (focusKey != null && focusKey != couches[frame]?.focusKey()) couch(frame).restore(focusKey)
     }
 
     /** The rails of [frames] (the stored stack's), stored beside it. */

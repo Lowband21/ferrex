@@ -105,16 +105,21 @@ fn update_shell_ui_inner(
         UiShellMessage::OpenRemoteController => DomainUpdateResult::task(
             crate::remote::controller::open_from_header(state),
         ),
-        UiShellMessage::PlayOn(item) => DomainUpdateResult::task(
-            crate::remote::controller::play_on_from_header(
-                state,
-                ferrex_remote_core::wire::Item {
-                    id: *item.as_uuid(),
-                    kind: ferrex_remote_core::wire::Kind::Video,
-                },
-                ferrex_remote_core::wire::From::Start,
-            ),
-        ),
+        UiShellMessage::PlayOn(item) => {
+            let from = crate::domains::ui::views::detail::page::start_elsewhere(
+                state, item,
+            );
+            DomainUpdateResult::task(
+                crate::remote::controller::play_on_from_header(
+                    state,
+                    ferrex_remote_core::wire::Item {
+                        id: *item.as_uuid(),
+                        kind: ferrex_remote_core::wire::Kind::Video,
+                    },
+                    from,
+                ),
+            )
+        }
         UiShellMessage::OpenAccount => {
             if matches!(state.domains.ui.state.view, ViewState::UserSettings) {
                 return DomainUpdateResult::task(Task::none());

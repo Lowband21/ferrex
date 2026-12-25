@@ -171,18 +171,6 @@ internal object DetailPageActions {
             ActionRole.BACK -> DetailActionRole.Back
         }
 
-    private val DetailRailKind.section: SectionKind
-        get() = when (this) {
-            DetailRailKind.Seasons -> SectionKind.SEASONS
-            DetailRailKind.Episodes -> SectionKind.EPISODES
-            DetailRailKind.SiblingEpisodes -> SectionKind.SIBLING_EPISODES
-            DetailRailKind.Cast -> SectionKind.CAST
-            DetailRailKind.GuestCast -> SectionKind.GUEST_CAST
-            DetailRailKind.Crew -> SectionKind.CREW
-            DetailRailKind.Recommendations -> SectionKind.RECOMMENDATIONS
-            DetailRailKind.Similar -> SectionKind.SIMILAR
-        }
-
     private fun DetailRailState.section(count: Int): SectionState = when (this) {
         DetailRailState.Available -> SectionState.Available(count.toUInt())
         DetailRailState.Empty -> SectionState.Empty
@@ -203,3 +191,16 @@ internal object DetailPageActions {
         }
     }
 }
+
+/** The shared section each rail kind is. */
+internal val DetailRailKind.section: SectionKind
+    get() = when (this) {
+        DetailRailKind.Seasons -> SectionKind.SEASONS
+        DetailRailKind.Episodes -> SectionKind.EPISODES
+        DetailRailKind.SiblingEpisodes -> SectionKind.SIBLING_EPISODES
+        DetailRailKind.Cast -> SectionKind.CAST
+        DetailRailKind.GuestCast -> SectionKind.GUEST_CAST
+        DetailRailKind.Crew -> SectionKind.CREW
+        DetailRailKind.Recommendations -> SectionKind.RECOMMENDATIONS
+        DetailRailKind.Similar -> SectionKind.SIMILAR
+    }

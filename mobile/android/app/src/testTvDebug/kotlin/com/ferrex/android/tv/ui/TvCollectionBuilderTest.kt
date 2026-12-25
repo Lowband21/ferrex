@@ -2,6 +2,7 @@ package com.ferrex.android.tv.ui
 
 import android.app.Application
 import android.view.KeyEvent
+import com.ferrex.android.ui.RenderedScreen
 import com.ferrex.android.ui.theme.FerrexTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -87,7 +88,7 @@ class TvCollectionBuilderTest {
         val original = builderScreenPresentation(PhoneSearchActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
             onCheckDiscovery = { checks++ }, onSetAsideDraft = { paused++ }))
         var draft by mutableStateOf(original)
-        TvRemoteScreen {
+        RenderedScreen {
             FerrexTheme(tv = true) {
                 CompositionLocalProvider(LocalSelectedBackground provides true) {
                     TvCollectionBuilder(draft, remember { TvFocusRestorer("builder") }, PaddingValues()) {}

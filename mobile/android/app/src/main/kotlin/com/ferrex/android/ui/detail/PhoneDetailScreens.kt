@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -152,11 +154,12 @@ internal fun PhoneDetailScreen(
         }
     }
     val followActions = remember(seriesFollow) { seriesFollow?.let {
-        listOf(PhoneDetailSecondaryAction(it.label, it.enabled, it.onClick, "phone-detail-follow"))
+        listOf(PhoneDetailSecondaryAction(com.ferrex.presentation.core.BarControl.Follow, it.label, it.enabled, it.onClick, "phone-detail-follow"))
     }.orEmpty() }
     val playOn = page.actions.firstOrNull { it.enabled && it.playbackContract != null }?.playbackContract
-    val secondaryActions = followActions + if (onPlayOn != null && playOn != null)
-        listOf(PhoneDetailSecondaryAction("Play on…", true, { onPlayOn(playOn) }, "phone-detail-play-on")) else emptyList()
+    val playOnDevice by rememberUpdatedState(onPlayOn)
+    val secondaryActions = remember(followActions, onPlayOn != null, playOn) { followActions + if (onPlayOn != null && playOn != null)
+        listOf(PhoneDetailSecondaryAction(com.ferrex.presentation.core.BarControl.PlayOn, "Play on…", true, { playOnDevice?.invoke(playOn) }, "phone-detail-play-on")) else emptyList() }
     val effectiveImageLoader = imageLoader.takeIf { imageLoaderAvailable }
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }

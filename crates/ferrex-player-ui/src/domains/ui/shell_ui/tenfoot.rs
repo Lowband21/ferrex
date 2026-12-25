@@ -52,6 +52,8 @@ pub enum EditorTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderTarget {
+    /// The page this one was opened from.
+    Back,
     Home,
     Browse,
     Collections,
@@ -65,6 +67,7 @@ pub enum HeaderTarget {
 impl HeaderTarget {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Back => "Back",
             Self::Home => "Home",
             Self::Browse => "Browse",
             Self::Collections => "Collections",
@@ -77,6 +80,7 @@ impl HeaderTarget {
     }
     pub fn message(self) -> UiShellMessage {
         match self {
+            Self::Back => UiShellMessage::NavigateBack,
             Self::Home => UiShellMessage::SelectDestination(Destination::Home),
             Self::Browse => {
                 UiShellMessage::SelectDestination(Destination::BrowseAll)
@@ -109,6 +113,26 @@ pub const HEADER_TARGETS: [HeaderTarget; 7] = [
     HeaderTarget::Account,
 ];
 
+/// What Back in the sidebar says, on a page opened from another. The remote's
+/// own Back does the same from anywhere.
+pub(crate) fn page_back(state: &State) -> Option<String> {
+    (matches!(
+        tenfoot::route(state),
+        Some(Route::Detail | Route::Collection(_))
+    ) && state.domains.ui.state.navigation.view().below.is_some())
+    .then(|| super::navigation::back_label(state))
+}
+
+/// The sidebar from its top: Back where the page has one, then the
+/// destinations.
+fn header_targets(state: &State) -> Vec<HeaderTarget> {
+    page_back(state)
+        .map(|_| HeaderTarget::Back)
+        .into_iter()
+        .chain(HEADER_TARGETS)
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRemoteController,
@@ -137,14 +161,6 @@ pub enum Message {
         scene: String,
         authority: ContentTaskAuthority,
         outcome: super::remote_scope::NativeOutcome,
-    },
-    DetailControlRevealed {
-        media: MediaID,
-        key: Id,
-        scene: String,
-        epoch: Uuid,
-        authority: ContentTaskAuthority,
-        measurement: crate::common::input_focus::RevealMeasurement,
     },
     FocusHeader,
     FocusContent,
@@ -357,50 +373,6 @@ pub(crate) fn detail_scene(view: &ViewState) -> Option<DetailScene> {
         }
         _ => None,
     }
-}
-
-/// The native focus of a ten-foot detail, kept for a channel-authoring child
-/// that returns to it (the navigation controller restores the frame itself).
-pub(crate) fn capture_native_focus(
-    state: &State,
-) -> Option<(String, RemotePoint)> {
-    if !state.interface_mode.is_tenfoot() {
-        return None;
-    }
-    let media = match detail_scene(&state.domains.ui.state.view)? {
-        DetailScene::Movie(id) => MediaID::Movie(id),
-        DetailScene::Series(id) => MediaID::Series(id),
-        DetailScene::Episode(id) => MediaID::Episode(id),
-        DetailScene::Season(_, _) => return None,
-    };
-    let scene = super::remote_scope::detail_scene_key(state, media);
-    let point = state.domains.ui.state.tenfoot_shell.remote.get(&scene)?;
-    Some((scene, point.clone()))
-}
-
-/// Focus the preserved native action again, in a freshly bound return scope.
-/// The measured wrapper validates that it is still enabled on layout.
-pub(crate) fn restore_native_focus(
-    state: &mut State,
-    (scene, point): (String, RemotePoint),
-) -> Task<DomainMessage> {
-    if !state.interface_mode.is_tenfoot() {
-        return Task::none();
-    }
-    let focus = point.focus.clone();
-    let authority = ContentTaskAuthority::capture(state);
-    drop(update(
-        state,
-        Message::RememberRemote {
-            scene,
-            point,
-            authority,
-        },
-    ));
-    crate::common::input_focus::synchronize(state);
-    focus
-        .map(crate::common::input_focus::main)
-        .unwrap_or_else(Task::none)
 }
 
 /// The editor's visual return; the navigation controller owns the frame it
@@ -1105,115 +1077,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 || super::remote_scope::current_scene(state).as_ref()
                     != Some(&scene)
                 || !authority.is_current(state)
-                || outcome.detail.is_some_and(|(media, require_active)| {
-                    current_detail_context(state) != Some(media)
-                        || tenfoot::detail::channel_controls_target(state)
-                            != Some(media)
-                        || (require_active
-                            && !tenfoot::detail::channel_controls_active(
-                                state, media,
-                            ))
-                })
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            if outcome.detail.is_some() {
-                // Preserve the same measured native point synchronously before
-                // the outer-viewport measurement. No second focus cache.
-                for message in &outcome.messages {
-                    if let DomainMessage::Ui(UiMessage::Shell(
-                        UiShellMessage::TenFoot(Message::RememberRemote {
-                            scene,
-                            point,
-                            authority,
-                        }),
-                    )) = message
-                    {
-                        drop(update(
-                            state,
-                            Message::RememberRemote {
-                                scene: scene.clone(),
-                                point: point.clone(),
-                                authority: authority.clone(),
-                            },
-                        ));
-                    }
-                }
-            }
-            let reveal = outcome
-                .detail
-                .zip(outcome.reveal)
-                .map(|((media, _), key)| {
-                    let scroll = state
-                        .domains
-                        .ui
-                        .state
-                        .tenfoot_detail
-                        .scrollable_id
-                        .clone();
-                    crate::common::input_focus::measure_reveal(
-                        state,
-                        key.clone(),
-                        scroll,
-                    )
-                    .map(move |measurement| {
-                        DomainMessage::Ui(
-                            UiShellMessage::TenFoot(
-                                Message::DetailControlRevealed {
-                                    media,
-                                    key: key.clone(),
-                                    scene: scene.clone(),
-                                    epoch,
-                                    authority: authority.clone(),
-                                    measurement,
-                                },
-                            )
-                            .into(),
-                        )
-                    })
-                })
-                .unwrap_or_else(Task::none);
-            return DomainUpdateResult::task(Task::batch([
-                Task::batch(outcome.messages.into_iter().map(Task::done)),
-                reveal,
-            ]));
-        }
-        Message::DetailControlRevealed {
-            media,
-            key,
-            scene,
-            epoch,
-            authority,
-            measurement,
-        } => {
-            if measurement.is_current(state)
-                && state.windows.focused
-                    == state
-                        .windows
-                        .get(crate::domains::ui::windows::WindowKind::Main)
-                && epoch
-                    == state.domains.ui.state.tenfoot_shell.controller_epoch.0
-                && authority.is_current(state)
-                && current_detail_context(state) == Some(media)
-                && tenfoot::detail::channel_controls_active(state, media)
-                && super::remote_scope::current_scene(state).as_ref()
-                    == Some(&scene)
-                && state
-                    .domains
-                    .ui
-                    .state
-                    .tenfoot_shell
-                    .remote
-                    .get(&scene)
-                    .and_then(|point| point.focus.as_ref())
-                    == Some(&key)
-            {
-                let detail = &mut state.domains.ui.state.tenfoot_detail;
-                detail.scroll_y = measurement.y;
-                detail.viewport_height = measurement.viewport_height;
-                let id = detail.scrollable_id.clone();
-                return DomainUpdateResult::task(measurement.apply(state, id));
-            }
+            return DomainUpdateResult::task(Task::batch(
+                outcome.messages.into_iter().map(Task::done),
+            ));
         }
         Message::RememberRemote { .. } => {
             unreachable!("presentation receipt handled before mode transition")
@@ -1436,13 +1305,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             state.domains.ui.state.tenfoot_shell.notice = None
         }
         Message::FocusHeader => {
-            state.domains.ui.state.tenfoot_shell.header_focus = Some(
-                state
-                    .domains
-                    .ui
-                    .state
-                    .tenfoot_shell
-                    .remembered_header
+            // Leaving a page opened from another is most often going back.
+            let target = page_back(state).map(|_| HeaderTarget::Back);
+            let shell = &mut state.domains.ui.state.tenfoot_shell;
+            shell.header_focus = Some(
+                target
+                    .or(shell.remembered_header)
                     .unwrap_or(HeaderTarget::Home),
             );
         }
@@ -1465,8 +1333,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::ActivateHeader(target) => {
             state.domains.ui.state.tenfoot_shell.browse_library_picker = false;
-            state.domains.ui.state.tenfoot_shell.remembered_header =
-                Some(target);
+            if target != HeaderTarget::Back {
+                state.domains.ui.state.tenfoot_shell.remembered_header =
+                    Some(target);
+            }
             state.domains.ui.state.tenfoot_shell.header_focus = None;
             return super::update_shell_ui(state, target.message());
         }
@@ -1567,7 +1437,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if let Some(target) =
                 state.domains.ui.state.tenfoot_shell.header_focus
             {
-                let header_index = HEADER_TARGETS
+                let targets = header_targets(state);
+                let header_index = targets
                     .iter()
                     .position(|item| *item == target)
                     .unwrap_or(0);
@@ -1583,10 +1454,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         let next = if direction == SpatialDirection::Up {
                             header_index.saturating_sub(1)
                         } else {
-                            (header_index + 1).min(HEADER_TARGETS.len() - 1)
+                            (header_index + 1).min(targets.len() - 1)
                         };
                         state.domains.ui.state.tenfoot_shell.header_focus =
-                            Some(HEADER_TARGETS[next]);
+                            Some(targets[next]);
                     }
                     SpatialAction::Activate => {
                         return update(state, Message::ActivateHeader(target));
@@ -1668,23 +1539,18 @@ pub fn content_input(
                 super::super::home_rows::runtime::channels::release_moved_native_focus(state)]);
             result
         }
-        Some(Route::Detail) => {
-            if let SpatialAction::Move(direction) = action {
-                let frame = tenfoot::detail::TenFootDetailFrame::new(state);
-                return tenfoot::detail::move_tenfoot_detail_focus(
-                    state, frame, direction,
-                );
-            }
-            update_tenfoot_detail(
-                state,
-                match action {
-                    SpatialAction::Move(direction) => D::Move(direction),
-                    SpatialAction::Activate => D::ActivateFocused,
-                    SpatialAction::Back => D::Back,
-                    _ => return DomainUpdateResult::task(Task::none()),
-                },
-            )
-        }
+        Some(Route::Detail) => update_tenfoot_detail(
+            state,
+            match action {
+                SpatialAction::Move(direction) => D::Move(direction),
+                SpatialAction::Activate => D::Activate,
+                SpatialAction::Back => D::Back,
+                SpatialAction::Menu => D::Menu,
+                SpatialAction::Search => {
+                    return DomainUpdateResult::task(Task::none());
+                }
+            },
+        ),
         Some(Route::Playback) => tenfoot::player_overlay::input(state, action),
         Some(Route::Settings | Route::Management(_)) => {
             tenfoot::settings::input(state, action)

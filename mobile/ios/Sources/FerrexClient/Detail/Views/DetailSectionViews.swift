@@ -76,7 +76,8 @@ struct DetailParentLinks: View {
     }
 }
 
-/// A series page's seasons as underlined tabs, with the selected season's Play.
+/// A series page's seasons as underlined tabs, with the selected season's own
+/// controls under them.
 struct DetailSeasonPicker: View {
     let selector: DetailSeasonSelector
     let actions: DetailShownActions
@@ -86,18 +87,10 @@ struct DetailSeasonPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+            // The selected tab already names the season.
+            if selector.seasons.count <= 1 {
                 DetailSectionTitle(text: selector.selectedLabel)
-                Spacer(minLength: 8)
-                if let primary = actions.layout.primary {
-                    DetailPrimaryButton(action: primary) { activate(primary, actions) }
-                }
-                // The season's other starts (Start over), as Android lists every play action.
-                if !actions.layout.overflow.isEmpty {
-                    DetailOverflowMenu(actions: actions.layout.overflow) { activate($0, actions) }
-                }
-            }
-            if selector.seasons.count > 1 {
+            } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 20) {
                         ForEach(selector.seasons) { chip in
@@ -128,6 +121,7 @@ struct DetailSeasonPicker: View {
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selector.selected)
             }
+            DetailActionBar(shown: actions, prominent: false, activate: activate)
         }
     }
 }

@@ -608,8 +608,10 @@ fn browse_title_index_refresh_profile() {
 fn native_media_keyboard_return_and_save_focus() {
     use super::collection_save_tests::{Step, stage_live};
     use crate::domains::ui::{
+        channels::authoring::personal::model::GlobalItem,
         shell_ui::UiShellMessage, types::ViewState, windows::WindowKind,
     };
+    use ferrex_core::player_prelude::{MediaID, MovieID, UserWatchState};
     use ferrex_player_ui::common::{
         focus::FocusMessage,
         input_focus::{Action, Placement},
@@ -666,6 +668,26 @@ fn native_media_keyboard_return_and_save_focus() {
     assert!(
         matches!(state.domains.ui.state.view, ViewState::MovieDetail{movie_id} if movie_id.to_uuid()==first)
     );
+    // A movie watched before has something to keep behind More.
+    let mut state = state;
+    let media = MediaID::Movie(MovieID(first));
+    let personal = &mut state.domains.ui.state.channels.personal;
+    personal.watch_error = None;
+    personal.global.observe(GlobalItem {
+        media_id: media,
+        canonical_key: "movie:watched-before".into(),
+        watched: true,
+        completion_count: 1,
+        revision: 1,
+    });
+    state
+        .domains
+        .media
+        .state
+        .user_watch_state
+        .get_or_insert_with(UserWatchState::new)
+        .completed
+        .insert(first);
     let state = stage_live(
         state,
         &[
@@ -678,14 +700,14 @@ fn native_media_keyboard_return_and_save_focus() {
         &output.join("keyboard-reopened-more.png"),
         size,
     );
-    assert!(state.domains.ui.state.navigation.watch_menu_visible());
+    assert_eq!(state.domains.ui.state.navigation.watch_menu(), Some("more"));
     let state = stage_live(
         state,
         &[Step::Input("click (84,648)")],
         &output.join("closed-more.png"),
         size,
     );
-    assert!(!state.domains.ui.state.navigation.watch_menu_visible());
+    assert_eq!(state.domains.ui.state.navigation.watch_menu(), None);
     assert!(
         matches!(state.domains.ui.state.view, ViewState::MovieDetail{movie_id} if movie_id.to_uuid()==first)
     );

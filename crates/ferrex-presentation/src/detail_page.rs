@@ -463,6 +463,12 @@ pub mod copy {
     /// Start over.
     pub const START_OVER: (&str, &str) =
         ("detail.action.start_over", "Start over");
+    /// Play a series again from its first episode.
+    pub const START_SERIES_OVER: (&str, &str) =
+        ("detail.action.start_series_over", "Start series over");
+    /// Play a season again from its first episode.
+    pub const START_SEASON_OVER: (&str, &str) =
+        ("detail.action.start_season_over", "Start season over");
     /// Play.
     pub const PLAY: (&str, &str) = ("detail.action.play", "Play");
     /// Play again.
@@ -525,6 +531,11 @@ pub mod copy {
     pub const WATCH_PENDING: (&str, &str) = (
         "detail.reason.watch_pending",
         "Watch-state update is already in progress.",
+    );
+    /// Why the watched toggle waits.
+    pub const WATCH_LOADING: (&str, &str) = (
+        "detail.reason.watch_loading",
+        "Checking whether this was watched.",
     );
     /// Nothing to play: a movie.
     pub const UNPLAYABLE_MOVIE: (&str, &str) = (
@@ -777,6 +788,12 @@ fn playback_actions(
     let policy = &facts.policy;
     let primary = ActionRole::Primary;
     let secondary = ActionRole::Secondary;
+    // Episodes' Start over goes back to the first of them; it says so, since
+    // the Resume beside it names another.
+    let start_over = match facts.kind {
+        DetailKind::Season => copy::START_SEASON_OVER,
+        _ => copy::START_SERIES_OVER,
+    };
     let (mut actions, status) = match &facts.playback {
         PlaybackFacts::NoPlayback => return (Vec::new(), None),
         PlaybackFacts::Item {
@@ -915,7 +932,7 @@ fn playback_actions(
                     if *has_first {
                         actions.push(playback(
                             K::StartOver,
-                            text(copy::START_OVER),
+                            text(start_over),
                             secondary,
                             S::First,
                             R::FromBeginning,
@@ -934,7 +951,7 @@ fn playback_actions(
                     if *has_first {
                         actions.push(playback(
                             K::StartOver,
-                            text(copy::START_OVER),
+                            text(start_over),
                             secondary,
                             S::First,
                             R::FromBeginning,
@@ -1024,11 +1041,14 @@ fn watch_actions(facts: &DetailFacts) -> Vec<DetailAction> {
         return Vec::new();
     };
     let online = facts.readiness.network_actions;
-    // Writes wait for the network and for any write in flight.
+    // Writes wait for the network, for any write in flight, and for the record
+    // that says which way the toggle goes; the toggle holds its place meanwhile.
     let write_gate = if !online {
         Some(network_reason(&facts.readiness, copy::WATCH_OFFLINE))
     } else if watch.pending {
         Some(text(copy::WATCH_PENDING))
+    } else if watch.knowledge == WatchKnowledge::Loading {
+        Some(text(copy::WATCH_LOADING))
     } else {
         None
     };
@@ -1438,8 +1458,13 @@ pub fn episode_play_label(
     let base = format!("{verb} S{season} E{episode}");
     match position_ms.filter(|_| resume) {
         Some(ms) => {
-            let seconds = ms / 1000;
-            format!("{base} · {}:{:02}", seconds / 60, seconds % 60)
+            let (minutes, seconds) = (ms / 60_000, ms / 1000 % 60);
+            if minutes < 60 {
+                format!("{base} · {minutes}:{seconds:02}")
+            } else {
+                let (hours, minutes) = (minutes / 60, minutes % 60);
+                format!("{base} · {hours}:{minutes:02}:{seconds:02}")
+            }
         }
         None => base,
     }
@@ -1496,4 +1521,67 @@ pub fn parent_actions(facts: &DetailParents) -> Vec<DetailParentAction> {
             selection,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A start names its episode, and the position a resume begins at, in
+    /// hours once it has any.
+    #[test]
+    fn an_episodes_start_names_it_and_where_it_resumes() {
+        let resume = |ms| episode_play_label(true, 2, 3, Some(ms));
+        assert_eq!(resume(522_900), "Resume S2 E3 · 8:42");
+        assert_eq!(resume(3_599_000), "Resume S2 E3 · 59:59");
+        assert_eq!(resume(3_784_000), "Resume S2 E3 · 1:03:04");
+        assert_eq!(
+            episode_play_label(false, 1, 1, Some(522_900)),
+            "Play S1 E1"
+        );
+    }
+
+    /// While the record is read, the toggle holds its place and says why it
+    /// waits; a page without manual marks still has none.
+    #[test]
+    fn the_watched_toggle_waits_for_its_record() {
+        let toggle = |manual| {
+            let view = project(&DetailFacts {
+                kind: DetailKind::Movie,
+                playback: PlaybackFacts::NoPlayback,
+                watch: Some(WatchFacts {
+                    knowledge: WatchKnowledge::Loading,
+                    pending: false,
+                    manual,
+                    clear: true,
+                    undo: false,
+                    failed_write: false,
+                }),
+                save: None,
+                readiness: Readiness {
+                    network_actions: true,
+                    network_message: None,
+                    substrate: true,
+                },
+                policy: ResumePolicy::default(),
+                mpv: false,
+                recovery: Vec::new(),
+                sections: Vec::new(),
+            });
+            view.actions
+                .into_iter()
+                .map(|action| (action.kind, action.availability))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            toggle(true),
+            [(
+                DetailActionKind::MarkWatched,
+                Availability::Disabled {
+                    reason: text(copy::WATCH_LOADING)
+                }
+            )]
+        );
+        assert_eq!(toggle(false), []);
+    }
 }

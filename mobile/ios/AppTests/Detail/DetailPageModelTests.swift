@@ -86,7 +86,7 @@ final class DetailPageModelTests: XCTestCase {
         let model = harness.model(F.seriesItem)
         await model.load()
         XCTAssertEqual(model.actions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
-        XCTAssertEqual(model.actions.layout.overflow.map(\.label.en), ["Start over"])
+        XCTAssertEqual(model.actions.layout.overflow.map(\.label.en), ["Start series over"])
         XCTAssertEqual(model.seasonActions.layout.primary?.label.en, "Resume S1 E3 · 10:00")
         XCTAssertEqual(model.watchSummary?.message, "2 of 5 watched · 1 in progress")
         XCTAssertEqual(model.rails.prefix(2).map(\.kind), [.seasons, .episodes])
@@ -117,6 +117,29 @@ final class DetailPageModelTests: XCTestCase {
         await model.activateSeason(seasonPlay, shownAt: model.seasonActions.revision)
         XCTAssertEqual(harness.playback.requests.last?.target, .media(media: F.episodeKey(2, 1), progress: .absent))
         XCTAssertEqual(harness.playback.requests.last?.start, .saved)
+    }
+
+    /// The season tabs hold the season's own controls: they start over from
+    /// that season's first episode and mark that season alone.
+    @MainActor
+    func testASeasonsOwnControlsActOnThatSeason() async throws {
+        var watch = F.seriesWatch
+        watch.bulk = true
+        let harness = DetailHarness([.loaded(F.seriesRecord(), freshness: .fresh)], watch: watch)
+        let model = harness.model(F.seriesItem)
+        await model.load()
+        let shown = model.seasonActions
+        XCTAssertEqual(shown.layout.watchToggle?.label.en, "Mark season watched")
+        XCTAssertEqual(shown.layout.overflow.map(\.label.en), ["Start season over", "Mark season unwatched"])
+
+        await model.activateSeason(try XCTUnwrap(shown.layout.overflow.first), in: shown)
+        let first = ProgressRow(positionMs: 0, durationMs: nil, completed: true, pendingMutation: false)
+        XCTAssertEqual(harness.playback.requests.map(\.target), [.media(media: F.episodeKey(1, 1), progress: .recorded(row: first))])
+        XCTAssertEqual(harness.playback.requests.map(\.start), [.fromBeginning])
+        await model.activateSeason(try XCTUnwrap(shown.layout.watchToggle), in: shown)
+        XCTAssertEqual(harness.watch.performed, [
+            PerformedWatch(command: .markWatched, target: .season(F.season1Key, series: F.seriesKey)),
+        ])
     }
 
     @MainActor

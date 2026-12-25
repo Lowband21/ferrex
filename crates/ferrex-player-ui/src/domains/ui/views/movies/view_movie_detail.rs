@@ -176,9 +176,7 @@ fn build_movie_detail_model(
     model.metadata =
         movie_metadata_pills(state, media_id, movie, movie_details);
     model.actions = movie_actions(state, media_id);
-    model.show_watch_menu(
-        state.domains.ui.state.navigation.watch_menu_visible(),
-    );
+    model.show_watch_menu(state.domains.ui.state.navigation.watch_menu());
     if let Some(item) =
         crate::domains::ui::views::detail::page::verified_watch_item(
             state, media_id,
@@ -303,16 +301,17 @@ fn movie_metadata_pills(
     metadata
 }
 
-/// Keep watch actions under More.
+/// The movie's watch bar.
 fn movie_actions(
     state: &State,
     media_id: ferrex_model::media_id::MediaID,
 ) -> Vec<DetailAction> {
     use crate::domains::ui::views::detail::page::{
-        self, ActionIds, MoreStyle, Targets,
+        self, ActionRow, RowRoom, Targets,
     };
-    use ferrex_presentation::detail_page::{
-        DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
+    use ferrex_presentation::{
+        detail_page::{DetailFacts, DetailKind, PlaybackFacts, SaveFacts},
+        watch_bar::BarScope,
     };
     let watch = page::personal_watch(state, media_id);
     let facts = DetailFacts {
@@ -343,12 +342,16 @@ fn movie_actions(
         &view,
         &targets,
         watch.as_ref(),
-        &ActionIds { primary: "play" },
-        MoreStyle::Ellipsis,
-        "more",
+        &ActionRow {
+            primary: "play",
+            more: "more",
+            scoped: false,
+            room: Some(RowRoom::page(state, DetailArtAspect::Poster)),
+        },
+        BarScope::Title,
+        Vec::new(),
         Some(gate),
     )
-    .0
 }
 
 fn movie_fact_panel(

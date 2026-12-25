@@ -38,6 +38,7 @@ use ferrex_presentation::detail_page::{
     SectionKind,
 };
 use ferrex_presentation::play_intent::{self, ProgressFact, Readiness};
+use ferrex_presentation::watch_bar::{BarControl, BarScope};
 use iced::Element;
 use lucide_icons::Icon;
 use rkyv::option::ArchivedOption;
@@ -207,12 +208,15 @@ pub fn view_series_detail(
     // D11: the series' watch actions, through the server's series route.
     input.watch = page::series_watch(state, series_id);
     input.watch_target = Some(MediaID::Series(series_id));
+    input.extras = vec![(
+        BarControl::Follow,
+        series_follow_action(
+            &state.domains.ui.state.channels.personal,
+            series_id,
+        ),
+    )];
     let (actions, context) = tv_actions(input);
     model.actions = actions;
-    model.actions.push(series_follow_action(
-        &state.domains.ui.state.channels.personal,
-        series_id,
-    ));
     model.action_context = context;
 
     if let Some(overview) = series_details.overview() {
@@ -683,9 +687,7 @@ fn view_adaptive_tv_detail(
     });
 
     let sizes = &state.domains.ui.state.size_provider;
-    model.show_watch_menu(
-        state.domains.ui.state.navigation.watch_menu_visible(),
-    );
+    model.show_watch_menu(state.domains.ui.state.navigation.watch_menu());
     let plan = detail_layout_for_model(&model, state);
     let registered_rails = registered_detail_rail_adapters(
         &model.sections,
@@ -1032,7 +1034,7 @@ fn episode_playback_target(
 
 /// Standard Detail uses its existing secondary icon buttons. The both-mode
 /// owner binds context; this leaf only projects the one canonical reducer.
-fn series_follow_action(
+pub(crate) fn series_follow_action(
     state: &personal::PersonalState,
     series: SeriesID,
 ) -> DetailAction {
@@ -1115,6 +1117,8 @@ struct TvActionInput<'a> {
     /// The record watch actions act on: the episode, or the series.
     watch_target: Option<MediaID>,
     save: Option<MediaID>,
+    /// The host's own controls in the bar.
+    extras: Vec<(BarControl, DetailAction)>,
     primary: &'static str,
     show_target_label: bool,
     /// The state whose frame on top owns the page's DetailPage controller;
@@ -1155,6 +1159,7 @@ impl<'a> TvActionInput<'a> {
                 .then_some(target_media)
                 .flatten(),
             save: None,
+            extras: Vec::new(),
             primary,
             show_target_label: kind != DetailKind::Episode,
             state: Some(state),
@@ -1206,7 +1211,7 @@ fn tv_actions(
         sections: Vec::new(),
     };
     // The page's controller shows these facts; a press steps it (I2).
-    let (view, gate) = match input.state {
+    let (mut view, gate) = match input.state {
         Some(state) => {
             let (view, gate) = page::shown(state, input.site, &facts);
             (view, Some(gate))
@@ -1221,48 +1226,64 @@ fn tv_actions(
         watch: input.watch_target,
         series: None,
     };
-    let (mut actions, playback_ids) = page::standard_actions(
-        &view,
-        &targets,
-        input.watch.as_ref(),
-        &page::ActionIds {
-            primary: input.primary,
-        },
-        page::MoreStyle::Text,
-        "episode-more",
-        gate,
-    );
-    if let (Some(state), Some(target)) = (input.state, input.target) {
-        if let Ok(ferrex_model::Media::Episode(episode)) = state
+    // Play names its episode before the row is measured.
+    if let (Some(state), Some(target)) = (input.state, input.target)
+        && let Some(play) = view
+            .actions
+            .first_mut()
+            .filter(|action| action.role == detail_page::ActionRole::Primary)
+        && let Ok(ferrex_model::Media::Episode(episode)) = state
             .domains
             .ui
             .state
             .repo_accessor
             .get(&MediaID::Episode(target.id))
-        {
-            for action in actions.iter_mut().filter(|a| a.id == input.primary) {
-                let resume = action.label.starts_with("Resume");
-                let position = match play_intent::start_choice(
-                    &input.target_progress,
-                    &policy,
-                ) {
-                    play_intent::StartChoice::Resume { position_ms } => {
-                        Some(position_ms)
-                    }
-                    _ => None,
-                };
-                action.label = detail_page::episode_play_label(
-                    resume,
-                    u32::from(episode.season_number.value()),
-                    u32::from(episode.episode_number.value()),
-                    position,
-                );
-            }
-        }
+    {
+        let position =
+            match play_intent::start_choice(&input.target_progress, &policy) {
+                play_intent::StartChoice::Resume { position_ms } => {
+                    Some(position_ms)
+                }
+                _ => None,
+            };
+        play.label.en = detail_page::episode_play_label(
+            play.label.en.starts_with("Resume"),
+            u32::from(episode.season_number.value()),
+            u32::from(episode.episode_number.value()),
+            position,
+        );
     }
+    let season_row = input.site == page::DetailSite::SeasonSelector;
+    let actions = page::standard_actions(
+        &view,
+        &targets,
+        input.watch.as_ref(),
+        &page::ActionRow {
+            primary: input.primary,
+            more: if season_row {
+                "season-more"
+            } else {
+                "episode-more"
+            },
+            scoped: season_row,
+            room: input.state.map(|state| match input.kind {
+                _ if season_row => page::RowRoom::season(state),
+                DetailKind::Episode => {
+                    page::RowRoom::page(state, DetailArtAspect::Still)
+                }
+                _ => page::RowRoom::page(state, DetailArtAspect::Poster),
+            }),
+        },
+        if input.kind == DetailKind::Episode {
+            BarScope::Title
+        } else {
+            BarScope::Episodes
+        },
+        input.extras,
+        gate,
+    );
     let context = input.target.map(|target| DetailActionContext {
         media_id: MediaID::Episode(target.id),
-        action_ids: playback_ids,
         label: input.show_target_label.then(|| target.label.clone()),
         status: view.status.as_ref().map(|status| status.en.clone()),
     });
@@ -1632,6 +1653,7 @@ mod tests {
             watch: None,
             watch_target: None,
             save: None,
+            extras: Vec::new(),
             primary: match kind {
                 DetailKind::Series => "play-next",
                 DetailKind::Season => "play-season",
@@ -1735,20 +1757,29 @@ mod tests {
                 (kind != DetailKind::Episode).then_some("S02E03 · The Relay")
             );
             assert!(context.status.is_none());
-            assert_eq!(context.action_ids.len(), 2, "{kind:?}");
             let resume = &actions[0];
             assert_eq!(resume.label, "Resume · 08:42");
-            assert!(context.action_ids.contains(&resume.id));
             assert!(matches!(
                 playback(resume),
                 Some(PlaybackMessage::PlayMediaWithIdAt(MediaID::Episode(actual), position))
                     if *actual == id && *position == 522.0
             ));
-            let over =
-                actions.iter().find(|a| a.label == "Start over").unwrap();
+            // Beside Resume on an episode. A series' or season's own goes
+            // back to its first episode, so it says so behind the menu.
+            let over = actions
+                .iter()
+                .find(|a| a.label == "Start over")
+                .and_then(|a| a.on_press.as_ref());
+            let behind = actions
+                .iter()
+                .flat_map(|a| &a.menu_items)
+                .find(|item| item.label.starts_with("Start s"))
+                .and_then(|item| item.on_press.as_ref());
+            assert_eq!(over.is_some(), kind == DetailKind::Episode);
+            assert_eq!(behind.is_some(), kind != DetailKind::Episode);
             assert!(matches!(
-                playback(over),
-                Some(PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(actual)))
+                over.or(behind),
+                Some(UiMessage::Playback(PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(actual))))
                     if *actual == start_over
             ));
             assert!(!actions.iter().any(|a| matches!(

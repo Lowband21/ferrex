@@ -201,7 +201,7 @@ pub(super) fn update(
             .channels
             .personal_parent
             .as_ref()
-            .is_some_and(|(authority, id, _, _)| {
+            .is_some_and(|(authority, id, _)| {
                 Some(authority)
                     == state
                         .domains
@@ -222,7 +222,7 @@ pub(super) fn update(
                         == personal::model::Route::Board(*id)
             })
     {
-        let (_, _, parent, detail) = state
+        let (_, _, parent) = state
             .domains
             .ui
             .state
@@ -234,14 +234,7 @@ pub(super) fn update(
         let returned =
             crate::domains::ui::shell_ui::navigation::return_to(state, parent)
                 .unwrap_or_else(Task::none);
-        let detail = detail
-            .map(|native| {
-                crate::domains::ui::shell_ui::tenfoot::restore_native_focus(
-                    state, native,
-                )
-            })
-            .unwrap_or_else(Task::none);
-        return Task::batch([bound, returned, synchronize(state), detail]);
+        return Task::batch([bound, returned, synchronize(state)]);
     }
     if crate::remote::party::continuous(state)
         && let (personal::Message::Play(id)
@@ -481,17 +474,13 @@ fn apply(
             }
             personal::Effect::OpenPersonal(id) => {
                 let parent = state.domains.ui.state.navigation.view().top.id;
-                let detail =
-                    crate::domains::ui::shell_ui::tenfoot::capture_native_focus(
-                        state,
-                    );
                 let authority =
                     state.domains.ui.state.channels.personal.authority.clone();
                 // The board opens as a frame over its caller, under Channels.
                 tasks.push(crate::domains::ui::shell_ui::navigation::open_channel_board(state));
                 if let Some(authority) = authority {
                     state.domains.ui.state.channels.personal_parent =
-                        Some((authority, id, parent, detail));
+                        Some((authority, id, parent));
                     tasks.push(update(state, personal::Message::Open(id)));
                 }
             }
@@ -970,13 +959,15 @@ mod tests {
         // Reuse this authority fixture for the real canonical OpenFollowing
         // effect and personal_parent Back owner. Membership is an acknowledged
         // fixture row; no HTTP/read/write/native task is polled in this case.
-        use crate::domains::ui::{
-            shell_ui::{remote_scope, tenfoot},
-            views::tenfoot::detail::TenFootDetailFocusId,
-        };
-        use ferrex_core::player_prelude::{MediaID, SeriesID};
+        use crate::domains::ui::views::tenfoot::detail::tests::resting_on;
+        use ferrex_core::player_prelude::SeriesID;
+        use ferrex_presentation::couch_detail::{CouchFocus, CouchRow};
         let series = SeriesID(Uuid::new_v4());
-        let media = MediaID::Series(series);
+        // Follow waits behind `⋯`, the bar's last control.
+        let more = CouchFocus {
+            row: CouchRow::Bar,
+            index: 3,
+        };
         let channel = Uuid::new_v4();
         let canonical = ferrex_model::channels::CanonicalSeriesKey {
             provider: ferrex_model::channels::CanonicalProvider::Tmdb,
@@ -990,21 +981,10 @@ mod tests {
             &mut state,
             &[ViewState::Library, current],
         );
-        state.domains.ui.state.tenfoot_detail.focus_id =
-            Some(TenFootDetailFocusId::ChannelControls(media));
+        state.domains.ui.state.tenfoot_detail = resting_on(more);
         state.domains.ui.state.tenfoot_detail.scroll_y = 237.0;
         let scroll =
             state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
-        let native_scene = remote_scope::detail_scene_key(&state, media);
-        let action =
-            personal::action_id(&personal::Message::OpenFollowing(series));
-        state.domains.ui.state.tenfoot_shell.remote.insert(
-            native_scene.clone(),
-            tenfoot::RemotePoint {
-                focus: Some(action.clone()),
-                offsets: Default::default(),
-            },
-        );
         state
             .domains
             .ui
@@ -1028,28 +1008,10 @@ mod tests {
             state.domains.ui.state.channels.personal.presentation.route,
             personal::model::Route::Board(channel)
         );
-        assert!(
-            state
-                .domains
-                .ui
-                .state
-                .channels
-                .personal_parent
-                .as_ref()
-                .unwrap()
-                .3
-                .is_some()
-        );
+        assert!(state.domains.ui.state.channels.personal_parent.is_some());
         // Destroy the old widget/presentation model as the actual channel view
         // does. The return owner, not its previous tree, restores the caller.
         state.domains.ui.state.tenfoot_detail = Default::default();
-        state
-            .domains
-            .ui
-            .state
-            .tenfoot_shell
-            .remote
-            .remove(&native_scene);
         crate::common::input_focus::synchronize(&mut state);
         drop(update(&mut state, personal::Message::Back));
         assert!(
@@ -1060,19 +1022,12 @@ mod tests {
             crate::domains::ui::shell_ui::navigation::below_view(&state),
             Some(ViewState::Library)
         ));
-        assert_eq!(
-            state.domains.ui.state.tenfoot_detail.focus_id,
-            Some(TenFootDetailFocusId::ChannelControls(media))
-        );
+        assert_eq!(state.domains.ui.state.tenfoot_detail.focus(), Some(more));
         assert_eq!(state.domains.ui.state.tenfoot_detail.scrollable_id, scroll);
         assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 237.0);
-        assert_eq!(
-            state.domains.ui.state.tenfoot_shell.remote[&native_scene].focus,
-            Some(action)
-        );
         assert!(
             state.focus.input_generation() > old_input,
-            "restored native focus binds a fresh current caller scope"
+            "the return binds a fresh current caller scope"
         );
         assert_eq!(
             state

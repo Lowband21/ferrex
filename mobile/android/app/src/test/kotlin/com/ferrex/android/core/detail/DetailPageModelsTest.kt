@@ -762,9 +762,11 @@ class DetailPageModelsTest {
         val seasonOwner = com.ferrex.presentation.ffi.DetailPageHandle()
         val seasonRevision = seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(selector.playbackFacts)), clock).revision
         assertTrue(play.effect in seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seasonRevision, requireNotNull(play.source)), clock).effects)
-        val seriesOwner = com.ferrex.presentation.ffi.DetailPageHandle()
-        val seriesRevision = seriesOwner.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(page.detailFacts)), clock).revision
-        assertFalse(play.effect in seriesOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seriesRevision, requireNotNull(play.source)), clock).effects)
+        // Once another season is shown, a tap made on the Specials' Play does nothing.
+        val other = DetailPageMapper.toPage(result.copy(route = result.route.copy(selectedSeasonId = "season-1")),
+            watchState = WatchRepositoryState(media = mapOf("regular" to WatchMediaProgress("regular", positionSeconds = 600.0, durationSeconds = 1800.0))))
+        seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Show(requireNotNull(other.seasonSelector?.playbackFacts)), clock)
+        assertTrue(seasonOwner.step(com.ferrex.presentation.core.DetailPageEvent.Activate(seasonRevision, requireNotNull(play.source)), clock).effects.isEmpty())
     }
 
     @Test
@@ -813,9 +815,8 @@ class DetailPageModelsTest {
         assertTrue(page.actions.any { it.kind==DetailPageActionKind.MarkUnwatched })
         val selected=requireNotNull(page.seasonSelector)
         assertTrue(selected.actions.any { it.kind==DetailPageActionKind.MarkUnwatched && it.bulkScope==com.ferrex.android.core.watch.BulkWatchScope.Season("season-1") })
-        assertEquals(null,(selected.playbackFacts?.playback as? com.ferrex.presentation.core.PlaybackFacts.Item)?.let {
-            com.ferrex.presentation.ffi.detailPageView(requireNotNull(selected.playbackFacts)).actions.firstOrNull { action -> action.kind==com.ferrex.presentation.core.DetailActionKind.Resume }
-        })
+        assertTrue(com.ferrex.presentation.ffi.detailPageView(requireNotNull(selected.playbackFacts)).actions
+            .none { action -> action.kind==com.ferrex.presentation.core.DetailActionKind.Resume })
         val unavailable=page.withBulkWatchAvailability(false)
         val marks=(unavailable.actions+unavailable.seasonSelector!!.actions).filter { it.kind in setOf(DetailPageActionKind.MarkWatched,DetailPageActionKind.MarkUnwatched) }
         assertTrue(marks.isNotEmpty());assertTrue(marks.all { !it.enabled && it.disabledReason?.contains("available")==true })

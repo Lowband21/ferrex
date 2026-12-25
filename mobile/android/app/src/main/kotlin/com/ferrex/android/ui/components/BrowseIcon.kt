@@ -21,7 +21,10 @@ fun BrowseIcon(name: String, modifier: Modifier = Modifier, size: Dp = 20.dp, ti
     val path = remember(name) { browseIconPath(name).asComposePath() }
     Canvas(modifier.size(size)) {
         scale(this.size.width / 24f, this.size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawPath(path, tint, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            // Watched is the one solid icon: the state reads before its label does.
+            if (name == "watched") drawCircle(tint, radius = 9f, center = androidx.compose.ui.geometry.Offset(12f, 12f))
+            drawPath(path, if (name == "watched") ModernBrowseTheme.Canvas else tint,
+                style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
@@ -51,6 +54,12 @@ internal fun browseIconPath(name: String): android.graphics.Path {
         "refresh" -> "M20 8a8 8 0 1 0 0 8M20 3v5h-5"
         "convert" -> "M3 12a9 9 0 0 1 15.7-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.7 6.3L3 16M3 21v-5h5"
         "quality" -> "m12 14 4-4M3.3 19a10 10 0 1 1 17.4 0"
+        "play" -> "M7 4v16l13-8Z"
+        "restart" -> "M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 3.5v5h5"
+        "undo" -> "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"
+        "mark-watched" -> "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M8 12.5l2.7 2.7L16 9.5"
+        "watched" -> "M8 12.5l2.7 2.7L16 9.5"
+        "episodes" -> "M3 5h13v10H3ZM7 19h14V8"
         "wifi" -> "M12 20h.01M2 8.8a15 15 0 0 1 20 0M5 12.9a10 10 0 0 1 14 0M8.5 16.4a5 5 0 0 1 7 0"
         else -> "M5 12h1M11 12h1M17 12h1"
     }

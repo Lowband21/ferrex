@@ -23,6 +23,9 @@ use ferrex_presentation::connection_lifecycle::{
     self, ConnectionEffect, ConnectionEvent, ConnectionLifecycle,
     ConnectionView,
 };
+use ferrex_presentation::couch_detail::{
+    self, CouchDetail, CouchEffect, CouchEvent, CouchSpan, CouchView,
+};
 use ferrex_presentation::detail_page::{
     self, DetailEffect, DetailFacts, DetailPage, DetailPageEvent,
     DetailPageView,
@@ -38,6 +41,9 @@ use ferrex_presentation::play_intent::{
     StartRequest,
 };
 use ferrex_presentation::shell_envelope::{self, ShellEnvelope};
+use ferrex_presentation::watch_bar::{
+    BarControl, BarPlace, BarRoom, BarScope, BarSlot, BarWidths, WatchBar,
+};
 use ferrex_presentation::{Controller, CopyText, Now};
 use std::sync::Mutex;
 
@@ -407,6 +413,97 @@ impl DetailPageHandle {
             wake_at_us: step.wake_at_us,
         }
     }
+}
+
+/// Where a page's watch controls go: one bar, placed alike on every host. One
+/// call per change of controls.
+#[uniffi::export]
+pub fn watch_bar(
+    controls: Vec<BarControl>,
+    scope: BarScope,
+    room: BarRoom,
+) -> WatchBar {
+    ferrex_presentation::watch_bar::watch_bar(&controls, scope, room)
+}
+
+/// The places of the bar's own row, `⋯` included when anything waits behind it.
+#[uniffi::export]
+pub fn watch_bar_row(bar: WatchBar) -> Vec<BarPlace> {
+    bar.row()
+}
+
+/// The bar with whatever its row has no width for behind `⋯`.
+#[uniffi::export]
+pub fn watch_bar_fit(bar: WatchBar, widths: BarWidths) -> WatchBar {
+    bar.fit(&widths)
+}
+
+/// Every control of the bar in order, for a panel that lists them all.
+#[uniffi::export]
+pub fn watch_bar_list(bar: WatchBar) -> Vec<BarSlot> {
+    bar.list()
+}
+
+/// The accessible name of `⋯`.
+#[uniffi::export]
+pub fn watch_bar_more_label() -> CopyText {
+    ferrex_presentation::watch_bar::more_label()
+}
+
+/// One step of the ten-foot detail page, as the host receives it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CouchStep {
+    /// Bumps whenever the view changed.
+    pub revision: u64,
+    /// Where focus is and what stays on screen, when that changed.
+    pub view: Option<CouchView>,
+    /// Work the host carries out.
+    pub effects: Vec<CouchEffect>,
+}
+
+/// The rows and focus of one ten-foot detail visit.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct CouchDetailHandle(Mutex<CouchDetail>);
+
+#[uniffi::export]
+impl CouchDetailHandle {
+    /// A page with nothing shown.
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apply one event at host time `now`.
+    pub fn step(&self, event: CouchEvent, now: Now) -> CouchStep {
+        let step = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .step(event, now);
+        CouchStep {
+            revision: step.revision,
+            view: step.view,
+            effects: step.effects,
+        }
+    }
+}
+
+/// What is left of something part way through, for a ten-foot page's status
+/// line.
+#[uniffi::export]
+pub fn couch_time_left(position_ms: u64, duration_ms: u64) -> Option<CopyText> {
+    couch_detail::time_left(position_ms, duration_ms)
+}
+
+/// Where a ten-foot page scrolls to show `rows` and the row that has `focus`.
+#[uniffi::export]
+pub fn couch_scroll_to(
+    rows: CouchSpan,
+    focus: CouchSpan,
+    viewport: f64,
+    margin: f64,
+) -> f64 {
+    couch_detail::scroll_to(rows, focus, viewport, margin)
 }
 
 /// The detail page for `facts` (D10-D13): one call per change of facts.

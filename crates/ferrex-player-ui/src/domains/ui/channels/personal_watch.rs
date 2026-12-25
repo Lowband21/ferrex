@@ -1,19 +1,12 @@
-//! Reusable Movie/Episode watch controls. The detail owner binds WatchContext;
-//! reads and actions stay in the feature reducer and never navigate or play.
+//! One title's watch record, beside the channel that uses it. The page binds
+//! WatchContext; reads and actions stay in the feature reducer and never
+//! navigate or play. A title's own page has the watch bar instead.
 use super::{Message, PersonalState, model::*, visual::Context};
 use ferrex_model::MediaID;
 use iced::{
     Element,
     widget::{column, row},
 };
-
-pub fn watch_control(
-    state: &PersonalState,
-    root: &crate::state::State,
-    media: MediaID,
-) -> Element<'static, Message> {
-    controls(state, Context::new(root), media)
-}
 
 pub(super) fn controls(
     state: &PersonalState,

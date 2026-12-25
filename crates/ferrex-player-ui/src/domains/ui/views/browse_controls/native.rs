@@ -429,7 +429,7 @@ pub fn host<'a>(
     Element::new(Host {
         content,
         popup,
-        opener,
+        opener: opener.map(Id::new),
         close,
         measured: Some(Box::new(measured)),
         vertical: false,
@@ -440,7 +440,7 @@ pub fn host<'a>(
 pub(crate) fn popup_host<'a>(
     content: Element<'a, UiMessage>,
     popup: Option<Element<'a, UiMessage>>,
-    opener: Option<&'static str>,
+    opener: Option<Id>,
     close: UiMessage,
 ) -> Element<'a, UiMessage> {
     Element::new(Host {
@@ -455,7 +455,7 @@ pub(crate) fn popup_host<'a>(
 struct Host<'a> {
     content: Element<'a, UiMessage>,
     popup: Option<Element<'a, UiMessage>>,
-    opener: Option<&'static str>,
+    opener: Option<Id>,
     close: UiMessage,
     measured: Option<Box<dyn Fn(f32) -> UiMessage + 'a>>,
     vertical: bool,
@@ -614,7 +614,7 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, Renderer>> {
-        let Some(opener) = self.opener else {
+        let Some(opener) = self.opener.clone() else {
             return self.content.as_widget_mut().overlay(
                 &mut tree.children[0],
                 layout,
@@ -623,7 +623,6 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
                 translation,
             );
         };
-        let opener = Id::new(opener);
         let query =
             query(&mut self.content, &mut tree.children[0], layout, renderer);
         let target = query

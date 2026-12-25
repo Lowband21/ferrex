@@ -678,6 +678,15 @@ internal fun TvHomeScreen(
     val detailManualWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(watchRepository?.globalWatch,
         com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
         detailScreen != null && activePlaybackContract == null) { detailWatchCurrent(detailResult) }
+    // Follow waits behind a series' `⋯`, as on the phone and the desktop. Its reads belong to the page and
+    // the loaded series, so moving along the season tabs repeats none.
+    val followFrame = (childScreen as? TvHomeChild.Detail)?.frame
+    val followDetail = remember(followFrame, (detailResult as? DetailLoadResult.Series)?.detail) { detailResult }
+    val detailFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature?.feature, followDetail, followFrame ?: 0uL,
+        followFrame != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled,
+        showChannels = { nav.selectDestination(NavDestination.CHANNELS) }) {
+            (childScreen as? TvHomeChild.Detail)?.frame == followFrame && watchReadAuthorityCurrent()
+        }
 
     val gridDemandIndex = remember(browseGridIndex) { BrowseViewportIndex(browseGridIndex.items) { it.second.focusKey } }
     val gridCardsForImages = remember(gridDemandIndex, libraryGridVisibleKeys, childScreen) {
@@ -1087,6 +1096,21 @@ internal fun TvHomeScreen(
         val title = when(val d=detailResult) { is DetailLoadResult.Movie -> d.detail.title; is DetailLoadResult.Series -> d.detail.series.title; else -> return }
         collectionSaveController?.open(CollectionSaveTarget(media,title,CollectionCaller(screen.route,"tv-detail:${screen.frame}")))
     }
+    /** Names the page Back returns to: a title, a collection, or a destination. */
+    fun detailBackLabel(): String = "Back to " + (nav.belowRoute?.let { route -> repositoryState?.let { DetailCache.resolve(it, route) } }?.let { result ->
+        when (result) {
+            is DetailLoadResult.Series -> result.detail.series.title
+            is DetailLoadResult.Movie -> result.detail.title
+            is DetailLoadResult.Episode -> result.detail.title
+            is DetailLoadResult.Season -> result.series?.title ?: result.season.title
+            is DetailLoadResult.Missing -> null
+        }
+    } ?: nav.title(nav.view.below) ?: when (nav.view.below?.destination) {
+        NavDestination.LIBRARIES -> "library"
+        NavDestination.SEARCH -> "Search"
+        NavDestination.COLLECTIONS -> "Collections"
+        else -> "Home"
+    })
     fun selectRoot(destination: String) {
         browsePlayRequest = null
         if (admittedCollectionAuthority() == null) return
@@ -1359,12 +1383,13 @@ internal fun TvHomeScreen(
         retainedList = builderOwner.listFor,
     )
     val currentDetail = childScreen as? TvHomeChild.Detail
-    val currentDetailFocus = currentDetail?.let { shell.details.focus(it.frame) }
+    val currentDetailCouch = currentDetail?.let { shell.details.couch(it.frame) }
+    val sidebarBack = remember { FocusRequester() }
     val currentDetailScroll = currentDetail?.let { shell.details.scroll(it.frame) }
-    val focus = when(childScreen) { is TvHomeChild.Detail -> currentDetailFocus; TvHomeChild.Collections -> if (builderShown) builderFocus else currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Channels -> channelFocus; TvHomeChild.Account -> null; null -> homeFocusRestorer }
+    val focus = when(childScreen) { is TvHomeChild.Detail -> null; TvHomeChild.Collections -> if (builderShown) builderFocus else currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Channels -> channelFocus; TvHomeChild.Account -> null; null -> homeFocusRestorer }
     onCollectionNavigationObserved?.let { observer ->
         TvCollectionNavigationObservation(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; TvHomeChild.Grid -> "grid:${selectedTab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; null -> "home" },
-            focus, libraryGridState, currentCollectionGrid, currentDetailScroll, appliedBrowseQuery.identityKey,
+            focus, currentDetailCouch, libraryGridState, currentCollectionGrid, currentDetailScroll, appliedBrowseQuery.identityKey,
             if (modalVisible) modalFocus else "", observer)
     }
     // The signed-in app follows the rows choice (live while the preview adjusts it); Home stays at the
@@ -1385,10 +1410,17 @@ internal fun TvHomeScreen(
         return@Box
     }
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
-    val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
+    val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"
+        // A details page belongs to the destination it was opened under.
+        is TvHomeChild.Detail -> when (nav.view.top.destination) { NavDestination.LIBRARIES -> "browse"; NavDestination.COLLECTIONS -> "collections"
+            NavDestination.SEARCH -> "search"; NavDestination.CHANNELS -> "channels"; else -> "home" }
+        else -> "home" }
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> if (builderShown) "Build a collection" else "Collections"; "browse" -> "Browse"; "search" -> "Search"; "channels" -> channelPresentation?.board?.board?.title ?: "Channels"; "account" -> if (homeRowsAdjust != null) "Display size" else "Account & Server"; else -> "Home" },
-        enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible,
-        headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(builderShown || nav.collectionFrame() != null) ({ handleBack(BackSource.EXPLICIT) }) else null,
+        enabled = true, modalVisible = modalVisible,
+        headerFocus = headerFocus, onDestination = ::selectRoot,
+        back = if (builderShown || childScreen is TvHomeChild.Detail || nav.collectionFrame() != null)
+            TvSidebarBack(if (builderShown) "Back to Collections" else detailBackLabel(), sidebarBack) { handleBack(BackSource.EXPLICIT) } else null,
+        visit = nav.view.top.id.takeIf { childScreen is TvHomeChild.Detail },
         onRefresh = if(!builderShown && childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = builderShown || childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
@@ -1562,7 +1594,9 @@ internal fun TvHomeScreen(
             detailResult = detailResult,
             restoreFocus = !detailLoading,
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
-            retainedFocusRestorer = currentDetailFocus,
+            follow = detailFollow,
+            retainedCouch = currentDetailCouch,
+            onLeaveToSidebar = { runCatching { sidebarBack.requestFocus() } },
             retainedScrollState = currentDetailScroll,
             retainedRailStates = shell.details.rails(screen.frame),
             watchState = watchState,
@@ -1572,18 +1606,6 @@ internal fun TvHomeScreen(
             scope = scope,
             playbackNotice = playbackNotice,
             connectionStatus = detailConnectionUi,
-            backLabel = "Back to " + (nav.belowRoute?.let { route -> repositoryState?.let { DetailCache.resolve(it, route) } }?.let { result -> when (result) {
-                is DetailLoadResult.Series -> result.detail.series.title
-                is DetailLoadResult.Movie -> result.detail.title
-                is DetailLoadResult.Episode -> result.detail.title
-                is DetailLoadResult.Season -> result.series?.title ?: result.season.title
-                else -> null
-            } } ?: nav.title(nav.view.below) ?: when (nav.view.below?.destination) {
-                NavDestination.LIBRARIES -> "library"
-                NavDestination.SEARCH -> "Search"
-                NavDestination.COLLECTIONS -> "Collections"
-                else -> "Home"
-            }),
             onBack = { handleBack(BackSource.EXPLICIT) },
             onRetryConnection = onRetryConnection,
             onRetryCacheSync = { if (needsDetailHydration) { detailHydrationFailed = false; detailHydrationRetry++ } else retryDetailCacheSync(screen.route) },
@@ -1664,6 +1686,7 @@ internal fun TvHomeScreen(
 private fun TvCollectionNavigationObservation(
     destination: String,
     focus: TvFocusRestorer?,
+    detail: com.ferrex.android.tv.ui.detail.TvCouchPage?,
     libraryGrid: LazyGridState,
     collectionGrid: LazyGridState,
     detailScroll: ScrollState?,
@@ -1672,8 +1695,10 @@ private fun TvCollectionNavigationObservation(
     onObserved: (String) -> Unit,
 ) {
     val target = focus?.state?.lastTarget(focus.screen)
+    // Read in composition, so a move on a details page is observed like one in a grid.
+    val row = detail?.view?.let { detail.focusKey() }
     val navigation = listOf(destination,
-        target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGrid.firstVisibleItemIndex},${libraryGrid.firstVisibleItemScrollOffset}","${collectionGrid.firstVisibleItemIndex},${collectionGrid.firstVisibleItemScrollOffset}","${detailScroll?.value ?: 0}",queryIdentity,"query-v1",modalFocus).joinToString("|")
+        row?.substringBefore('|') ?: target?.surface.orEmpty(),row?.substringAfter('|') ?: target?.item.orEmpty(),"${libraryGrid.firstVisibleItemIndex},${libraryGrid.firstVisibleItemScrollOffset}","${collectionGrid.firstVisibleItemIndex},${collectionGrid.firstVisibleItemScrollOffset}","${detailScroll?.value ?: 0}",queryIdentity,"query-v1",modalFocus).joinToString("|")
     SideEffect { onObserved(navigation) }
 }
 

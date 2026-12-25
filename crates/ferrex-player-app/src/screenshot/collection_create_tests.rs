@@ -208,7 +208,7 @@ fn native_inline_collection_create_and_same_request_recovery() {
     recovery = stage(
         recovery,
         &[
-            I("click \"Save to collection\""),
+            I("click \"Save\""),
             I("click \"New collection\""),
             I("type tab"),
             I("type tab"),
@@ -267,7 +267,7 @@ fn native_inline_collection_create_and_same_request_recovery() {
             I("click \"Close\""),
             // D24: Save on the title shows its unresolved creation, already
             // continuing the same request.
-            I("click \"Save to collection\""),
+            I("click \"Save\""),
             Step::Frames(20),
         ],
         &evidence.join("09-same-request-recovered.png"),

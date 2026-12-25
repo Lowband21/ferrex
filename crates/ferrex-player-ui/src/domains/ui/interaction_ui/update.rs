@@ -57,14 +57,12 @@ pub fn update_interaction_ui(
         }
         InteractionMessage::DetailMenu(open) => {
             state.domains.ui.state.navigation.detail_menu =
-                open && !state.interface_mode.is_tenfoot();
+                open.filter(|_| !state.interface_mode.is_tenfoot());
             DomainUpdateResult::task(Task::none())
         }
         InteractionMessage::DetailMenuSelected(command) => {
-            let open = std::mem::take(
-                &mut state.domains.ui.state.navigation.detail_menu,
-            );
-            if open && !state.interface_mode.is_tenfoot() {
+            let open = state.domains.ui.state.navigation.detail_menu.take();
+            if open.is_some() && !state.interface_mode.is_tenfoot() {
                 return DomainUpdateResult::task(Task::done(
                     DomainMessage::Ui(*command),
                 ));

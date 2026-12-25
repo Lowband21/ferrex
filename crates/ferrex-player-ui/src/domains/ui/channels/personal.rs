@@ -5,22 +5,18 @@ pub mod commands;
 #[path = "personal_model.rs"]
 pub mod model;
 pub use commands::Io;
-#[path = "personal_follow.rs"]
-mod follow;
 #[path = "personal_runtime.rs"]
 pub mod runtime;
-pub use follow::follow_control;
 pub use visual::{
     Context as PresentationContext, duration, order_label, progress_label,
     turn_label,
 };
-#[path = "personal_watch.rs"]
-mod watch;
-pub use watch::watch_control;
 #[path = "personal/activity.rs"]
 pub mod activity;
 #[path = "personal/directory.rs"]
 mod directory;
+#[path = "personal_watch.rs"]
+mod watch;
 pub(crate) use directory::{
     clock as guide_clock, cover as guide_cover, programme_link,
 };

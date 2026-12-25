@@ -1,5 +1,5 @@
 //! Presentation checks exercise command admission and authoritative identities.
-use super::{board, follow, watch};
+use super::{board, watch};
 use crate::domains::ui::channels::authoring::personal::{
     self, Message, PersonalState, PlaybackIntent, WritePayload, model::*,
 };
@@ -352,8 +352,20 @@ fn following_uses_canonical_alias_and_open_never_plays() {
             source_id: Uuid::new_v4(),
         },
     );
+    let follow = |state: &PersonalState| {
+        use crate::domains::ui::{
+            channels::ChannelsMessage, messages::UiMessage,
+            views::tv::series_follow_action,
+        };
+        match series_follow_action(state, series).on_press {
+            Some(UiMessage::Channels(ChannelsMessage::Personal(message))) => {
+                Some(message)
+            }
+            _ => None,
+        }
+    };
     assert!(
-        matches!(follow::available_action(&state, series), Some(Message::OpenFollowing(id)) if id == series)
+        matches!(follow(&state), Some(Message::OpenFollowing(id)) if id == series)
     );
     let effects = personal::update(&mut state, Message::OpenFollowing(series));
     assert!(
@@ -361,5 +373,5 @@ fn following_uses_canonical_alias_and_open_never_plays() {
     );
     assert!(state.playback_pending.is_none());
     personal::update(&mut state, Message::FollowContext(None));
-    assert!(follow::available_action(&state, series).is_none());
+    assert!(follow(&state).is_none());
 }

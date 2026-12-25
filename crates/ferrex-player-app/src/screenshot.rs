@@ -47,6 +47,8 @@ mod search_save_tests;
 #[cfg(test)]
 mod search_workspace_tests;
 #[cfg(test)]
+mod tenfoot_detail_tests;
+#[cfg(test)]
 mod tenfoot_journey_tests;
 #[cfg(test)]
 mod tenfoot_search_channel_tests;

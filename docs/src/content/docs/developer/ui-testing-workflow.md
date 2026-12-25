@@ -29,8 +29,8 @@ just screenshot-list
 The list is produced from the same preset registry used by the app and includes
 names such as `FirstRunAuth`, `DesktopLibraryHome`, `DesktopMovieDetail`,
 `DesktopSeriesDetail`, `DesktopSeasonDetail`, `DesktopEpisodeDetail`,
-`SettingsDevices`, `TenFootHome`, `TenFootDetail`, and
-`PlayerLoadingOverlay`.
+`SettingsDevices`, `TenFootHome`, `TenFootDetail`, `TenFootSeriesDetail`,
+`TenFootEpisodeDetail`, and `PlayerLoadingOverlay`.
 
 ## Capture a screenshot
 
@@ -125,7 +125,7 @@ QA pass:
 | Series detail | `DesktopSeriesDetail` | Same desktop matrix; verifies season rail, disabled/recovery states when rows are missing, and next-episode actions when rows exist. |
 | Season detail | `DesktopSeasonDetail` | Same desktop matrix; verifies episode rail sizing, primary play action, and Back/Home recovery actions. |
 | Episode detail | `DesktopEpisodeDetail` | Same desktop matrix; verifies responsive still artwork and playback/MPV actions. |
-| 10-foot detail | `TenFootDetail` | `1280x720`, `1280x800`, `1366x768`, `1920x1080`, `2560x1440`, `3440x1440` |
+| 10-foot detail | `TenFootDetail`, `TenFootSeriesDetail`, `TenFootEpisodeDetail` | `1280x720`, `1280x800`, `1366x768`, `1920x1080`, `2560x1440`, `3440x1440` |
 
 Expected invariants for every detail capture:
 
@@ -139,9 +139,29 @@ Expected invariants for every detail capture:
   captures center the readable stage instead of stretching cards edge to edge.
 - Missing repository rows or missing artwork render designed notices or neutral
   artwork panels with Back/Home recovery where applicable.
-- 10-foot detail preserves visible focus rings, D-pad/keyboard focus movement,
-  scroll-follow margins, and one- vs two-row panel windows according to the
-  solved viewport plan.
+- The watch controls are one row on every page: Play first, `⋯` last. Nothing
+  in the row is cut off; what has no room waits behind `⋯`. A season has the
+  same row for itself.
+- 10-foot detail opens on its title with Play focused and nothing scrolled. At
+  1080p a series shows its seasons and episodes on that first screen. Whatever
+  has focus is wholly visible at every size and scale.
+
+The 10-foot page is the same page on Android TV. Its rows, focus and scrolling
+come from `ferrex_presentation::couch_detail`, and what sits where in the row of
+watch controls from `ferrex_presentation::watch_bar`; both hosts only draw them.
+Change the behavior there, and check both:
+
+```bash
+# Desktop: a remote walks the page through the real update, layout and scroll
+# loop, at three sizes.
+cargo test -p ferrex-player-ui --lib controller_tests::detail
+# Desktop: the same presses drawn by the native renderer.
+FERREX_DESIGN_CAPTURE_DIR=/tmp/tenfoot cargo test -p ferrex-player-app --lib \
+  native_tenfoot -- --ignored
+# Android TV: remote keys on the production page, with pictures.
+cd mobile/android && FERREX_TV_CAPTURE_DIR=/tmp/tv ./gradlew \
+  :app:testTvDebugUnitTest --tests '*TvDetailRemoteTest'
+```
 
 Example matrix capture command:
 
@@ -249,8 +269,10 @@ regressions in the PR/release note.
 - Home: TV rails, poster focus rings, context menu close/restore behavior, and
   vertical navigation across empty/non-empty rails work at 1920x1080 and a small
   800p-style viewport.
-- Detail: hero content, two-row focus window, resume/start-over labels, related
-  media columns, and D-pad movement stay visible in TV mode.
+- Detail: Down reaches the watch controls, seasons, episodes, people and About in
+  order, and Up returns the same way. Moving along the seasons shows their
+  episodes; OK on one opens its own controls. Left from Play lands on Back at the
+  top of the sidebar.
 - Player overlay: transparent video container, command focusables, progress bar,
   time labels, hidden-control filtering, and spatial navigation remain inside the
   viewport.

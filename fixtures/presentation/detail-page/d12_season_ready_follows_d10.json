@@ -268,8 +268,8 @@
             "group": "playback",
             "kind": "start_over",
             "label": {
-              "en": "Start over",
-              "key": "detail.action.start_over"
+              "en": "Start season over",
+              "key": "detail.action.start_season_over"
             },
             "role": "secondary"
           }

@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod collection_save;
 pub mod connection_lifecycle;
 pub mod core;
+pub mod couch_detail;
 pub mod detail_page;
 pub mod navigation;
 pub mod play_intent;
@@ -19,6 +20,7 @@ pub mod selection;
 pub mod shell_envelope;
 pub mod track_selection;
 pub mod watch_actions;
+pub mod watch_bar;
 
 pub use crate::core::{
     AccountKey, Authority, Availability, Controller, CopyText, MAX_WINDOW, Now,

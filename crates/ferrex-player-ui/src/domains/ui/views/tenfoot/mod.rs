@@ -115,7 +115,9 @@ pub(crate) fn sidebar_item_height(state: &State) -> f32 {
         .state
         .size_provider
         .scale(55.0)
-        .min(state.window_size.height / (HEADER_TARGETS.len() as f32 + 1.0))
+        // Back's place above the destinations is kept on every page, so they
+        // never move; the rest is their spacing.
+        .min(state.window_size.height / (HEADER_TARGETS.len() as f32 + 2.1))
 }
 
 pub(crate) fn content_width(state: &State) -> f32 {
@@ -140,64 +142,4 @@ pub(crate) fn prepare_library(
         super::library_surface::retained_mut(state).surface_mut(id);
     }
     components::navigation::prepare(state)
-}
-
-#[cfg(test)]
-mod detail_tests {
-    use super::detail::{
-        bounded_panel_window_start, bounded_two_row_window_start,
-        visible_panel_columns_for_width,
-    };
-    use crate::{
-        domains::ui::views::detail::{
-            DetailInterfaceMode, DetailLayoutPlan,
-            solve_detail_layout_from_runtime,
-        },
-        infra::{
-            constants::layout::{calculations::ScaledLayout, grid},
-            design_tokens::{ScalingContext, SizeProvider},
-        },
-    };
-
-    fn layout_plan(width: f32, height: f32, scale: f32) -> DetailLayoutPlan {
-        let sizes =
-            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
-        let layout = ScaledLayout::new(sizes.scale, grid::EFFECTIVE_SPACING);
-        solve_detail_layout_from_runtime(
-            width,
-            height,
-            0.0,
-            DetailInterfaceMode::TenFoot,
-            &sizes,
-            &layout,
-        )
-    }
-
-    #[test]
-    fn detail_panel_window_tracks_focus_for_solved_row_counts() {
-        assert_eq!(bounded_two_row_window_start(0, Some(0), 20, 4), 0);
-        assert_eq!(bounded_two_row_window_start(0, Some(7), 20, 4), 0);
-        assert_eq!(bounded_two_row_window_start(0, Some(8), 20, 4), 4);
-        assert_eq!(bounded_two_row_window_start(4, Some(3), 20, 4), 0);
-        assert_eq!(bounded_two_row_window_start(100, Some(19), 20, 4), 12);
-
-        assert_eq!(bounded_panel_window_start(0, Some(3), 20, 3, 1), 3);
-        assert_eq!(bounded_panel_window_start(3, Some(2), 20, 3, 1), 0);
-        assert_eq!(bounded_panel_window_start(99, Some(19), 20, 3, 1), 17);
-    }
-
-    #[test]
-    fn detail_visible_columns_use_capped_tv_stage_widths() {
-        let hd = layout_plan(1_280.0, 800.0, 1.0);
-        let full_hd = layout_plan(1_920.0, 1_080.0, 1.0);
-        let ultrawide = layout_plan(3_840.0, 1_600.0, 1.0);
-
-        assert_eq!(visible_panel_columns_for_width(1_280.0, &hd), 3);
-        assert_eq!(visible_panel_columns_for_width(1_920.0, &full_hd), 5);
-        assert_eq!(visible_panel_columns_for_width(3_840.0, &ultrawide), 6);
-        assert!(
-            ultrawide.content_width
-                < ultrawide.viewport_width - ultrawide.page_padding_x * 2.0
-        );
-    }
 }

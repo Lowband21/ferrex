@@ -312,18 +312,25 @@ fn context_header(
 
 pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::shell_ui::tenfoot::{
-        HEADER_TARGETS, HeaderTarget, Message,
+        HEADER_TARGETS, HeaderTarget, Message, page_back,
     };
     let width = super::tenfoot::sidebar_width(state);
     let height = super::tenfoot::sidebar_item_height(state);
     let active = crate::domains::ui::shell_ui::destinations::active(state);
     let search_overlay = state.domains.search.state.presentation.is_overlay();
     let mut controls = iced::widget::column![].spacing(height * 0.07);
-    for target in HEADER_TARGETS {
+    let back = page_back(state);
+    if back.is_none() {
+        // Back's place; the destinations keep theirs on every page.
+        controls = controls.push(Space::new().height(height));
+    }
+    let shown = back.is_some().then_some(HeaderTarget::Back);
+    for target in shown.into_iter().chain(HEADER_TARGETS) {
         if target == HeaderTarget::Search {
             controls = controls.push(Space::new().height(height * 0.23));
         }
         let icon = match target {
+            HeaderTarget::Back => Icon::ArrowLeft,
             HeaderTarget::Home => Icon::House,
             HeaderTarget::Browse => Icon::LibraryBig,
             HeaderTarget::Collections => Icon::Layers,
@@ -381,7 +388,10 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
         controls = controls.push(
             container(hint_tooltip(
                 segment_frame(button, selected, focused, false),
-                target.label(),
+                text(match (&back, target) {
+                    (Some(back), HeaderTarget::Back) => back.clone(),
+                    _ => target.label().into(),
+                }),
                 tooltip::Position::Right,
                 state.domains.ui.state.size_provider.scale,
             ))

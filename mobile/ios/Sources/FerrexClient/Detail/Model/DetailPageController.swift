@@ -50,11 +50,10 @@ final class DetailPageController {
     }
 }
 
-/// Where the phone page places Rust's actions (Android `PhoneDetailActions`):
-/// the primary start as the page's main control, Save and the watch toggle as
-/// icons, retries as recoverable notices, and everything else (Start over,
-/// Clear progress, Undo, the other watch direction) in the overflow menu.
-/// Order within each place is Rust's; every action is placed exactly once.
+/// A page's or a season's actions where Rust's watch bar puts them on a phone
+/// (`watchBar`, as on Android): the primary start as the main control, Save and
+/// the watch toggle as icons, retries as recoverable notices, and everything
+/// else behind the overflow menu. Every action is placed exactly once.
 struct DetailActionLayout: Hashable, Sendable {
     var primary: DetailAction?
     var save: DetailAction?
@@ -62,20 +61,24 @@ struct DetailActionLayout: Hashable, Sendable {
     var retries: [DetailAction]
     var overflow: [DetailAction]
 
-    static let empty = DetailActionLayout(actions: [])
+    static let empty = DetailActionLayout(primary: nil, save: nil, watchToggle: nil, retries: [], overflow: [])
 
-    init(actions: [DetailAction]) {
-        let primary = actions.first(where: { $0.group == .playback && $0.role == .primary })
-        let save = actions.first(where: { $0.kind == .saveToCollection })
-        let marks = actions.filter { $0.kind == .markWatched || $0.kind == .markUnwatched }
-        let watchToggle = marks.first(where: { $0.availability == .enabled }) ?? marks.first
-        let retries = actions.filter { $0.kind == .retryWatch || $0.kind == .retryWatchWrite }
-        let placed = [primary, save, watchToggle].compactMap { $0?.kind } + retries.map(\.kind)
+    private init(primary: DetailAction?, save: DetailAction?, watchToggle: DetailAction?, retries: [DetailAction],
+                 overflow: [DetailAction]) {
         self.primary = primary
         self.save = save
         self.watchToggle = watchToggle
         self.retries = retries
-        self.overflow = actions.filter { !placed.contains($0.kind) }
+        self.overflow = overflow
+    }
+
+    init(actions: [DetailAction], scope: BarScope = .title) {
+        let bar = watchBar(controls: actions.map { .action(kind: $0.kind, enabled: $0.isEnabled) }, scope: scope, room: .compact)
+        func action(_ slot: BarSlot) -> DetailAction { actions[Int(slot.index)] }
+        self.init(primary: bar.primary.map(action),
+                  save: bar.inline.first(where: { $0.place == .save }).map(action),
+                  watchToggle: bar.inline.first(where: { $0.place == .toggle }).map(action),
+                  retries: bar.retries.map(action), overflow: bar.more.map(action))
     }
 
     /// Every placed action, for checks that nothing is dropped or doubled.

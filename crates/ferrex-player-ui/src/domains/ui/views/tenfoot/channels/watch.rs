@@ -108,20 +108,6 @@ pub(super) fn actions(
         .collect()
 }
 
-/// The detail owner binds the authorized Movie/Episode WatchContext lifetime.
-/// Rendering only projects canonical watch state and existing action identities.
-pub fn watch_control(
-    root: &State,
-    media: MediaID,
-) -> Element<'_, DomainMessage> {
-    content(
-        root,
-        &root.domains.ui.state.channels.personal,
-        PresentationContext::new(root),
-        media,
-    )
-}
-
 fn content<'a>(
     root: &'a State,
     state: &'a PersonalState,

@@ -30,7 +30,8 @@ pub enum InteractionMessage {
     MouseMoved,
     /// Stable native ID of a desktop command on the current frame.
     MediaFocus(iced::widget::Id),
-    DetailMenu(bool),
+    /// Open the detail page's menu of this id, or close the open one.
+    DetailMenu(Option<String>),
     DetailMenuSelected(Box<UiMessage>),
     MediaHovered(PosterInstanceKey),
     MediaUnhovered(PosterInstanceKey),

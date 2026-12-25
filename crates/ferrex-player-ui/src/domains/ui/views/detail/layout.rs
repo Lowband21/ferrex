@@ -87,8 +87,9 @@ impl DetailLayoutInput {
 /// High-level composition selected for the current viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DetailComposition {
-    /// One-column phone/narrow layout: art, title, actions, and panels stack
-    /// vertically with rail overflow handled by horizontal scrollables.
+    /// One-column phone/narrow layout: art, title, the row of actions, and
+    /// panels stack vertically with rail overflow handled by horizontal
+    /// scrollables.
     CompactPortrait,
     /// Short or narrow landscape layout: art docks beside summary text while
     /// secondary panels remain single-column below the hero.
@@ -102,12 +103,6 @@ pub enum DetailComposition {
     /// 10-foot layout: focus targets are larger, spacing is wider, and hero
     /// actions remain horizontal for remote-control traversal.
     TenFoot,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DetailAxis {
-    Horizontal,
-    Vertical,
 }
 
 /// Fully-resolved dimensions for rendering a detail page.
@@ -248,7 +243,6 @@ pub struct DetailHeroArtAnchor {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetailControlShelf {
     pub rect: DetailForegroundRect,
-    pub axis: DetailAxis,
     pub button_width: f32,
     pub button_height: f32,
     pub gap: f32,
@@ -345,7 +339,6 @@ pub struct DetailBackdropLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetailActionClusterLayout {
-    pub axis: DetailAxis,
     pub button_width: f32,
     pub button_height: f32,
     pub gap: f32,
@@ -799,22 +792,17 @@ fn action_cluster_layout(
     content_width: f32,
     scale: f32,
 ) -> DetailActionClusterLayout {
-    let axis = match composition {
-        DetailComposition::CompactPortrait => DetailAxis::Vertical,
-        _ => DetailAxis::Horizontal,
-    };
     let desired_width = match composition {
         DetailComposition::TenFoot => 250.0,
         DetailComposition::CinematicWide => 220.0,
         _ => 188.0,
     } * scale;
-    let max_width = match axis {
-        DetailAxis::Vertical => content_width,
-        DetailAxis::Horizontal => (content_width * 0.34).max(1.0),
+    let max_width = match composition {
+        DetailComposition::CompactPortrait => content_width,
+        _ => (content_width * 0.34).max(1.0),
     };
 
     DetailActionClusterLayout {
-        axis,
         button_width: clamp_to_available(
             desired_width,
             132.0 * scale,
@@ -1439,7 +1427,6 @@ fn control_shelf_layout(
 
     DetailControlShelf {
         rect: rect.into(),
-        axis: plan.action_cluster.axis,
         button_width: plan.action_cluster.button_width.min(copy_rect.width),
         button_height: height,
         gap: plan.action_cluster.gap,
@@ -2181,7 +2168,6 @@ mod tests {
         assert_eq!(plan.composition, DetailComposition::CompactPortrait);
         assert!(plan.hero_art.width <= plan.content_width * 0.72 + 0.01);
         assert!(plan.hero_art.height <= plan.available_height);
-        assert_eq!(plan.action_cluster.axis, DetailAxis::Vertical);
         assert!(plan.action_cluster.button_width <= plan.content_width);
     }
 
@@ -2221,7 +2207,6 @@ mod tests {
         assert_eq!(short_scaled.composition, DetailComposition::TenFoot);
         assert!((short_scaled.available_height - 624.0).abs() < 0.01);
         assert_eq!(short_scaled.rail.visible_rows, 1);
-        assert_eq!(short_scaled.action_cluster.axis, DetailAxis::Horizontal);
         assert!(
             short_scaled.backdrop.height
                 <= short_scaled.available_height * 0.62 + 0.01

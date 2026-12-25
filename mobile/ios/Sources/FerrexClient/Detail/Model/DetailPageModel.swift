@@ -134,18 +134,18 @@ final class DetailPageModel {
         page.show(plan.facts)
         let view = page.view
         actions = DetailShownActions(revision: page.revision, layout: DetailActionLayout(
-            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) }), targets: plan.targets,
-            watchTarget: plan.watchTarget)
+            actions: (view?.actions ?? []).map { Self.labeled($0, plan.targets) },
+            scope: plan.content.kind == .series || plan.content.kind == .season ? .episodes : .title),
+            targets: plan.targets, watchTarget: plan.watchTarget)
         recovery = view?.recovery ?? []
         status = Self.statusNote(view, plan.facts)
         watchSummary = view?.itemNote.map { Self.summary($0, plan.targets.item) } ?? plan.content.aggregateWatch
         rails = Self.ordered(plan.content.rails, view?.sections ?? [])
         if let selector = plan.content.seasons {
             season.show(selector.facts)
-            let plays = (season.view?.actions ?? []).filter { Self.isPlay($0.effect) }
             seasonActions = DetailShownActions(revision: season.revision, layout: DetailActionLayout(
-                actions: plays.map { Self.labeled($0, selector.playable) }),
-                targets: DetailPlayTargets(item: selector.playable))
+                actions: (season.view?.actions ?? []).map { Self.labeled($0, selector.targets) }, scope: .episodes),
+                targets: selector.targets, watchTarget: selector.watchTarget)
         } else {
             seasonActions = .none
         }
@@ -173,14 +173,14 @@ final class DetailPageModel {
         await activate(action, in: shown)
     }
 
-    /// A tap on the season picker's Play as rendered (`shown`).
+    /// A tap on one of the shown season's own controls as rendered (`shown`).
     func activateSeason(_ action: DetailAction, in shown: DetailShownActions) async {
         for effect in season.activate(action.kind, shownAt: shown.revision) {
             await perform(effect, shown: shown)
         }
     }
 
-    /// A tap on the season picker's Play, rendered at `revision` with the targets shown now.
+    /// A tap on one of the shown season's own controls, rendered at `revision` with the targets shown now.
     func activateSeason(_ action: DetailAction, shownAt revision: UInt64) async {
         var shown = seasonActions
         shown.revision = revision
@@ -268,7 +268,7 @@ final class DetailPageModel {
             await reloadWatch(generation)
             return
         }
-        guard let target, target == plan?.watchTarget else { return }
+        guard let target, target == plan?.watchTarget || target == plan?.content.seasons?.watchTarget else { return }
         writeSequence += 1
         let write = writeSequence
         writeInFlight = true
@@ -308,11 +308,6 @@ final class DetailPageModel {
     }
 
     // MARK: Projection helpers
-
-    private static func isPlay(_ effect: DetailEffect) -> Bool {
-        if case .play = effect { return true }
-        return false
-    }
 
     private static func labeled(_ action: DetailAction, _ targets: DetailPlayTargets) -> DetailAction {
         guard case .play(let subject, _, _) = action.effect else { return action }

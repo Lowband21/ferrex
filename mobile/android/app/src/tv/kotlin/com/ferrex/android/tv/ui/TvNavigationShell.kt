@@ -41,6 +41,10 @@ private val sidebarUtilities = listOf("search" to "Search", "party" to "Devices"
 /** About two thirds of the former 64dp rail: a 32dp icon cell with a 5dp margin each side. */
 internal val TvSidebarWidth = 42.dp
 private val SidebarInset = 5.dp
+private val SidebarItemHeight = 36.dp
+
+/** The sidebar's Back: its name says where it goes, and [requester] lets a page hand it the remote. */
+internal class TvSidebarBack(val label: String, val requester: FocusRequester, val onBack: () -> Unit)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -51,7 +55,10 @@ internal fun TvNavigationShell(
     modalVisible: Boolean,
     headerFocus: FocusRequester,
     onDestination: (String) -> Unit,
-    onBack: (() -> Unit)? = null,
+    /** Where Back goes from a page opened from another one; none on a destination's own page. */
+    back: TvSidebarBack? = null,
+    /** The page shown, when it is not its destination's root: a new one starts its own focus. */
+    visit: Any? = null,
     onRefresh: (() -> Unit)? = null,
     onDiagnostics: () -> Unit,
     onNavigationInterrupted: () -> Unit = {},
@@ -67,11 +74,11 @@ internal fun TvNavigationShell(
     }
     var more by remember { mutableStateOf(false) }
     var returnTo by remember { mutableStateOf<String?>(null) }
-    var lastPaneFocus by remember(destination) { mutableStateOf<FocusRequester?>(null) }
+    var lastPaneFocus by remember(destination, visit) { mutableStateOf<FocusRequester?>(null) }
     val requesters = remember(headerFocus) {
         TvHomeHeaderItems.associateWith { if (it == "home") headerFocus else FocusRequester() }
     }
-    val home = destination == "home"
+    val home = destination == "home" && visit == null
     val availableKeys = tvHomeHeaderKeys(channelsEnabled, onWatchParty != null)
     val retainedHeader = if (home) homeFocusRestorer?.restorationState?.lastTarget(homeFocusRestorer.screen)
         ?.takeIf { it.surface == TvHomeHeaderSurface } else null
@@ -126,6 +133,10 @@ internal fun TvNavigationShell(
                         .padding(horizontal = SidebarInset, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    // Back keeps its slot on every page, so nothing below it moves when a page opens.
+                    if (back == null) Spacer(Modifier.height(SidebarItemHeight))
+                    else SidebarItem("back", back.label, selected = false, enabled = true, requester = back.requester,
+                        onFocused = {}, onSelect = back.onBack)
                     (sidebarDestinations + sidebarUtilities).forEach { (key, label) ->
                         if (key == "party" && onWatchParty == null) return@forEach
                         if (key == "search") Spacer(Modifier.height(12.dp))
@@ -146,15 +157,12 @@ internal fun TvNavigationShell(
                     Column(
                         Modifier.weight(1f).fillMaxHeight().clipToBounds().focusGroup(),
                     ) {
-                        if (destination == "collections") {
+                        // A title opened from Collections has its page to itself.
+                        if (destination == "collections" && visit == null) {
                             Row(Modifier.fillMaxWidth().tvHeaderRow(contextual = true)
                                 .padding(horizontal = TvCompactGeometry.pageSideInset).height(TvHeaderHeight),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                onBack?.let {
-                                    TvHeaderCell("Back to Collections", it, Modifier.size(TvHeaderHeight),
-                                        icon = "back", iconOnly = true)
-                                }
                                 TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f), maxLines = 1)
                                 onRefresh?.let {
                                     TvHeaderCell("Refresh collections", it, Modifier.size(TvHeaderHeight),
@@ -212,7 +220,7 @@ private fun SidebarItem(
             },
         enabled = allowed, focusRequester = requester, onFocused = onFocused,
         testTag = "tv-sidebar:$key",
-        presentation = TvControlPresentation.Compact.copy(minHeight = 36.dp, contentPadding = PaddingValues(horizontal = 6.dp)),
+        presentation = TvControlPresentation.Compact.copy(minHeight = SidebarItemHeight, contentPadding = PaddingValues(horizontal = 6.dp)),
         containerColor = Color.Transparent, contentColor = tint,
     ) {
         BrowseIcon(if (key == "party") "devices" else key, size = 20.dp, tint = tint)

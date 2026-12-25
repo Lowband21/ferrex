@@ -30,6 +30,11 @@ pub(crate) enum Treatment {
     #[default]
     Label,
     Heading,
+    /// A heading that stays in Inter. The app ships one variable Inter, which
+    /// the text stack matches by its nominal weight: asked for Semibold it
+    /// takes any other typeface with exactly that, where Medium has none to
+    /// prefer.
+    Title,
     Synopsis,
 }
 
@@ -260,6 +265,7 @@ impl Shaped {
         let (weight, leading) = match label.treatment {
             Treatment::Label => (iced::font::Weight::Normal, 1.2),
             Treatment::Heading => (iced::font::Weight::Semibold, 1.2),
+            Treatment::Title => (iced::font::Weight::Medium, 1.2),
             Treatment::Synopsis => (iced::font::Weight::Normal, 1.36),
         };
         let line = label.size * leading;

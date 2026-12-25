@@ -308,11 +308,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
 
     state = stage(
         state,
-        &[
-            I("click \"Save to collection\""),
-            I("click (25,25)"),
-            I("type \"p\""),
-        ],
+        &[I("click \"Save\""), I("click (25,25)"), I("type \"p\"")],
         &evidence.join("01-chooser.png"),
         size,
     );
@@ -450,7 +446,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     state = stage(
         state,
         &[
-            I("click \"Save to collection\""),
+            I("click \"Save\""),
             I("type enter"),
             I("type tab"),
             I("type enter"),
@@ -515,7 +511,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     // unrelated detail page's small-window entry layout.
     state = stage(
         state,
-        &[I("click \"Save to collection\"")],
+        &[I("click \"Save\"")],
         &evidence.join("09-many-destinations.png"),
         size,
     );
@@ -566,7 +562,7 @@ fn native_collection_save_journey_and_uncertain_readback() {
     );
     series_state = stage(
         series_state,
-        &[I("click \"Save to collection\"")],
+        &[I("click \"Save\"")],
         &evidence.join("12-series-chooser.png"),
         size,
     );

@@ -683,7 +683,7 @@ fn save_journey(
         shot!("09-production-short-close.png");
     } else {
         shot!("00-detail-entry.png");
-        input!("click \"Save to collection\"");
+        input!("click \"Save\"");
         assert_eq!(
             program.observed.borrow().state(),
             Some(LayerState::Choosing)
@@ -709,7 +709,7 @@ fn save_journey(
         assert!(!program.observed.borrow().visible);
         shot!("04-production-close.png");
         api.lose_next_collection_add_response();
-        input!("click \"Save to collection\"");
+        input!("click \"Save\"");
         // After a definitive removal the controller opens a new chooser.
         // Select the destination again before exercising a lost response.
         assert_eq!(

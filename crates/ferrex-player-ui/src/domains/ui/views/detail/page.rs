@@ -7,6 +7,7 @@
 //! A drawn action steps its page's `DetailPage` controller when pressed
 //! ([`DetailPages`]), so a press on a stale view does nothing (I2).
 
+use super::components::{action_row_width, action_width, menu_width};
 use crate::domains::ui::views::detail::DetailRailActivationPolicy;
 use crate::{
     domains::ui::{
@@ -15,18 +16,25 @@ use crate::{
         messages::UiMessage,
         playback_ui::{PlaybackMessage, ordinary},
         shell_ui::UiShellMessage,
-        views::detail::{DetailAction, DetailActionMenuItem},
+        views::detail::{
+            DetailAction, DetailActionMenuItem, DetailArtAspect,
+            DetailLayoutPlan, layout_for_state,
+        },
     },
     state::State,
 };
 use ferrex_model::{MediaID, SeriesID};
 use ferrex_presentation::Availability;
 use ferrex_presentation::detail_page::{
-    self, ActionGroup, ActionRole, DetailActionKind, DetailEffect,
-    DetailPageView, EpisodeProgress, PlaySubject, RailActivation, RecoveryKind,
-    SectionKind, WatchCommand, WatchFacts, WatchKnowledge,
+    self, ActionRole, DetailActionKind, DetailEffect, DetailPageView,
+    EpisodeProgress, PlaySubject, RailActivation, RecoveryKind, SectionKind,
+    WatchCommand, WatchFacts, WatchKnowledge,
 };
 use ferrex_presentation::play_intent::{ProgressFact, Readiness, StartRequest};
+use ferrex_presentation::watch_bar::{
+    BarControl, BarIcon, BarRoom, BarScope, BarSlot, BarWidths, WatchBar,
+    watch_bar,
+};
 use ferrex_presentation::{
     Controller,
     detail_page::{DetailFacts, DetailPage, DetailPageEvent},
@@ -323,6 +331,24 @@ pub(crate) fn progress(state: &State, media: MediaID) -> ProgressFact {
     }
 }
 
+/// Where another device takes `media` up: where Play here would.
+pub(crate) fn start_elsewhere(
+    state: &State,
+    media: MediaID,
+) -> ferrex_remote_core::wire::From {
+    use ferrex_presentation::play_intent::{StartChoice, start_choice};
+    use ferrex_remote_core::wire::From;
+    match start_choice(
+        &progress(state, media),
+        &crate::domains::ui::playback_ui::start::RESUME_POLICY,
+    ) {
+        StartChoice::Resume { position_ms } => From::At {
+            us: position_ms * 1_000,
+        },
+        StartChoice::Beginning => From::Start,
+    }
+}
+
 /// Whether the episodes' progress is known (D12): ready once the watch cache
 /// has loaded, unavailable after its read failed, loading before.
 pub(crate) fn episode_progress(state: &State) -> EpisodeProgress {
@@ -436,6 +462,12 @@ pub(crate) fn personal_watch_facts(
             watched: item.watched,
             server_progress,
         },
+        None if p
+            .reads
+            .in_flight(&personal::model::ReadTarget::Watch(media)) =>
+        {
+            WatchKnowledge::Loading
+        }
         None => WatchKnowledge::Unavailable,
     };
     let known = matches!(knowledge, WatchKnowledge::Known { .. });
@@ -443,7 +475,7 @@ pub(crate) fn personal_watch_facts(
         facts: WatchFacts {
             knowledge,
             pending: false,
-            manual: manual && known,
+            manual: manual && knowledge != WatchKnowledge::Unavailable,
             clear: true,
             undo: known
                 && limits.is_some_and(|limits| limits.undo)
@@ -674,14 +706,89 @@ pub(crate) fn message(
     })
 }
 
-/// Ids for one page's actions: the primary keeps the page's historic id.
-pub(crate) struct ActionIds {
+/// One row of actions: its ids, of which the primary keeps the page's historic
+/// one, and how it is drawn.
+pub(crate) struct ActionRow {
     pub(crate) primary: &'static str,
+    /// The menu, which is open by this name.
+    pub(crate) more: &'static str,
+    /// Every control says what it acts on, as a season's row must beside its
+    /// page's.
+    pub(crate) scoped: bool,
+    /// The width it has; none where nothing is drawn.
+    pub(crate) room: Option<RowRoom>,
 }
 
-fn action_id(ids: &ActionIds, kind: DetailActionKind, index: usize) -> String {
+/// The width a row has in the window, and the plan its controls are drawn by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RowRoom {
+    plan: DetailLayoutPlan,
+    width: f32,
+}
+
+impl RowRoom {
+    /// A page's own row, beside or under its artwork.
+    pub(crate) fn page(state: &State, aspect: DetailArtAspect) -> Self {
+        let plan = layout_for_state(state, aspect);
+        let sizes = &state.domains.ui.state.size_provider;
+        Self {
+            width: action_row_width(&plan, sizes),
+            plan,
+        }
+    }
+
+    /// The shown season's, as wide as the page.
+    pub(crate) fn season(state: &State) -> Self {
+        let plan = layout_for_state(state, DetailArtAspect::Poster);
+        Self {
+            width: plan.content_width,
+            plan,
+        }
+    }
+
+    /// Leaves behind More what the row has no width for. A retry stays in the
+    /// open beside it, so its width goes first.
+    fn fit(&self, bar: WatchBar, width: impl Fn(&BarSlot) -> f32) -> WatchBar {
+        let gap = self.plan.action_cluster.gap;
+        let retries = bar
+            .retries
+            .iter()
+            .map(|slot| width(slot) + gap)
+            .sum::<f32>();
+        let row = bar.primary.iter().chain(&bar.inline);
+        let last = row.clone().map(|slot| slot.index as usize + 1).max();
+        let mut controls = vec![0.0; last.unwrap_or_default()];
+        for slot in row {
+            controls[slot.index as usize] = width(slot).into();
+        }
+        bar.fit(&BarWidths {
+            controls,
+            more: menu_width(&self.plan).into(),
+            gap: gap.into(),
+            row: (self.width - retries).into(),
+        })
+    }
+}
+
+/// The icon each of the bar's controls has in every desktop view.
+pub(crate) fn bar_icon(icon: BarIcon) -> Icon {
+    match icon {
+        BarIcon::Play => Icon::Play,
+        BarIcon::Restart => Icon::RotateCcw,
+        BarIcon::Save => Icon::Bookmark,
+        BarIcon::MarkWatched | BarIcon::MarkUnwatched => Icon::CircleCheck,
+        BarIcon::Clear => Icon::X,
+        BarIcon::Undo => Icon::Undo2,
+        BarIcon::Retry => Icon::RefreshCw,
+        BarIcon::Season => Icon::Layers,
+        BarIcon::Devices => Icon::Cast,
+        BarIcon::Follow => Icon::MonitorPlay,
+    }
+}
+
+fn action_id(row: &ActionRow, kind: DetailActionKind, index: usize) -> String {
     match kind {
-        DetailActionKind::StartOver => format!("{}-from-start", ids.primary),
+        DetailActionKind::StartOver => format!("{}-from-start", row.primary),
         DetailActionKind::SaveToCollection => "save-to-collection".into(),
         DetailActionKind::RetryWatch => "retry-watch".into(),
         DetailActionKind::Recovery {
@@ -690,8 +797,8 @@ fn action_id(ids: &ActionIds, kind: DetailActionKind, index: usize) -> String {
         DetailActionKind::Recovery {
             kind: RecoveryKind::Home,
         } => "home".into(),
-        _ if index == 0 => ids.primary.into(),
-        other => format!("{}-{other:?}", ids.primary).to_lowercase(),
+        _ if index == 0 => row.primary.into(),
+        other => format!("{}-{other:?}", row.primary).to_lowercase(),
     }
 }
 
@@ -711,6 +818,12 @@ fn button(
         }
         (Availability::Enabled, Some(message)) => {
             DetailAction::secondary(id, label, message)
+        }
+        // Over before it could be read, and the row keeps its shape.
+        (Availability::Disabled { reason }, _)
+            if reason.key == detail_page::copy::WATCH_LOADING.0 =>
+        {
+            DetailAction::disabled(id, label)
         }
         (Availability::Disabled { reason }, _) => {
             // Keep the reason in the target without squeezing a full
@@ -738,78 +851,85 @@ fn button(
     button
 }
 
-fn menu_item(
-    action: &ferrex_presentation::detail_page::DetailAction,
-    on_press: Option<UiMessage>,
-) -> DetailActionMenuItem {
-    match (&action.availability, on_press) {
-        (Availability::Enabled, Some(message)) => {
-            DetailActionMenuItem::new(action.label.en.clone(), message)
-        }
-        (Availability::Disabled { reason }, _) => {
-            DetailActionMenuItem::disabled(
-                action.label.en.clone(),
-                reason.en.clone(),
-            )
-        }
-        (Availability::Enabled, None) => {
-            DetailActionMenuItem::disabled(action.label.en.clone(), "")
-        }
-    }
-}
-
-/// Keep the movie's ellipsis icon and the episode's text-only menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MoreStyle {
-    Ellipsis,
-    Text,
-}
-
-/// Group personal watch actions under More and preserve the order of playback,
-/// save and recovery actions. Also return the playback ids for the action context.
+/// A page's or a season's Rust actions and the host's own `extras`, placed as
+/// every client places them ([`watch_bar`]): what plays first, a few controls
+/// beside it, the rest and what the row has no width for in one menu, and a
+/// failed read's or write's retry in the open.
 pub(crate) fn standard_actions(
     view: &DetailPageView,
     targets: &Targets,
     watch: Option<&PersonalWatch>,
-    ids: &ActionIds,
-    more_style: MoreStyle,
-    more_id: &str,
+    row: &ActionRow,
+    scope: BarScope,
+    extras: Vec<(BarControl, DetailAction)>,
     gate: Option<Gate>,
-) -> (Vec<DetailAction>, Vec<String>) {
-    let mut actions = Vec::new();
-    let mut playback = Vec::new();
-    let mut menu = Vec::new();
-    for (index, action) in view.actions.iter().enumerate() {
-        let on_press =
-            gated(gate, action.kind, message(action.effect, targets, watch));
-        // A page with a personal watch record keeps its watch actions under
-        // More; a season's Retry watch state (D12) stays beside Play.
-        let to_menu = action.group == ActionGroup::Watch && watch.is_some();
-        if to_menu {
-            menu.push(menu_item(action, on_press));
-            continue;
+) -> Vec<DetailAction> {
+    let press = |action: &detail_page::DetailAction| {
+        gated(gate, action.kind, message(action.effect, targets, watch))
+    };
+    let (controls, buttons): (Vec<_>, Vec<_>) = view
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let id = action_id(row, action.kind, index);
+            let button = button(action, id, press(action));
+            let control = BarControl::Action {
+                kind: action.kind,
+                enabled: button.on_press.is_some(),
+            };
+            (control, button)
+        })
+        .chain(extras)
+        .unzip();
+    // In the row a control has its icon, and its short name if it has one.
+    let drawn = |slot: &BarSlot| {
+        let mut button = buttons[slot.index as usize]
+            .clone()
+            .with_icon(bar_icon(slot.icon));
+        if let Some(short) = slot.short.as_ref().filter(|_| !row.scoped) {
+            button.label = short.en.clone();
         }
-        let button =
-            button(action, action_id(ids, action.kind, index), on_press);
-        if action.group == ActionGroup::Playback {
-            playback.push(button.id.clone());
-        }
-        actions.push(button);
+        button
+    };
+    let mut bar = watch_bar(&controls, scope, BarRoom::Wide);
+    if let Some(room) = &row.room {
+        bar = room.fit(bar, |slot| action_width(&drawn(slot), &room.plan));
     }
+    let mut actions = bar
+        .primary
+        .iter()
+        .chain(&bar.inline)
+        .map(drawn)
+        .collect::<Vec<_>>();
+    let menu = bar
+        .more
+        .iter()
+        .map(|slot| {
+            let button = buttons[slot.index as usize].clone();
+            match button.on_press {
+                Some(message) => {
+                    DetailActionMenuItem::new(button.label, message)
+                }
+                None => DetailActionMenuItem::disabled(
+                    button.label,
+                    button.subtitle.unwrap_or_default(),
+                ),
+            }
+        })
+        .collect::<Vec<_>>();
     if !menu.is_empty() {
-        let more = DetailAction::menu(more_id, "More", menu);
-        actions.push(if more_style == MoreStyle::Ellipsis {
-            more.with_icon(Icon::Ellipsis)
-        } else {
-            more
-        });
+        actions.push(DetailAction::menu(row.more, "More", menu));
     }
+    actions.extend(bar.retries.iter().map(drawn));
     for action in &view.recovery {
-        let on_press =
-            gated(gate, action.kind, message(action.effect, targets, watch));
-        actions.push(button(action, action_id(ids, action.kind, 1), on_press));
+        actions.push(button(
+            action,
+            action_id(row, action.kind, 1),
+            press(action),
+        ));
     }
-    (actions, playback)
+    actions
 }
 
 #[cfg(test)]
@@ -890,9 +1010,151 @@ mod tests {
     }
     use ferrex_model::MovieID;
     use ferrex_presentation::detail_page::{
-        DetailFacts, DetailKind, PlaybackFacts,
+        DetailFacts, DetailKind, PlaybackFacts, SaveFacts,
     };
     use uuid::Uuid;
+
+    /// Whatever the window's size and scale, the row is one line: Play first,
+    /// More last, and every other control in one of them. A wide window shows
+    /// them all; a narrow one gives up saving first and the watched toggle
+    /// last.
+    #[test]
+    fn the_windows_row_never_wraps_and_never_loses_a_control() {
+        use crate::{
+            domains::ui::views::detail::{
+                DetailInterfaceMode, DetailLayoutInput, solve_detail_layout,
+            },
+            infra::{
+                constants::layout::{calculations::ScaledLayout, grid},
+                design_tokens::{ScalingContext, SizeProvider},
+            },
+        };
+        use ferrex_presentation::play_intent::ProgressRow;
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(0x78)));
+        let watch = PersonalWatch {
+            facts: WatchFacts {
+                knowledge: WatchKnowledge::Known {
+                    watched: false,
+                    server_progress: true,
+                },
+                pending: false,
+                manual: true,
+                clear: true,
+                undo: false,
+                failed_write: false,
+            },
+            retry: None,
+        };
+        let view = detail_page::project(&DetailFacts {
+            kind: DetailKind::Movie,
+            playback: PlaybackFacts::Item {
+                progress: ProgressFact::Recorded {
+                    row: ProgressRow::from_seconds(
+                        522.0, 7_200.0, false, false,
+                    ),
+                },
+                playable: true,
+            },
+            watch: Some(watch.facts),
+            save: Some(SaveFacts {
+                network_gated: false,
+            }),
+            readiness: Readiness {
+                network_actions: true,
+                network_message: None,
+                substrate: true,
+            },
+            policy: crate::domains::ui::playback_ui::start::RESUME_POLICY,
+            mpv: false,
+            recovery: Vec::new(),
+            sections: Vec::new(),
+        });
+        let targets = Targets {
+            item: Some(media),
+            save: Some(media),
+            watch: Some(media),
+            ..Default::default()
+        };
+        let row = |width: f32, height: f32, scale: f32| {
+            let sizes =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            let plan = solve_detail_layout(DetailLayoutInput::from_runtime(
+                width,
+                height,
+                50.0,
+                DetailInterfaceMode::Desktop,
+                &sizes,
+                &ScaledLayout::new(sizes.scale, grid::EFFECTIVE_SPACING),
+            ));
+            let room = RowRoom {
+                width: action_row_width(&plan, &sizes),
+                plan,
+            };
+            let actions = standard_actions(
+                &view,
+                &targets,
+                Some(&watch),
+                &ActionRow {
+                    primary: "play",
+                    more: "more",
+                    scoped: false,
+                    room: Some(room),
+                },
+                BarScope::Title,
+                Vec::new(),
+                None,
+            );
+            let gaps = plan.action_cluster.gap * (actions.len() - 1) as f32;
+            let drawn = actions
+                .iter()
+                .map(|action| action_width(action, &plan))
+                .sum::<f32>()
+                + gaps;
+            assert!(
+                drawn <= room.width || actions.len() == 2,
+                "{width}x{height} at {scale}: {drawn} in {}",
+                room.width
+            );
+            let (more, row) = actions.split_last().unwrap();
+            assert_eq!(more.label, "More");
+            (
+                row.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
+                more.menu_items
+                    .iter()
+                    .map(|item| item.label.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let (wide, menu) = row(1280.0, 720.0, 1.0);
+        let resume = detail_page::resume_label(522_000).en;
+        let all = [resume.as_str(), "Start over", "Save", "Mark watched"];
+        assert_eq!(wide, all);
+        assert_eq!(menu, ["Clear progress"]);
+        for (width, height) in [
+            (480.0, 900.0),
+            (640.0, 480.0),
+            (800.0, 600.0),
+            (900.0, 1600.0),
+            (1024.0, 768.0),
+            (1280.0, 720.0),
+            (1366.0, 768.0),
+            (1920.0, 1080.0),
+            (3440.0, 1440.0),
+        ] {
+            for scale in [0.75, 1.0, 1.5, 2.0] {
+                let (shown, menu) = row(width, height, scale);
+                assert_eq!(shown[0], all[0]);
+                assert_eq!(shown.len() + menu.len(), all.len() + 1);
+                let gone = |label: &str| !shown.iter().any(|s| s == label);
+                assert!(gone("Save") || !gone("Start over"));
+                assert!(gone("Start over") || !gone("Mark watched"));
+                assert_eq!(
+                    gone("Save"),
+                    menu.iter().any(|label| label == "Save to collection")
+                );
+            }
+        }
+    }
 
     /// D11 on desktop: with saved progress on the server, Clear progress is in
     /// the shared action set and sends the ordinary-playback clear; without

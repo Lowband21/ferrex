@@ -1386,7 +1386,9 @@ fn surface<'a>(
         crate::domains::ui::views::browse_controls::native::popup_host(
             page,
             popup,
-            popup_scene.as_ref().map(|_| REVIEW_ACTIONS),
+            popup_scene
+                .as_ref()
+                .map(|_| iced::widget::Id::new(REVIEW_ACTIONS)),
             close,
         )
     } else {

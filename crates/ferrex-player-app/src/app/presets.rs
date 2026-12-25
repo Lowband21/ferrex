@@ -32,13 +32,7 @@ use crate::{
                 handle_view_episode, handle_view_movie_details,
                 handle_view_season, handle_view_series, invalidate_home_rows,
             },
-            views::{
-                tenfoot::detail::{
-                    TenFootDetailAction, TenFootDetailFocusId,
-                    TenFootDetailItemId, TenFootDetailPanelId,
-                },
-                virtual_carousel::types::{CarouselConfig, CarouselKey},
-            },
+            views::virtual_carousel::types::{CarouselConfig, CarouselKey},
         },
     },
     infra::repository::media_repo::MediaRepo,
@@ -56,12 +50,12 @@ use ferrex_core::api::types::collections::{
     CollectionTimestamps, CollectionVersion, CollectionVisibility,
 };
 use ferrex_core::player_prelude::{
-    BackdropSize, GenreInfo, ImageRequest, ImageSize, Library, LibraryId,
-    LibraryType, Media, MediaFile, MediaID, MovieID, MovieReference,
+    BackdropSize, GenreInfo, ImageRequest, ImageSize, InProgressItem, Library,
+    LibraryId, LibraryType, Media, MediaFile, MediaID, MovieID, MovieReference,
     MovieReferenceBatchSize, PosterSize, Priority, Role, Series,
     SeriesBundleResponse, SeriesID, TheaterPlateAnalyzer, TheaterPlateColor,
     TheaterPlateImage, TheaterPlateSourceContext, TheaterPlateViewport,
-    UserPermissions,
+    UserPermissions, UserWatchState,
 };
 use ferrex_model::{
     EnhancedMovieDetails, EnhancedSeriesDetails, EpisodeDetails, EpisodeID,
@@ -161,6 +155,10 @@ pub enum PlayerScenario {
     TenFootChannelsLineup,
     /// 10-foot movie detail surface with seeded media.
     TenFootDetail,
+    /// 10-foot series detail with several seasons and saved progress.
+    TenFootSeriesDetail,
+    /// 10-foot episode detail opened from a series with several seasons.
+    TenFootEpisodeDetail,
     /// 10-foot season detail surface restored to its episode rail.
     TenFootSeasonDetailScrolled,
     /// 10-foot loading/player overlay surface.
@@ -193,7 +191,7 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
@@ -228,6 +226,8 @@ impl PlayerScenario {
         Self::TenFootChannelsTurn,
         Self::TenFootChannelsLineup,
         Self::TenFootDetail,
+        Self::TenFootSeriesDetail,
+        Self::TenFootEpisodeDetail,
         Self::TenFootSeasonDetailScrolled,
         Self::PlayerLoadingOverlay,
         Self::PosterClippingStackedRailsTop,
@@ -288,6 +288,8 @@ impl PlayerScenario {
             Self::TenFootChannelsTurn => "TenFootChannelsTurn",
             Self::TenFootChannelsLineup => "TenFootChannelsLineup",
             Self::TenFootDetail => "TenFootDetail",
+            Self::TenFootSeriesDetail => "TenFootSeriesDetail",
+            Self::TenFootEpisodeDetail => "TenFootEpisodeDetail",
             Self::TenFootSeasonDetailScrolled => "TenFootSeasonDetailScrolled",
             Self::PlayerLoadingOverlay => "PlayerLoadingOverlay",
             Self::PosterClippingStackedRailsTop => {
@@ -407,6 +409,12 @@ impl PlayerScenario {
             }
             Self::TenFootDetail => {
                 "10-foot movie detail page for a seeded deterministic movie"
+            }
+            Self::TenFootSeriesDetail => {
+                "10-foot series detail page with a finished season, one in progress, one unseen and Specials"
+            }
+            Self::TenFootEpisodeDetail => {
+                "10-foot episode detail page with a saved position and its season's other episodes"
             }
             Self::TenFootSeasonDetailScrolled => {
                 "10-foot season detail page restored to the episode rail for couch-distance typography QA"
@@ -593,6 +601,8 @@ impl PlayerScenario {
             Self::SettingsDevices => settings_devices_state(config),
             Self::TenFootHome => tenfoot_home_state(config),
             Self::TenFootDetail => tenfoot_detail_state(config),
+            Self::TenFootSeriesDetail => tenfoot_series_detail_state(config),
+            Self::TenFootEpisodeDetail => tenfoot_episode_detail_state(config),
             Self::TenFootSeasonDetailScrolled => {
                 tenfoot_season_detail_scrolled_state(config)
             }
@@ -1091,14 +1101,16 @@ fn tenfoot_season_detail_scrolled_state(config: &AppConfig) -> State {
 
     let season_id = seed_season_id(0);
     let _ = handle_view_season(&mut state, seed_series_id(0), season_id);
-    state.domains.ui.state.tenfoot_detail.focus_id =
-        Some(TenFootDetailFocusId::PanelItem {
-            panel: TenFootDetailPanelId::SeasonEpisodes(season_id),
-            item: TenFootDetailItemId::Episode(seed_episode_id(4)),
-        });
     state.loading = false;
 
     configure_detail_typography_scrolled_state(&mut state, true);
+    // One press down from Play, on the season's episodes.
+    drop(crate::domains::ui::views::tenfoot::detail::update_tenfoot_detail(
+        &mut state,
+        crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::Move(
+            crate::common::focus::SpatialDirection::Down,
+        ),
+    ));
     state
 }
 
@@ -1329,10 +1341,55 @@ fn tenfoot_detail_state(config: &AppConfig) -> State {
 
     let movie_id = seed_movie_id(0);
     state.domains.ui.state.view = ViewState::MovieDetail { movie_id };
-    state.domains.ui.state.tenfoot_detail.focus_id =
-        Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary));
     state.loading = false;
 
+    state
+}
+
+/// A ten-foot session over a series with several seasons: the first watched,
+/// the second under way, the third unseen, and Specials.
+fn tenfoot_series_run_state(config: &AppConfig) -> State {
+    let mut state = authenticated_base_state(config, true);
+    let seed = seed_library_state_from(&mut state, seeded_series_run());
+    let season = |number: u16| {
+        seed.episodes
+            .iter()
+            .filter(move |episode| episode.season_number.value() == number)
+            .map(|episode| episode.id.to_uuid())
+            .collect::<Vec<_>>()
+    };
+    let running = season(2);
+    state.domains.media.state.user_watch_state = Some(UserWatchState {
+        in_progress: HashMap::from([(
+            running[2],
+            InProgressItem {
+                media_id: running[2],
+                position: 1_104.0,
+                duration: 2_880.0,
+                last_watched: 0,
+            },
+        )]),
+        completed: season(1)
+            .into_iter()
+            .chain(running[..2].iter().copied())
+            .collect(),
+    });
+    state
+}
+
+fn tenfoot_series_detail_state(config: &AppConfig) -> State {
+    let mut state = tenfoot_series_run_state(config);
+    let _ = handle_view_series(&mut state, seed_series_id(0));
+    state.loading = false;
+    state
+}
+
+fn tenfoot_episode_detail_state(config: &AppConfig) -> State {
+    let mut state = tenfoot_series_run_state(config);
+    // The third episode of the second season, which has a saved position.
+    let _ = handle_view_series(&mut state, seed_series_id(0));
+    let _ = handle_view_episode(&mut state, seed_episode_id(10));
+    state.loading = false;
     state
 }
 
@@ -1890,10 +1947,6 @@ fn theater_plate_fixture_state(
 
     let movie_id = seed_movie_id(0);
     let _ = handle_view_movie_details(&mut state, movie_id);
-    if tenfoot_mode {
-        state.domains.ui.state.tenfoot_detail.focus_id =
-            Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary));
-    }
     state.loading = false;
     state
 }
@@ -2358,6 +2411,54 @@ fn seeded_media() -> SeededLibraryState {
         seasons,
         episodes,
     }
+}
+
+/// `seeded_media` with its series running for three seasons and Specials.
+fn seeded_series_run() -> SeededLibraryState {
+    let mut seed = seeded_media();
+    let library_id = seed.series_library.id;
+    let series = &mut seed.series[0];
+    series.details.number_of_seasons = Some(3);
+    series.details.available_seasons = Some(3);
+    series.details.number_of_episodes = Some(24);
+    series.details.available_episodes = Some(24);
+    series.details.cast = seeded_cast_members(0);
+    let series_id = series.id;
+    let mut episode_index = seed.episodes.len();
+    for (index, (number, count, air_date)) in [
+        (2, 8, "2024-09-19"),
+        (3, 8, "2025-09-25"),
+        (0, 2, "2023-12-24"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let season = seeded_season(
+            index + 1,
+            library_id,
+            series_id,
+            91_000,
+            number,
+            count,
+            "The ensemble follows the broadcast further from home.",
+            air_date,
+            "#4F6B3C",
+        );
+        for episode in 1..=count {
+            seed.episodes.push(seeded_episode(
+                episode_index,
+                library_id,
+                series_id,
+                season.id,
+                91_000,
+                number,
+                episode,
+            ));
+            episode_index += 1;
+        }
+        seed.seasons.push(season);
+    }
+    seed
 }
 
 fn seeded_library(
@@ -3389,7 +3490,6 @@ mod tests {
         let state = PlayerScenario::TheaterPlateTenFoot.build(&test_config());
 
         assert_eq!(state.interface_mode, InterfaceMode::TenFoot);
-        assert!(state.domains.ui.state.tenfoot_detail.focus_id.is_some());
         assert!(matches!(
             state.domains.ui.state.view,
             ViewState::MovieDetail { movie_id, .. } if movie_id == seed_movie_id(0)
@@ -3773,7 +3873,6 @@ mod tests {
             state.domains.ui.state.view,
             ViewState::MovieDetail { movie_id, .. } if movie_id == seed_movie_id(0)
         ));
-        assert!(state.domains.ui.state.tenfoot_detail.focus_id.is_some());
     }
 
     #[tokio::test(flavor = "current_thread")]

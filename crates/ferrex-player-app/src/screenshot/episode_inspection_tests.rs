@@ -318,7 +318,7 @@ fn native_episode_inspection_and_bound_playback_intents() {
     assert_no_playback(&state);
     state = stage(
         state,
-        &[I("click \"Save to collection\"")],
+        &[I("click \"Save\"")],
         &evidence.join("02-series-save-chooser.png"),
         size,
     );

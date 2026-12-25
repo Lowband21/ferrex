@@ -143,8 +143,8 @@
             "group": "playback",
             "kind": "start_over",
             "label": {
-              "en": "Start over",
-              "key": "detail.action.start_over"
+              "en": "Start series over",
+              "key": "detail.action.start_series_over"
             },
             "role": "secondary"
           },

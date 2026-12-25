@@ -9,26 +9,8 @@ use iced::advanced::{
 };
 use iced::{Element, Event, Length, Rectangle, Size, Vector, widget::Id};
 
-pub fn height<'a, Message: 'a>(
-    content: Element<'a, Message>,
-    key: String,
-    measured: impl Fn(f32) -> Message + 'a,
-) -> Element<'a, Message> {
-    height_at_least(content, key, 0.0, measured)
-}
-
-/// Preserve a solved minimum band height while allowing native wrapped text
-/// to expand it. The observation remains the actual native layout height.
-pub fn height_at_least<'a, Message: 'a>(
-    content: Element<'a, Message>,
-    key: String,
-    minimum: f32,
-    measured: impl Fn(f32) -> Message + 'a,
-) -> Element<'a, Message> {
-    observe_height(content, key, minimum, move |height| Some(measured(height)))
-}
-
-/// Suspend a receipt without replacing its native content/widget tree.
+/// Report the height of `content`, at least `minimum`, once for each `key`.
+/// `measured` can hold the report back without replacing the widget tree.
 pub fn observe_height<'a, Message: 'a>(
     content: Element<'a, Message>,
     key: String,

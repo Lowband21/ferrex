@@ -1356,45 +1356,51 @@ fn stage_actions_below_hero(
     if plan.composition == DetailComposition::CompactPortrait {
         return false;
     }
-    let actions: Vec<_> = model
+    let required = model
         .actions
         .iter()
-        .filter(|action| {
-            model
-                .action_context
-                .as_ref()
-                .is_none_or(|context| context.action_ids.contains(&action.id))
-        })
-        .collect();
-    let padding = stage_surface_padding(
+        .map(|action| action_width(action, plan))
+        .sum::<f32>()
+        + plan.action_cluster.gap
+            * model.actions.len().saturating_sub(1) as f32
+        + control_shelf_padding(plan, sizes) * 2.0;
+    required > stage_summary_width(plan, sizes)
+}
+
+/// Kept clear around a row of controls ([`view_control_shelf`]).
+fn control_shelf_padding(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
+    stage_surface_padding(
         sizes.spacing.sm,
         detail_foreground_surface_tokens(
             plan,
             DetailForegroundSurface::ControlShelf,
             DetailTone::Neutral,
         ),
-    );
-    if plan.composition == DetailComposition::TenFoot {
-        let count = model
-            .action_context
-            .as_ref()
-            .map_or(0, |context| context.action_ids.len().min(2));
-        return count > 0
-            && plan.action_cluster.button_width * count as f32
-                + plan.action_cluster.gap * count.saturating_sub(1) as f32
-                + padding * 2.0
-                > stage_summary_width(plan, sizes);
-    }
-    let required = actions
-        .iter()
-        .map(|action| action_width(action, plan))
-        .sum::<f32>()
-        + plan.action_cluster.gap * actions.len().saturating_sub(1) as f32
-        + padding * 2.0;
-    required > stage_summary_width(plan, sizes)
+    )
 }
 
-fn action_width(action: &DetailAction, plan: &DetailLayoutPlan) -> f32 {
+/// The widest a page's row of controls can be: under its artwork, where it goes
+/// when it does not fit beside it.
+pub(super) fn action_row_width(
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+) -> f32 {
+    let width = match plan.composition {
+        DetailComposition::CompactPortrait => stage_summary_width(plan, sizes),
+        _ => stage_inner_width(plan, sizes),
+    };
+    (width - 2.0 * control_shelf_padding(plan, sizes)).max(1.0)
+}
+
+/// What More takes of the row.
+pub(super) fn menu_width(plan: &DetailLayoutPlan) -> f32 {
+    (96.0 * plan.scale).min(plan.action_cluster.button_width)
+}
+
+pub(super) fn action_width(
+    action: &DetailAction,
+    plan: &DetailLayoutPlan,
+) -> f32 {
     if plan.composition == DetailComposition::TenFoot {
         return plan.action_cluster.button_width;
     }
@@ -1412,9 +1418,10 @@ fn action_width(action: &DetailAction, plan: &DetailLayoutPlan) -> f32 {
     if action.icon.is_some() && label_length > 16 {
         return extended(224.);
     }
-    let desired = if !action.menu_items.is_empty() {
-        96.0 * plan.scale
-    } else if label_length <= 10 {
+    if !action.menu_items.is_empty() {
+        return menu_width(plan);
+    }
+    let desired = if label_length <= 10 {
         132.0 * plan.scale
     } else {
         plan.action_cluster.button_width
@@ -1439,40 +1446,27 @@ fn view_page_actions(
     let Some(context) = &model.action_context else {
         return render(&model.actions);
     };
-    let (context_actions, other_actions): (Vec<_>, Vec<_>) = model
-        .actions
-        .iter()
-        .cloned()
-        .partition(|action| context.action_ids.contains(&action.id));
     let mut group = Column::new()
         .spacing(sizes.spacing.xs)
         .width(Length::Fixed(width));
-    if !context_actions.is_empty() {
-        for (copy, role) in [
-            (&context.label, DetailTextRole::ActionLabel),
-            (&context.status, DetailTextRole::ActionSubtitle),
-        ] {
-            if let Some(copy) = copy {
-                let mut style = role_style_for_measure(plan, role, width);
-                style.overflow = DetailTextOverflow::Wrap;
-                style.alignment = DetailTextAlignment::Start;
-                group = group.push(styled_text(
-                    copy.clone(),
-                    style,
-                    detail_text_color(style.color_intent),
-                    Length::Fill,
-                    false,
-                ));
-            }
+    for (copy, role) in [
+        (&context.label, DetailTextRole::ActionLabel),
+        (&context.status, DetailTextRole::ActionSubtitle),
+    ] {
+        if let Some(copy) = copy {
+            let mut style = role_style_for_measure(plan, role, width);
+            style.overflow = DetailTextOverflow::Wrap;
+            style.alignment = DetailTextAlignment::Start;
+            group = group.push(styled_text(
+                copy.clone(),
+                style,
+                detail_text_color(style.color_intent),
+                Length::Fill,
+                false,
+            ));
         }
-        group = group.push(render(&context_actions));
     }
-    if !other_actions.is_empty() {
-        // Saving a series or navigating away does not operate on the episode
-        // named by the playback context above.
-        group = group.push(render(&other_actions));
-    }
-    group.into()
+    group.push(render(&model.actions)).into()
 }
 
 fn role_style_for_measure(
@@ -1785,24 +1779,13 @@ pub fn view_action_cluster(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
-    match plan.action_cluster.axis {
-        super::DetailAxis::Vertical => {
-            let mut column = Column::new().spacing(plan.action_cluster.gap);
-            for action in actions {
-                column = column.push(view_action_button(action, plan, sizes));
-            }
-            column.into()
-        }
-        super::DetailAxis::Horizontal => {
-            let mut row = Row::new()
-                .spacing(plan.action_cluster.gap)
-                .align_y(Alignment::Center);
-            for action in actions {
-                row = row.push(view_action_button(action, plan, sizes));
-            }
-            row.wrap().into()
-        }
+    let mut row = Row::new()
+        .spacing(plan.action_cluster.gap)
+        .align_y(Alignment::Center);
+    for action in actions {
+        row = row.push(view_action_button(action, plan, sizes));
     }
+    row.wrap().into()
 }
 
 pub fn view_sections(
@@ -2611,8 +2594,9 @@ fn view_action_menu(
             interaction_ui::InteractionMessage,
             views::browse_controls::native::popup_host, widgets::dropdown_menu,
         };
-        const MORE: &str = "detail-watch-menu";
-        let open: UiMessage = InteractionMessage::DetailMenu(true).into();
+        let more = format!("detail-menu-{}", action.id);
+        let open: UiMessage =
+            InteractionMessage::DetailMenu(Some(action.id.clone())).into();
         use crate::{
             domains::ui::widgets::keyboard_action::keyboard_action_with_id_and_focus_ring,
             infra::theme::accent,
@@ -2627,7 +2611,7 @@ fn view_action_menu(
                 .on_press(open.clone()),
             open,
             plan.scale,
-            MORE,
+            more.clone(),
             if action.menu_open {
                 iced::Color::TRANSPARENT
             } else {
@@ -2660,7 +2644,7 @@ fn view_action_menu(
                             row,
                             command,
                             plan.scale,
-                            format!("{MORE}-{index}"),
+                            format!("{more}-{index}"),
                             focus,
                         )
                     } else {
@@ -2680,8 +2664,8 @@ fn view_action_menu(
         return popup_host(
             trigger,
             popup,
-            action.menu_open.then_some(MORE),
-            InteractionMessage::DetailMenu(false).into(),
+            action.menu_open.then(|| more.into()),
+            InteractionMessage::DetailMenu(None).into(),
         );
     }
 

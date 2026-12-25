@@ -1,19 +1,24 @@
 import SwiftUI
 import FerrexPresentationCore
+import FerrexPresentationFfi
 
-/// The page's actions as the phone places them (Android `PhoneDetailActions`):
-/// the primary start, then Save and the watch toggle as icons, then the
-/// overflow menu. Labels, order and availability are Rust's; a tap carries
-/// the revision it was rendered at.
+/// A page's or a season's watch controls: what Play does first, then Save and
+/// the watch toggle as icons, then the overflow menu. Labels, availability and
+/// places are Rust's (`DetailActionLayout`); a tap carries the revision it was
+/// rendered at.
 struct DetailActionBar: View {
     let shown: DetailShownActions
+    /// The page's own bar; a season's is quieter.
+    var prominent = true
     let activate: (DetailAction, DetailShownActions) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 if let primary = shown.layout.primary {
-                    DetailPrimaryButton(action: primary) { activate(primary, shown) }
+                    DetailPrimaryButton(action: primary, tint: prominent ? DetailPalette.play : DetailPalette.accent) {
+                        activate(primary, shown)
+                    }
                 }
                 Spacer(minLength: 8)
                 if let save = shown.layout.save {
@@ -42,6 +47,7 @@ struct DetailActionBar: View {
 /// The primary start: an icon and Rust's label, no box.
 struct DetailPrimaryButton: View {
     let action: DetailAction
+    var tint = DetailPalette.play
     let tap: () -> Void
 
     var body: some View {
@@ -54,7 +60,7 @@ struct DetailPrimaryButton: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
-            .foregroundStyle(action.isEnabled ? DetailPalette.play : DetailPalette.muted)
+            .foregroundStyle(action.isEnabled ? tint : DetailPalette.muted)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -86,7 +92,7 @@ struct DetailIconButton: View {
     }
 }
 
-/// Start over, Clear progress, Undo and the like, in Rust order.
+/// Start over, Clear progress, Undo and the like, in the bar's order.
 struct DetailOverflowMenu: View {
     let actions: [DetailAction]
     let tap: (DetailAction) -> Void
@@ -113,7 +119,7 @@ struct DetailOverflowMenu: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel("More detail actions")
+        .accessibilityLabel(watchBarMoreLabel().en)
     }
 }
 

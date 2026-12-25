@@ -420,7 +420,7 @@ fn native_library_surface_post_save_collection_return() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Save to collection\""),
+            Step::Input("click \"Save\""),
             Step::Input("type enter"),
             Step::Input("type tab"),
             Step::Input("type enter"),

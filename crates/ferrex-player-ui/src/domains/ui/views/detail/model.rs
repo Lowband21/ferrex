@@ -64,11 +64,13 @@ impl DetailPageModel {
         }
     }
 
-    pub(crate) fn show_watch_menu(&mut self, open: bool) {
-        if let Some(more) =
-            self.actions.iter_mut().find(|a| !a.menu_items.is_empty())
-        {
-            more.menu_open = open;
+    /// Show the menu called `open` over the page: its own, or its season's.
+    pub(crate) fn show_watch_menu(&mut self, open: Option<&str>) {
+        let season =
+            self.season_selector.iter_mut().flat_map(|s| &mut s.actions);
+        for action in self.actions.iter_mut().chain(season) {
+            action.menu_open = !action.menu_items.is_empty()
+                && open == Some(action.id.as_str());
         }
     }
 
@@ -95,13 +97,11 @@ impl DetailPageModel {
     }
 }
 
-/// Shared target and watch context for the named actions. Other actions, such
-/// as saving the series, remain outside this playback group. A route may omit
-/// the label when its own heading already identifies the exact target.
+/// What the page's Play is about, above its row of controls. A route omits the
+/// label when its own heading already identifies the exact target.
 #[derive(Debug, Clone)]
 pub struct DetailActionContext {
     pub media_id: MediaID,
-    pub action_ids: Vec<String>,
     pub label: Option<String>,
     pub status: Option<String>,
 }

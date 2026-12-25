@@ -1,4 +1,4 @@
-package com.ferrex.android.tv.ui
+package com.ferrex.android.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -12,6 +12,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,11 +28,13 @@ import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowDialog
 
 /**
- * A 1080p television showing [content], operated by remote keys alone. Robolectric has no vsync, so
- * [settle] drives recomposition, layout and drawing itself, as in TvChannelManagementTest.
+ * A screen [width] by [height] pixels showing production [content]: a television operated by remote keys
+ * alone, or a phone that is tapped. Robolectric has no vsync, so [settle] drives recomposition, layout
+ * and drawing itself, as in TvChannelManagementTest.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
+internal class RenderedScreen(val width: Int = 1920, val height: Int = 1080, television: Boolean = true,
+    content: @Composable () -> Unit) : AutoCloseable {
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val clock = BroadcastFrameClock()
     private val dispatcher = StandardTestDispatcher()
@@ -40,13 +43,13 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
     private val root: View = activity.get().window.decorView
     private var focusedWindow = root
     private var frame = 0L
-    private val screen = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+    private val screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
 
     init {
         // As in TvRowViewportTest, disable host tracing during Compose measure.
         android.os.Trace::class.java.getDeclaredMethod("setAppTracingAllowed", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(null, false)
-        Shadows.shadowOf(activity.get().packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, true)
+        Shadows.shadowOf(activity.get().packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, television)
         root.dispatchWindowFocusChanged(true)
         activity.get().setContent(parent = recomposer, content = content)
         activity.visible()
@@ -58,10 +61,12 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
     fun settle() {
         repeat(FRAMES) {
             Snapshot.sendApplyNotifications()
+            // Animations follow the frame clock; delays follow the test scheduler. Both advance a frame.
+            dispatcher.scheduler.advanceTimeBy(FRAME_MILLIS)
             dispatcher.scheduler.runCurrent()
-            clock.sendFrame(++frame * 16_000_000L)
+            clock.sendFrame(++frame * FRAME_MILLIS * 1_000_000L)
             dispatcher.scheduler.runCurrent()
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(FRAME_MILLIS))
             val front = dialog()?.window?.decorView ?: root
             if (front !== focusedWindow) {
                 focusedWindow.dispatchWindowFocusChanged(false)
@@ -70,9 +75,10 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
             }
             for (panel in listOfNotNull(root, front.takeIf { it !== root })) {
                 views(panel).forEach { it.forceLayout() }
-                panel.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY))
-                panel.layout(0, 0, WIDTH, HEIGHT)
+                // The page fills the screen; a dialog takes what it needs of it.
+                val mode = if (panel === root) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST
+                panel.measure(View.MeasureSpec.makeMeasureSpec(width, mode), View.MeasureSpec.makeMeasureSpec(height, mode))
+                panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
             }
         }
         draw()
@@ -80,7 +86,12 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
 
     private fun draw() {
         val canvas = Canvas(screen)
-        for (panel in listOfNotNull(root, dialog()?.window?.decorView)) panel.draw(canvas)
+        root.draw(canvas)
+        dialog()?.window?.decorView?.let { panel ->
+            canvas.drawColor(0x99000000.toInt())
+            canvas.translate((width - panel.width) / 2f, (height - panel.height) / 2f)
+            panel.draw(canvas)
+        }
     }
 
     fun press(vararg codes: Int) = codes.forEach { code ->
@@ -88,6 +99,26 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
         target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         target.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
         settle()
+    }
+
+    /** Taps the control tagged [tag], which must be on screen and enabled. */
+    fun tap(tag: String) {
+        val node = nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        check(node.config.getOrNull(SemanticsProperties.Disabled) == null) { "$tag is disabled" }
+        requireNotNull(node.config[SemanticsActions.OnClick].action).invoke()
+        settle()
+    }
+
+    /** What the control tagged [tag] says, or null when it is not drawn. */
+    fun says(tag: String): String? = nodes().singleOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }?.label()
+
+    /** Whether the control tagged [tag] has less than one line's width for its label. */
+    fun cut(tag: String): Boolean {
+        val node = nodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        requireNotNull(node.config[SemanticsActions.GetTextLayoutResult].action).invoke(layouts)
+        // Not hasVisualOverflow: it is also true of a label narrower than the room it was offered.
+        return layouts.single().let { it.multiParagraph.maxIntrinsicWidth > it.size.width }
     }
 
     fun nodes(): List<SemanticsNode> {
@@ -101,6 +132,12 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
 
     /** What the focused control says to a screen reader, or null when nothing holds focus. */
     fun focused(): String? = nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.Focused) == true }?.label()
+
+    /** Whether [text] is drawn entirely on screen. */
+    fun visible(text: String): Boolean = nodes().any { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } &&
+            node.size.height > 0 && node.boundsInRoot.height >= node.size.height - 1 && node.boundsInRoot.top >= 0f
+    }
 
     /** Writes what the television shows when FERREX_TV_CAPTURE_DIR names a folder. */
     fun picture(name: String) {
@@ -117,9 +154,8 @@ internal class TvRemoteScreen(content: @Composable () -> Unit) : AutoCloseable {
     }
 
     companion object {
-        const val WIDTH = 1920
-        const val HEIGHT = 1080
-        private const val FRAMES = 8
+        private const val FRAMES = 26
+        private const val FRAME_MILLIS = 16L
 
         private fun views(view: View): List<View> = listOf(view) + if (view is ViewGroup)
             (0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()

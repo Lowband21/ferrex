@@ -104,7 +104,6 @@ pub struct ChannelsState {
         authoring::personal::model::Authority,
         Uuid,
         ferrex_presentation::navigation::FrameId,
-        Option<(String, super::shell_ui::tenfoot::RemotePoint)>,
     )>,
     /// A tagged finite definition continues through its existing authoring path.
     pub(crate) personal_finite: bool,

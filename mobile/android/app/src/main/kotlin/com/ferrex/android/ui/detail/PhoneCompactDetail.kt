@@ -3,7 +3,6 @@
 package com.ferrex.android.ui.detail
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
@@ -20,11 +19,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -39,10 +33,14 @@ import coil.ImageLoader
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
-import com.ferrex.android.ui.components.FerrexActionButton
-import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.presentation.core.BarControl
+import com.ferrex.presentation.core.BarRoom
+import com.ferrex.presentation.core.BarScope
+
+private val PageMaxWidth = 960.dp
+private val PageInset = 12.dp
 
 /** Explicit phone-only presentation. No membership/playback/watch authority is stored here. */
 class PhoneDetailComposition(
@@ -57,7 +55,8 @@ class PhoneDetailComposition(
     val actionNotice: PhoneDetailRecovery? = null,
     val listState: androidx.compose.foundation.lazy.LazyListState? = null,
 )
-class PhoneDetailSecondaryAction(val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
+/** A control beside the page's Rust actions; [control] says which, so the bar places it. */
+class PhoneDetailSecondaryAction(val control: BarControl, val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
 class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true, val onAction: (() -> Unit)? = null)
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -73,19 +72,27 @@ internal fun PhoneCompactDetail(
 ) {
     val mode = DetailSurfaceInteractionMode.PhoneTouch
     val presentation = remember(page) { DetailPrimitivePresenter.stage(page, mode) }
-    val playback = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume }
-        ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play }
-    val secondary = page.actions.filter { it.kind !in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume, DetailPageActionKind.RetryWatch, DetailPageActionKind.Back) }
-    // The Detail consumer supplies an immutable global-watch action; Series bulk inference is absent.
-    val watchAction = secondary.firstOrNull { it.enabled && it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
-        ?: secondary.firstOrNull { it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
-    val overflowActions = secondary.filterNot { it === watchAction }
+    val itemTag: (WatchBarItem) -> String? = { item -> when (val target = item.target) {
+        is WatchBarTarget.Extra -> target.extra.testTag
+        is WatchBarTarget.Action -> DetailPrimitivePresenter.action(page.stableKey, target.action, mode).testTag
+    } }
     var expanded by rememberSaveable(page.stableKey) { mutableStateOf(false) }
     BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.TopCenter) {
     val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
+    val barWidth = rememberPhoneBarWidth(minOf(maxWidth, PageMaxWidth) - PageInset * 2)
+    val current by rememberUpdatedState(composition)
+    val bar = remember(page.actions, page.kind, composition.onSave != null, composition.saveEnabled, composition.secondaryActions, barWidth) {
+        detailWatchBar(page.actions.filterNot { it.kind == DetailPageActionKind.Back }, buildList {
+            if (composition.onSave != null) add(WatchBarExtra.save(composition.saveEnabled, null) { current.onSave?.invoke() })
+            composition.secondaryActions.forEach { action -> add(WatchBarExtra(action.control, action.label, action.enabled, testTag = action.testTag, onSelect = action.onAction)) }
+        }, page.kind.barScope, BarRoom.COMPACT, barWidth)
+    }
+    val seasonBar = remember(page.seasonSelector?.actions, barWidth) {
+        page.seasonSelector?.let { detailWatchBar(it.actions, emptyList(), BarScope.EPISODES, BarRoom.COMPACT, barWidth) } ?: DetailWatchBar.Empty
+    }
     LazyColumn(
         state = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
-        modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().testTag("phone-compact-detail"),
+        modifier = Modifier.widthIn(max = PageMaxWidth).fillMaxSize().testTag("phone-compact-detail"),
         contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -99,7 +106,7 @@ internal fun PhoneCompactDetail(
         item(key = "identity") {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
                 shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFF293C44))) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(horizontal = PageInset, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val poster: @Composable () -> Unit = {
                         val art = page.hero.foreground ?: page.hero.background
                         val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
@@ -135,9 +142,9 @@ internal fun PhoneCompactDetail(
                             Box(Modifier.weight(1f)) { identity() }
                         }
                     }
-                    PhoneDetailActions(page.stableKey, playback, watchAction, overflowActions, composition, callbacks)
+                    PhoneWatchBar(bar, "phone-detail", prominent = true, itemTag) { it.select(callbacks.onAction) }
                     composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
-                    if (playback != null && playback.playbackContract == null) Text("Playback unavailable", style = MaterialTheme.typography.bodySmall)
+                    bar.primary?.takeIf { !it.enabled }?.let { Text(it.reason ?: "Playback unavailable", style = MaterialTheme.typography.bodySmall) }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .30f))
@@ -153,17 +160,20 @@ internal fun PhoneCompactDetail(
         }
         page.seasonSelector?.let { selector ->
             item(key = "season-selector") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(selector.entries.firstOrNull { it.stableId == selector.selectedSeasonId }?.title ?: "Episodes", style = MaterialTheme.typography.titleMedium)
-                        selector.actions.forEach { action -> TextButton(enabled = action.enabled, onClick = { callbacks.onAction(action) }) { Text(action.label) } }
-                    }
-                    if (selector.entries.size > 1) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(selector.entries, key = { it.stableId }) { season ->
-                            FilterChip(selected = season.stableId == selector.selectedSeasonId, onClick = { season.route?.let(callbacks.onOpenDetail) },
-                                label = { Text(listOfNotNull(season.title, season.badge).joinToString(" · ")) })
+                val shown = selector.entries.indexOfFirst { it.stableId == selector.selectedSeasonId }
+                Column(Modifier.fillMaxWidth().testTag("phone-detail-seasons"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (selector.entries.size > 1) {
+                        val chips = androidx.compose.foundation.lazy.rememberLazyListState()
+                        LaunchedEffect(shown) { if (shown >= 0) chips.animateScrollToItem(shown) }
+                        LazyRow(state = chips, contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(selector.entries, key = { it.stableId }) { season ->
+                                FilterChip(selected = season.stableId == selector.selectedSeasonId, onClick = { season.route?.let(callbacks.onOpenDetail) },
+                                    label = { Text(listOfNotNull(season.title, season.badge).joinToString(" · ")) })
+                            }
                         }
-                    }
+                    } else Text(selector.entries.getOrNull(shown)?.title ?: "Episodes", Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.titleMedium)
+                    Box(Modifier.padding(horizontal = PageInset)) { PhoneWatchBar(seasonBar, "phone-season", prominent = false, itemTag) { it.select(callbacks.onAction) } }
                 }
             }
         }
@@ -177,8 +187,8 @@ internal fun PhoneCompactDetail(
         item(key = "recovery") {
             Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 composition.recovery.forEach { notice -> PhoneDetailRecoveryNotice(notice) }
-                page.actions.firstOrNull { it.kind == DetailPageActionKind.RetryWatch }?.let { action ->
-                    PhoneDetailRecoveryNotice(PhoneDetailRecovery("Progress unavailable", "Retry", action.enabled) { callbacks.onAction(action) })
+                bar.retries.forEach { retry ->
+                    PhoneDetailRecoveryNotice(PhoneDetailRecovery("Progress unavailable", "Retry", retry.enabled) { retry.select(callbacks.onAction) })
                 }
                 page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
                     val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
@@ -217,70 +227,6 @@ internal fun PhoneDetailRecoveryNotice(notice: PhoneDetailRecovery) {
     }
 }
 
-
-@Composable
-private fun PhoneDetailActions(
-    pageKey: String,
-    playback: DetailPageAction?,
-    watch: DetailPageAction?,
-    overflow: List<DetailPageAction>,
-    composition: PhoneDetailComposition,
-    callbacks: DetailPrimitiveCallbacks,
-) {
-    var menuOpen by remember(pageKey) { mutableStateOf(false) }
-    val canPlay = playback?.enabled == true && playback.playbackContract != null
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        playback?.let { action ->
-            MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = ModernBrowseTheme.PlayAction)) {
-                FerrexActionButton(label = action.label, role = FerrexActionRole.Primary, onClick = { callbacks.onAction(action) },
-                    enabled = canPlay, testTag = "phone-detail-playback", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-            }
-        }
-        composition.onSave?.let { save ->
-            if (!canPlay) FerrexActionButton(label = "Save", role = FerrexActionRole.Primary, onClick = save,
-                enabled = composition.saveEnabled, testTag = "detail-save", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
-            else IconButton(onClick = save, enabled = composition.saveEnabled,
-                modifier = Modifier.size(48.dp).testTag("detail-save").semantics { contentDescription = "Save to collection" }) {
-                BrowseIcon("collections", tint = if (composition.saveEnabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
-            }
-        }
-        watch?.let { action ->
-            IconButton(onClick = { callbacks.onAction(action) }, enabled = action.enabled,
-                modifier = Modifier.size(48.dp).testTag("phone-detail-watch").semantics { contentDescription = action.label }) {
-                PhoneDetailWatchIcon(checked = action.kind == DetailPageActionKind.MarkWatched,
-                    color = if (action.enabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
-            }
-        }
-        if (overflow.isNotEmpty() || composition.secondaryActions.isNotEmpty()) Box {
-            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp).testTag("phone-detail-more")
-                .semantics { contentDescription = "More detail actions" }) { BrowseIcon("more") }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                composition.secondaryActions.forEach { action ->
-                    DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled,
-                        onClick = { menuOpen = false; action.onAction() }, modifier = Modifier.testTag(action.testTag))
-                }
-                overflow.forEach { action ->
-                    DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled,
-                        onClick = { menuOpen = false; callbacks.onAction(action) },
-                        modifier = Modifier.testTag(DetailPrimitivePresenter.action(pageKey, action, DetailSurfaceInteractionMode.PhoneTouch).testTag))
-                }
-            }
-        }
-    }
-}
-
-/** Same 24-unit stroke language as the approved header icons. */
-@Composable
-private fun PhoneDetailWatchIcon(checked: Boolean, color: Color) {
-    Canvas(Modifier.size(20.dp)) {
-        scale(size.width / 24f, size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
-            drawCircle(color, radius = 9f, center = androidx.compose.ui.geometry.Offset(12f, 12f), style = Stroke(1.6f))
-            if (checked) drawPath(Path().apply { moveTo(7f, 12f); lineTo(10f, 15f); lineTo(17f, 8f) }, color,
-                style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-    }
-}
 
 /** Phone-only card material. Identity/order and activation stay with the shared page/presenter. */
 @Composable

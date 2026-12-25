@@ -15,8 +15,12 @@ import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.tv.navigation.TvShellNavigation
 import com.ferrex.presentation.core.BackAction
 import com.ferrex.presentation.core.BackSource
+import com.ferrex.presentation.core.BarPlace
+import com.ferrex.presentation.core.CouchDirection
+import com.ferrex.presentation.core.CouchRowFact
 import com.ferrex.presentation.core.NavDestination
 import com.ferrex.presentation.core.RestoreState
+import com.ferrex.presentation.core.SectionKind
 import com.ferrex.presentation.core.ViewportAnchor
 import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
@@ -78,11 +82,18 @@ class TvDetailReturnTest {
         authorities.value = ContentAccessState("http://server", "user", grant, 1)
     }
 
-    /** What a user leaves on a detail frame: a focused action and a scrolled page. */
-    private fun TvShellNavigation.leaveDetail(frame: ULong, surface: String, item: String, scroll: Int) {
-        details.focus(frame).record(surface, item)
+    /** What a user leaves on a detail frame: a focused control and a scrolled page. */
+    private fun TvShellNavigation.leaveDetail(frame: ULong, focus: String, scroll: Int) {
+        details.couch(frame).apply { show(rows); restore(focus) }
         runBlocking { details.scroll(frame).scrollTo(scroll) }
     }
+
+    /** A series page's rows, as the page shows them. */
+    private val rows = listOf(
+        CouchRowFact.Bar(listOf(BarPlace.PRIMARY, BarPlace.START_OVER, BarPlace.SAVE, BarPlace.TOGGLE)),
+        CouchRowFact.Section(SectionKind.SEASONS, 3u, 0u, null),
+        CouchRowFact.Section(SectionKind.EPISODES, 12u, 0u, null),
+    )
 
     private fun TvShellNavigation.detail(): TvHomeChild.Detail = child as TvHomeChild.Detail
 
@@ -110,7 +121,7 @@ class TvDetailReturnTest {
         val detail = shell.detail()
         assertEquals(movie, detail.route)
         assertEquals(grid, nav.view.below?.id)
-        shell.leaveDetail(detail.frame, "actions", "resume", 120)
+        shell.leaveDetail(detail.frame, "bar|1", 120)
 
         val layer = nav.playStarted(nav.caller)
         assertNotNull(layer)
@@ -120,7 +131,7 @@ class TvDetailReturnTest {
         assertNull(nav.playback)
         assertEquals("the same Details frame", detail, shell.child)
         assertEquals(120, shell.details.scroll(detail.frame).value)
-        assertEquals("actions|resume", shell.details.focusKey(detail.frame))
+        assertEquals("bar|1", shell.details.focusKey(detail.frame))
 
         assertEquals(BackAction.POP_FRAME, nav.view.systemBack)
         shell.back(BackSource.SYSTEM)
@@ -166,11 +177,11 @@ class TvDetailReturnTest {
         nav.selectDestination(NavDestination.LIBRARIES)
         assertTrue(nav.openDetail(nav.caller, route(BrowseMediaType.Series, "series")))
         val series = shell.detail()
-        shell.leaveDetail(series.frame, "seasons", "season-1", 300)
+        shell.leaveDetail(series.frame, "seasons|1", 300)
         val seriesCaller = nav.caller
         assertTrue(nav.openDetail(nav.caller, route(BrowseMediaType.Season, "season")))
         val season = shell.detail()
-        shell.leaveDetail(season.frame, "episodes", "episode-8", 420)
+        shell.leaveDetail(season.frame, "episodes|8", 420)
         val rail = LazyListState(7, 19)
         shell.details.rails(season.frame)["episodes"] = rail
         assertTrue(nav.openDetail(nav.caller, route(BrowseMediaType.Episode, "episode")))
@@ -178,12 +189,12 @@ class TvDetailReturnTest {
 
         shell.back(BackSource.SYSTEM)
         assertEquals(season, shell.child)
-        assertEquals("episodes|episode-8", shell.details.focusKey(season.frame))
+        assertEquals("episodes|8", shell.details.focusKey(season.frame))
         assertEquals(420, shell.details.scroll(season.frame).value)
         assertSame(rail, shell.details.rails(season.frame)["episodes"])
         shell.back(BackSource.EXPLICIT)
         assertEquals(series, shell.child)
-        assertEquals("seasons|season-1", shell.details.focusKey(series.frame))
+        assertEquals("seasons|1", shell.details.focusKey(series.frame))
         assertEquals(300, shell.details.scroll(series.frame).value)
         shell.back(BackSource.SYSTEM)
         assertEquals(TvHomeChild.Grid, shell.child)
@@ -231,7 +242,7 @@ class TvDetailReturnTest {
         val grid = first.navigation.view.top.id
         assertTrue(first.navigation.openDetail(first.navigation.caller, movie))
         val detail = first.detail()
-        first.leaveDetail(detail.frame, "actions", "play", 260)
+        first.leaveDetail(detail.frame, "episodes|7", 260)
         first.details.rails(detail.frame)["cast"] = LazyListState(3, 5)
         val state = saved.savedStateProvider().saveState()
         owners.clear() // The process dies.
@@ -246,7 +257,7 @@ class TvDetailReturnTest {
         release.complete(Unit); runCurrent()
         assertEquals(RestoreState.IDLE, second.navigation.restore)
         assertEquals(detail, second.child)
-        assertEquals("actions|play", second.details.focusKey(detail.frame))
+        assertEquals("episodes|7", second.details.focusKey(detail.frame))
         assertEquals(260, second.details.scroll(detail.frame).value)
         assertEquals(3, second.details.rails(detail.frame).getValue("cast").firstVisibleItemIndex)
         second.back(BackSource.SYSTEM)
@@ -301,17 +312,23 @@ class TvDetailReturnTest {
         assertNull("signing out clears the stored stack", saved.get<String>(TvShellNavigation.NAVIGATION_KEY))
     }
 
-    /** A transient Back focus during an entry restoration cannot replace the focus key that crosses. */
-    @Test fun transientLoadingBackCannotReplaceTheFocusKeyDuringRestoration() {
+    /** A page restored from storage loads first: its Retry cannot replace the stored place, only the remote can. */
+    @Test fun aStoredPlaceWaitsForItsRowAndTheRemoteOverridesIt() {
         val visits = TvDetailVisitRetention()
-        val focus = visits.focus(5uL)
-        focus.record("actions", "play")
-        val entry = focus.beginEntry()
-        entry.expect(focus.state.lastTarget(focus.screen)!!)
-        focus.record("back", "back")
-        assertEquals("actions|play", visits.focusKey(5uL))
-        focus.cancelPendingFocusForNavigation()
-        assertEquals("back|back", visits.focusKey(5uL))
+        visits.restore(5uL, null, "episodes|7")
+        val page = visits.couch(5uL)
+        page.show(listOf(CouchRowFact.Bar(emptyList()), CouchRowFact.Notices(1u)))
+        assertEquals("episodes|7", visits.focusKey(5uL))
+        page.show(rows)
+        assertEquals("episodes|7", visits.focusKey(5uL))
+        assertEquals(7u, page.view.focus?.index)
+
+        visits.restore(6uL, null, "episodes|7")
+        val moved = visits.couch(6uL)
+        moved.show(listOf(CouchRowFact.Bar(listOf(BarPlace.PRIMARY, BarPlace.SAVE))))
+        moved.move(CouchDirection.RIGHT)
+        moved.show(rows)
+        assertEquals("the remote moved on before the row came back", "bar|2", visits.focusKey(6uL))
     }
 
     @Test fun recreatedRootViewportsKeepCardIdentityAndRejectAnotherAuthority() {

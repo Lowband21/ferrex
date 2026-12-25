@@ -48,7 +48,7 @@ final class DetailPagePlannerTests: XCTestCase {
         XCTAssertEqual(plan.facts.playback, .episodes(next: .recorded(row: row), nextIsFirst: false, hasFirst: true,
                                                       serverResume: true, completed: false, progress: .ready))
         let view = detailPageView(facts: plan.facts)
-        XCTAssertEqual(view.actions.map(\.label.en), ["Resume · 10:00", "Start over"])
+        XCTAssertEqual(view.actions.map(\.label.en), ["Resume · 10:00", "Start series over"])
         XCTAssertEqual(plan.targets.next?.target, .media(media: F.episodeKey(1, 3), progress: .recorded(row: row)))
         XCTAssertEqual(plan.targets.next?.coordinates, DetailEpisodeCoordinates(season: 1, episode: 3))
         XCTAssertEqual(plan.targets.first?.target, .media(media: F.episodeKey(1, 1), progress: .recorded(
@@ -59,7 +59,9 @@ final class DetailPagePlannerTests: XCTestCase {
         XCTAssertEqual(selector.seasons.map(\.label), ["Season 1", "Season 2", "Specials"], "Specials sort last")
         XCTAssertEqual(selector.seasons.map(\.badge), ["2 of 3 watched", nil, nil])
         XCTAssertEqual(selector.selected, F.season1Key, "The next episode's season is selected")
-        XCTAssertEqual(detailPageView(facts: selector.facts).actions.map(\.label.en), ["Resume · 10:00", "Start over"])
+        XCTAssertEqual(detailPageView(facts: selector.facts).actions.map(\.label.en), ["Resume · 10:00", "Start season over"])
+        XCTAssertEqual(selector.targets.first?.target, plan.targets.first?.target)
+        XCTAssertEqual(selector.watchTarget, .season(F.season1Key, series: F.seriesKey))
 
         let episodes = try XCTUnwrap(plan.content.rails.first { $0.kind == .episodes })
         XCTAssertEqual(episodes.items.map(\.title), ["S1 E1: Chapter 1", "S1 E2: Chapter 2", "S1 E3: Chapter 3"])
@@ -77,7 +79,7 @@ final class DetailPagePlannerTests: XCTestCase {
                                                           readiness: F.online, selection: selection))
         let selector = try XCTUnwrap(plan.content.seasons)
         XCTAssertEqual(selector.selected, F.season2Key)
-        XCTAssertEqual(selector.playable?.target, .media(media: F.episodeKey(2, 1), progress: .absent))
+        XCTAssertEqual(selector.targets.next?.target, .media(media: F.episodeKey(2, 1), progress: .absent))
         XCTAssertEqual(detailPageView(facts: selector.facts).actions.map(\.label.en), ["Play"])
         let episodes = try XCTUnwrap(plan.content.rails.first { $0.kind == .episodes })
         XCTAssertEqual(episodes.items.map(\.id), [F.episodeKey(2, 1), F.episodeKey(2, 2)])

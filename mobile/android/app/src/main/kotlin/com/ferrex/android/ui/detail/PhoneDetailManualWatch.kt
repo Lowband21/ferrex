@@ -71,9 +71,11 @@ internal fun phoneDetailManualWatch(page: DetailPageModel, presentation: GlobalW
             else -> WatchKnowledge.Unavailable
         },
         pending = phase == ManualWatchPhase.Sending,
-        // The toggle needs a settled record and its callback for the direction Rust picks.
-        manual = dispatchAvailable && known != null && displayed != null && !displayed.loading &&
-            (if (known.isWatched) displayed.markUnwatched else displayed.markWatched) != null,
+        // The toggle needs a settled record and its callback for the direction Rust picks. While the
+        // record is first read, Rust shows it waiting in its place.
+        manual = dispatchAvailable && (known == null && presentation?.loading == true ||
+            known != null && displayed != null && !displayed.loading &&
+            (if (known.isWatched) displayed.markUnwatched else displayed.markWatched) != null),
         clear = false,
         undo = dispatchAvailable && displayed?.undo != null,
         failedWrite = dispatchAvailable && phase == ManualWatchPhase.RecoveryRequired && displayed?.recover != null,

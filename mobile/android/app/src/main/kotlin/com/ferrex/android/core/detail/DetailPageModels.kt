@@ -340,6 +340,11 @@ data class DetailRailItem(
     val playbackContract: PlaybackRouteContract? = null,
     val playLabel: String? = null,
     val selected: Boolean = false,
+    /** An episode's number and name, where its season is already named beside it. */
+    val shortTitle: String? = null,
+    val runtimeMinutes: Int? = null,
+    /** A season's watched episodes, and how many it has. */
+    val watchedOf: Pair<Int, Int>? = null,
 )
 
 data class DetailImagePrefetchPolicy(
@@ -364,7 +369,8 @@ data class DetailImagePrefetchPlan(
 )
 
 object DetailPageMapper {
-    private fun presentationKey(id: String): String = runCatching { java.util.UUID.fromString(id) }.getOrElse {
+    /** [id] as the UUID the shared controllers name media by. */
+    internal fun presentationKey(id: String): String = runCatching { java.util.UUID.fromString(id) }.getOrElse {
         java.util.UUID.nameUUIDFromBytes(id.toByteArray())
     }.toString()
 
@@ -961,13 +967,22 @@ object DetailPageMapper {
         val seasonTarget = com.ferrex.android.core.playback.episodeRowIndex(com.ferrex.android.core.playback.nextEpisodeOf(selectedRows, null))?.let(selectedEpisodes::getOrNull)
             ?: selectedEpisodes.firstOrNull { it.seasonNumber == 0 }
         val seasonProgress = seasonTarget?.let { watchState.mediaProgress(it.id) }
-        val seasonFacts = DetailPageActions.facts(DetailKind.SEASON, PlaybackFacts.Item(seasonProgress.toProgressFact(), seasonTarget != null),
-            null, networkActionsEnabled, networkActionMessage, emptyList(), emptyList())
-        val seasonPlan = Plan(detailPageView(seasonFacts), seasonFacts, { _, start -> seasonTarget?.let { target -> when (start) {
-            is StartRequest.FromBeginning -> DetailRouteContracts.episodeStartOver(target, result.route)
-            is StartRequest.At -> DetailRouteContracts.episodeResume(target, seasonProgress, result.route)
-            else -> DetailRouteContracts.episodeServerResume(target, result.route)
-        } } }, null, result.route.libraryId, playbackEpisode = seasonTarget, playbackProgress = seasonProgress)
+        val seasonFirst = selectedEpisodes.firstOrNull()
+        val seasonFacts = DetailPageActions.facts(DetailKind.SEASON, PlaybackFacts.Episodes(
+            next = seasonTarget?.let { seasonProgress.toProgressFact() },
+            nextIsFirst = seasonTarget != null && seasonTarget.id == seasonFirst?.id,
+            hasFirst = seasonFirst != null,
+            serverResume = false,
+            completed = selectedEpisodes.isNotEmpty() && selectedRows.all { it.watch == EpisodeWatch.COMPLETED },
+            progress = EpisodeProgress.Ready,
+        ), null, networkActionsEnabled, networkActionMessage, emptyList(), emptyList())
+        val seasonPlan = Plan(detailPageView(seasonFacts), seasonFacts, { subject, start ->
+            (if (subject == PlaySubject.FIRST) seasonFirst else seasonTarget)?.let { target -> when (start) {
+                is StartRequest.FromBeginning -> DetailRouteContracts.episodeStartOver(target, result.route)
+                is StartRequest.At -> DetailRouteContracts.episodeResume(target, seasonProgress, result.route)
+                else -> DetailRouteContracts.episodeServerResume(target, result.route)
+            } }
+        }, null, result.route.libraryId, playbackEpisode = seasonTarget, playbackProgress = seasonProgress)
         val selectedStatus = selectedSeason?.seasonNumber?.let { seriesStatus?.seasons?.get(it) }
         val seasonWatchFacts = aggregateWatch(series.tmdbId, selectedStatus?.isCompleted,
             seriesStatus?.pendingMutation == true, selectedStatus?.total, selectedStatus?.watched ?: 0,
@@ -1406,6 +1421,7 @@ object DetailPageMapper {
                     subtitle = seasonSubtitle(season, status),
                     badge = status?.let { com.ferrex.presentation.ffi.watchBadge(it.watched.toUInt(), it.total.toUInt(), it.inProgress.toUInt()) },
                     progress = status?.let { if (it.total > 0) it.watched.toFloat() / it.total.toFloat() else 0f },
+                    watchedOf = status?.takeIf { it.total > 0 }?.let { it.watched to it.total },
                     art = artFor(
                         key = seasonArtKey(season),
                         fallbackPath = season.images.posterFallbackPath,
@@ -1488,7 +1504,7 @@ object DetailPageMapper {
             return DetailRail(
                 stableKey = stableKey,
                 kind = DetailRailKind.SiblingEpisodes,
-                title = "More from season ${currentEpisode.seasonNumber}",
+                title = "More from Season ${currentEpisode.seasonNumber}",
                 state = DetailRailState.Unavailable,
                 cardKind = DetailRailCardKind.Still,
                 activationPolicy = DetailRailActivationPolicy.Play,
@@ -1499,7 +1515,7 @@ object DetailPageMapper {
         return DetailRail(
             stableKey = stableKey,
             kind = DetailRailKind.SiblingEpisodes,
-            title = "More from season ${currentEpisode.seasonNumber}",
+            title = "More from Season ${currentEpisode.seasonNumber}",
             state = DetailRailState.Available,
             cardKind = DetailRailCardKind.Still,
             activationPolicy = DetailRailActivationPolicy.Play,
@@ -1534,6 +1550,8 @@ object DetailPageMapper {
         return DetailRailItem(
             stableId = episode.id,
             title = "S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.title}",
+            shortTitle = "${episode.episodeNumber}. ${episode.title}",
+            runtimeMinutes = episode.runtimeMinutes,
             subtitle = episode.overview ?: episode.airDate,
             badge = com.ferrex.presentation.ffi.watchBadge(if (watched) 1u else 0u, 1u, if (ratio != null && ratio > 0f && !watched) 1u else 0u),
             progress = ratio,
@@ -1742,10 +1760,12 @@ object DetailPageMapper {
         movie.tmdbId?.let { add(DetailFactItem("TMDB", it.toString(), DetailTone.Muted)) }
     }
 
+    private fun counted(count: Int, noun: String): String = if (count == 1) "1 $noun" else "$count ${noun}s"
+
     private fun seriesMetadata(series: SeriesDetail, status: WatchSeriesStatus?): List<DetailMetadataItem> = buildList {
         series.firstAirDate?.take(4)?.let { add(DetailMetadataItem(it)) }
-        (series.availableSeasons ?: series.numberOfSeasons)?.let { add(DetailMetadataItem("$it season(s)")) }
-        (series.availableEpisodes ?: series.numberOfEpisodes)?.let { add(DetailMetadataItem("$it episode(s)")) }
+        (series.availableSeasons ?: series.numberOfSeasons)?.let { add(DetailMetadataItem(counted(it, "season"))) }
+        (series.availableEpisodes ?: series.numberOfEpisodes)?.let { add(DetailMetadataItem(counted(it, "episode"))) }
         series.contentRating?.let { add(DetailMetadataItem(it)) }
         series.voteAverage?.let { add(DetailMetadataItem("★ ${"%.1f".format(it)}", DetailTone.Warning, DetailMetadataKind.AudienceRating)) }
         status?.let { add(seriesWatchMetadata(it)) }
@@ -1761,7 +1781,7 @@ object DetailPageMapper {
 
     private fun seasonMetadata(season: SeasonDetail, status: WatchSeasonStatus?): List<DetailMetadataItem> = buildList {
         season.airDate?.take(4)?.let { add(DetailMetadataItem(it)) }
-        season.episodeCount?.let { add(DetailMetadataItem("$it episode(s)")) }
+        season.episodeCount?.let { add(DetailMetadataItem(counted(it, "episode"))) }
         season.runtimeMinutes?.let { add(DetailMetadataItem("$it min")) }
         status?.let { add(DetailMetadataItem(seasonBadge(it), if (it.isCompleted) DetailTone.Success else DetailTone.Accent, DetailMetadataKind.WatchState)) }
     }
@@ -1963,7 +1983,7 @@ object DetailPageMapper {
     }
 
     private fun seasonSubtitle(season: SeasonDetail, status: WatchSeasonStatus?): String = buildList {
-        (season.episodeCount ?: status?.total)?.let { add("$it episode(s)") }
+        (season.episodeCount ?: status?.total)?.let { add(counted(it, "episode")) }
         season.airDate?.take(4)?.let { add(it) }
         season.runtimeMinutes?.let { add("$it min") }
     }.joinToString(" • ").ifBlank { "Season ${season.seasonNumber}" }

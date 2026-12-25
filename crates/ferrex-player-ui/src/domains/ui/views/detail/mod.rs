@@ -73,7 +73,7 @@ pub use components::{
     view_technical_section,
 };
 pub use layout::{
-    DetailActionClusterLayout, DetailArtAspect, DetailArtLayout, DetailAxis,
+    DetailActionClusterLayout, DetailArtAspect, DetailArtLayout,
     DetailBackdropLayout, DetailComposition, DetailControlShelf,
     DetailForegroundLayout, DetailForegroundRect, DetailForegroundStage,
     DetailHeroArtAnchor, DetailInterfaceMode, DetailLayoutInput,

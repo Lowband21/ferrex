@@ -1,0 +1,91 @@
+package com.ferrex.android.ui.detail
+
+import android.app.Application
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.ferrex.android.core.auth.AuthenticatedConnectionUi
+import com.ferrex.android.core.detail.DetailLoadResult
+import com.ferrex.android.core.detail.SampleDetails
+import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.watch.BulkWatchScope
+import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.theme.FerrexTheme
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.watch.BulkWatchActions
+import com.ferrex.android.ui.watch.LocalBulkWatchActions
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+
+/** The production phone page's watch controls, tapped. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class, qualifiers = "w360dp-h780dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class PhoneDetailWatchBarTest {
+    private val sample = SampleDetails()
+    private var saves = 0
+    private val played = mutableListOf<PlaybackRouteContract>()
+    private val marked = mutableListOf<Pair<BulkWatchScope, Boolean>>()
+
+    private fun visit(result: DetailLoadResult, steps: RenderedScreen.() -> Unit) =
+        RenderedScreen(1080, 2340, television = false) { Page(result) }.use(steps)
+
+    /** A series and the season shown under it have the same controls in the same places, each acting on its own. */
+    @Test(timeout = 120_000) fun aSeriesAndItsSeasonHaveTheSameBar() = visit(sample.series()) {
+        picture("phone-series")
+        for (row in listOf("phone-detail", "phone-season")) {
+            assertStarts("Resume S2 E3 · 18:24", says("$row-playback"))
+            assertFalse("a narrow phone names what it plays in full", cut("$row-playback"))
+            assertNotNull("everything else waits in one menu", says("$row-more"))
+        }
+        assertStarts("Mark series watched", says("phone-detail-watch"))
+        assertStarts("Mark season watched", says("phone-season-watch"))
+        tap("phone-season-watch"); tap("phone-detail-watch")
+        assertEquals(listOf(BulkWatchScope.Season(sample.season(2)), BulkWatchScope.Series(SampleDetails.SERIES)).map { it to true }, marked)
+        tap("phone-season-playback"); tap("phone-detail-playback")
+        assertEquals(List(2) { sample.episodeId(2, 3) }, played.map { it.logicalMediaId })
+    }
+
+    /** A movie's bar plays and saves in one tap; an episode, which is not saved on its own, offers no Save. */
+    @Test(timeout = 120_000) fun saveIsOnlyWhereSomethingCanBeSaved() {
+        visit(sample.movie()) {
+            picture("phone-movie")
+            assertStarts("Resume · 42:00", says("phone-detail-playback"))
+            tap("detail-save")
+            assertEquals(1, saves)
+        }
+        visit(sample.episodePage()) {
+            picture("phone-episode")
+            assertStarts("Resume S2 E3 · 18:24", says("phone-detail-playback"))
+            assertNull(says("detail-save"))
+        }
+    }
+
+    private fun assertStarts(expected: String, actual: String?) = assertTrue("expected $expected, not $actual", actual?.startsWith(expected) == true)
+
+    @Composable
+    private fun Page(result: DetailLoadResult) = FerrexTheme {
+        // The app's own surface colours its text; here the page stands alone.
+        CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text, LocalBulkWatchActions provides BulkWatchActions(null, true) { scope, watched -> marked += scope to watched }) {
+            PhoneDetailScreen(
+                detailResult = result, watchState = sample.watching(), imageResolutions = sample.art, imageLoaderAvailable = true,
+                imageLoader = sample.loader, scope = sample.scope, preparedPlaybackContract = null,
+                connectionStatus = AuthenticatedConnectionUi(true, false, false, "", "", "Retry", false, true, null), actionNotice = null,
+                onBack = {}, onRetryConnection = {}, onRetryCacheSync = {}, onClearSelectedCache = {}, onClearAllCache = {}, onChangeServer = {},
+                onResetConnection = {}, onRetryWatch = {}, onRetryEpisodes = {}, onClearProgress = {}, onMarkMovieWatched = { _, _ -> },
+                onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> }, onPlaybackContract = { played += it },
+                onSave = if (result is DetailLoadResult.Episode) null else ({ saves++; Unit }), callerLabel = "library",
+            )
+        }
+    }
+}

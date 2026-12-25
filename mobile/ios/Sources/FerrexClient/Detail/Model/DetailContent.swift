@@ -163,14 +163,15 @@ struct DetailSeasonChip: Hashable, Sendable, Identifiable {
     var selected: Bool
 }
 
-/// A series page's season picker and the selected season's Play.
+/// A series page's season picker and the selected season's own controls.
 struct DetailSeasonSelector: Hashable, Sendable {
     var seasons: [DetailSeasonChip]
     var selected: MediaKey
     var selectedLabel: String
-    /// The selected season's playback, shown to its own `DetailPageHandle`.
+    /// The selected season's playback and watch state, shown to its own `DetailPageHandle`.
     var facts: DetailFacts
-    var playable: DetailPlayable?
+    var targets: DetailPlayTargets
+    var watchTarget: DetailWatchTarget?
 }
 
 struct DetailWatchSummary: Hashable, Sendable {

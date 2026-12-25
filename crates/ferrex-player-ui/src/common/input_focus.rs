@@ -404,6 +404,117 @@ pub fn measure_reveal(
         },
     ))
 }
+/// Measure the rows a ten-foot details page keeps on screen (`rows`, the first
+/// and last; none for the top of the page) and the control that has focus, and
+/// answer with the shared rule's scroll position.
+pub fn measure_rows(
+    state: &State,
+    rows: Option<(Id, Id)>,
+    focus: Id,
+    scrollable: Id,
+    margin: f32,
+) -> Task<RevealMeasurement> {
+    let Some(window) = state.windows.get(WindowKind::Main) else {
+        return Task::none();
+    };
+    let generation = state.focus.input_generation();
+    iced::advanced::widget::operate(operation::scope(
+        scope_id(window, generation),
+        MeasureRows {
+            rows,
+            focus,
+            scrollable,
+            margin,
+            window,
+            generation,
+            bounds: [None; 3],
+            region: None,
+        },
+    ))
+}
+struct MeasureRows {
+    rows: Option<(Id, Id)>,
+    focus: Id,
+    scrollable: Id,
+    margin: f32,
+    window: window::Id,
+    generation: u64,
+    /// The first row's, the last row's and the focused control's.
+    bounds: [Option<Rectangle>; 3],
+    region: Option<(Rectangle, Rectangle, iced::Vector)>,
+}
+impl Operation<RevealMeasurement> for MeasureRows {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn Operation<RevealMeasurement>),
+    ) {
+        operate(self);
+    }
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        let Some(id) = id else { return };
+        if let Some((first, last)) = &self.rows {
+            if id == first {
+                self.bounds[0] = Some(bounds);
+            }
+            if id == last {
+                self.bounds[1] = Some(bounds);
+            }
+        }
+        if *id == self.focus {
+            self.bounds[2] = Some(bounds);
+        }
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: iced::Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&self.scrollable) {
+            self.region = Some((bounds, content, translation));
+        }
+    }
+    fn finish(&self) -> operation::Outcome<RevealMeasurement> {
+        use ferrex_presentation::couch_detail::{CouchSpan, scroll_to};
+        let (Some((viewport, content, translation)), [first, last, focus]) =
+            (self.region, self.bounds)
+        else {
+            return operation::Outcome::None;
+        };
+        let span = |from: Rectangle, to: Rectangle| CouchSpan {
+            top: f64::from(from.y - content.y),
+            bottom: f64::from(to.y + to.height - content.y),
+        };
+        let rows = match (&self.rows, first.zip(last)) {
+            (None, _) => CouchSpan::default(),
+            (Some(_), Some((first, last))) => span(first, last),
+            (Some(_), None) => return operation::Outcome::None,
+        };
+        let Some(focus) = focus.map(|focus| span(focus, focus)) else {
+            return operation::Outcome::None;
+        };
+        let y = scroll_to(
+            rows,
+            focus,
+            f64::from(viewport.height),
+            f64::from(self.margin),
+        )
+        .round() as f32;
+        if !y.is_finite() {
+            return operation::Outcome::None;
+        }
+        operation::Outcome::Some(RevealMeasurement {
+            window: self.window,
+            generation: self.generation,
+            y: y.clamp(0.0, (content.height - viewport.height).max(0.0)),
+            viewport_height: viewport.height,
+            x: translation.x,
+            viewport_width: viewport.width,
+        })
+    }
+}
 struct MeasureReveal {
     target: Id,
     scrollable: Id,

@@ -207,7 +207,7 @@ enum DetailPagePlanner {
                             factItem("TMDB", series.tmdbID.map(String.init))]),
             rails: rails, parents: [],
             seasons: selectedSeason.flatMap { season in
-                seasonSelector(ordered, selected: season, episodes: seasonEpisodes, seriesWatch: seriesWatch, input)
+                seasonSelector(series, ordered, selected: season, episodes: seasonEpisodes, seriesWatch: seriesWatch, input)
             },
             notices: notices(input, episodes: episodesMessage),
             aggregateWatch: seriesSummary(series, seriesWatch?.counts), missingMessage: nil)
@@ -230,46 +230,31 @@ enum DetailPagePlanner {
         })
     }
 
-    /// The selected season's chips and its own Play: the next episode of that
-    /// season by Rust's rule, else its first Special.
-    private static func seasonSelector(_ seasons: [DetailSeason], selected: DetailSeason, episodes: [DetailEpisode],
-                                       seriesWatch: DetailSeriesWatch?, _ input: DetailPlanInput) -> DetailSeasonSelector? {
+    /// The season chips, and the selected season's own playback and watch state.
+    private static func seasonSelector(_ series: DetailSeries, _ seasons: [DetailSeason], selected: DetailSeason,
+                                       episodes: [DetailEpisode], seriesWatch: DetailSeriesWatch?, _ input: DetailPlanInput) -> DetailSeasonSelector? {
         guard let selectedKey = DetailKey.canonical(selected.id) else { return nil }
-        let playable = keyed(episodes).filter { $0.episode.playable }
-        let pick = nextEpisode(rows(playable, input.watch), server: nil)
-        let target = pick.flatMap { key in playable.first(where: { $0.key == key }) }
-            ?? playable.first(where: { $0.episode.seasonNumber == 0 })
-        let fact = target.map { episodeFact($0.key, input.watch) } ?? .absent
-        let playableTarget = target.flatMap { target in
-            subject(target.episode, target.key).map {
-                DetailPlayable(target: .media(media: target.key, progress: fact), subject: $0, title: target.episode.title,
-                               coordinates: coordinates(target.episode), progress: fact)
-            }
-        }
+        let counts = seriesWatch?.seasons[selected.number]
+        let (playback, targets) = seasonPlayback(episodes, counts: counts, input.watch)
         let chips = seasons.compactMap { season -> DetailSeasonChip? in
             guard let key = DetailKey.canonical(season.id) else { return nil }
             return DetailSeasonChip(id: key, label: seasonLabel(number: season.number),
                                     badge: seriesWatch?.seasons[season.number].flatMap(badge), selected: key == selectedKey)
         }
-        let facts = DetailFacts(kind: .season, playback: .item(progress: fact, playable: target != nil), watch: nil,
+        let facts = DetailFacts(kind: .season, playback: playback, watch: aggregateWatch(series, counts: counts, input.watch),
                                 save: nil, readiness: input.readiness, policy: policy, mpv: false, recovery: [], sections: [])
         return DetailSeasonSelector(seasons: chips, selected: selectedKey, selectedLabel: seasonLabel(number: selected.number),
-                                    facts: facts, playable: playableTarget)
+                                    facts: facts, targets: targets,
+                                    watchTarget: DetailKey.canonical(series.id).map { .season(selectedKey, series: $0) })
     }
 
-    // MARK: Season
-
-    private static func seasonPlan(_ season: DetailSeason, _ series: DetailSeries?, _ episodes: [DetailEpisode],
-                                   _ input: DetailPlanInput) -> DetailPlan {
-        let snapshot = input.watch
-        let seasonKey = DetailKey.canonical(season.id)
-        let seriesKey = series.flatMap { DetailKey.canonical($0.id) }
-            ?? episodes.lazy.compactMap { DetailKey.canonical($0.series) }.first
-        let seriesItem = seriesKey.map { ItemKey(kind: .series, media: $0, series: nil, library: series?.library) }
-        let ordered = episodes.sorted { ($0.seasonNumber, $0.episodeNumber) < ($1.seasonNumber, $1.episodeNumber) }
+    /// A season's playback: its next episode by Rust's rule, else its first
+    /// Special, and its first episode to start over from. D12: Play waits for
+    /// the season's progress, and plays from the beginning when it could not
+    /// be read.
+    private static func seasonPlayback(_ ordered: [DetailEpisode], counts: DetailWatchCounts?,
+                                       _ snapshot: DetailWatchSnapshot) -> (PlaybackFacts, DetailPlayTargets) {
         let playable = keyed(ordered).filter { $0.episode.playable }
-        // D12: Play waits for the season's progress, and plays from the
-        // beginning when it could not be read.
         let progress: EpisodeProgress
         switch snapshot.availability {
         case .ready: progress = .ready
@@ -282,17 +267,30 @@ enum DetailPagePlanner {
             let pick = nextEpisode(rows(playable, snapshot), server: nil)
             chosen = pick.flatMap { key in playable.first(where: { $0.key == key }) } ?? playable.first(where: { $0.episode.seasonNumber == 0 })
         }
+        func target(_ keyed: Keyed?) -> DetailPlayable? {
+            guard let keyed, let subject = subject(keyed.episode, keyed.key) else { return nil }
+            let fact = episodeFact(keyed.key, snapshot)
+            return DetailPlayable(target: .media(media: keyed.key, progress: fact), subject: subject, title: keyed.episode.title,
+                                  coordinates: coordinates(keyed.episode), progress: fact)
+        }
         var targets = DetailPlayTargets()
-        if let chosen, let subject = subject(chosen.episode, chosen.key) {
-            let fact = episodeFact(chosen.key, snapshot)
-            targets.next = DetailPlayable(target: .media(media: chosen.key, progress: fact), subject: subject,
-                                          title: chosen.episode.title, coordinates: coordinates(chosen.episode), progress: fact)
-        }
-        if let first, let subject = subject(first.episode, first.key) {
-            let fact = episodeFact(first.key, snapshot)
-            targets.first = DetailPlayable(target: .media(media: first.key, progress: fact), subject: subject,
-                                           title: first.episode.title, coordinates: coordinates(first.episode), progress: fact)
-        }
+        targets.next = target(chosen)
+        targets.first = target(first)
+        return (.episodes(next: targets.next?.progress, nextIsFirst: chosen != nil && chosen?.key == first?.key,
+                          hasFirst: first != nil, serverResume: false, completed: counts?.completed ?? false,
+                          progress: progress), targets)
+    }
+
+    // MARK: Season
+
+    private static func seasonPlan(_ season: DetailSeason, _ series: DetailSeries?, _ episodes: [DetailEpisode],
+                                   _ input: DetailPlanInput) -> DetailPlan {
+        let snapshot = input.watch
+        let seasonKey = DetailKey.canonical(season.id)
+        let seriesKey = series.flatMap { DetailKey.canonical($0.id) }
+            ?? episodes.lazy.compactMap { DetailKey.canonical($0.series) }.first
+        let seriesItem = seriesKey.map { ItemKey(kind: .series, media: $0, series: nil, library: series?.library) }
+        let ordered = episodes.sorted { ($0.seasonNumber, $0.episodeNumber) < ($1.seasonNumber, $1.episodeNumber) }
         let missing = ordered.isEmpty ? "No episodes are cached for this season. Retry to refresh the series." : nil
         let rail: DetailRail
         if let missing {
@@ -303,10 +301,8 @@ enum DetailPagePlanner {
             })
         }
         let counts = snapshot.series?.seasons[season.number]
-        let facts = pageFacts(.season, .episodes(next: targets.next?.progress, nextIsFirst: chosen != nil && chosen?.key == first?.key,
-                                             hasFirst: first != nil, serverResume: false,
-                                             completed: counts?.completed ?? false, progress: progress),
-                          watch: aggregateWatch(series, counts: counts, snapshot), rails: [rail], input)
+        let (playback, targets) = seasonPlayback(ordered, counts: counts, snapshot)
+        let facts = pageFacts(.season, playback, watch: aggregateWatch(series, counts: counts, snapshot), rails: [rail], input)
         var parents: [DetailParentLink] = []
         if let seriesItem, let seasonKey {
             parents = detailParentActions(facts: DetailParents(series: seriesItem.media, seriesTitle: series?.title ?? "Series",
@@ -484,7 +480,7 @@ enum DetailPagePlanner {
         var known = false
         if case .known = knowledge { known = true }
         return WatchFacts(knowledge: knowledge, pending: snapshot.pending || progress?.pendingMutation == true,
-                          manual: snapshot.manual && known, clear: snapshot.clear, undo: snapshot.undo,
+                          manual: snapshot.manual && (known || knowledge == .loading), clear: snapshot.clear, undo: snapshot.undo,
                           failedWrite: snapshot.failedWrite)
     }
 
