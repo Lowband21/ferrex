@@ -1,6 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.ferrex.android.core.playback
 
+import android.media.AudioDeviceInfo
 import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -52,6 +53,28 @@ class FerrexRenderersFactoryTest {
         // ExoPlayer releases renderers through this call; it must reach the audio sink's owner.
         gated.release()
         assertTrue(platform.released)
+    }
+
+    @Test fun whatTheSpeakersRefuseTheNextFilmKnowsUntilOthersAreConnected() {
+        val receiver = setOf(Speaker(AudioDeviceInfo.TYPE_HDMI, "receiver"))
+        RefusedSound.connected(receiver)
+        RefusedSound.add(MimeTypes.AUDIO_DTS, receiver)
+        // Android names the speakers that are there to every new player, and each film has its own.
+        RefusedSound.connected(receiver)
+        assertTrue(RefusedSound.holds(MimeTypes.AUDIO_DTS))
+        assertFalse(RefusedSound.holds(MimeTypes.AUDIO_AC3))
+        RefusedSound.connected(receiver + Speaker(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "headphones"))
+        assertFalse(RefusedSound.holds(MimeTypes.AUDIO_DTS))
+    }
+
+    @Test @Config(sdk = [28]) fun speakersOnUsbDoNotGetWhatOnlyHdmiTakes() {
+        val tv = setOf(Speaker(AudioDeviceInfo.TYPE_HDMI, "TV"))
+        RefusedSound.connected(tv + Speaker(AudioDeviceInfo.TYPE_USB_HEADSET, "speakers"))
+        assertTrue(RefusedSound.holds(MimeTypes.AUDIO_DTS))
+        assertTrue(RefusedSound.holds(MimeTypes.AUDIO_TRUEHD))
+        assertFalse(RefusedSound.holds(MimeTypes.AUDIO_E_AC3))
+        RefusedSound.connected(tv)
+        assertFalse(RefusedSound.holds(MimeTypes.AUDIO_DTS))
     }
 
     @Test fun theDolbyVisionOfADiscPlaysAsTheHdrPictureInsideIt() {

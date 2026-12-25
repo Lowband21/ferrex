@@ -3,7 +3,10 @@
 package com.ferrex.android.core.playback
 
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaCodecInfo.CodecProfileLevel
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
@@ -30,12 +33,10 @@ import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 
 /** Shared Media3 output readiness and platform-first audio with an audio-only software fallback. */
-internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+internal class FerrexRenderersFactory(private val context: Context) : DefaultRenderersFactory(context) {
     @Volatile var outputReady: Boolean = false
         private set
     @Volatile private var softwareMime: String? = null
-    /** What the speakers in use have refused to take as it is, whatever Android says of them. */
-    @Volatile private var refused = emptySet<String>()
 
     init {
         // Explicitly add only the audio extension. No experimental FFmpeg video renderer.
@@ -47,16 +48,24 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
         setEnableAudioTrackPlaybackParams(true)
         check(FfmpegLibrary.isAvailable()) { "The packaged FFmpeg audio decoder could not be loaded" }
         PlaybackDiagnosticLog.info("Media3Playback", "FFmpeg audio decoder available: ${FfmpegLibrary.getVersion()}")
+        outputChanged()
     }
 
     /** Called only by the current player's bounded, owner-authorized audio recovery. */
     fun preferSoftware(mime: String) { softwareMime = mime }
 
-    /** The next film with such sound would only start twice as well. */
-    fun outputRefused(mime: String) { refused = refused + mime }
+    fun outputRefused(mime: String) = RefusedSound.add(mime, speakers())
 
-    /** Other speakers may take it. */
-    fun outputChanged() { refused = emptySet() }
+    /** Android also says so of the speakers that were there before this player. */
+    fun outputChanged() = RefusedSound.connected(speakers())
+
+    private fun speakers() = runCatching {
+        context.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .map { Speaker(it.type, it.productName.toString()) }.toSet()
+    }.getOrDefault(emptySet())
+
+    /** Whether the packaged decoder has to turn this into sound that every speaker takes. */
+    fun decodesItself(mime: String?) = mime == softwareMime || RefusedSound.holds(mime)
 
     /** A genuinely new prepared item starts with the platform decoder again. */
     fun resetForMediaItem() { softwareMime = null }
@@ -127,7 +136,7 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
             context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
             audioSink, eventHandler, eventListener, out,
         )
-        for (index in first until out.size) out[index] = softwareGated(out[index]) { it == softwareMime || it in refused }
+        for (index in first until out.size) out[index] = softwareGated(out[index], ::decodesItself)
         out += software
     }
 
@@ -140,6 +149,34 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
     ) {
         out += subtitleRenderer(output, outputLooper)
     }
+}
+
+internal data class Speaker(val type: Int, val name: String)
+
+/**
+ * What the speakers in use do not take as it is, whatever Android says of them. A player lasts for one film, and the
+ * next one with such sound would only start, fail and load again as well.
+ */
+internal object RefusedSound {
+    @Volatile private var refused = emptySet<String>()
+    private var speakers = emptySet<Speaker>()
+
+    fun holds(mime: String?) = mime in refused
+
+    @Synchronized fun add(mime: String, by: Set<Speaker>) { connected(by); refused = refused + mime }
+
+    /** Other speakers may take it. */
+    @Synchronized fun connected(now: Set<Speaker>) {
+        if (now == speakers) return
+        speakers = now
+        refused = if (Build.VERSION.SDK_INT < 33 && now.any { it.type in USB }) ONLY_HDMI else emptySet()
+    }
+
+    /** Media goes there as long as one is connected. Before Android 13 the answer is that of HDMI all the same. */
+    private val USB = setOf(AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY)
+
+    /** Without those of Dolby Digital, which a SHIELD decodes for USB speakers. */
+    private val ONLY_HDMI = setOf(MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD, MimeTypes.AUDIO_DTS_X, MimeTypes.AUDIO_DTS_EXPRESS, MimeTypes.AUDIO_TRUEHD)
 }
 
 /**
