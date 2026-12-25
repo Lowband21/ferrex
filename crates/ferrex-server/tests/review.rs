@@ -422,6 +422,13 @@ async fn an_ignored_title_comes_back_whatever_happens(
     }
     desk.rest().await?;
     is_as_before().await?;
+
+    // Somebody wants to hear of all this again.
+    let ignored = desk.wait(Group::Decided, 5).await?;
+    desk.decide(&ignored, Verdict::Undo).await?;
+    desk.wait(Group::Doubtful, 3).await?;
+    desk.wait(Group::Unmatched, 2).await?;
+    assert_eq!(desk.numbers().await?, titles);
     Ok(())
 }
 

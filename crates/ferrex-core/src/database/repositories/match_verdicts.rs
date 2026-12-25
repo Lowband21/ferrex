@@ -724,10 +724,12 @@ impl MatchVerdicts {
     ) -> Result<Vec<Place>> {
         let library = said.library_id.to_uuid();
         let mut tx = self.pool.begin().await?;
+        let mut noticed = 0;
         if said.verdict == Verdict::Ignore {
             let before = said.before.as_ref();
             let problems = before.map(|before| before.problems.as_slice());
-            self.notice_again(&mut tx, problems.unwrap_or_default())
+            noticed = self
+                .notice_again(&mut tx, problems.unwrap_or_default())
                 .await?;
             if said.title.is_some() {
                 title_counts_again(&mut tx, &[said.id]).await?;
@@ -738,6 +740,11 @@ impl MatchVerdicts {
         hold_files(&mut tx, library, &paths_of(places)).await?;
         let mut unknown = places.to_vec();
         unknown.retain(|place| said.known(&place.path).is_none());
+        // Once its library has started over, nobody knows any more what was
+        // wrong with an ignored file.
+        if said.title.is_none() && said.was.is_none() && noticed == 0 {
+            unknown.push(said.place());
+        }
         sqlx::query!(
             "DELETE FROM ferrex.match_verdicts WHERE id = $1",
             said.id,
@@ -781,8 +788,8 @@ impl MatchVerdicts {
         &self,
         connection: &mut PgConnection,
         problems: &[Uuid],
-    ) -> Result<()> {
-        sqlx::query!(
+    ) -> Result<u64> {
+        let noticed = sqlx::query!(
             r#"
             WITH ignored AS (
                 SELECT id
@@ -800,7 +807,7 @@ impl MatchVerdicts {
         )
         .execute(connection)
         .await?;
-        Ok(())
+        Ok(noticed.rows_affected())
     }
 }
 
