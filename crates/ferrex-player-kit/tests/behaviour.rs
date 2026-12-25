@@ -346,6 +346,35 @@ fn tab_scrolls_what_it_reaches_into_view_and_wraps_around() {
 }
 
 #[test]
+fn long_words_scroll_with_the_keyboard_alone() {
+    let view = |lines: usize| -> Element<'static, Said> {
+        let kit = kit();
+        let line = |at| label(&kit, format!("Line {at}")).into();
+        let words = Column::with_children((0..lines).map(line));
+        let below = action(&kit, "Below").on_press(Said::Inner);
+        Column::new().push(scroll(&kit, words)).push(below).into()
+    };
+    let mut stage = Stage::new(300.0, 236.0);
+    // All of a few lines is there, and Tab goes past them.
+    stage.operate(view(3), focus::next::<()>());
+    assert_eq!(stage.key(view(3), Named::Enter, NONE), [Said::Inner]);
+    stage.reset(stage.size);
+    stage.operate(view(90), focus::next::<()>());
+    for (key, seen, hidden) in [
+        (Named::ArrowDown, "Line 4", "Line 0"),
+        (Named::End, "Line 89", "Line 4"),
+        (Named::PageUp, "Line 80", "Line 89"),
+        (Named::Home, "Line 0", "Line 80"),
+    ] {
+        assert!(stage.key(view(90), key, NONE).is_empty());
+        assert!(stage.find(view(90), seen).is_some(), "{key:?}");
+        assert!(stage.find(view(90), hidden).is_none(), "{key:?}");
+    }
+    stage.operate(view(90), focus::next::<()>());
+    assert_eq!(stage.key(view(90), Named::Enter, NONE), [Said::Inner]);
+}
+
+#[test]
 fn arrow_keys_walk_through_a_group() {
     let mut stage = Stage::new(300.0, 200.0);
     stage.operate(long_list(), focus::on::<()>(Id::new("row-3")));

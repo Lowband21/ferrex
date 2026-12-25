@@ -22,8 +22,11 @@ use ferrex_player_console::{Effect, Message, Window};
 use ferrex_player_kit::{Kit, Panes};
 use ferrex_settings::Value;
 use iced::{
-    Event, Point, Rectangle, Size,
-    advanced::widget::{Id, Operation, operation::Focusable},
+    Event, Point, Rectangle, Size, Vector,
+    advanced::widget::{
+        Id, Operation,
+        operation::{Focusable, Scrollable},
+    },
     mouse,
     widget::image::Handle,
 };
@@ -328,7 +331,7 @@ fn every_page_can_be_drawn() {
     visits(keep);
 }
 
-/// The places of everything that takes the keyboard.
+/// The places of all controls that take the keyboard.
 #[derive(Default)]
 struct Keyboard(Vec<Rectangle>);
 
@@ -344,6 +347,18 @@ impl Operation for Keyboard {
         _state: &mut dyn Focusable,
     ) {
         self.0.push(bounds);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        _offset: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        // Long words take the keyboard to be scrolled, not to be pressed.
+        self.0.pop_if(|last| *last == bounds);
     }
 }
 
