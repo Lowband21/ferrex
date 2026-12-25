@@ -218,6 +218,9 @@ pub fn SignIn(away: State) -> Element {
     });
     let submit = move |event: FormEvent| async move {
         event.prevent_default();
+        if *busy.peek() {
+            return;
+        }
         busy.set(true);
         wrong.set(None);
         let (name, given) = (name.peek().clone(), password.peek().clone());
@@ -337,7 +340,7 @@ pub fn SignIn(away: State) -> Element {
                     class: "action lead",
                     class: if busy() { "busy" },
                     r#type: "submit",
-                    disabled: busy(),
+                    "aria-disabled": if busy() { "true" },
                     if new { "Create account" } else { "Sign in" }
                 }
             }

@@ -76,7 +76,7 @@ button, select {
   cursor: pointer;
 }
 
-button:disabled, select:disabled {
+button:disabled, select:disabled, [aria-disabled] {
   cursor: default;
 }
 
@@ -296,15 +296,15 @@ main.pane { flex: 1 0 280px; }
   border: 1px solid var(--seam-strong);
   transition: background .1s;
 }
-.action:hover:not(:disabled) { background: var(--hover); }
-.action:active:not(:disabled) { background: var(--pressed); }
-.action:disabled { color: var(--dim); }
+.action:hover:not([aria-disabled]) { background: var(--hover); }
+.action:active:not([aria-disabled]) { background: var(--pressed); }
+.action[aria-disabled] { color: var(--dim); }
 .action.lead { background: var(--lead); border-color: var(--lead); color: var(--canvas); font-weight: 600; }
-.action.lead:hover:not(:disabled) { background: #c58a64; }
-.action.lead:disabled { background: var(--track); border-color: var(--seam-strong); color: var(--dim); }
+.action.lead:hover:not([aria-disabled]) { background: #c58a64; }
+.action.lead[aria-disabled] { background: var(--track); border-color: var(--seam-strong); color: var(--dim); }
 .action.danger { color: var(--danger); border-color: var(--danger-seam); }
 .action.quiet { background: none; border-width: 0 0 0 1px; border-color: var(--seam); color: var(--soft); }
-.action.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.action.quiet:hover:not([aria-disabled]) { background: var(--hover); color: var(--text); }
 .action.square { width: 44px; padding: 0; }
 .action.busy { position: relative; overflow: hidden; }
 .action.busy::after {

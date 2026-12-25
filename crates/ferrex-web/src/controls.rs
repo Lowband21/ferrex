@@ -143,7 +143,11 @@ impl Action {
             id,
             message,
         } = self;
-        let off = off || busy || message.is_none();
+        // A browser takes the keyboard from a button that is `disabled`. This
+        // one keeps it when its own press switches it off. Otherwise Tab does
+        // not lead there.
+        let message = message.filter(|_| !off && !busy);
+        let off = message.is_none();
         let hint = only_sign.then(|| word.clone());
         rsx! {
             button {
@@ -155,7 +159,8 @@ impl Action {
                 title: hint,
                 "aria-label": "{word}",
                 "aria-busy": "{busy}",
-                disabled: off,
+                "aria-disabled": if off { "true" },
+                tabindex: if off { "-1" },
                 onclick: move |event| {
                     event.stop_propagation();
                     if let Some(message) = message.clone() {

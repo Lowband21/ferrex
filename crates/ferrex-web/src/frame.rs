@@ -116,8 +116,11 @@ fn Top() -> Element {
                     r#type: "button",
                     title: "Sign out",
                     "aria-label": "Sign out",
-                    disabled: leaving(),
+                    "aria-disabled": if leaving() { "true" },
                     onclick: move |_| async move {
+                        if *leaving.peek() {
+                            return;
+                        }
                         leaving.set(true);
                         bench.leave().await;
                         leaving.set(false);
