@@ -114,6 +114,10 @@ pub struct Said {
     /// What else it is called, as a file and its folder can disagree.
     #[serde(skip)]
     pub also: Vec<Reading>,
+    /// The ways to read both without what hardly belongs to a title, for
+    /// names that lead nowhere as they are.
+    #[serde(skip)]
+    pub shorter: [Vec<Reading>; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<Told<ProviderId>>,
     /// How long it is. Unknown until somebody has looked into the file.
@@ -163,7 +167,8 @@ impl Said {
 
     /// Reads its names as the title that it has, if one of them can be.
     pub(super) fn read_like(&mut self, about: &About) {
-        let names = [self.readings(), self.also.clone()].concat();
+        let shorter = self.shorter.concat();
+        let names = [self.readings(), self.also.clone(), shorter].concat();
         let fitting = names.iter().find(|name| {
             let title = title_fit(Some(&name.title), about);
             matches!(title, Fit::Same | Fit::Close)
@@ -178,6 +183,7 @@ impl Said {
     pub(super) fn forget_other_names(&mut self) {
         self.otherwise.clear();
         self.also.clear();
+        self.shorter = Default::default();
     }
 }
 

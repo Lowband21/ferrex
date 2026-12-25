@@ -97,6 +97,24 @@ const FILMS: &[Row] = &[
         Now("Ocean's Eleven (2001)"),
         None,
     ),
+    // Something else is in front of the title or right behind it.
+    ("01. Rocky (1976).mkv", Now("Rocky (1976)"), None),
+    ("1984 - Dune.mkv", Now("Dune (1984)"), None),
+    (
+        "www.Site.org - The Fall (2019).mkv",
+        Now("The Fall (2019)"),
+        None,
+    ),
+    (
+        "Night.Train.Home.Directors.Cut.1961.1080p.BluRay.x264-GRP.mkv",
+        Now("Night Train Home (1961)"),
+        None,
+    ),
+    (
+        "Rocky.German.DL.1080p.BluRay.x264-GRP.mkv",
+        Now("Rocky (1976)"),
+        TITLE_ONLY,
+    ),
     // The folder says something else, or several films are in it.
     (
         "Old Films/Dune.1984.1080p.BluRay.mkv",

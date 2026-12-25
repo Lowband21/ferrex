@@ -205,10 +205,26 @@ impl Choice {
         from == Some(Source::Folder) && self.meant().iter().any(is_from_then)
     }
 
+    /// Whether a title has this very name, only from another year.
+    fn is_called_so(&self) -> bool {
+        let fits = |one: &Possible| matches!(one.name, Fit::Same | Fit::Close);
+        self.possible.iter().any(fits)
+    }
+
+    /// Whether a part of its name leaves out words that belong to a title.
+    fn has_more_than(&self, part: &Reading) -> bool {
+        let is_of_title = self.outcome == Err(Refusal::CutShort);
+        (is_of_title || self.is_called_so())
+            && self.reading.as_ref().is_some_and(|whole| {
+                part.is_part_of(whole) && !whole.is_part_of(part)
+            })
+    }
+
     /// The better one of two that led nowhere. What was found at all helps
-    /// people to choose.
+    /// people to choose, and a title with this very name helps most.
     fn or(self, other: Self) -> Self {
-        if self.possible.is_empty() && !other.possible.is_empty() {
+        let helps = |one: &Self| (one.is_called_so(), !one.possible.is_empty());
+        if helps(&other) > helps(&self) {
             other
         } else {
             self
@@ -267,20 +283,36 @@ async fn by_number(
     Ok(numbers.first().map(|id| Choice::known(*id, How::Id)))
 }
 
-/// Looks for a title by the names of a file and of its folder. If they lead to
-/// different titles, people have to tell.
+/// Looks for a title by the names of a file and of its folder. Parts of them
+/// only count if the whole names lead nowhere.
 async fn by_name(
     catalog: &dyn Catalog,
     subject: Subject,
     said: &Said,
     region: Option<&str>,
 ) -> Result<Choice> {
-    let names = said.readings();
-    let choice = by_one_name(catalog, subject, &names, region).await?;
-    if choice.how() == How::Tie || choice.makes_up_for(&said.also) {
+    let names = [said.readings(), said.also.clone()];
+    let whole = by_names(catalog, subject, &names, region, None).await?;
+    if whole.how() != How::None {
+        return Ok(whole);
+    }
+    by_names(catalog, subject, &said.shorter, region, Some(&whole)).await
+}
+
+/// Looks for a title by two names. If they lead to different titles, people
+/// have to tell.
+async fn by_names(
+    catalog: &dyn Catalog,
+    subject: Subject,
+    [names, also]: &[Vec<Reading>; 2],
+    region: Option<&str>,
+    whole: Option<&Choice>,
+) -> Result<Choice> {
+    let choice = by_one_name(catalog, subject, names, region, whole).await?;
+    if choice.how() == How::Tie || choice.makes_up_for(also) {
         return Ok(choice);
     }
-    let other = by_one_name(catalog, subject, &said.also, region).await?;
+    let other = by_one_name(catalog, subject, also, region, whole).await?;
     let (mut mine, theirs) = (choice.meant(), other.meant());
     if theirs.is_empty() {
         return Ok(choice.or(other));
@@ -303,17 +335,21 @@ async fn by_name(
 }
 
 /// Looks for a title by one name. If that leads nowhere, the name is read in
-/// another way.
+/// another way. `whole` is what the whole names have led to, if these are only
+/// parts of them.
 async fn by_one_name(
     catalog: &dyn Catalog,
     subject: Subject,
     readings: &[Reading],
     region: Option<&str>,
+    whole: Option<&Choice>,
 ) -> Result<Choice> {
-    let mut refused = Choice::refused(Refusal::NoTitle);
+    let nothing = || Choice::refused(Refusal::NoTitle);
+    let mut refused = whole.cloned().unwrap_or_else(nothing);
     for reading in readings {
         let Reading { title, year, .. } = reading;
-        if is_no_title(subject, title) {
+        let is_too_short = whole.is_some() && refused.has_more_than(reading);
+        if is_too_short || is_no_title(subject, title) {
             continue;
         }
         let choice = look_for(catalog, subject, title, *year, region).await?;
@@ -777,6 +813,28 @@ pub(super) mod tests {
                 Err(Refusal::NamesDiffer),
                 "The Fall",
             ),
+            // Some of a name is about the release. The rest of it only counts
+            // if the whole names lead nowhere.
+            (
+                "01. Rocky German (1976)/film.mkv",
+                Ok((1366, How::TitleAndYear)),
+                "Rocky",
+            ),
+            (
+                "Dune.1984.1080p-GRP/Rocky.German.mkv",
+                Ok((841, How::TitleAndYear)),
+                "Dune",
+            ),
+            (
+                "Dune.German.1984.1080p/Rocky.German.1976.mkv",
+                Err(Refusal::NamesDiffer),
+                "Rocky",
+            ),
+            (
+                "Rocky.II.Remastered.1990.1080p.mkv",
+                Err(Refusal::NothingFits),
+                "Rocky II",
+            ),
             // Nothing is called like either of them.
             (
                 "Some.Thing.2006.1080p-GRP/grp-st.mkv",
@@ -792,6 +850,52 @@ pub(super) mod tests {
             assert_eq!(choice.outcome, expected, "{path:?}");
             let reading = choice.reading.clone().unwrap();
             assert_eq!(reading.title, title, "{path:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn some_of_a_name_never_leads_to_another_film() {
+        let films = [
+            (1, "Rocky", 1976),
+            // Some have the name of another one, and a word or a number more.
+            (2, "Saw", 2004),
+            (3, "Saw 3D", 2010),
+            (4, "Hours", 2013),
+            (5, "127 Hours", 2010),
+            (6, "Quiet Water", 2010),
+            (7, "Quiet Water Limited", 2007),
+            (8, "2012", 2009),
+        ];
+        let mut shelf = Shelf::default();
+        for (id, title, year) in films {
+            shelf.add(id, title, year, "");
+        }
+        for (id, title, year) in films {
+            let (dots, later) = (title.replace(' ', "."), year + 3);
+            let names = [
+                format!("01. {title} ({year})"),
+                format!("{year} - {title}"),
+                format!("www.Site.org - {title} ({year})"),
+                format!("{dots}.German.DL.1080p.x264-GRP"),
+                format!("{dots}.Directors.Cut.{year}.1080p"),
+                format!("{dots}.3D.{year}.1080p"),
+                format!("{title} Uncut"),
+            ];
+            let of_another_year = [
+                format!("01. {title} ({later})"),
+                format!("{title}_{later}").replace(' ', "_"),
+                format!("{dots}.Remastered.{later}.1080p"),
+            ];
+            for name in names.iter().chain(&of_another_year) {
+                let path = format!("{name}.mkv");
+                let said = Said::of_film_name(Path::new(&path), false).unwrap();
+                let choice = choose(&shelf, Subject::Film, &said, None, None);
+                let found = choice.await.unwrap().outcome.map(|(id, _)| id);
+                assert!(found.is_err() || found == Ok(id), "{name}: {found:?}");
+                if title == "Rocky" {
+                    assert_eq!(found.is_ok(), names.contains(name), "{name}");
+                }
+            }
         }
     }
 

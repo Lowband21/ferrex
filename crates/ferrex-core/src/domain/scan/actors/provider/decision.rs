@@ -540,6 +540,7 @@ mod tests {
             ("The.Fall.2006.1080p-GRP/grp-tf.mkv", 14784, vec![]),
             ("Rocky.1976-2006.1080p/Rocky.II.1979.mkv", 1367, vec![]),
             ("Rocky.1976.Remastered.1080p/rocky.mkv", 1366, vec![]),
+            ("Rocky.German.1976.1080p/01 - Rocky.mkv", 1366, vec![]),
             ("Dune (1984)/Dune.2021.mkv", 841, vec![]),
             ("Dune (1984)/Dune.2021.mkv", 438631, vec![]),
             (

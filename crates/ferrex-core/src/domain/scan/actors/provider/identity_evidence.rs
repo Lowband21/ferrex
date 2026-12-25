@@ -1,6 +1,6 @@
 //! What names, NFO files and `.plexmatch` say about a film or a series.
 
-use std::{borrow::Cow, path::Path, sync::LazyLock};
+use std::{borrow::Cow, iter::successors, path::Path, sync::LazyLock};
 
 use regex::Regex;
 use tokio::io::AsyncReadExt;
@@ -9,7 +9,7 @@ use super::{
     choice::is_no_title,
     evidence::{
         Name, ProviderId, Reading, Said, Source, Subject, Told, is_no_name,
-        is_of_extra,
+        is_of_extra, says_nothing,
     },
     local_nfo::{add_nfo, single_movie_in_directory},
 };
@@ -44,6 +44,26 @@ static WITH_EXTRAS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:[+&]|\b(?:incl|plus|with))[\s._]*(?:bonus|extras?)\b")
         .expect("film with extras pattern")
 });
+/// A last word about the release, as in `Rocky German DL`. A few titles end
+/// like that, such as `Saw 3D`.
+static OF_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
+    let cut = "(?:director'?s|extended|special|theatrical) (?:cut|edition)";
+    let version = "3d|extended|imax|internal|limited|proper|remastered\
+                   |repack|theatrical|uncut|unrated";
+    let language = "dl|dubbed|french|german|hindi|italian|multi|russian\
+                    |spanish|subbed|truefrench|vostfr";
+    Regex::new(&format!("(?i)(?:^| )(?:{cut}|{version}|{language})$"))
+        .expect("release word pattern")
+});
+/// What some put in front of a title: a site, a number or the year, as in
+/// `01. Rocky`. A few titles begin like that, such as `127 Hours`.
+static IN_FRONT: LazyLock<Regex> = LazyLock::new(|| {
+    let site = r"\W*www\.[\w-]+\.\w{2,4}\W+";
+    let number = r"\d{1,3}(?:\.\s+|\s*[-_]\s*)|0\d+[\s.]+";
+    let year = r"((?:19|20)\d{2})[\s._-]+";
+    Regex::new(&format!("(?i)^(?:{site}|{number}|{year})"))
+        .expect("pattern for what is in front of a title")
+});
 const BRACKETS: [char; 4] = ['(', ')', '[', ']'];
 
 impl Said {
@@ -74,10 +94,17 @@ impl Said {
             said.add_ids(name.unwrap_or_default(), from)?;
         }
         let file = file.unwrap_or_default();
-        let (names, also) = match folder {
-            Some(folder) => names_of_film(path, file, folder),
-            None => (readings(file, Source::Name), Vec::new()),
+        let names_by = |read: Read| match folder {
+            Some(folder) => names_of_film(path, file, folder, read),
+            None => (read(file, Source::Name), Vec::new()),
         };
+        let (names, also) = names_by(readings);
+        let known = [names.clone(), also.clone()].concat();
+        let (short, short_also) = names_by(short_readings);
+        said.shorter = [short, short_also].map(|mut all| {
+            all.retain(|name| !known.contains(name));
+            all
+        });
         let mut names = names.into_iter();
         if let Some(likeliest) = names.next() {
             said.read_as(&likeliest);
@@ -207,6 +234,8 @@ pub(crate) fn name_says(path: &Path) -> String {
     }
 }
 
+type Read = fn(&str, Source) -> Vec<Reading>;
+
 /// What a film is called by its file or by the folder that it has for itself,
 /// and what the other one of them says if that is something else. There can be
 /// more films in such a folder, so it only counts if it is sure to mean one
@@ -215,13 +244,13 @@ fn names_of_film(
     path: &Path,
     file: &str,
     folder: &str,
+    read: Read,
 ) -> (Vec<Reading>, Vec<Reading>) {
     let is_title = TITLE_AND_YEAR.is_match(&without_ids(folder));
     let of_many = if is_title { None } else { name_of_many(folder) };
     let means_one = of_many.is_none() && means_one_film(folder);
-    let by_file = readings(file, Source::Name);
-    let by_folder =
-        readings(of_many.as_deref().unwrap_or(folder), Source::Folder);
+    let by_file = read(file, Source::Name);
+    let by_folder = read(of_many.as_deref().unwrap_or(folder), Source::Folder);
     let (file, folder) = (&by_file[0], &by_folder[0]);
     let same = by_file.iter().find(|name| name.agrees_with(folder));
     let none = Vec::new();
@@ -338,6 +367,44 @@ fn readings(name: &str, from: Source) -> Vec<Reading> {
         all.push(Reading { title, year, from });
     }
     all
+}
+
+/// The same, and then with less and less of the name: without the last words
+/// about the release, and without what stands in front of the title.
+fn short_readings(name: &str, from: Source) -> Vec<Reading> {
+    let mut all = readings(name, from);
+    let (mut rest, mut year) = (name, None);
+    loop {
+        for reading in readings(rest, from) {
+            let year = reading.year.or(year);
+            let titles = successors(Some(reading.title.as_str()), |title| {
+                Some(&title[..OF_RELEASE.find(title)?.start()])
+            });
+            let titles: Vec<_> = titles.collect();
+            // Words about the release alone are no title.
+            if titles.ends_with(&[""]) {
+                continue;
+            }
+            let titles = titles.into_iter();
+            for title in titles.filter(|title| says_enough(title, year)) {
+                let title = title.to_owned();
+                add_reading(&mut all, Reading { title, year, from });
+            }
+        }
+        let Some(front) = IN_FRONT.captures(rest) else {
+            return all;
+        };
+        let new = front.get(1).and_then(|year| year.as_str().parse().ok());
+        year = new.or(year);
+        rest = &rest[front[0].len()..];
+    }
+}
+
+/// Whether a part of a name can be a title. A number alone can be anything.
+fn says_enough(part: &str, year: Option<u16>) -> bool {
+    (year.is_some() || part.contains(char::is_alphabetic))
+        && !Name::new(part).words.is_empty()
+        && !says_nothing(part)
 }
 
 /// Adds another way to read a name, if it says anything new.
@@ -585,6 +652,50 @@ mod tests {
     }
 
     #[test]
+    fn some_of_a_name_can_be_about_the_release() {
+        for (path, expected) in [
+            ("Rocky (1976).mkv", vec![]),
+            (
+                "Rocky.German.DL.1080p-GRP.mkv",
+                vec![("Rocky German", None), ("Rocky", None)],
+            ),
+            (
+                "Rocky.Director's.Cut.1976.1080p.mkv",
+                vec![("Rocky", Some(1976))],
+            ),
+            ("01. Rocky (1976).mkv", vec![("Rocky", Some(1976))]),
+            (
+                "01 - 1976 - Rocky.mkv",
+                vec![("1976 Rocky", None), ("Rocky", Some(1976))],
+            ),
+            (
+                "www.Site.org - Rocky (1976).mkv",
+                vec![("Rocky", Some(1976))],
+            ),
+            // Both names can have such words.
+            (
+                "Dune.German.1984.1080p/Rocky.German.1976.mkv",
+                vec![("Rocky", Some(1976)), ("Dune", Some(1984))],
+            ),
+            ("01. Rocky (1976)/film.mkv", vec![("Rocky", Some(1976))]),
+            // Without them, nothing is left that is a title.
+            ("The.Italian.2005.mkv", vec![]),
+            ("127.Hours.2010.mkv", vec![]),
+            ("2012.LIMITED.DVDRip.mkv", vec![]),
+            ("300 Uncut.mkv", vec![]),
+            ("01 - Trailer.mkv", vec![]),
+        ] {
+            let own_folder = path.contains('/');
+            let path = Path::new(path);
+            let said = Said::of_film_name(path, own_folder).unwrap();
+            let names = said.shorter.concat();
+            let names = names.iter();
+            let names = names.map(|name| (name.title.as_str(), name.year));
+            assert_eq!(names.collect::<Vec<_>>(), expected, "{path:?}");
+        }
+    }
+
+    #[test]
     fn a_film_can_have_another_name_in_a_folder_that_means_one() {
         for (path, name, also) in [
             (
@@ -672,7 +783,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_beside_the_film_knows_better_than_its_name() {
         let folder = tempfile::tempdir().unwrap();
-        let film = folder.path().join("The Fall (2006)").join("film.mkv");
+        let film = folder.path().join("01. The Fall (2006)").join("film.mkv");
         std::fs::create_dir(film.parent().unwrap()).unwrap();
         std::fs::write(&film, b"synthetic").unwrap();
         let nfo = "<movie><title>S.W.A.T.</title><uniqueid type=\"tmdb\">9257</uniqueid></movie>";
@@ -695,5 +806,6 @@ mod tests {
             }]
         );
         assert_eq!(said.year(), Some(2006), "only the folder says it");
+        assert_eq!(said.shorter.concat(), [], "nobody needs another name");
     }
 }
