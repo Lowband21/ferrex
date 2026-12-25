@@ -1,7 +1,7 @@
 //! Use handoff acquisition for a deliberate jump or a new paused renderer.
 //! Once a screen is running, correct only measured drift during sustained
 //! progress. Waiting for the network is never a reason to mute or seek.
-use super::{Acquisition, Act, Lead, SYNC_US, Sample, Window};
+use super::{Acquisition, Act, Lead, MAX_LEAD_US, SYNC_US, Sample, Window};
 use crate::{
     party::PartyHealth,
     wire::{PlaybackTimeline, Rendering},
@@ -9,6 +9,14 @@ use crate::{
 
 const NOMINAL: i32 = 1_000_000;
 const TRIM_LIMIT_US: u64 = 1_000_000;
+/// Where trims are no use, a screen this close is left alone.
+const COARSE_LIMIT_US: u64 = 350_000;
+/// An output can ignore its speed without saying so, as Android's direct
+/// output for surround sound does. After this many trims in a row that
+/// removed next to nothing, no other one follows until the party moves.
+const IDLE_TRIMS: u8 = 2;
+/// The same for jumps, unless the screen is a long way off.
+const VAIN_JUMPS: u8 = 2;
 const SEEK_QUIET_US: u64 = 1_500_000;
 const FOLLOW_LIMIT_US: u64 = 3_000_000;
 const MISSING_US: u64 = 2_000_000;
@@ -50,6 +58,13 @@ pub struct PartyFollower {
     after: u64,
     seek_after: u64,
     rate_until: Option<u64>,
+    /// The error that the last trim started from, and how much of it the trim
+    /// was to remove.
+    trim: Option<(i64, u64)>,
+    idle_trims: u8,
+    /// How long the last jump of a running screen was expected to take.
+    jump: Option<u64>,
+    vain_jumps: u8,
     refresh: Option<Refresh>,
     recovering: bool,
     moving_since: Option<u64>,
@@ -73,6 +88,10 @@ impl PartyFollower {
             after: 0,
             seek_after: 0,
             rate_until: None,
+            trim: None,
+            idle_trims: 0,
+            jump: None,
+            vain_jumps: 0,
             refresh: Some(Refresh::Join),
             recovering: false,
             moving_since: None,
@@ -94,6 +113,9 @@ impl PartyFollower {
         self.window = Window::default();
         self.moving_since = None;
         self.seek_after = 0;
+        self.idle_trims = 0;
+        self.jump = None;
+        self.vain_jumps = 0;
         self.refresh = Some(Refresh::Command);
         self.last_report = None;
         self.ready_after = 0;
@@ -126,6 +148,7 @@ impl PartyFollower {
 
     fn cancel_correction(&mut self, now: u64, out: &mut PartySyncStep) {
         let acquiring = self.acquisition.take();
+        self.trim = None;
         if self.rate_until.take().is_some() || acquiring.is_some() {
             self.invalidate(now);
             out.actions.push(Act::Rate { ppm: NOMINAL });
@@ -135,17 +158,31 @@ impl PartyFollower {
         }
     }
 
+    /// How long a jump is expected to take. An output that cannot be muted
+    /// meanwhile has to have shown it first.
+    fn jump_lead(&self) -> u64 {
+        if self.fine || self.lead.seek_measured {
+            self.lead.seek_delay_us(false)
+        } else {
+            0
+        }
+    }
+
     fn acquire(&mut self, now: u64, out: &mut PartySyncStep) {
         self.invalidate(now);
         self.seek_after = now.saturating_add(SEEK_QUIET_US);
         self.rate_until = None;
+        self.trim = None;
+        self.jump = None;
         if self.fine && self.target.rate_ppm > 0 {
             let mut follower = Acquisition::new(self.target, now);
             out.actions.extend(follower.step(now, None, &mut self.lead));
             self.acquisition = Some((now, follower));
         } else {
+            let lead = self.jump_lead();
+            self.jump = (self.target.rate_ppm > 0).then_some(lead);
             out.actions.push(Act::Seek {
-                position_us: self.target.position_at(now),
+                position_us: self.target.position_at(now.saturating_add(lead)),
             });
         }
         self.report(PartyHealth::Aligning, out);
@@ -334,6 +371,7 @@ impl PartyFollower {
                 out.actions.push(Act::Seek {
                     position_us: self.target.position_at(now),
                 });
+                self.jump = Some(0);
                 self.invalidate(now);
                 self.seek_after = now.saturating_add(SEEK_QUIET_US);
                 self.report(PartyHealth::BestEffort, &mut out);
@@ -391,6 +429,11 @@ impl PartyFollower {
             let first = self.window.points.front().unwrap();
             let travelled = s.position_us.saturating_sub(first.position_us);
             if travelled.abs_diff(span) > 90_000 {
+                // Right after a trim that the output ignored, the report has
+                // to wait for the sound.
+                if self.rate_until.is_none() && self.trim.is_some() {
+                    self.idle_trims = self.idle_trims.saturating_add(1);
+                }
                 self.recovering = true;
                 self.moving_since = None;
                 self.cancel_correction(now, &mut out);
@@ -414,13 +457,35 @@ impl PartyFollower {
         let Some(error) = self.window.error(&self.target) else {
             return out;
         };
-        let magnitude = error.unsigned_abs();
-        let precise = magnitude > self.window.uncertainty();
-        let lead = if self.fine {
-            self.lead.seek_delay_us(false)
+        if steady && let Some((from, planned)) = self.trim.take() {
+            let removed = (i128::from(from) - i128::from(error))
+                * i128::from(from.signum());
+            self.idle_trims = if removed * 4 < i128::from(planned) {
+                self.idle_trims.saturating_add(1)
+            } else {
+                0
+            };
+        }
+        let trims = self.fine && self.idle_trims < IDLE_TRIMS;
+        let limit = if trims {
+            TRIM_LIMIT_US
         } else {
-            0
+            COARSE_LIMIT_US
         };
+        let magnitude = error.unsigned_abs();
+        if steady && let Some(expected) = self.jump.take() {
+            // It landed off by as much as it took longer than expected.
+            let took = i128::from(expected) + i128::from(error);
+            self.lead.seek_us = took.clamp(0, i128::from(MAX_LEAD_US)) as u64;
+            self.lead.seek_measured = true;
+            self.vain_jumps = if magnitude > limit {
+                self.vain_jumps.saturating_add(1)
+            } else {
+                0
+            };
+        }
+        let precise = magnitude > self.window.uncertainty();
+        let lead = self.jump_lead();
         let refill = magnitude
             .saturating_add(lead)
             .saturating_add(BUFFER_RESERVE_US)
@@ -430,18 +495,21 @@ impl PartyFollower {
             && moving_for >= SEEK_QUIET_US
             && now >= self.jump_after.max(self.seek_after)
             && buffered_us.is_none_or(|ahead| ahead >= refill)
-            && magnitude > if self.fine { TRIM_LIMIT_US } else { 350_000 }
+            && magnitude > limit
+            && (magnitude > TRIM_LIMIT_US || self.vain_jumps < VAIN_JUMPS)
         {
             // A multi-second miss cannot be closed promptly at 3%. One
             // audible jump, then a long cooldown even if the seek buffers.
             out.actions.push(Act::Seek {
                 position_us: self.target.position_at(now.saturating_add(lead)),
             });
+            self.trim = None;
+            self.jump = Some(lead);
             self.jump_after = now.saturating_add(JUMP_QUIET_US);
             self.seek_after = now.saturating_add(SEEK_QUIET_US);
             self.invalidate(now);
             self.report(PartyHealth::Aligning, &mut out);
-        } else if self.fine
+        } else if trims
             && playing
             && steady
             && precise
@@ -457,6 +525,8 @@ impl PartyFollower {
             out.actions.push(Act::Rate {
                 ppm: NOMINAL + error.signum() as i32 * offset as i32,
             });
+            self.trim =
+                Some((error, offset.saturating_mul(duration) / 1_000_000));
             self.rate_until = Some(now.saturating_add(duration));
             self.seek_after =
                 now.saturating_add(duration).saturating_add(500_000);

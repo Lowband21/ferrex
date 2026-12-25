@@ -288,6 +288,78 @@ fn a_struggling_output_drops_its_rate_trim_then_recovers_without_a_jump() {
     assert_eq!(rate, 1_000_000);
 }
 
+/// As a TV did with a surround film: Android put the sound on an output that
+/// ignores speed. The player only believed that it ran faster during a trim,
+/// and then waited for the sound. Its clock was 38 ppm slow.
+#[test]
+fn an_output_that_ignores_its_speed_is_not_nudged_all_through_a_film() {
+    for behind in [72_000, 160_000] {
+        let timeline = target(5_000_000, true);
+        let mut follower = PartyFollower::new(timeline, Lead::default(), true);
+        let mut sound = (5_000_000 - behind) as f64;
+        let mut reported = sound;
+        let mut rate = 1_000_000;
+        let mut trims = Vec::new();
+        for t in (20_000..=1_200_000_000u64).step_by(20_000) {
+            sound += 20_000.0 * (1.0 - 38e-6);
+            reported = if rate == 1_000_000 {
+                reported.max(sound)
+            } else {
+                reported + 20_000.0 * rate as f64 / 1e6
+            };
+            let read = sample(t, reported as u64, Rendering::Playing, rate);
+            let step = follower.advance(t, Some(read));
+            for action in step.actions {
+                let Act::Rate { ppm } = action else {
+                    panic!("audible interruption: {action:?}")
+                };
+                if ppm != 1_000_000 {
+                    trims.push(t);
+                }
+                rate = ppm;
+            }
+        }
+        assert_eq!(trims.len(), 2, "{behind} behind: {trims:?}");
+        assert!(trims[1] < 12_000_000, "{behind} behind: {trims:?}");
+        assert_eq!(rate, 1_000_000);
+    }
+}
+
+/// Such an output, and a film that takes long to load after a jump. The first
+/// jump lands as late as it took longer than expected. The next one knows.
+#[test]
+fn a_jump_that_lands_late_is_not_repeated_all_through_a_film() {
+    for fine in [true, false] {
+        let timeline = target(5_000_000, true);
+        let mut follower = PartyFollower::new(timeline, Lead::default(), fine);
+        let mut sound = 4_100_000.0f64;
+        let mut ready_at = 0;
+        let mut jumps = Vec::new();
+        for t in (20_000..=1_200_000_000u64).step_by(20_000) {
+            let playing = t >= ready_at;
+            if playing {
+                sound += 20_000.0;
+            }
+            let rendering = if playing {
+                Rendering::Playing
+            } else {
+                Rendering::Buffering
+            };
+            let read = sample(t, sound as u64, rendering, 1_000_000);
+            for action in follower.advance(t, Some(read)).actions {
+                if let Act::Seek { position_us } = action {
+                    sound = position_us as f64;
+                    ready_at = t + 1_400_000;
+                    jumps.push(t);
+                }
+            }
+        }
+        assert_eq!(jumps.len(), 2, "fine {fine}: {jumps:?}");
+        let off = timeline.position_at(1_200_000_000) as f64 - sound;
+        assert!(off.abs() < 100_000.0, "fine {fine}: {off} us off");
+    }
+}
+
 #[test]
 fn coarse_player_uses_its_observed_position_without_speed_or_proof_claims() {
     let mut follower =
