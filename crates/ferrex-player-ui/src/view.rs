@@ -19,7 +19,7 @@ use crate::domains::ui::views::detail::{
 use crate::domains::ui::views::header::{view_header, view_tenfoot_sidebar};
 use crate::domains::ui::views::library::view_library;
 use crate::domains::ui::views::movies::view_movie_detail;
-use crate::domains::ui::views::settings::view_unified_settings;
+use crate::domains::ui::views::settings;
 use crate::domains::ui::views::tenfoot::{
     self,
     detail::{is_tenfoot_detail_route, view_tenfoot_detail},
@@ -286,7 +286,7 @@ fn view_content(
                     .map(DomainMessage::from)
             }
             ViewState::UserSettings => {
-                view_unified_settings(state).map(DomainMessage::from)
+                settings::view(state).map(DomainMessage::from)
             }
             ViewState::Console => crate::domains::console::view(state),
         }
@@ -390,13 +390,7 @@ fn view_content(
     let content_with_header = if state.domains.ui.state.view.has_header()
         && !state.interface_mode.is_tenfoot()
     {
-        let header = view_header(state).map(|message| {
-            if crate::domains::settings::sections::theme::background::on_appearance(state)
-                && state.background.editor
-                && matches!(message, ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))
-            { DomainMessage::Ui(crate::domains::settings::sections::theme::background::Message::CloseColor.ui()) }
-            else { DomainMessage::from(message) }
-        });
+        let header = view_header(state).map(DomainMessage::from);
 
         // Wrap header in a container with opaque background
         let header_container = container(header)

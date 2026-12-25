@@ -104,10 +104,8 @@ async fn production_reducer_rejects_color_actions_for_unknown_saved_material() {
     pair.material.algorithm = "historical-material-unknown".into();
     state.background.selected = Arc::new(pair);
     let original = state.background.hue;
-    let _ = update(&mut state, Message::OpenColor);
     let _ = update(&mut state, Message::SetHue(14564));
     let _ = update(&mut state, Message::Regenerate);
-    assert!(!state.background.editor);
     assert_eq!(state.background.hue, original);
     assert!(state.background.candidate.is_none());
 }

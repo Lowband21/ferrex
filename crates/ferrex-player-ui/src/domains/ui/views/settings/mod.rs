@@ -1,95 +1,59 @@
-//! User settings views
+//! The settings: their sections on the left, and the open one beside them.
 //!
-//! This module provides views for user settings management.
-//!
-//! ## Architecture
-//!
-//! There are two view systems:
-//! - **Legacy**: feature-gated via `legacy` module
-//! - **Unified**: `view_unified_settings` - uses sidebar with `SettingsSection` enum
-//!
-//! The unified view is the new architecture with a sidebar for navigation.
+//! What belongs to the person or to this app consists of the kit's rows. The
+//! pages for whoever looks after the server stay as they were until the
+//! console has all of them.
 
-use iced::Element;
+mod sections;
+mod server_playback;
+mod workspace;
 
 use crate::{
     domains::{
-        settings::state::SettingsSection,
-        ui::{messages::UiMessage, views::admin::view_library_management},
+        auth::permissions::StatePermissionExt,
+        console,
+        library::media_root_browser,
+        settings::{
+            SettingsSection,
+            scan_intents::controls::{self as scan_controls, Message as Scan},
+            workspace::{Message, broad_admin, location, track_viewport},
+        },
+        ui::{
+            catalog,
+            messages::UiMessage,
+            settings_ui::SettingsUiMessage,
+            views::admin::{
+                scan_confirmation, view_library_management,
+                view_media_root_browser,
+            },
+            widgets::modal_scope::optional_modal_scope,
+        },
     },
     state::State,
 };
+use ferrex_player_kit::{
+    Icon, Kit, Room, Seam, attention, over, panel, rail, scroll, section,
+    workbench,
+    workbench::{Rail, inspector_seam},
+};
+use iced::{
+    Element,
+    keyboard::{Key, key::Named},
+    widget::{Column, column},
+};
 
-pub mod device_management;
-pub mod sections;
-mod server_playback;
-pub mod sidebar;
-pub mod workspace;
+const DETAILS: Seam = inspector_seam("settings.details");
 
-/// Match the settings shell's existing height breakpoint in design units;
-/// compositor DPI has already been applied to these logical window bounds.
-pub(super) fn compact_height(state: &State) -> bool {
-    !state.interface_mode.is_tenfoot()
-        && state
-            .domains
-            .ui
-            .state
-            .size_provider
-            .viewport(state.window_size.width, state.window_size.height)
-            .design_height
-            < 500.0
+/// The kit in the text size and the accent of the person who is signed in.
+fn kit(state: &State) -> Kit {
+    Kit::new(state.domains.ui.state.size_provider.scale(1.0))
 }
 
 fn heading() -> iced::Font {
-    iced::Font {
-        weight: iced::font::Weight::Semibold,
-        ..iced::Font::with_name("Inter")
-    }
+    Kit::font(iced::font::Weight::Semibold)
 }
 
-pub(super) fn section_title(
-    state: &State,
-    label: &'static str,
-) -> Element<'static, UiMessage> {
-    if compact_height(state) {
-        iced::widget::Space::new().height(0).into()
-    } else {
-        iced::widget::text(label)
-            .font(heading())
-            .size(state.domains.ui.state.size_provider.font.title_lg)
-            .color(crate::domains::ui::theme::MediaServerTheme::TEXT_PRIMARY)
-            .into()
-    }
-}
-
-pub(super) fn section_spacing(state: &State) -> f32 {
-    if compact_height(state) {
-        state.domains.ui.state.size_provider.spacing.sm
-    } else {
-        state.domains.ui.state.size_provider.spacing.lg
-    }
-}
-
-pub(super) fn section_padding(state: &State) -> f32 {
-    if compact_height(state) {
-        state.domains.ui.state.size_provider.spacing.sm
-    } else {
-        state.domains.ui.state.size_provider.scale(20.)
-    }
-}
-
-#[cfg(feature = "legacy-settings")]
-pub mod legacy;
-
-// =============================================================================
-// Unified Settings View (New Architecture)
-// =============================================================================
-
-/// Render the unified settings view with sidebar navigation
-///
-/// This is the new settings architecture that uses a sidebar for navigation
-/// between sections. Each section is rendered by its corresponding view function
-/// in the `sections` module.
+/// Draws the settings.
 #[cfg_attr(
     any(
         feature = "profile-with-puffin",
@@ -98,44 +62,73 @@ pub mod legacy;
     ),
     profiling::function
 )]
-pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let current_section = state.domains.settings.current_section;
-
-    // Render the content for the current section
-    let content = match current_section {
-        SettingsSection::Profile => workspace::view(state),
-        SettingsSection::Playback => sections::view_playback_section(state),
-        SettingsSection::Display => sections::view_display_section(state),
-        SettingsSection::Theme => sections::view_theme_section(state),
-        SettingsSection::Performance => {
-            sections::view_performance_section(state)
+pub fn view(state: &State) -> Element<'_, UiMessage> {
+    let kit = &kit(state);
+    let open = state.domains.settings.current_section;
+    let page = match open {
+        SettingsSection::Profile => sections::profile(state, kit),
+        SettingsSection::Security => sections::sign_in(state, kit),
+        SettingsSection::Devices => sections::devices(state, kit),
+        SettingsSection::Connection => sections::connection(state, kit),
+        SettingsSection::Playback => sections::playback(state, kit),
+        SettingsSection::PersonalVideos => catalog::page(state, kit),
+        SettingsSection::Theme => sections::appearance(state, kit),
+        SettingsSection::Display => sections::posters(state, kit),
+        SettingsSection::Performance => sections::performance(state, kit),
+        #[cfg(feature = "demo")]
+        SettingsSection::Demo => sections::demo(state, kit),
+        #[cfg(not(feature = "demo"))]
+        SettingsSection::Demo => iced::widget::Space::new().into(),
+        // It scrolls by itself.
+        SettingsSection::Libraries => {
+            panel(view_library_management(state)).into()
         }
-        SettingsSection::Security => sections::view_security_section(state),
-        SettingsSection::Devices => workspace::view(state),
-        SettingsSection::Libraries => view_library_management(state), //sections::view_libraries_section(state),
-        SettingsSection::Users => workspace::view(state),
-        SettingsSection::Server => workspace::view(state),
+        SettingsSection::Users | SettingsSection::Server => {
+            scrolls(state, kit, workspace::view(state))
+        }
+    };
+    let error = state.domains.settings.preferences.error.as_deref();
+    let error = error.map(|error| {
+        attention(kit, "This device did not keep the change", error)
+    });
+    // The notice has its place without an error too, so that the page keeps
+    // the keyboard and how far it was scrolled.
+    let page = column![Column::new().push(error), page];
+    let room = Room::new(kit, state.window_size);
+    let panes = &state.domains.settings.panes;
+    let moved = |change| SettingsUiMessage::Pane(change).into();
+    let bench = workbench(kit, room, panes, moved, format!("{open:?}"), page)
+        .rail(menu(state, kit, open));
+    let details = match open {
+        SettingsSection::Devices => {
+            let close = SettingsUiMessage::Workspace(Message::Choose(None));
+            sections::details(state, kit).map(|all| (all, close.into()))
+        }
+        SettingsSection::PersonalVideos => catalog::details(state, kit),
+        _ => None,
+    };
+    let bench = match details {
+        Some((details, close)) => bench.inspector(DETAILS, details, close),
+        None => bench,
     };
 
-    let background =
-        sidebar::build_settings_layout(state, current_section, content);
-    let confirmation = workspace::confirmation(state)
-        .or_else(|| crate::domains::ui::views::admin::scan_confirmation(state));
-    let browser_open = confirmation.is_none()
-        && current_section == SettingsSection::Libraries
+    let question = workspace::confirmation(state, kit)
+        .or_else(|| sections::leaving_story(state, kit))
+        .or_else(|| catalog::new_library(state, kit));
+    let bench = over(bench, question);
+    // What the old page for libraries asks still has a scope of its own.
+    let preview = scan_controls::preview(state)
+        .map(|(target, preview)| (target.clone(), preview));
+    let browsing = open == SettingsSection::Libraries
         && state.domains.library.state.library_form_data.is_some()
         && state.domains.library.state.media_root_browser.visible;
-    let modal = confirmation.or_else(|| {
-        browser_open.then(|| {
-            crate::domains::ui::views::admin::view_media_root_browser(state)
-        })
-    });
-    crate::domains::ui::widgets::modal_scope::optional_modal_scope(
-        background,
+    let modal = scan_confirmation(state)
+        .or_else(|| browsing.then(|| view_media_root_browser(state)));
+    optional_modal_scope(
+        bench,
         modal,
         move |key, modifiers, repeat, composing| {
-            use crate::domains::settings::workspace::Message;
-            use iced::keyboard::{Key, key::Named};
+            let Key::Named(key) = key else { return None };
             if repeat
                 || composing
                 || modifiers.control()
@@ -144,44 +137,96 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
             {
                 return None;
             }
-            if browser_open {
-                return matches!(key, Key::Named(Named::Escape)).then(|| {
-                    crate::domains::ui::settings_ui::SettingsUiMessage::LibraryMediaRoot(
-                        crate::domains::library::media_root_browser::Message::Close,
-                    ).into()
-                });
-            }
-            if let Some((target, preview)) =
-                crate::domains::settings::scan_intents::controls::preview(state)
-            {
-                use crate::domains::settings::scan_intents::controls::Message as ScanMessage;
+            if let Some((target, preview)) = &preview {
                 let message = match key {
-                    Key::Named(Named::Escape) => {
-                        ScanMessage::CancelPrepareScan(target.clone(), preview)
+                    Named::Escape => {
+                        Scan::CancelPrepareScan(target.clone(), *preview)
                     }
-                    Key::Named(Named::Tab) => ScanMessage::TraversePreview(
+                    Named::Tab => Scan::TraversePreview(
                         target.clone(),
-                        preview,
+                        *preview,
                         modifiers.shift(),
                     ),
                     _ => return None,
                 };
-                return Some(crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(Message::Scan(message)).into());
+                let message = Message::Scan(message);
+                return Some(SettingsUiMessage::Workspace(message).into());
             }
-            let message = match key {
-                Key::Named(Named::Escape) => Message::Cancel,
-                Key::Named(Named::Tab) => Message::ModalNext,
-                Key::Named(Named::Enter | Named::Space) => {
-                    Message::ModalActivate
-                }
-                _ => return None,
-            };
-            Some(
-                crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(
-                    message,
-                )
-                .into(),
-            )
+            (browsing && *key == Named::Escape).then(|| {
+                let close = media_root_browser::Message::Close;
+                SettingsUiMessage::LibraryMediaRoot(close).into()
+            })
         },
     )
+}
+
+/// The sections, of which the last ones are for whoever looks after the
+/// server.
+fn menu<'a>(
+    state: &State,
+    kit: &Kit,
+    open: SettingsSection,
+) -> Rail<'a, UiMessage> {
+    let rights = state.permission_checker();
+    let may = |section: &SettingsSection| match section {
+        SettingsSection::Libraries => {
+            rights.can_manage_libraries() || rights.can_scan_libraries()
+        }
+        SettingsSection::Users => rights.can_manage_users(),
+        SettingsSection::Server => broad_admin(state),
+        SettingsSection::PersonalVideos => catalog::has_page(state),
+        SettingsSection::Demo => cfg!(feature = "demo") && broad_admin(state),
+        _ => true,
+    };
+    let entry = |section: SettingsSection| {
+        let go = SettingsUiMessage::NavigateToSection(section).into();
+        self::section(sign(section), section.label(), go)
+            .selected(section == open)
+            .id(format!("settings-section-{section:?}"))
+    };
+    let mut menu = rail(kit);
+    for (name, sections) in SettingsSection::GROUPS {
+        let sections = sections.iter().copied().filter(may);
+        menu = menu.group(name, sections.map(entry));
+    }
+    let console = console::may_open(state).then(|| {
+        let open = SettingsUiMessage::OpenConsole.into();
+        self::section(Icon::SquareActivity, "Server console", open)
+            .id("settings-console")
+    });
+    let pages = SettingsSection::SERVER.into_iter().filter(may);
+    let pages = pages.map(entry);
+    let server: Vec<_> = console.into_iter().chain(pages).collect();
+    if server.is_empty() {
+        return menu;
+    }
+    menu.group("Server", server)
+}
+
+fn sign(section: SettingsSection) -> Icon {
+    match section {
+        SettingsSection::Profile => Icon::User,
+        SettingsSection::Security => Icon::KeyRound,
+        SettingsSection::Devices => Icon::MonitorSmartphone,
+        SettingsSection::Connection => Icon::Plug,
+        SettingsSection::Playback => Icon::SquarePlay,
+        SettingsSection::PersonalVideos => Icon::Video,
+        SettingsSection::Theme => Icon::Palette,
+        SettingsSection::Display => Icon::LayoutGrid,
+        SettingsSection::Performance => Icon::Gauge,
+        SettingsSection::Demo => Icon::Sparkles,
+        SettingsSection::Libraries => Icon::Library,
+        SettingsSection::Users => Icon::Users,
+        SettingsSection::Server => Icon::Server,
+    }
+}
+
+/// A page that is found again where it was left.
+pub(crate) fn scrolls<'a>(
+    state: &State,
+    kit: &Kit,
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    let page = scroll(kit, content);
+    panel(track_viewport(state, location(state), page)).into()
 }

@@ -4,7 +4,6 @@
 //! reducer effects to desktop tasks, cross-domain events, and runtime UI caches.
 
 pub mod device_management;
-pub mod navigation;
 pub mod preferences;
 pub mod profile;
 pub mod security;
@@ -40,7 +39,6 @@ pub fn update_settings(
             | SettingsMessage::Display(_)
             | SettingsMessage::Playback(_)
             | SettingsMessage::Theme(_)
-            | SettingsMessage::Performance(_)
     );
     if let SettingsMessage::AutoLoginToggled(result) = &message {
         sync_auto_login_auth_state(state, result);
@@ -59,7 +57,6 @@ pub fn update_settings(
                 playback: &mut settings.playback,
                 display: &mut settings.display,
                 theme: &mut settings.theme,
-                performance: &mut settings.performance,
             },
             message,
             SettingsUpdateContext { pin_policy },
@@ -115,16 +112,6 @@ pub(crate) fn apply_settings_update(
             }
             SettingsEffect::RefreshGridLayout => refresh_grid_layout(state),
             SettingsEffect::ApplyAccentColor(color) => set_accent(color),
-            SettingsEffect::ApplyHoverAnimation {
-                scale,
-                transition_ms,
-                scale_down_delay_ms,
-            } => apply_hover_animation(
-                state,
-                scale,
-                transition_ms,
-                scale_down_delay_ms,
-            ),
             SettingsEffect::SubmitProfileChanges => {
                 tasks.push(Task::done(DomainMessage::Settings(
                     SettingsMessage::ProfileChangeResult(Err(
@@ -294,29 +281,6 @@ fn refresh_carousel_instances(state: &mut State) {
         }
     }
     crate::domains::ui::home_rows::runtime::initialize(state);
-}
-
-fn apply_hover_animation(
-    state: &mut State,
-    scale: Option<f32>,
-    transition_ms: Option<u64>,
-    scale_down_delay_ms: Option<u64>,
-) {
-    if let Some(scale) = scale {
-        state.runtime_config.animation_hover_scale = Some(scale);
-        poster::set_hover_scale(scale);
-    }
-    if let Some(transition_ms) = transition_ms {
-        state.runtime_config.animation_hover_transition_ms =
-            Some(transition_ms);
-        poster::set_hover_transition_ms(transition_ms);
-    }
-    if let Some(scale_down_delay_ms) = scale_down_delay_ms {
-        state.runtime_config.animation_hover_scale_down_delay_ms =
-            Some(scale_down_delay_ms);
-        poster::set_hover_scale_down_delay_ms(scale_down_delay_ms);
-    }
-    state.runtime_config.mark_dirty();
 }
 
 pub(crate) fn sync_auto_login_auth_state(

@@ -1,7 +1,4 @@
-//! Theme settings sub-domain
-//!
-//! Handles theme-related settings including:
-//! - Accent color selection via color picker
+//! The accent and the background.
 
 pub mod background;
 pub mod messages;

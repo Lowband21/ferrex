@@ -7,88 +7,77 @@ use ferrex_core::player_prelude::UserScale;
 
 use ferrex_player_auth::security::secure_credential::SecureCredential;
 
-use serde::{Deserialize, Serialize};
-
-// =============================================================================
-// New Settings Section Architecture
-// =============================================================================
-
-/// Settings section for the unified settings sidebar
-///
-/// This enum represents all available settings sections in the new unified
-/// settings view. Each variant corresponds to a sub-domain in sections/.
+/// One page of the settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SettingsSection {
-    // User sections (always visible)
+    /// The name of the account, and signing out.
     #[default]
     Profile,
-    Playback,
-    Display,
-    Theme,
-    Performance,
+    /// Password, PIN and signing in by itself.
     Security,
+    /// Where the account is signed in.
     Devices,
+    /// The server that the app talks to.
+    Connection,
+    /// Subtitles, the next episode and skipping.
+    Playback,
+    /// Recordings of one's own, and who else may watch them.
+    PersonalVideos,
+    /// Size, accent and background of the app.
+    Theme,
+    /// Posters, their motion and the scroll bars.
+    Display,
+    /// Caches, and how lists move and load.
+    Performance,
+    /// How much a demonstration shows. Only an app that is built for one lists
+    /// it.
+    Demo,
 
-    // Admin sections (permission-gated)
+    // For whoever looks after the server.
     Libraries,
     Users,
     Server,
 }
 
 impl SettingsSection {
-    /// Check if this is an admin-only section
-    pub fn is_admin(&self) -> bool {
-        matches!(self, Self::Libraries | Self::Users | Self::Server)
-    }
+    /// What belongs to the person or to this app, in named groups.
+    pub const GROUPS: [(&'static str, &'static [Self]); 3] = [
+        (
+            "Account",
+            &[
+                Self::Profile,
+                Self::Security,
+                Self::Devices,
+                Self::Connection,
+            ],
+        ),
+        ("Watching", &[Self::Playback, Self::PersonalVideos]),
+        (
+            "This app",
+            &[Self::Theme, Self::Display, Self::Performance, Self::Demo],
+        ),
+    ];
 
-    /// Get the display label for this section
+    /// The pages for whoever looks after the server.
+    pub const SERVER: [Self; 3] = [Self::Libraries, Self::Users, Self::Server];
+
+    /// The name people see.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Profile => "Profile",
-            Self::Playback => "Playback",
-            Self::Display => "Display",
-            Self::Theme => "Theme",
-            Self::Performance => "Performance",
-            Self::Security => "Security",
+            Self::Security => "Sign-in",
             Self::Devices => "Devices",
+            Self::Connection => "Connection",
+            Self::Playback => "Playback",
+            Self::PersonalVideos => "Personal videos",
+            Self::Theme => "Appearance",
+            Self::Display => "Posters and lists",
+            Self::Performance => "Performance",
+            Self::Demo => "Demo",
             Self::Libraries => "Libraries",
             Self::Users => "Users",
             Self::Server => "Server",
         }
-    }
-
-    /// Get all user sections (always visible)
-    pub const fn user_sections() -> &'static [SettingsSection] {
-        &[
-            Self::Profile,
-            Self::Playback,
-            Self::Display,
-            Self::Theme,
-            Self::Performance,
-            Self::Security,
-            Self::Devices,
-        ]
-    }
-
-    /// Get all admin sections (permission-gated)
-    pub const fn admin_sections() -> &'static [SettingsSection] {
-        &[Self::Libraries, Self::Users, Self::Server]
-    }
-
-    /// Get all sections
-    pub const fn all() -> &'static [SettingsSection] {
-        &[
-            Self::Profile,
-            Self::Playback,
-            Self::Display,
-            Self::Theme,
-            Self::Performance,
-            Self::Security,
-            Self::Devices,
-            Self::Libraries,
-            Self::Users,
-            Self::Server,
-        ]
     }
 }
 
@@ -137,7 +126,6 @@ pub struct ProfileState {
 #[derive(Debug, Clone)]
 pub struct PreferencesState {
     pub auto_login_enabled: bool,
-    pub theme: ThemePreference,
     /// UI grid size / scale preference
     pub user_scale: UserScale,
     pub loading: bool,
@@ -148,20 +136,11 @@ impl Default for PreferencesState {
     fn default() -> Self {
         Self {
             auto_login_enabled: false,
-            theme: ThemePreference::default(),
             user_scale: UserScale::Medium, // Default to medium scale
             loading: false,
             error: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub enum ThemePreference {
-    #[default]
-    System,
-    Light,
-    Dark,
 }
 
 impl Default for SecurityState {

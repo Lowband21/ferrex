@@ -15,6 +15,9 @@ use ferrex_player_auth::{
 use iced::Task;
 use uuid::Uuid;
 
+/// The button that opens the editor in the settings.
+pub const CHANGE_ID: &str = "settings-change-server";
+
 pub struct Draft {
     pub value: String,
     pub visit: Uuid,
@@ -30,11 +33,19 @@ impl std::fmt::Debug for Draft {
     }
 }
 
-/// The editor serves the login flow and the lifecycle's access-error
-/// screen, on the desktop.
+/// Somebody who is signed in changes the server on a page of the settings.
+fn in_settings(state: &State) -> bool {
+    use crate::domains::{settings::SettingsSection, ui::types::ViewState};
+    matches!(state.domains.ui.state.view, ViewState::UserSettings)
+        && state.domains.settings.current_section == SettingsSection::Connection
+}
+
+/// The editor serves the login flow, the lifecycle's access-error screen and
+/// the settings, on the desktop.
 fn editable(state: &State) -> bool {
     !state.interface_mode.is_tenfoot()
         && (crate::domains::ui::views::auth::access_error_shown(state)
+            || in_settings(state)
             || (!state.is_authenticated
                 && !state.domains.auth.state.is_authenticated
                 && !matches!(
@@ -88,6 +99,9 @@ pub fn message(message: Message) -> DomainMessage {
 
 fn close(state: &mut State) -> Task<DomainMessage> {
     state.domains.auth.server_editor = None;
+    if in_settings(state) {
+        return input_focus::main(CHANGE_ID);
+    }
     state.focus.clear();
     let return_area = match state.domains.auth.state.auth_flow {
         _ if crate::domains::ui::views::auth::recovery_shown(state) => {
@@ -138,7 +152,10 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     epoch,
                 });
             }
-            state.focus.activate(FocusArea::AuthServerEditor);
+            // There Tab reaches everything on the page.
+            if !in_settings(state) {
+                state.focus.activate(FocusArea::AuthServerEditor);
+            }
             input_focus::main(ids::auth_server_address())
         }
         Message::Edit { visit, value }
@@ -217,6 +234,44 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_settings_offer_another_server_to_whoever_is_signed_in() {
+        use crate::domains::{settings::SettingsSection, ui::types::ViewState};
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user: ferrex_core::player_prelude::User {
+                    id: Uuid::new_v4(),
+                    username: "anna".into(),
+                    display_name: "Anna".into(),
+                    avatar_url: None,
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                    last_login: None,
+                    is_active: true,
+                    email: None,
+                    preferences: Default::default(),
+                },
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        crate::connection::testing::bind(&mut state);
+        let epoch = state.connection.epoch();
+        drop(update(&mut state, Message::Open { epoch }));
+        assert!(current(&state).is_none(), "not from any other page");
+        state.domains.ui.state.view = ViewState::UserSettings;
+        state.domains.settings.current_section = SettingsSection::Connection;
+        drop(update(&mut state, Message::Open { epoch }));
+        assert!(current(&state).is_some());
+        assert!(state.connection.picker_open());
+        // Whoever goes elsewhere has chosen nothing.
+        state.domains.settings.current_section = SettingsSection::Profile;
+        drop(reconcile(&mut state));
+        assert!(!state.connection.picker_open());
+        assert_eq!(state.server_url, "http://127.0.0.1:9");
+    }
 
     #[tokio::test]
     async fn edited_or_cancelled_lookup_cannot_choose_a_server() {

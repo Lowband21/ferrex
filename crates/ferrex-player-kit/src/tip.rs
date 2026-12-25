@@ -16,6 +16,7 @@ use iced::advanced::{
     overlay, renderer,
 };
 use iced::font::Weight;
+use iced::keyboard::{self, Key, key::Named};
 use iced::time::{Duration, Instant};
 use iced::{
     Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
@@ -42,7 +43,9 @@ pub enum Place {
 }
 
 /// Explains a control with a few words when the pointer rests on it, or at
-/// once when the keyboard reaches it.
+/// once when a key leads the keyboard to it. Where a page or a panel puts the
+/// keyboard by itself, the hint would lie over what somebody wants to read
+/// there, so it stays shut.
 ///
 /// A control that shows only a sign needs one. The words must not carry
 /// anything that cannot be found elsewhere, except on a part of a drawing that
@@ -94,7 +97,7 @@ pub(crate) enum Wanted {
     No,
     /// The pointer rests here.
     Soon,
-    /// The keyboard is here.
+    /// A key led the keyboard here.
     Now,
 }
 
@@ -187,6 +190,43 @@ struct State {
     hover: Hover,
     /// Whether the keyboard is on the tip itself.
     focus: Focus,
+    /// Whether the last key or press was a key that walks.
+    walking: bool,
+    /// Whether the keyboard is here, on the tip or inside it.
+    held: bool,
+    /// Whether a key that walks led it here.
+    led: bool,
+}
+
+impl State {
+    /// Follows what somebody presses, and where the keyboard is after it.
+    fn follow(&mut self, event: &Event, held: bool) {
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => {
+                self.walking = matches!(
+                    key,
+                    Key::Named(
+                        Named::Tab
+                            | Named::ArrowUp
+                            | Named::ArrowDown
+                            | Named::ArrowLeft
+                            | Named::ArrowRight
+                            | Named::Home
+                            | Named::End
+                    )
+                );
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(touch::Event::FingerPressed { .. }) => {
+                self.walking = false;
+            }
+            _ => {}
+        }
+        if held != self.held {
+            self.held = held;
+            self.led = held && self.walking;
+        }
+    }
 }
 
 struct Hint<'b> {
@@ -380,23 +420,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
             layout,
             renderer,
         );
-        let State { hover, focus } = tree.state.downcast_mut::<State>();
+        let state = tree.state.downcast_mut::<State>();
         let pressed = matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
                 | Event::Touch(touch::Event::FingerPressed { .. })
         );
-        if pressed && focus.press(false) {
+        if pressed && state.focus.press(false) {
             shell.request_redraw();
         }
-        let wanted = if inside || *focus != Focus::None {
+        state.follow(event, inside || state.focus != Focus::None);
+        let wanted = if state.led {
             Wanted::Now
         } else if cursor.is_over(layout.bounds()) {
             Wanted::Soon
         } else {
             Wanted::No
         };
-        hover.update(event, wanted, shell);
+        state.hover.update(event, wanted, shell);
     }
 
     fn mouse_interaction(

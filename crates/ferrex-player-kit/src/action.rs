@@ -1,6 +1,6 @@
 //! Buttons.
 
-use crate::arrange::{Joined, joined};
+use crate::arrange::{Arranged, Joined, joined, lines};
 use crate::color::mix;
 use crate::label::{icon, label};
 use crate::paint::{Edges, Paint, Side};
@@ -11,7 +11,7 @@ use crate::tokens::{Ink, Kit, Type, height, space, tone};
 use iced::advanced::text::IntoFragment;
 use iced::advanced::widget::Id;
 use iced::widget::Row;
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding, Rectangle, Size};
 use lucide_icons::Icon;
 use std::borrow::Cow;
 
@@ -45,6 +45,7 @@ pub fn action<'a, Message: 'a>(
         busy: false,
         disabled: false,
         width: Length::Shrink,
+        more: None,
         place: Place::Below,
     }
 }
@@ -62,6 +63,7 @@ pub struct Action<'a, Message> {
     busy: bool,
     disabled: bool,
     width: Length,
+    more: Option<Cow<'a, str>>,
     place: Place,
 }
 
@@ -170,6 +172,15 @@ impl<'a, Message> Action<'a, Message> {
         }
     }
 
+    /// Says more about it in a hint, such as what follows from it.
+    #[must_use]
+    pub fn explained(self, words: impl IntoFragment<'a>) -> Self {
+        Self {
+            more: Some(words.into_fragment()),
+            ..self
+        }
+    }
+
     /// Where its hint opens.
     #[must_use]
     pub fn hint(self, place: Place) -> Self {
@@ -239,10 +250,10 @@ impl<'a, Message: Clone + 'static> Action<'a, Message> {
             Some(id) => control.id(id),
             None => control,
         };
-        if self.only_icon {
-            tip(&kit, control, self.word).place(self.place).into()
-        } else {
-            control.into()
+        let hint = self.more.or(self.only_icon.then_some(self.word));
+        match hint {
+            Some(hint) => tip(&kit, control, hint).place(self.place).into(),
+            None => control.into(),
         }
     }
 }
@@ -342,25 +353,111 @@ pub fn actions<'a, Message: Clone + 'static>(
         .height(kit.px(height::CONTROL))
 }
 
-/// Actions along the bottom of an inspector or a dialog, all of one width. A
-/// line parts them from what lies above.
+/// Actions along the bottom of an inspector or a dialog. They are equally
+/// wide, or go on several lines where that would cut one of them. In a panel
+/// much wider than they need they stay together at its end. A line parts them
+/// from what lies above.
 pub fn footer<'a, Message: Clone + 'static>(
     kit: &Kit,
     group: impl IntoIterator<Item = Action<'a, Message>>,
 ) -> Surface<'a, Message> {
-    let actions = joined(group.into_iter().map(|one| one.view(Setting::Bar)))
-        .line(tone::SEAM)
-        .even()
-        .height(kit.px(height::ACTIONS));
+    let group = group.into_iter().map(|one| one.view(Setting::Bar));
+    let actions = Arranged {
+        kit: *kit,
+        children: group.collect(),
+        rule: share,
+        cells: Some((0, tone::SEAM)),
+    };
     surface(Paint::none(), actions)
         .width(Length::Fill)
         .padding(Padding::ZERO.top(1.0))
         .edge(Side::Top, tone::SEAM_STRONG)
 }
 
+/// The most room in units that the actions along the bottom fill. Stretched
+/// any further, they would not look like something to press.
+const TOGETHER: f32 = 520.0;
+
+/// Where the actions along the bottom go.
+fn share(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let count = sizes.len() as f32;
+    let between = count - 1.0;
+    let widest = sizes.iter().map(|one| one.width).fold(0.0, f32::max);
+    let needed = widest * count + between;
+    if needed > room {
+        return lines(kit, sizes, room, 0.0);
+    }
+    let filled = needed.max(kit.px(TOGETHER)).min(room);
+    // A rest too narrow for one more of them looks like one without its word.
+    let more = ((filled - between) / count).min(kit.px(TOGETHER / 2.0));
+    let filled = if room - filled < more { room } else { filled };
+    let same = Size::new((filled - between) / count, 0.0);
+    let mut places = lines(kit, &vec![same; sizes.len()], filled, 0.0);
+    for place in &mut places {
+        place.x += (room - filled).round();
+    }
+    places
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_along_the_bottom_take_another_line_before_a_word_is_cut() {
+        for scale in [1.0, 1.5] {
+            let kit = Kit::new(scale);
+            let at = |room: f32| {
+                let sizes = [150.0, 76.0, 90.0];
+                let sizes = sizes.map(|one| Size::new(one * scale, 20.0));
+                share(&kit, &sizes, room * scale)
+            };
+            let ends = |line: &[Rectangle], room: f32| {
+                let last = line.last().unwrap();
+                assert_eq!(line[0].x, 0.0);
+                assert_eq!(last.x + last.width, room * scale, "it is filled");
+            };
+            // Equally wide, to the pixel that the lines between them take.
+            let wide = at(500.0);
+            ends(&wide, 500.0);
+            assert!(wide.iter().all(|one| one.y == 0.0));
+            assert!((wide[0].width - wide[2].width).abs() <= 1.0);
+            // The long one needs more than a third.
+            let tight = at(360.0);
+            ends(&tight, 360.0);
+            assert!(tight.iter().all(|one| one.y == 0.0));
+            assert!(tight[0].width >= 150.0 * scale);
+            // The last one, which goes ahead, gets a line of its own.
+            let narrow = at(260.0);
+            ends(&narrow[..2], 260.0);
+            ends(&narrow[2..], 260.0);
+            assert_eq!(narrow[0].y, narrow[1].y);
+            assert!(narrow[2].y > narrow[0].y + narrow[0].height);
+        }
+    }
+
+    #[test]
+    fn actions_stay_together_at_the_end_of_a_wide_panel() {
+        let kit = Kit::new(1.0);
+        let places = share(&kit, &[Size::new(90.0, 20.0); 2], 1500.0);
+        let [clear, apply] = places.as_slice() else {
+            panic!("there are two of them")
+        };
+        assert_eq!(apply.x + apply.width, 1500.0);
+        assert_eq!(apply.x + apply.width - clear.x, TOGETHER);
+        assert_eq!(clear.x + clear.width + 1.0, apply.x);
+        // Too little room for a third one is filled from end to end.
+        for room in [540.0, 700.0] {
+            let places = share(&kit, &[Size::new(90.0, 20.0); 2], room);
+            assert_eq!(places[0].x, 0.0);
+            assert_eq!(places[1].x + places[1].width, room);
+        }
+        let one = |room| share(&kit, &[Size::new(90.0, 20.0)], room)[0].width;
+        assert_eq!((one(680.0), one(900.0)), (680.0, TOGETHER));
+        // Long words get what they need.
+        let places = share(&kit, &[Size::new(400.0, 20.0); 2], 1500.0);
+        assert!(places.iter().all(|one| one.width >= 400.0));
+    }
 
     #[test]
     fn the_word_on_an_action_stays_readable_while_it_is_used() {

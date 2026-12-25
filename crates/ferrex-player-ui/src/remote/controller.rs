@@ -776,17 +776,33 @@ pub(super) fn update(
             );
         }
         Message::DeviceNameSaved { id, result } => {
-            state.remote.controller.notice = Some(match result {
+            use crate::domains::{
+                settings::{SettingsSection, workspace},
+                ui::feedback_ui::{FeedbackMessage, ToastNotification},
+            };
+            if let Ok(name) = &result {
+                state.remote.controller.names.insert(id, name.clone());
+            }
+            let settings = &state.domains.settings;
+            if settings.current_section != SettingsSection::Devices {
+                // On another page it would look as if that had a new name.
+                return result.err().map_or_else(Task::none, |error| {
+                    let words = format!("The device keeps its name. {error}");
+                    let said = ToastNotification::error(words);
+                    let said = FeedbackMessage::ShowToast(said);
+                    Task::done(DomainMessage::Ui(said.into()))
+                });
+            }
+            let task = workspace::update(state, workspace::Message::Refresh);
+            // The page that asked for it says how it went.
+            let page = &mut state.domains.settings.workspace;
+            match result {
                 Ok(name) => {
-                    state.remote.controller.names.insert(id, name.clone());
-                    format!("Device renamed to {name}.")
+                    page.notice = Some(format!("It is called {name} now."));
                 }
-                Err(error) => format!("Could not rename device: {error}"),
-            });
-            return Task::batch([
-                crate::domains::settings::update::update_settings(state,crate::domains::settings::messages::SettingsMessage::RefreshDevices).task,
-                crate::domains::settings::workspace::update(state,crate::domains::settings::workspace::Message::Refresh).task,
-            ]);
+                Err(error) => page.error = Some(error),
+            }
+            return task.task;
         }
         _ => {}
     }

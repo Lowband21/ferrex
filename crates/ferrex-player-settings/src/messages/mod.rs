@@ -7,8 +7,7 @@ use ferrex_core::player_prelude::UserScale;
 
 use crate::ScalePreset;
 use crate::sections::{
-    display::DisplayMessage, performance::PerformanceMessage,
-    playback::PlaybackMessage, theme::ThemeMessage,
+    display::DisplayMessage, playback::PlaybackMessage, theme::ThemeMessage,
 };
 use crate::state::SettingsSection;
 
@@ -21,7 +20,6 @@ pub enum SettingsMessage {
     Playback(PlaybackMessage),
     Display(DisplayMessage),
     Theme(ThemeMessage),
-    Performance(PerformanceMessage),
 
     // Preferences - UI Scale
     SetUserScale(UserScale),
@@ -81,7 +79,6 @@ impl SettingsMessage {
             Self::Playback(msg) => msg.name(),
             Self::Display(msg) => msg.name(),
             Self::Theme(msg) => msg.name(),
-            Self::Performance(msg) => msg.name(),
 
             // Security - Password
             Self::ShowChangePassword => "Settings::ShowChangePassword",

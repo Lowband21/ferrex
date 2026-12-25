@@ -84,8 +84,31 @@ pub(crate) fn panel(state: &State) -> Option<Panel> {
             buttons: vec![check],
         });
     };
+    said(state, session.id, session.phase)
+}
+
+/// The same for a page that asks in a dialog of its own. Behind the question
+/// Story is still on.
+pub(crate) fn row(state: &State) -> Option<Panel> {
+    match current(state).filter(|_| asked(state).is_some()) {
+        Some(session) => said(state, session.id, Phase::On),
+        None => panel(state),
+    }
+}
+
+/// The answers to the question before Story is turned off: to keep it, and to
+/// delete what it knows.
+pub(crate) fn asked(state: &State) -> Option<[Message; 2]> {
+    let session = current(state).filter(|_| available(state))?;
     let id = session.id;
-    let (text, mut buttons) = match session.phase {
+    (session.phase == Phase::Confirm)
+        .then_some([Message::Keep(id), Message::Erase(id)])
+}
+
+fn said(state: &State, id: Uuid, phase: Phase) -> Option<Panel> {
+    use Message::*;
+    let check = ("story-check", "Check Story status", Check);
+    let (text, mut buttons) = match phase {
         Phase::Unsupported => return None,
         Phase::Loading => ("Checking Story on this server…", vec![]),
         Phase::Saving => ("Saving your Story setting…", vec![]),
@@ -109,7 +132,7 @@ pub(crate) fn panel(state: &State) -> Option<Panel> {
             vec![check],
         ),
     };
-    if matches!(session.phase, Phase::Off | Phase::On) {
+    if matches!(phase, Phase::Off | Phase::On) {
         let hidden = state.domains.settings.playback.hide_story_on_pause;
         buttons.push((
             "story-pause",
@@ -292,11 +315,15 @@ mod tests {
         let loaded = id(&state);
         drop(handle(&mut state, Erase(loaded)));
         assert_eq!(current(&state).unwrap().phase, Phase::On);
+        assert!(asked(&state).is_none());
+        let on = row(&state).unwrap().text;
         drop(handle(&mut state, Review(loaded)));
         let modal = id(&state);
         let panel = panel(&state).unwrap();
         assert_eq!(panel.buttons[0].2, Keep(modal));
         assert!(panel.text.contains("saved edits"));
+        assert_eq!(asked(&state), Some([Keep(modal), Erase(modal)]));
+        assert_eq!(row(&state).unwrap().text, on, "until it is confirmed");
         drop(handle(&mut state, Keep(modal)));
         let again = id(&state);
         drop(handle(&mut state, Review(again)));

@@ -28,4 +28,6 @@ Start `just run-player-demo` in the [player shell](/developer/#run-the-desktop-p
 
 Set `FERREX_DEMO_MOVIE_COUNT` and `FERREX_DEMO_SERIES_COUNT` before seeding. See the [demo options](https://github.com/Lowband21/ferrex/blob/main/crates/ferrex-core/src/domain/demo/config.rs) for other controls. Demo settings live in the `demo` subfolder of the server folder.
 
+Administrators can also change the size later. Open the **Demo** page at the end of the settings in the player that `just run-player-demo` starts.
+
 Administrators can inspect `GET /api/v1/admin/demo/status`. The `POST` actions at `/api/v1/admin/demo/resize` and `/api/v1/admin/demo/reset` change the generated library. Keep personal files out of the demo root.

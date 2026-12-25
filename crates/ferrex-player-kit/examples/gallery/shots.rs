@@ -69,8 +69,8 @@ const SHOTS: &[Shot] = &[
     at(1.5, shot("review-text-150", Page::Review, LARGE)),
     shot("table-1440", Page::Catalog, LARGE),
     at(1.5, shot("table-text-150", Page::Catalog, LARGE)),
-    shot("parts-1440", Page::Parts, (1440.0, 1500.0)),
-    at(1.5, shot("parts-text-150", Page::Parts, (1440.0, 2600.0))),
+    shot("parts-1440", Page::Parts, (1440.0, 1800.0)),
+    at(1.5, shot("parts-text-150", Page::Parts, (1440.0, 3200.0))),
     shot("bars-900", Page::Bars, (900.0, 640.0)),
     shot("bars-430", Page::Bars, (430.0, 960.0)),
     at(1.5, shot("bars-text-150", Page::Bars, (645.0, 1440.0))),
@@ -92,7 +92,12 @@ const SHOTS: &[Shot] = &[
         shot("list-open", Page::Parts, LARGE),
     ),
     after(
-        &[Act::Focus("sign"), Act::Wait(16), Act::Wait(16)],
+        &[
+            Act::Key(Named::Tab),
+            Act::Focus("sign"),
+            Act::Wait(16),
+            Act::Wait(16),
+        ],
         shot("focus-hint", Page::Parts, LARGE),
     ),
     after(

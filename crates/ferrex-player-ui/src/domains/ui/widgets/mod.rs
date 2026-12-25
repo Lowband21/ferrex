@@ -4,7 +4,6 @@ pub mod keyboard_action;
 pub mod min_thumb_scrollable;
 pub mod modal_scope;
 pub mod pick_list_scope;
-pub mod setting_controls;
 pub mod sort_option;
 pub mod texture_preloader;
 pub use crate::infra::shader_widgets::background::{

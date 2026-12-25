@@ -157,7 +157,8 @@ async fn dispatch(state: &mut State, input: UiMessage) {
     drive(state, task).await;
 }
 
-fn press(state: &State, label: &'static str) -> UiMessage {
+/// What pressing a word sends, or a control with an ID that has a dash.
+fn press(state: &State, label: &str) -> UiMessage {
     use crate::domains::ui::{
         library_ui::LibraryUiMessage, views::browse_controls,
     };
@@ -166,13 +167,11 @@ fn press(state: &State, label: &'static str) -> UiMessage {
         state.window_size,
         crate::view::view(state, iced::window::Id::unique()),
     );
-    let found = match label {
-        "browse-library-open"
-        | "browse-library-option-0"
-        | "library-type-PersonalVideos" => {
-            ui.click(iced_test::selector::id(label)).map(|_| ())
-        }
-        _ => ui.click(label).map(|_| ()),
+    let found = if label.contains('-') {
+        ui.click(iced_test::selector::id(label.to_owned()))
+            .map(|_| ())
+    } else {
+        ui.click(label).map(|_| ())
     };
     found.unwrap_or_else(|_| {
         panic!(
@@ -205,15 +204,16 @@ fn press(state: &State, label: &'static str) -> UiMessage {
         .unwrap_or_else(|| panic!("disabled {label}"))
 }
 
-async fn click(state: &mut State, label: &'static str) {
+async fn click(state: &mut State, label: &str) {
     eprintln!("Library control {label}");
     let input = press(state, label);
     dispatch(state, input).await;
 }
 
 async fn settings(state: &mut State) {
-    dispatch(state, SettingsUiMessage::ShowLibraryManagement.into()).await;
-    assert!(admin(state));
+    state.domains.settings.current_section = SettingsSection::PersonalVideos;
+    dispatch(state, SettingsUiMessage::ShowSettings.into()).await;
+    assert!(on_page(state));
     assert!(surface(state).page.is_none());
     assert!(surface(state).detail.is_none());
 }
@@ -507,31 +507,11 @@ async fn inactive_personal_libraries() {
             .all(|row| !row.personal && row.name != "Personal Videos")
     );
     settings(&mut state).await;
-    assert!(management_rows(&state, false).is_empty());
-    click(&mut state, "Create Library").await;
-    assert!(state.domains.library.state.library_form_data.is_some());
-    {
-        let mut ui = iced_test::Simulator::with_size(
-            iced::Settings::default(),
-            state.window_size,
-            crate::view::view(&state, iced::window::Id::unique()),
-        );
-        assert!(
-            ui.click(iced_test::selector::id("library-type-PersonalVideos"))
-                .is_err()
-        );
-        assert!(
-            ui.click(iced_test::selector::id("library-type-Movies"))
-                .is_ok()
-        );
-    }
-    // A stale event cannot commit a private kind through the movie form.
-    dispatch(
-        &mut state,
-        SettingsUiMessage::UpdateLibraryFormType(PERSONAL.into()).into(),
-    )
-    .await;
-    assert!(!personal_form(&state) && !can_create(&state));
+    assert!(!has_page(&state));
+    // A stale event cannot ask for a new library either.
+    let new = Message::Click(surface(&state).token(), Action::New);
+    send(&mut state, new).await;
+    assert!(!can_create(&state) && !surface(&state).creating());
     assert_eq!(surface(&state).id, rejected);
     assert!(surface(&state).session.is_none() && !surface(&state).busy);
 }
@@ -551,33 +531,20 @@ async fn desktop_client_catalog_trial() {
     let mut state = client(endpoint, owner, token).await;
     assert!(!visible(&state) && libraries(&state).next().is_none());
     settings(&mut state).await;
-    click(&mut state, "Create Library").await;
-    dispatch(
-        &mut state,
-        SettingsUiMessage::UpdateLibraryFormName("Personal Videos".into())
-            .into(),
-    )
-    .await;
-    click(&mut state, "library-type-PersonalVideos").await;
+    click(&mut state, "Add videos").await;
     assert_eq!(surface(&state).sources[0].name, "Family");
-    click(&mut state, "Add folder").await;
-    // Changing settings sections should retain this draft just like Movies.
-    use crate::domains::settings::SettingsSection;
-    for section in [SettingsSection::Display, SettingsSection::Libraries] {
-        dispatch(
-            &mut state,
-            SettingsUiMessage::NavigateToSection(section).into(),
-        )
-        .await;
-        assert_eq!(surface(&state).roots, ["Family"]);
-        assert!(surface(&state).page.is_none());
-    }
+    let name = Action::Name("Personal Videos".into());
+    let name = Message::Click(surface(&state).token(), name);
+    send(&mut state, name).await;
+    click(&mut state, "personal-choose:Family").await;
+    assert_eq!(surface(&state).roots, ["Family"]);
     assert!(can_submit(&state));
-    click(&mut state, "Create Library").await;
-    assert!(state.domains.library.state.library_form_data.is_none());
-    assert!(!visible(&state) && management_rows(&state, false).len() == 1);
+    click(&mut state, "personal-add-chosen").await;
+    assert!(!surface(&state).creating());
+    assert!(!visible(&state) && own(&state).count() == 1);
     assert!(surface(&state).page.is_none());
-    click(&mut state, "Start scan").await;
+    click(&mut state, "Personal Videos").await;
+    click(&mut state, "personal-scan").await;
     assert!(surface(&state).page.is_none());
     browse(&mut state).await;
     click(&mut state, "Lake").await;
@@ -622,7 +589,8 @@ async fn desktop_client_catalog_trial() {
     }
     click(&mut state, "Back").await;
     settings(&mut state).await;
-    click(&mut state, "Start scan").await;
+    click(&mut state, "Personal Videos").await;
+    click(&mut state, "personal-scan").await;
     browse(&mut state).await;
     click(&mut state, "Lake").await;
     let rescanned = cover(&state);
@@ -656,13 +624,14 @@ async fn desktop_client_catalog_trial() {
     );
     click(&mut state, "Back").await;
     settings(&mut state).await;
-    click(&mut state, "Manage access").await;
-    click(&mut state, "Grant access").await;
+    click(&mut state, "Personal Videos").await;
+    let share = format!("personal-share:{}", Uuid::parse_str(other).unwrap());
+    click(&mut state, &share).await;
     guest = client(endpoint, other, viewer).await;
     assert!(surface(&guest).controls.owned.is_empty());
     let private = libraries(&guest).next().unwrap().0;
     browse(&mut guest).await;
-    assert!(management_rows(&guest, false).is_empty());
+    assert!(!has_page(&guest));
     click(&mut guest, "Lake").await;
     click(&mut guest, "Play / resume").await;
     assert!(
@@ -680,7 +649,7 @@ async fn desktop_client_catalog_trial() {
     );
     advance(&mut guest, true, 600).await;
     paired_controls(&mut guest).await;
-    click(&mut state, "Revoke access").await;
+    click(&mut state, &share).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     send(&mut guest, Message::Tick).await;
     assert!(guest.domains.player.state.video_opt.is_none());
@@ -704,7 +673,7 @@ async fn desktop_client_catalog_trial() {
         guest.domains.ui.state.library_surfaces.browse_library,
         Some(private)
     );
-    click(&mut state, "Done").await;
+    click(&mut state, "Personal Videos").await;
     adapter(&mut state, "Sound").await;
     click(&mut state, "Piano").await;
     click(&mut state, "Play / resume").await;

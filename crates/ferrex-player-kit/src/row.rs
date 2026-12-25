@@ -386,12 +386,14 @@ impl<'a, Message: Clone + 'static> From<Entry<'a, Message>>
     }
 }
 
-/// Names and values below each other, for the details of one thing.
+/// Names and values below each other, for the details of one thing. A long
+/// value, such as a command, goes on below its beginning.
 pub fn facts<'a, Message: 'a>(
     kit: &Kit,
     facts: impl IntoIterator<Item = (&'a str, Cow<'a, str>)>,
 ) -> Element<'a, Message> {
     let rows = facts.into_iter().map(|(name, value)| {
+        let value = label(kit, value).size(Type::Small).ink(Ink::Soft);
         Row::new()
             .push(
                 label(kit, name)
@@ -399,7 +401,7 @@ pub fn facts<'a, Message: 'a>(
                     .ink(Ink::Dim)
                     .width(kit.px(84.0)),
             )
-            .push(label(kit, value).size(Type::Small).ink(Ink::Soft).fill())
+            .push(value.lines(3).fill())
             .spacing(kit.px(space::GAP))
             .into()
     });

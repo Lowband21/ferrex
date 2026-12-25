@@ -9,6 +9,8 @@
 pub const PIN_MIN_LENGTH: usize = 4;
 /// Maximum raw PIN length official clients should permit by default.
 pub const PIN_MAX_LENGTH: usize = 8;
+/// The longest PIN that an administrator can allow on any server.
+pub const PIN_LONGEST_ANYWHERE: usize = 16;
 /// Maximum run of identical PIN digits allowed by default.
 pub const PIN_MAX_CONSECUTIVE_IDENTICAL: usize = 2;
 

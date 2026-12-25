@@ -2660,6 +2660,21 @@ mod tests {
         )
     }
     #[tokio::test]
+    async fn a_new_name_is_told_on_the_page_that_asked_for_it() {
+        use crate::domains::settings::SettingsSection;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        for section in [SettingsSection::Devices, SettingsSection::Profile] {
+            state.domains.settings.current_section = section;
+            let saved = Message::DeviceNameSaved {
+                id: "attic".into(),
+                result: Ok("Attic".into()),
+            };
+            drop(update(&mut state, saved));
+            let said = state.domains.settings.workspace.notice.take();
+            assert_eq!(said.is_some(), section == SettingsSection::Devices);
+        }
+    }
+    #[tokio::test]
     async fn fresh_same_media_play_does_not_inherit_previous_track_intent() {
         let (mut state, mut old, _) = ended_follower_fixture();
         old.track_intent = Some(TrackIntent {

@@ -376,7 +376,16 @@ pub fn update(
                                     | ViewState::CollectionDetail { .. }
                             ) || channels::finite_review_tab_active(state))
                         {
-                            browse_controls::traverse_task(state, backwards)
+                            if matches!(
+                                state.domains.ui.state.view,
+                                ViewState::UserSettings
+                            ) {
+                                crate::domains::ui::settings_ui::keyboard::walk(
+                                    state, backwards,
+                                )
+                            } else {
+                                browse_controls::traverse_task(state, backwards)
+                            }
                         } else {
                             Task::none()
                         }
@@ -535,6 +544,7 @@ pub fn update(
         crate::domains::ui::collections::member_media_route_left(state);
     }
 
+    crate::domains::ui::settings_ui::update::reconcile(state);
     tasks.push(crate::domains::library::startup::reconcile(state));
     tasks.push(crate::domains::ui::channels::personal_root::synchronize(
         state,

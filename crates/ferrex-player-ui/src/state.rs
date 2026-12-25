@@ -373,7 +373,7 @@ impl State {
             size_provider: SizeProvider::default(),
             scaled_layout: ScaledLayout::default(),
             scale_slider_preview: None,
-            scale_text_input: String::from("1.0"),
+            scale_typed: None,
 
             expanded_shows: HashSet::new(),
             hovered_media_id: None,

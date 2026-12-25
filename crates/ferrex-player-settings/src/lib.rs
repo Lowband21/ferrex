@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-/// Color DTOs and harmony helpers for theme settings.
+/// The accent and its color space.
 pub mod color;
 /// Settings domain messages.
 pub mod messages;
@@ -26,7 +26,7 @@ use ferrex_player_api::services::{api::ApiService, settings::SettingsService};
 use ferrex_player_auth::AuthService;
 
 /// Color configuration types used by settings and theme UI.
-pub use color::{AccentColorConfig, ColorPoint, HarmonyMode, HsluvColor};
+pub use color::{AccentColorConfig, HsluvColor};
 /// Settings message type.
 pub use messages::SettingsMessage;
 /// Named UI scale presets.
@@ -36,7 +36,6 @@ pub use state::SettingsSection;
 
 use sections::devices::state::DeviceManagementState;
 use sections::display::DisplayState;
-use sections::performance::PerformanceState;
 use sections::playback::PlaybackState;
 use sections::theme::ThemeState;
 
@@ -59,8 +58,6 @@ pub struct SettingsDomainState {
     pub display: DisplayState,
     /// Theme settings section state.
     pub theme: ThemeState,
-    /// Performance settings section state.
-    pub performance: PerformanceState,
 
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,
@@ -88,7 +85,6 @@ impl SettingsDomainState {
             playback: PlaybackState::default(),
             display: DisplayState::default(),
             theme: ThemeState::default(),
-            performance: PerformanceState::default(),
             user_permissions: None,
             auth_service,
             api_service,
@@ -108,7 +104,6 @@ impl std::fmt::Debug for SettingsDomainState {
             .field("playback", &self.playback)
             .field("display", &self.display)
             .field("theme", &self.theme)
-            .field("performance", &self.performance)
             .field("user_permissions", &self.user_permissions)
             .field("auth_service", &"AuthService(..)")
             .field("api_service", &"ApiService(..)")
@@ -119,21 +114,7 @@ impl std::fmt::Debug for SettingsDomainState {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScalePreset, SettingsSection};
-
-    #[test]
-    fn settings_sections_keep_user_and_admin_groups() {
-        assert!(!SettingsSection::Security.is_admin());
-        assert!(SettingsSection::Users.is_admin());
-        assert!(
-            SettingsSection::user_sections()
-                .contains(&SettingsSection::Devices)
-        );
-        assert!(
-            SettingsSection::admin_sections()
-                .contains(&SettingsSection::Server)
-        );
-    }
+    use super::ScalePreset;
 
     #[test]
     fn scale_presets_expose_stable_labels() {

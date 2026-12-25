@@ -18,8 +18,9 @@ use crate::{
             },
         },
         settings::{
-            sections::devices::state::{DeviceManagementState, UserDevice},
+            SettingsSection,
             state::PreferencesState,
+            workspace::{Loaded, Route},
         },
         ui::{
             shell_ui::Scope,
@@ -72,6 +73,7 @@ use iced::{
 };
 use rkyv::{rancor::Error as RkyvError, to_bytes};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
@@ -143,6 +145,7 @@ pub enum PlayerScenario {
     DesktopEpisodeDetailScrolled,
     /// Authenticated settings/device-management surface.
     SettingsDevices,
+    SettingsProfile,
     /// 10-foot home surface with seeded rails.
     TenFootHome,
     /// Remote guide with an active channel and several saved positions.
@@ -191,7 +194,7 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
@@ -220,6 +223,7 @@ impl PlayerScenario {
         Self::DesktopEpisodeDetail,
         Self::DesktopEpisodeDetailScrolled,
         Self::SettingsDevices,
+        Self::SettingsProfile,
         Self::TenFootHome,
         Self::TenFootChannelsBrowse,
         Self::TenFootChannelsCreate,
@@ -282,6 +286,7 @@ impl PlayerScenario {
                 "DesktopEpisodeDetailScrolled"
             }
             Self::SettingsDevices => "SettingsDevices",
+            Self::SettingsProfile => "SettingsProfile",
             Self::TenFootHome => "TenFootHome",
             Self::TenFootChannelsBrowse => "TenFootChannelsBrowse",
             Self::TenFootChannelsCreate => "TenFootChannelsCreate",
@@ -391,6 +396,9 @@ impl PlayerScenario {
             }
             Self::SettingsDevices => {
                 "Authenticated settings surface showing deterministic devices"
+            }
+            Self::SettingsProfile => {
+                "Desktop settings that open at the profile"
             }
             Self::TenFootChannelsCreate => {
                 "Remote starting points for setup in the desktop editor"
@@ -598,7 +606,12 @@ impl PlayerScenario {
             Self::DesktopEpisodeDetailScrolled => {
                 desktop_episode_detail_scrolled_state(config)
             }
-            Self::SettingsDevices => settings_devices_state(config),
+            Self::SettingsDevices => {
+                settings_state(config, SettingsSection::Devices)
+            }
+            Self::SettingsProfile => {
+                settings_state(config, SettingsSection::Profile)
+            }
             Self::TenFootHome => tenfoot_home_state(config),
             Self::TenFootDetail => tenfoot_detail_state(config),
             Self::TenFootSeriesDetail => tenfoot_series_detail_state(config),
@@ -1281,40 +1294,60 @@ fn detail_scroll_restore_task(state: &State) -> Task<DomainMessage> {
     Task::batch(tasks).map(DomainMessage::from)
 }
 
-fn settings_devices_state(config: &AppConfig) -> State {
+/// The settings of somebody who is signed in, at one section.
+fn settings_state(config: &AppConfig, section: SettingsSection) -> State {
     let mut state = authenticated_base_state(config, false);
     seed_library_state(&mut state);
-
-    state.domains.settings.device_management_state = DeviceManagementState {
-        devices: vec![
-            UserDevice {
-                device_id: "desktop-screenshot-rig".into(),
-                device_name: "Ferrex Desktop Screenshot Rig".into(),
-                device_type: "Desktop".into(),
-                last_active: fixed_time(0),
-                is_current_device: true,
-                location: Some("Test Lab".into()),
-            },
-            UserDevice {
-                device_id: "living-room-tv".into(),
-                device_name: "Living Room TV".into(),
-                device_type: "Android TV".into(),
-                last_active: fixed_time(-5 * 60 * 60),
-                is_current_device: false,
-                location: Some("Living Room".into()),
-            },
-        ],
-        loading: false,
-        error_message: None,
-    };
-
     state.domains.settings.preferences = PreferencesState {
         auto_login_enabled: true,
-        theme: Default::default(),
-        user_scale: Default::default(),
-        loading: false,
-        error: None,
+        ..Default::default()
     };
+    let rights = state.domains.auth.state.user_permissions.as_ref();
+    let account = rights.map(|rights| rights.user_id);
+
+    // "Yesterday" has to stay yesterday, so these times move along.
+    let ago =
+        |hours| (Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+    let [desktop, television, phone, browser, laptop] =
+        [1, 2, 3, 4, 5].map(|index| uuid_from(0x5e77, index));
+    let loaded = if section == SettingsSection::Devices {
+        let device = |id, name, platform, status, hours| {
+            json!({
+                "id": id,
+                "name": name,
+                "platform": platform,
+                "status": status,
+                "last_activity": ago(hours),
+            })
+        };
+        Loaded {
+            data: json!([
+                device(desktop, "Studio", "linux", "active", 0),
+                device(television, "Living room", "android", "active", 30),
+                device(phone, "Anna's phone", "ios", "active", 3 * 24),
+                device(browser, "Library computer", "web", "active", 9 * 24),
+                device(laptop, "Old laptop", "windows", "revoked", 300 * 24),
+            ]),
+            trusted: [desktop, television, phone]
+                .map(|id| json!({"device_id": id}))
+                .into(),
+            current_device_session_id: Some(desktop),
+            ..Default::default()
+        }
+    } else {
+        Loaded {
+            data: json!({"username": "anna", "display_name": "Anna"}),
+            ..Default::default()
+        }
+    };
+    let settings = &mut state.domains.settings;
+    settings.current_section = section;
+    settings.workspace.identity = account;
+    settings.workspace.loaded = loaded;
+    if section == SettingsSection::Devices {
+        settings.workspace.route = Route::Devices;
+        settings.workspace.chosen = Some(television);
+    }
 
     state.domains.ui.state.view = ViewState::UserSettings;
     state.loading = false;
@@ -3876,23 +3909,23 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn settings_scenario_has_deterministic_devices() {
+    async fn settings_open_at_their_section_with_an_account() {
         let state = PlayerScenario::SettingsDevices.build(&test_config());
-
         assert!(state.is_authenticated);
         assert!(matches!(
             state.domains.ui.state.view,
             ViewState::UserSettings
         ));
-        assert_eq!(
-            state.domains.settings.device_management_state.devices[0].device_id,
-            "desktop-screenshot-rig"
-        );
-        assert_eq!(
-            state.domains.settings.device_management_state.devices[1]
-                .last_active,
-            fixed_time(-5 * 60 * 60)
-        );
+        let workspace = &state.domains.settings.workspace;
+        assert_eq!(workspace.route, Route::Devices);
+        assert_eq!(workspace.loaded.data.as_array().unwrap().len(), 5);
+        let chosen = workspace.chosen.unwrap();
+        assert!(workspace.loaded.device(chosen).is_some());
+
+        let state = PlayerScenario::SettingsProfile.build(&test_config());
+        let settings = &state.domains.settings;
+        assert_eq!(settings.current_section, SettingsSection::Profile);
+        assert_eq!(settings.workspace.loaded.data["username"], "anna");
     }
 
     #[tokio::test(flavor = "current_thread")]

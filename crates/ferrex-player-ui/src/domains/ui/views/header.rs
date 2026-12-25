@@ -11,10 +11,7 @@ use crate::{
             types::ViewState,
         },
     },
-    infra::{
-        constants::layout::header::HEIGHT,
-        theme::{accent, accent::focus_on_slate},
-    },
+    infra::theme::{accent, accent::focus_on_slate},
     state::State,
 };
 
@@ -119,7 +116,7 @@ fn context_header(
     let heading = match view {
         ViewState::AdminDashboard => Some("Admin Dashboard"),
         ViewState::AdminUsers => Some("User Management"),
-        ViewState::UserSettings => Some("User Settings"),
+        ViewState::UserSettings => Some("Settings"),
         ViewState::LibraryManagement => Some("Library Management"),
         _ => None,
     };
@@ -191,11 +188,7 @@ fn context_header(
         + 2
         + usize::from(play_on.is_some())
         + usize::from(connections)) as f32;
-    let scale = sizes
-        .scale
-        .min(height / ROW_HEIGHT)
-        .min(available / (32. * cells))
-        .max(0.1);
+    let scale = sizes.scale.min(available / (32. * cells)).max(0.1);
     let cell = (if available < 820. * scale { 40. } else { 64. } * scale)
         .min(available / cells);
     let extra = (available - cells * cell).max(0.);
@@ -258,9 +251,7 @@ fn context_header(
         ));
         extra - (play_width - cell)
     };
-    if let Some(label) = heading
-        .filter(|_| remaining > 260. * scale && height >= 60. * sizes.scale)
-    {
+    if let Some(label) = heading.filter(|_| remaining > 260. * scale) {
         content = content.push(
             container(
                 text(label)
@@ -836,17 +827,12 @@ pub(crate) fn detail_height(state: &State) -> f32 {
     }
 }
 
-/// Match the header wrapper, including compact Settings and the measured
-/// one- or two-row Browse controls.
+/// Match the header wrapper, including the measured one- or two-row Browse
+/// controls.
 pub fn actual_height(state: &State) -> f32 {
     let view = &state.domains.ui.state.view;
     if !view.has_header() || state.interface_mode.is_tenfoot() {
         return 0.;
-    }
-    if matches!(view, ViewState::UserSettings)
-        && super::settings::compact_height(state)
-    {
-        return HEIGHT;
     }
     let height = detail_height(state);
     if super::browse_controls::active(state) {

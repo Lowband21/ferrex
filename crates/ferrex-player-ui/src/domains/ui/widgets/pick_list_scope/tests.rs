@@ -8,7 +8,7 @@ use crate::{
             shell_ui::UiShellMessage,
             types::ViewState,
             update::update_ui,
-            views::settings::view_unified_settings,
+            views::settings,
             windows::WindowKind,
         },
     },
@@ -39,7 +39,7 @@ fn view(state: &State) -> iced::Element<'_, DomainMessage> {
     let page = iced::widget::column![
         crate::domains::ui::views::header::view_header(state)
             .map(DomainMessage::Ui),
-        view_unified_settings(state).map(DomainMessage::Ui),
+        settings::view(state).map(DomainMessage::Ui),
     ]
     .height(iced::Length::Fill)
     .into();
@@ -330,10 +330,10 @@ impl Frame {
 async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back()
  {
     let mut frame =
-        Frame::new(SettingsSection::Theme, Size::new(1440.0, 900.0), 1.0).await;
-    let original_harmony =
-        frame.state.domains.settings.theme.accent_color.harmony_mode;
-    frame.open("settings-dropdown:Color Harmony");
+        Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
+            .await;
+    let original = frame.state.domains.settings.display.detail_poster_quality;
+    frame.open("settings-dropdown:Posters on a film's page");
     let scrolls = frame.scrolls();
     let window = frame.window();
     let (event, status) = frame.escape(false);
@@ -345,8 +345,8 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
         "menu dismissal preserves the actual page scroll tree"
     );
     assert_eq!(
-        frame.state.domains.settings.theme.accent_color.harmony_mode,
-        original_harmony
+        frame.state.domains.settings.display.detail_poster_quality,
+        original
     );
     assert!(matches!(
         frame.state.domains.ui.state.view,
@@ -384,14 +384,12 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn native_settings_dropdown_escape_shared_quality_and_compact_selector() {
-    for (size, scale, target) in [
-        (
-            Size::new(1440.0, 900.0),
-            1.0,
-            "settings-dropdown:Library Grid",
-        ),
-        (Size::new(960.0, 540.0), 2.0, "settings-section-selector"),
+async fn native_settings_dropdown_escape_in_large_and_small_windows() {
+    let target = "settings-dropdown:Posters in lists";
+    for (size, scale) in [
+        (Size::new(1440.0, 900.0), 1.0),
+        // The rail shows only its signs, and controls lie below their names.
+        (Size::new(960.0, 540.0), 2.0),
     ] {
         let mut frame = Frame::new(SettingsSection::Display, size, scale).await;
         let original =
@@ -521,8 +519,30 @@ async fn native_settings_dropdown_escape_maintenance_cancels_before_page_back()
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn native_settings_dropdown_escape_theme_editor_retains_preview_until_page_back()
- {
+async fn native_settings_form_opens_and_closes_without_moving_the_page() {
+    let mut frame =
+        Frame::new(SettingsSection::Security, Size::new(960.0, 540.0), 2.0)
+            .await;
+    let page = Point::new(frame.size.width * 0.7, frame.size.height * 0.5);
+    let wheel = mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -160.0 },
+    };
+    frame.event(&[Event::Mouse(wheel)], mouse::Cursor::Available(page));
+    let before = frame.scrolls();
+    assert!(before.iter().any(|(_, moved)| moved.y > 0.0));
+    for open in [true, false] {
+        frame
+            .state
+            .domains
+            .settings
+            .security
+            .showing_password_change = open;
+        assert_eq!(frame.scrolls(), before, "open: {open}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_settings_escape_leaves_without_the_new_background() {
     let mut frame =
         Frame::new(SettingsSection::Theme, Size::new(1440.0, 900.0), 1.0).await;
     let (source, pair) = crate::infra::background::tests::fixture();
@@ -535,27 +555,11 @@ async fn native_settings_dropdown_escape_theme_editor_retains_preview_until_page
     ));
     drop(background::update(
         &mut frame.state,
-        background::Message::OpenColor,
-    ));
-    drop(background::update(
-        &mut frame.state,
         background::Message::SetHue(14564),
     ));
-    assert!(frame.state.background.editor);
-    let preview_epoch =
-        frame.state.background.candidate.as_ref().unwrap().epoch;
     let hue = frame.state.background.hue;
 
-    assert_eq!(frame.routed_escape(false).await.1, 0);
-    assert!(!frame.state.background.editor);
-    assert_eq!(
-        frame.state.background.candidate.as_ref().unwrap().epoch,
-        preview_epoch
-    );
-    assert!(matches!(
-        frame.state.domains.ui.state.view,
-        ViewState::UserSettings
-    ));
+    // Holding the key down does nothing. Only a press leaves.
     assert_eq!(frame.routed_escape(true).await.1, 0);
     assert!(frame.state.background.candidate.is_some());
     frame.release_escape();

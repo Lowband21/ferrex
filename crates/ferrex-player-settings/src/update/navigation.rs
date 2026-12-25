@@ -37,6 +37,7 @@ pub fn leave_security(security: &mut SecurityState) {
     security.pin_error = None;
     security.password_loading = false;
     security.pin_loading = false;
+    security.password_show = false;
     security.showing_password_change = false;
     security.showing_pin_change = false;
 }

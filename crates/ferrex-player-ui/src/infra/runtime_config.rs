@@ -12,7 +12,6 @@ use crate::infra::{
 };
 use ferrex_player_metadata::constants::memory_usage;
 use ferrex_player_playback::SeekAmounts;
-use ferrex_player_settings::sections::display::state::DEFAULT_INITIAL_POSTER_FADE_MS;
 
 /// Easing function type for animations
 #[derive(
@@ -68,10 +67,6 @@ impl std::fmt::Display for EasingKind {
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct RuntimeConfig {
-    /// Tracks if any actively-consumed setting was modified since last clear
-    #[serde(skip)]
-    pub dirty: bool,
-
     // ========== GRID SCROLLING ==========
     /// Debounce before considering scroll stopped (ms)
     pub scroll_debounce_ms: Option<u64>,
@@ -128,9 +123,7 @@ pub struct RuntimeConfig {
     /// Texture fade duration (ms)
     pub animation_texture_fade_ms: Option<u64>,
 
-    // ========== GPU/MEMORY ==========
-    /// Max texture uploads per frame
-    pub texture_max_uploads: Option<u32>,
+    // ========== LOADING AHEAD ==========
     /// Prefetch rows above viewport
     pub prefetch_rows_above: Option<usize>,
     /// Prefetch rows below viewport
@@ -166,16 +159,6 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Mark config as dirty (an in-use setting was changed)
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-    }
-
-    /// Clear dirty flag and return whether it was dirty
-    pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
     }
 
     // ========== GRID SCROLLING ACCESSORS ==========
@@ -300,7 +283,7 @@ impl RuntimeConfig {
 
     pub fn animation_texture_fade_initial_ms(&self) -> u64 {
         self.animation_texture_fade_initial_ms
-            .unwrap_or(DEFAULT_INITIAL_POSTER_FADE_MS)
+            .unwrap_or(animation::TEXTURE_FADE_INITIAL_MS)
     }
 
     pub fn animation_texture_fade_ms(&self) -> u64 {
@@ -324,7 +307,7 @@ impl RuntimeConfig {
         }
     }
 
-    // ========== GPU/MEMORY ACCESSORS ==========
+    // ========== LOADING AHEAD ACCESSORS ==========
 
     pub fn prefetch_rows_above(&self) -> usize {
         self.prefetch_rows_above

@@ -1,33 +1,19 @@
-//! Theme section messages
+//! What can change about the accent.
 
-use crate::color::HarmonyMode;
+use crate::color::AccentColorConfig;
 
-/// Messages for the theme settings section
 #[derive(Debug, Clone)]
 pub enum ThemeMessage {
-    /// Set accent color hue and saturation (from color picker wheel)
-    SetAccentHueSat { hue: f32, saturation: f32 },
-    /// Set accent color lightness (from slider)
-    SetAccentLightness(f32),
-    /// Set color harmony mode
-    SetHarmonyMode(HarmonyMode),
-    /// Reset accent color to default
+    SetAccent(AccentColorConfig),
+    /// Gives the usual one back.
     ResetToDefault,
-    /// Color picker drag started
-    PickerDragStarted,
-    /// Color picker drag ended
-    PickerDragEnded,
 }
 
 impl ThemeMessage {
     pub fn name(&self) -> &'static str {
         match self {
-            Self::SetAccentHueSat { .. } => "Theme::SetAccentHueSat",
-            Self::SetAccentLightness(_) => "Theme::SetAccentLightness",
-            Self::SetHarmonyMode(_) => "Theme::SetHarmonyMode",
+            Self::SetAccent(_) => "Theme::SetAccent",
             Self::ResetToDefault => "Theme::ResetToDefault",
-            Self::PickerDragStarted => "Theme::PickerDragStarted",
-            Self::PickerDragEnded => "Theme::PickerDragEnded",
         }
     }
 }

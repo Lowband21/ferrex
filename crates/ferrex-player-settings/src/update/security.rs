@@ -12,6 +12,7 @@ use super::{SettingsEffect, SettingsUpdate};
 
 pub fn show_change_password(security: &mut SecurityState) -> SettingsUpdate {
     security.showing_password_change = true;
+    security.password_show = false;
     clear_password_fields(security);
     security.password_error = None;
     security.password_loading = false;
@@ -98,6 +99,7 @@ pub fn password_change_result(
 
 pub fn cancel_password_change(security: &mut SecurityState) -> SettingsUpdate {
     clear_password_fields(security);
+    security.password_show = false;
     security.password_error = None;
     security.password_loading = false;
     security.showing_password_change = false;
@@ -167,6 +169,10 @@ pub fn submit_pin_change(
     security: &mut SecurityState,
     policy: PinPolicyRules,
 ) -> SettingsUpdate {
+    // Enter repeats, and the server counts every PIN that is wrong.
+    if security.pin_loading {
+        return SettingsUpdate::none();
+    }
     let is_new_pin = !security.has_pin;
     let pin_current = security.pin_current.clone();
     let pin_new = security.pin_new.clone();
@@ -200,6 +206,9 @@ pub fn submit_pin_change(
 }
 
 pub fn submit_pin_removal(security: &mut SecurityState) -> SettingsUpdate {
+    if security.pin_loading {
+        return SettingsUpdate::none();
+    }
     let pin_current = security.pin_current.clone();
 
     if !security.has_pin {
@@ -363,6 +372,40 @@ mod tests {
                 AuthCommand::ChangePassword { .. }
             )]
         ));
+    }
+
+    #[test]
+    fn a_new_form_for_the_password_starts_hidden() {
+        use crate::update::navigation::leave_security;
+        let mut security = SecurityState::default();
+        show_change_password(&mut security);
+        toggle_password_visibility(&mut security);
+        cancel_password_change(&mut security);
+        assert!(!security.password_show);
+        toggle_password_visibility(&mut security);
+        leave_security(&mut security);
+        assert!(!security.password_show);
+        toggle_password_visibility(&mut security);
+        show_change_password(&mut security);
+        assert!(!security.password_show);
+    }
+
+    #[test]
+    fn a_pin_is_sent_once_until_the_server_answers() {
+        let mut security = SecurityState {
+            has_pin: true,
+            ..Default::default()
+        };
+        security.pin_current = SecureCredential::from("2580");
+        security.pin_new = SecureCredential::from("3690");
+        security.pin_confirm = SecureCredential::from("3690");
+        let rules = PinPolicyRules::default();
+        assert_eq!(submit_pin_change(&mut security, rules).effects.len(), 1);
+        assert!(submit_pin_change(&mut security, rules).effects.is_empty());
+        assert!(submit_pin_removal(&mut security).effects.is_empty());
+
+        pin_change_result(&mut security, Err("It is wrong.".into()));
+        assert_eq!(submit_pin_removal(&mut security).effects.len(), 1);
     }
 
     #[test]

@@ -2,14 +2,15 @@
 //! bar that holds changes back until they are applied.
 
 use crate::action::{Action, Setting as Place, action};
-use crate::arrange::{Arranged, ends, on_pixels};
+use crate::arrange::{Arranged, ends, lines};
+use crate::focus::Lent;
 use crate::label::{icon, label, prose};
 use crate::paint::{Edges, Mark, Paint, Side};
 use crate::press::{Status, press};
 use crate::surface::surface;
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
 use iced::advanced::text::IntoFragment;
-use iced::advanced::widget::{Id, Operation, Tree};
+use iced::advanced::widget::{Id, Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
 };
@@ -108,7 +109,9 @@ pub fn setting<'a, Message: 'a>(
         name: name.into_fragment(),
         help: None,
         control: control.into(),
-        source: Source::Default,
+        source: Some(Source::Default),
+        aside: None,
+        undo: None,
         selected: false,
         first: false,
         on_press: None,
@@ -122,7 +125,9 @@ pub struct Setting<'a, Message> {
     name: Cow<'a, str>,
     help: Option<Cow<'a, str>>,
     control: Element<'a, Message>,
-    source: Source<'a>,
+    source: Option<Source<'a>>,
+    aside: Option<Element<'a, Message>>,
+    undo: Option<Message>,
     selected: bool,
     first: bool,
     on_press: Option<Message>,
@@ -144,7 +149,40 @@ impl<'a, Message> Setting<'a, Message> {
     /// Says where its value comes from.
     #[must_use]
     pub fn source(self, source: Source<'a>) -> Self {
-        Self { source, ..self }
+        Self {
+            source: Some(source),
+            ..self
+        }
+    }
+
+    /// Leaves out where its value comes from, for what has no default, such
+    /// as a name.
+    #[must_use]
+    pub fn plain(self) -> Self {
+        Self {
+            source: None,
+            ..self
+        }
+    }
+
+    /// Shows something else instead of where its value comes from, such as the
+    /// value as other programs write it.
+    #[must_use]
+    pub fn aside(self, content: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            aside: Some(content.into()),
+            ..self.plain()
+        }
+    }
+
+    /// Adds a way back to the default beside where the value comes from, for
+    /// a setting that applies at once.
+    #[must_use]
+    pub fn undo(self, message: Message) -> Self {
+        Self {
+            undo: Some(message),
+            ..self
+        }
     }
 
     /// Marks it as the one the inspector explains.
@@ -194,13 +232,23 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
             .push(label(&kit, setting.name).strong().fill())
             .push(help)
             .width(Length::Fill);
+        let has_undo = setting.undo.is_some();
+        let undo = setting.undo.map(|undo| {
+            action(&kit, "Back to the default")
+                .only_icon(Icon::RotateCcw)
+                .quiet()
+                .on_press(undo)
+        });
+        let origin = Row::new()
+            .push(setting.source.map(|from| source(&kit, from)))
+            .push(setting.aside)
+            .push(undo)
+            .spacing(kit.px(space::TINY))
+            .align_y(Alignment::Center);
         let cells = Cells {
             kit,
-            children: [
-                words.into(),
-                setting.control,
-                source(&kit, setting.source),
-            ],
+            children: [words.into(), setting.control, origin.into()],
+            undo: has_undo,
         };
         let (selected, first) = (setting.selected, setting.first);
         let paint = move |status: Status| Paint {
@@ -250,10 +298,12 @@ fn mix_hover() -> Color {
     crate::color::mix(tone::PANEL, tone::HOVER, 0.5)
 }
 
-/// The parts of a setting in their places.
+/// The parts of a setting in their places. The way back to the default goes
+/// away with its own press, and gives the keyboard to the control.
 struct Cells<'a, Message> {
     kit: Kit,
     children: [Element<'a, Message>; 3],
+    undo: bool,
 }
 
 /// The widths of words, control and source side by side, or nothing if there
@@ -273,6 +323,14 @@ fn columns(room: f32) -> Option<[f32; 3]> {
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Lent>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Lent::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.children.iter().map(Tree::new).collect()
     }
@@ -396,6 +454,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Cells<'_, Message> {
             shell,
             viewport,
         );
+        let operate = |part: usize, operation: &mut dyn Operation| {
+            // The words come before the control and take no key.
+            let index = part + 1;
+            self.children[index].as_widget_mut().operate(
+                &mut tree.children[index],
+                layout.child(index),
+                renderer,
+                operation,
+            );
+        };
+        let lent = tree.state.downcast_mut::<Lent>();
+        lent.follow(event, self.undo, operate, shell);
     }
 
     fn mouse_interaction(
@@ -520,7 +590,17 @@ pub struct Changes<'a, Message> {
 
 crate::opaque_debug!(Changes);
 
-impl<Message> Changes<'_, Message> {
+impl<'a, Message> Changes<'a, Message> {
+    /// Says in a few words what it is about, such as how many are chosen. They
+    /// stay when everything else has to give way.
+    #[must_use]
+    pub fn summary(self, words: impl IntoFragment<'a>) -> Self {
+        Self {
+            words: words.into_fragment(),
+            ..self
+        }
+    }
+
     /// Shows that the changes are being applied. Neither action can be
     /// pressed until that is over.
     #[must_use]
@@ -625,38 +705,8 @@ fn settle(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
         }
         return places;
     }
-    let height = kit.px(height::ACTIONS);
-    let mut y = if summed_up { row + 1.0 } else { 0.0 };
-    let mut rest = actions;
-    while let Some((first, more)) = rest.split_first() {
-        let mut widths = vec![first.width];
-        let mut used = first.width;
-        for one in more {
-            if used + 1.0 + one.width > room {
-                break;
-            }
-            used += 1.0 + one.width;
-            widths.push(one.width);
-        }
-        rest = &rest[widths.len()..];
-        // Only one that is wider than the bar gets narrower here.
-        let share = (room - used) / widths.len() as f32;
-        for width in &mut widths {
-            *width += share;
-        }
-        on_pixels(&mut widths);
-        let mut x = 0.0;
-        for width in widths {
-            places.push(Rectangle {
-                x,
-                y,
-                width,
-                height,
-            });
-            x += width + 1.0;
-        }
-        y += height + 1.0;
-    }
+    let top = if summed_up { row + 1.0 } else { 0.0 };
+    places.extend(lines(kit, actions, room, top));
     places
 }
 

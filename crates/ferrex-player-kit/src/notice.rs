@@ -6,7 +6,9 @@ use crate::arrange::ends;
 use crate::bar::ending;
 use crate::label::{icon, label, prose};
 use crate::paint::{Mark, Paint, Side};
-use crate::press::Run;
+use crate::pinned::PinnedPanel;
+use crate::press::{Run, press};
+use crate::scroll::scroll;
 use crate::surface::surface;
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
 use iced::advanced::text::IntoFragment;
@@ -25,7 +27,9 @@ use std::borrow::Cow;
 /// Something that needs the user: what happened, what it means, and what to
 /// do about it.
 ///
-/// As an element it is a row. [`Attention::tile`] turns it into a tile.
+/// As an element it is a row. There the `title` may be a whole sentence that
+/// says all of it, with an empty `detail`. [`Attention::tile`] turns it into
+/// a tile.
 pub fn attention<'a, Message: 'a>(
     kit: &Kit,
     title: impl IntoFragment<'a>,
@@ -119,10 +123,17 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
 {
     fn from(attention: Attention<'a, Message>) -> Self {
         let kit = attention.kit;
-        let words = Column::new()
-            .push(label(&kit, attention.title).strong().fill())
-            .push(prose(&kit, attention.detail, Type::Small, Ink::Soft))
-            .width(Length::Fill);
+        let words: Element<'a, Message> = if attention.detail.is_empty() {
+            prose(&kit, attention.title, Type::Body, Ink::Text)
+                .width(Length::Fill)
+                .into()
+        } else {
+            Column::new()
+                .push(label(&kit, attention.title).strong().fill())
+                .push(prose(&kit, attention.detail, Type::Small, Ink::Soft))
+                .width(Length::Fill)
+                .into()
+        };
         let lead = Row::new()
             .push(icon(&kit, attention.icon).ink(Ink::Attention))
             .push(words)
@@ -160,6 +171,145 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
             .width(Length::Fill)
             .padding(Padding::ZERO.top(1.0))
             .edge(Side::Top, tone::WARM_SEAM)
+            .into()
+    }
+}
+
+/// Says above a page that something worked. It needs no answer.
+pub fn done<'a, Message: 'a>(
+    kit: &Kit,
+    words: impl IntoFragment<'a>,
+) -> Element<'a, Message> {
+    let line = Row::new()
+        .push(icon(kit, Icon::Check).ink(Ink::Good))
+        .push(label(kit, words).ink(Ink::Soft).fill())
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    surface(Paint::fill(tone::RAISED), line)
+        .padding(kit.pad(0.0, space::EDGE))
+        .width(Length::Fill)
+        .at_least(kit.px(height::CONTROL))
+        .align_y(Alignment::Center)
+        .edge(Side::Bottom, tone::SEAM)
+        .into()
+}
+
+/// What a [`toast`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    /// Something happened.
+    Plain,
+    /// Something worked.
+    Good,
+    /// Something needs attention.
+    Attention,
+    /// Something did not work.
+    Failure,
+}
+
+/// Something that happened elsewhere, shown for a moment above the page.
+pub fn toast<'a, Message: 'a>(
+    kit: &Kit,
+    news: News,
+    words: impl IntoFragment<'a>,
+) -> Toast<'a, Message> {
+    Toast {
+        kit: *kit,
+        news,
+        words: words.into_fragment(),
+        on_press: None,
+        on_close: None,
+    }
+}
+
+/// See [`toast`].
+pub struct Toast<'a, Message> {
+    kit: Kit,
+    news: News,
+    words: Cow<'a, str>,
+    on_press: Option<Message>,
+    on_close: Option<Message>,
+}
+
+crate::opaque_debug!(Toast);
+
+impl<Message> Toast<'_, Message> {
+    /// Leads to what it is about when it is pressed.
+    #[must_use]
+    pub fn on_press_maybe(self, message: Option<Message>) -> Self {
+        Self {
+            on_press: message,
+            ..self
+        }
+    }
+
+    /// Lets it be closed before its time is over.
+    #[must_use]
+    pub fn on_close(self, message: Message) -> Self {
+        Self {
+            on_close: Some(message),
+            ..self
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'static> From<Toast<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(toast: Toast<'a, Message>) -> Self {
+        let kit = toast.kit;
+        let (sign, ink) = match toast.news {
+            News::Plain => (Icon::Info, Ink::Live),
+            News::Good => (Icon::Check, Ink::Good),
+            News::Attention => (Icon::TriangleAlert, Ink::Attention),
+            News::Failure => (Icon::CircleX, Ink::Danger),
+        };
+        let name = toast.words.clone().into_owned();
+        let words = Row::new()
+            .push(
+                // In the middle of the first line.
+                surface(Paint::none(), icon(&kit, sign).ink(ink))
+                    .padding(Padding::ZERO.top(kit.px(1.5))),
+            )
+            .push(
+                prose(&kit, toast.words, Type::Small, Ink::Text)
+                    .width(Length::Fill),
+            )
+            .spacing(kit.px(space::GAP));
+        let around = kit.pad(10.0, 14.0);
+        let words: Element<'a, Message> = match toast.on_press {
+            Some(message) => press(&kit, words, |status| Paint {
+                fill: status.hovered.then_some(tone::HOVER),
+                ..Paint::default()
+            })
+            .named(name)
+            .padding(around)
+            .width(Length::Fill)
+            .on_press(message)
+            .into(),
+            None => surface(Paint::none(), words)
+                .padding(around)
+                .width(Length::Fill)
+                .into(),
+        };
+        let close = toast.on_close.map(|message| {
+            let sign = icon(&kit, Icon::X).size(14.0);
+            press(&kit, sign, move |status| {
+                let ink = if status.hovered { Ink::Text } else { Ink::Dim };
+                Paint::none().text(kit.ink(ink))
+            })
+            .named("Close")
+            .padding(kit.pad(12.0, 12.0))
+            .on_press(message)
+        });
+        let line = Row::new().push(words).push(close);
+        let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(ink));
+        let paint = Paint::fill(tone::RAISED).mark(Some(mark));
+        surface(paint, line)
+            .width(kit.px(360.0))
+            .outline(tone::SEAM_STRONG)
+            .padding(1.0)
+            .floats(kit.px(12.0))
             .into()
     }
 }
@@ -243,7 +393,7 @@ impl<'a, Message: Clone + 'static> From<State<'a, Message>>
     fn from(state: State<'a, Message>) -> Self {
         let kit = state.kit;
         let sign: Element<'a, Message> = match state.kind {
-            Kind::Loading => Element::new(Working { kit }),
+            Kind::Loading => working(&kit),
             Kind::Failed => {
                 icon(&kit, state.icon).size(26.0).ink(Ink::Attention).into()
             }
@@ -253,23 +403,27 @@ impl<'a, Message: Clone + 'static> From<State<'a, Message>>
         };
         let title = label(&kit, state.title).size(Type::Heading).strong();
         let detail = prose(&kit, state.detail, Type::Body, Ink::Soft).center();
-        let actions = (!state.actions.is_empty()).then(|| {
-            let actions = state.actions.into_iter().map(Element::from);
-            surface(
-                Paint::none(),
-                Row::with_children(actions).spacing(kit.px(space::SMALL)),
-            )
-            .padding(Padding::ZERO.top(kit.px(space::SMALL)))
-        });
         let words = Column::new()
             .push(sign)
             .push(title)
             .push(detail)
-            .push(actions)
             .spacing(kit.px(space::SMALL))
-            .align_x(Alignment::Center)
-            .max_width(kit.px(420.0));
-        surface(Paint::none(), words)
+            .width(Length::Fill)
+            .align_x(Alignment::Center);
+        // In a low window the words scroll and the next step stays in view.
+        let words = scroll(&kit, words).height(Length::Shrink);
+        let content: Element<'a, Message> = if state.actions.is_empty() {
+            words.into()
+        } else {
+            let actions = surface(Paint::none(), steps(&kit, state.actions))
+                .width(Length::Fill)
+                .align_x(Alignment::Center);
+            PinnedPanel::new(words, actions)
+                .spacing(kit.px(space::EDGE))
+                .into()
+        };
+        let content = iced::widget::container(content).max_width(kit.px(420.0));
+        surface(Paint::none(), content)
             .padding(kit.px(space::WIDE))
             .fill()
             .center()
@@ -277,7 +431,13 @@ impl<'a, Message: Clone + 'static> From<State<'a, Message>>
     }
 }
 
-/// Three blocks that light up one after the other.
+/// Three blocks that light up one after the other: something is going on. Put
+/// words beside them that say what.
+pub fn working<'a, Message: 'a>(kit: &Kit) -> Element<'a, Message> {
+    Element::new(Working { kit: *kit })
+}
+
+/// See [`working`].
 struct Working {
     kit: Kit,
 }

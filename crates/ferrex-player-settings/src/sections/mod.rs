@@ -5,7 +5,6 @@
 
 pub mod devices;
 pub mod display;
-pub mod performance;
 pub mod playback;
 pub mod profile;
 pub mod security;

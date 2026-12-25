@@ -118,7 +118,6 @@ impl MediaServerTheme {
     pub const BACKGROUND: Color = tone::CANVAS;
     pub const BACKGROUND_DARK: Color = tone::PANEL;
     pub const SURFACE_DIM: Color = tone::PANEL;
-    pub const CARD_BG: Color = tone::PANEL;
     pub const CARD_HOVER: Color = tone::HOVER;
     pub const BORDER_COLOR: Color = tone::SEAM_STRONG;
     pub const SOFT_GREY_DARK: Color = tone::CANVAS;
@@ -225,9 +224,7 @@ mod tests {
             Color::from_rgb8(255, 240, 0),
         ] {
             let selection = TextInput::form_selection(accent);
-            assert!(
-                selection.relative_contrast(MediaServerTheme::CARD_BG) >= 3.
-            );
+            assert!(selection.relative_contrast(tone::WELL) >= 3.);
             assert!(
                 selection.relative_contrast(MediaServerTheme::TEXT_PRIMARY)
                     >= 4.5
@@ -718,7 +715,7 @@ impl TextInput {
         let tint = focus_on_slate(accent);
         let [r, g, b, _] = tint.into_linear();
         let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        // At 0.14 the highlight clears 3:1 against CARD_BG while the
+        // At 0.14 the highlight clears 3:1 against the field while the
         // text clears 4.5:1 against the highlight, even for a white accent.
         let scale = 0.14 / luminance.max(0.14);
         Color::from_linear_rgba(scale * r, scale * g, scale * b, 1.0)

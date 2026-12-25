@@ -22,6 +22,7 @@ use ferrex_core::{
     player_prelude::User,
 };
 use ferrex_player_api::admin::{AdminSession, ManagedUser};
+use ferrex_player_kit::scroll::Scroll;
 use iced::Task;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -67,9 +68,6 @@ impl Route {
     }
 }
 
-pub const DISPLAY_SETTINGS_SCROLL_ID: &str = "settings-display";
-pub const LIBRARY_MANAGEMENT_SCROLL_ID: &str = "library-management-content";
-
 /// The rendered settings page, including sections outside the account workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
@@ -99,31 +97,20 @@ impl Location {
             Self::LibraryForm(_) => SettingsSection::Libraries,
         }
     }
-    pub fn scroll_id(&self) -> Option<iced::widget::Id> {
-        match self {
-            Self::LibraryForm(id) => {
-                Some(iced::widget::Id::from(format!("library-form-{id:?}")))
+    pub fn scroll_id(&self) -> iced::widget::Id {
+        iced::widget::Id::from(match self {
+            Self::LibraryForm(id) => format!("library-form-{id:?}"),
+            Self::Account { section, route } => {
+                format!("settings-{section:?}-{route:?}")
             }
-            Self::Section(SettingsSection::Libraries) => {
-                Some(iced::widget::Id::from(LIBRARY_MANAGEMENT_SCROLL_ID))
-            }
-            Self::Account { section, route } => Some(iced::widget::Id::from(
-                format!("settings-{section:?}-{route:?}"),
-            )),
-            Self::Section(
-                section @ (SettingsSection::Playback
-                | SettingsSection::Security),
-            ) => Some(iced::widget::Id::from(format!("settings-{section:?}"))),
-            _ => None,
-        }
+            Self::Section(section) => format!("settings-{section:?}"),
+        })
     }
     fn scroll_to(&self, offset: f32) -> Task<DomainMessage> {
-        self.scroll_id().map_or_else(Task::none, |id| {
-            iced::widget::operation::scroll_to(
-                id,
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
-            )
-        })
+        iced::widget::operation::scroll_to(
+            self.scroll_id(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+        )
     }
 }
 
@@ -167,6 +154,8 @@ pub enum DeviceChange {
 #[derive(Debug, Clone)]
 pub enum Action {
     Save,
+    /// Gives the account another password, which ends all its sessions.
+    Password,
     Delete(Uuid),
     RevokeSession(Uuid),
     Override(String, bool),
@@ -178,7 +167,15 @@ pub enum Message {
     Scan(super::scan_intents::controls::Message),
     Playback(super::server_playback::Message),
     Open(Route),
-    OpenSection(SettingsSection, Route),
+    /// Opens another part of the same section, which is no step deeper.
+    Tab(Route),
+    /// Shows the details of a device, or closes them.
+    Choose(Option<Uuid>),
+    /// Saves the name, which needs no second thought.
+    SaveName,
+    /// Gives the saved name back.
+    Discard,
+    ChangePassword,
     Scrolled(ViewportScope, f32),
     Back,
     Refresh,
@@ -192,8 +189,6 @@ pub enum Message {
     SubmitFromField(u64),
     Cancel,
     Execute,
-    ModalNext,
-    ModalActivate,
     Reconcile(bool),
     Loaded(u64, Result<Loaded, String>),
     Finished(u64, Result<Outcome, String>),
@@ -247,7 +242,6 @@ pub struct Outcome {
 }
 #[derive(Default)]
 pub struct Workspace {
-    pub performance_scroll_y: f32,
     pub scans: super::scan_intents::controls::Controls,
     pub playback: super::server_playback::Page,
     pub route: Route,
@@ -261,10 +255,13 @@ pub struct Workspace {
     pub session: Option<AdminSession>,
     pub generation: u64,
     pub busy: bool,
+    /// It is only busy with reading a page, which nobody has to wait for.
+    reading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
     pub confirm: Option<Action>,
-    pub confirm_selected: bool,
+    /// The device whose details are shown.
+    pub chosen: Option<Uuid>,
     pub password: String,
     pub current_password: String,
     pub confirm_password: String,
@@ -272,6 +269,11 @@ pub struct Workspace {
     pub conflict: bool,
 }
 impl Workspace {
+    /// Something is being changed, so its page stays open until the answer
+    /// is there.
+    pub fn is_changing(&self) -> bool {
+        self.busy && !self.reading
+    }
     pub fn draft(&self) -> Draft {
         self.drafts.get(&self.route).cloned().unwrap_or_default()
     }
@@ -367,16 +369,14 @@ pub fn location(state: &State) -> Location {
     )
 }
 
-/// All settings scroll owners publish observations through the same scope fence.
+/// Every page of the settings scrolls with this, so that a way back leads to
+/// the place where it was left.
 pub fn track_viewport<'a>(
     state: &State,
     location: Location,
-    body: iced::widget::Scrollable<'a, crate::domains::ui::messages::UiMessage>,
-) -> iced::widget::Scrollable<'a, crate::domains::ui::messages::UiMessage> {
-    let Some(id) = location.scroll_id() else {
-        return body;
-    };
-    let body = body.id(id);
+    body: Scroll<'a, crate::domains::ui::messages::UiMessage>,
+) -> Scroll<'a, crate::domains::ui::messages::UiMessage> {
+    let body = body.id(location.scroll_id());
     if let Some(viewport) = state
         .domains
         .settings
@@ -449,7 +449,8 @@ pub(super) fn begin_viewport(
             epoch: next_request(),
         },
         offset,
-        restore_after_load: w.busy,
+        // What is on the page already has its place at once.
+        restore_after_load: w.busy && w.loaded.data.is_null(),
     });
     location.scroll_to(offset)
 }
@@ -514,7 +515,17 @@ pub fn finish_library_form(state: &mut State) -> Task<DomainMessage> {
 /// A deliberate sidebar/root entry starts its own viewport, without discarding drafts.
 pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
     bind_workspace_identity(state);
-    state.domains.settings.workspace.stack.clear();
+    let w = &mut state.domains.settings.workspace;
+    w.stack.clear();
+    // What was said about another section does not belong to this one.
+    w.error = None;
+    w.notice = None;
+    if w.reading {
+        // Nobody waits for that page any more.
+        w.generation = next_request();
+        w.reading = false;
+        w.busy = false;
+    }
     if matches!(
         location(state),
         Location::Section(_) | Location::LibraryForm(_)
@@ -522,28 +533,9 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
         state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
     }
-    let owned_scroll_id = match state.domains.settings.current_section {
-        SettingsSection::Display => Some(DISPLAY_SETTINGS_SCROLL_ID),
-        SettingsSection::Theme => Some("appearance-theme-scroll"),
-        SettingsSection::Performance => {
-            state.domains.settings.workspace.performance_scroll_y = 0.0;
-            Some("settings-performance")
-        }
-        _ => None,
-    };
     let scroll = begin_viewport(state, 0.0);
     super::scan_intents::controls::begin_visit(state);
-    if let Some(id) = owned_scroll_id {
-        Task::batch([
-            scroll,
-            iced::widget::operation::scroll_to(
-                iced::widget::Id::from(id),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-            ),
-        ])
-    } else {
-        scroll
-    }
+    scroll
 }
 fn record_viewport(
     state: &mut State,
@@ -620,7 +612,11 @@ fn update_with_entry(
             state.domains.ui.state.view,
             crate::common::ViewState::UserSettings
         )
-        || !matches!(current, Location::Account { .. })
+        // The other sections let Tab walk through everything on the page.
+        || !matches!(
+            current.section(),
+            SettingsSection::Users | SettingsSection::Server
+        )
     {
         state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
@@ -628,12 +624,6 @@ fn update_with_entry(
     }
     let w = &state.domains.settings.workspace;
     let mut keys = match &w.route {
-        Route::Profile => vec![
-            "display_name",
-            "current_password",
-            "password",
-            "confirm_password",
-        ],
         Route::Users => vec!["search"],
         Route::User(id)
             if allowed(
@@ -710,36 +700,36 @@ fn update_inner(
     msg: Message,
     root_entry: bool,
 ) -> DomainUpdateResult {
-    let (msg, target_section) = match msg {
-        Message::OpenSection(section, route) => {
-            (Message::Open(route), Some(section))
+    let w = &mut state.domains.settings.workspace;
+    let (msg, root_entry) = match msg {
+        Message::Tab(route) => (Message::Open(route), true),
+        Message::SaveName if !w.is_changing() && w.route == Route::Profile => {
+            w.confirm = Some(Action::Save);
+            (Message::Execute, root_entry)
         }
-        msg => (msg, None),
-    };
-    let msg = match msg {
+        Message::ChangePassword if !w.is_changing() => {
+            w.error = None;
+            if w.current_password.is_empty() || w.password.is_empty() {
+                let words = "Enter your password now and the new one.";
+                w.error = Some(words.into());
+                return DomainUpdateResult::task(Task::none());
+            }
+            // It is asked for on a page without a route of its own.
+            w.route = Route::Profile;
+            w.confirm = Some(Action::Password);
+            (Message::Execute, root_entry)
+        }
         Message::SubmitFromField(generation) => {
             if generation != state.focus.input_generation()
-                || state.domains.settings.workspace.confirm.is_some()
-                || state.domains.settings.workspace.busy
-                || !matches!(
-                    state.domains.settings.workspace.route,
-                    Route::Profile | Route::User(_)
-                )
+                || w.confirm.is_some()
+                || w.busy
+                || !matches!(w.route, Route::User(_))
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            Message::Ask(Action::Save)
+            (Message::Ask(Action::Save), root_entry)
         }
-        Message::ModalActivate
-            if state.domains.settings.workspace.confirm.is_some() =>
-        {
-            if state.domains.settings.workspace.confirm_selected {
-                Message::Execute
-            } else {
-                Message::Cancel
-            }
-        }
-        msg => msg,
+        msg => (msg, root_entry),
     };
     let can_roles = allowed(state, "users:manage_roles");
     let broad = broad_admin(state);
@@ -752,6 +742,7 @@ fn update_inner(
 
         Message::Loaded(g, result) if g == w.generation => {
             w.busy = false;
+            w.reading = false;
             match result {
                 Ok(data) => {
                     w.accept_loaded_identity(&data);
@@ -775,7 +766,12 @@ fn update_inner(
                     w.route = out.route;
                     w.accept_loaded_identity(&out.loaded);
                     w.conflict = out.conflict;
-                    w.notice = Some(out.notice);
+                    if out.verified || out.conflict || out.sign_in.is_some() {
+                        w.notice = Some(out.notice);
+                    } else {
+                        // A notice has a check mark, and this did not work.
+                        w.error = Some(out.notice);
+                    }
                     if out.verified {
                         w.drafts.remove(&w.route);
                     }
@@ -815,11 +811,13 @@ fn update_inner(
             }
         }
         Message::Loaded(..) | Message::Finished(..) => {}
-        _ if w.busy => {}
+        // A page that is read again is as good as it was, so nobody waits for
+        // it. Only a change has to have its answer first.
+        _ if w.is_changing() => {}
         Message::Open(route) => {
-            let target_section = target_section.unwrap_or(section);
+            drop_untouched_name(w);
             let caller = Location::new(section, &w.route);
-            let changed = w.route != route || section != target_section;
+            let changed = w.route != route;
             // Capture saved identity before child reads replace the loaded
             // user list. Drafts and the signed-in administrator are not targets.
             w.bind_account_target(&route);
@@ -838,22 +836,17 @@ fn update_inner(
                 });
             }
             w.route = route;
+            if changed {
+                // Rows of the page before would look like rows of this one.
+                w.loaded.data = Value::Null;
+            }
             w.clear_secrets();
             w.confirm = None;
             w.error = None;
             w.notice = None;
             w.conflict = false;
-            let section_update = if section != target_section {
-                super::update::navigation::handle_navigate_to_section(
-                    state,
-                    target_section,
-                )
-            } else {
-                DomainUpdateResult::task(Task::none())
-            };
+            w.chosen = None;
             let mut result = load(state, can_roles, broad);
-            result.task = Task::batch([result.task, section_update.task]);
-            result.events.extend(section_update.events);
             if root_entry || changed {
                 result.task =
                     Task::batch([result.task, begin_viewport(state, 0.0)]);
@@ -869,6 +862,7 @@ fn update_inner(
             if let Location::Account { route, .. } = &caller.location {
                 w.bind_account_target(route);
                 w.route = route.clone();
+                w.loaded.data = Value::Null;
             } else {
                 w.target_account = None;
             }
@@ -890,10 +884,9 @@ fn update_inner(
             ]);
             return result;
         }
-        Message::OpenSection(..) | Message::Scrolled(..) => {
-            unreachable!("normalized settings navigation message")
-        }
+        Message::Scrolled(..) => unreachable!("recorded before"),
         Message::Refresh => {
+            drop_untouched_name(w);
             w.confirm = None;
             w.error = None;
             return load(state, can_roles, broad);
@@ -933,15 +926,22 @@ fn update_inner(
             }
             w.error = None;
             w.confirm = Some(action);
-            w.confirm_selected = false;
         }
         Message::Cancel => w.confirm = None,
-        Message::ModalNext => {
-            if w.confirm.is_some() {
-                w.confirm_selected = !w.confirm_selected;
-            }
+        Message::Choose(device) => {
+            w.chosen = device;
+            w.notice = None;
         }
-        Message::ModalActivate | Message::SubmitFromField(_) => {}
+        Message::Discard => {
+            w.drafts.remove(&w.route);
+            let saved = w.loaded.clone();
+            seed(w, &saved);
+            w.error = None;
+        }
+        Message::Tab(_) => unreachable!("opened above"),
+        Message::SaveName
+        | Message::ChangePassword
+        | Message::SubmitFromField(_) => {}
         Message::Reconcile(keep) => {
             if !keep {
                 w.drafts.remove(&w.route);
@@ -967,7 +967,7 @@ fn update_inner(
                 w.error = Some("Load and review the current collection builder settings before saving.".into());
                 return DomainUpdateResult::task(Task::none());
             }
-            if matches!(action, Action::Save)
+            if matches!(action, Action::Save | Action::Password)
                 && !w.password.is_empty()
                 && w.password != w.confirm_password
             {
@@ -977,12 +977,16 @@ fn update_inner(
             let Some(session) = w.session.clone() else {
                 return DomainUpdateResult::task(Task::none());
             };
+            w.error = None;
+            w.notice = None;
             let route = w.route.clone();
             let draft = w.draft();
             let password = std::mem::take(&mut w.password);
             let current = std::mem::take(&mut w.current_password);
             w.confirm_password.clear();
             w.busy = true;
+            // The answer to the change brings the page with it.
+            w.reading = false;
             w.generation = next_request();
             let g = w.generation;
             let auth = state.domains.auth.state.auth_service.clone();
@@ -1024,6 +1028,7 @@ fn load(state: &mut State, roles: bool, broad: bool) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     };
     w.busy = true;
+    w.reading = true;
     w.generation = next_request();
     let g = w.generation;
     let route = w.route.clone();
@@ -1175,6 +1180,17 @@ fn optional_account_field(
     .then(|| value.to_owned())
 }
 
+/// A name that nobody changed here gives way to the one that the server has
+/// now, which may come from another device.
+fn drop_untouched_name(w: &mut Workspace) {
+    let known = w.loaded.data["display_name"].as_str();
+    let draft = w.drafts.get(&Route::Profile);
+    let draft = draft.map(|draft| draft.text("display_name").trim());
+    if w.route == Route::Profile && known.is_some() && draft == known {
+        w.drafts.remove(&Route::Profile);
+    }
+}
+
 fn seed(w: &mut Workspace, data: &Loaded) {
     if w.drafts.contains_key(&w.route) {
         return;
@@ -1273,6 +1289,18 @@ async fn mutate(
 ) -> Result<Outcome, String> {
     let removing_device =
         matches!(action, Action::ChangeDevice(_, DeviceChange::Remove));
+    let entered = matches!(action, Action::Save | Action::SaveRoles);
+    let done = match &action {
+        Action::ChangeDevice(_, DeviceChange::Remove) => {
+            "Device removed. Its name is available again."
+        }
+        Action::ChangeDevice(_, DeviceChange::ForgetTrust) => {
+            "Forgotten. It asks for your password next time."
+        }
+        Action::ChangeDevice(_, DeviceChange::Revoke)
+        | Action::RevokeSession(_) => "Signed out.",
+        _ => "Saved.",
+    };
     let password_changed = !password.is_empty();
     let mut target = route.clone();
     let mut conflict = false;
@@ -1346,20 +1374,31 @@ async fn mutate(
                 )
                 .await
             }
+            Action::Password => {
+                sign_in = true;
+                let body = UserUpdateRequest {
+                    display_name: None,
+                    current_password: Some(current),
+                    new_password: Some(password),
+                };
+                s.request(
+                    Method::PUT,
+                    "/api/v1/users/me",
+                    Some(serde_json::to_value(body).unwrap()),
+                )
+                .await
+            }
             Action::Save => match route {
                 Route::Profile => {
                     if d.text("display_name").trim().is_empty() {
-                        return Err("Display name is required.".into());
+                        return Err("Enter a name.".into());
                     }
-                    sign_in = !password.is_empty();
                     let body = UserUpdateRequest {
                         display_name: Some(
                             d.text("display_name").trim().into(),
                         ),
-                        current_password: (!password.is_empty())
-                            .then_some(current),
-                        new_password: (!password.is_empty())
-                            .then_some(password),
+                        current_password: None,
+                        new_password: None,
                     };
                     s.request(
                         Method::PUT,
@@ -1510,7 +1549,7 @@ async fn mutate(
             if !error.uncertain && (error.status != Some(401) || !session_ended)
             {
                 return Err(format!(
-                    "{} The password was cleared; enter it again only after correcting the request.",
+                    "{} Enter the passwords again.",
                     error.message
                 ));
             }
@@ -1518,7 +1557,7 @@ async fn mutate(
         let notice = if write.is_ok() {
             "Password changed. Sign in again.".to_owned()
         } else {
-            "Password outcome is unconfirmed. Sign in with your intended password; no retry was sent.".into()
+            "The server did not answer, so your password may or may not have changed. Try the new one first, then the old one.".into()
         };
         let reason = if session_revoked {
             SignInReason::ServerRevoked(write.is_err().then(|| notice.clone()))
@@ -1565,15 +1604,17 @@ async fn mutate(
             }
             Err(error) => {
                 return Err(format!(
-                    "Saved outcome is unconfirmed: {} Refresh before retrying.",
+                    "It may be signed out, but the list could not be read again: {} Refresh before you try again.",
                     error.message
                 ));
             }
         }
     } else {
-        read(s, target.clone(), roles, broad, current_device).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?
+        read(s, target.clone(), roles, broad, current_device).await.map_err(|e|format!("It may have been saved, but the page could not be read again: {e} Refresh before you try again."))?
     };
     match action {
+        // It ended the session, so there was nothing left to read.
+        Action::Password => {}
         Action::Delete(id) => {
             verified = !loaded.users.iter().any(|u| u.id == id)
         }
@@ -1684,27 +1725,20 @@ async fn mutate(
             "Library access changed elsewhere. Your selection is retained. Review the latest policy before saving."
         }.into();
     } else if verified {
-        notice = if removing_device {
-            "Device removed. Its name is available again."
-        } else {
-            "Saved and verified."
-        }
-        .into();
-        if let Err(e) = &write {
-            notice = format!(
-                "Saved state verified after a request error. {}",
-                e.message
-            );
-        }
+        notice = done.into();
     } else if removing_device {
         notice = write.as_ref().err().map_or_else(
             || "Couldn't confirm removal. Refresh the device list before trying again.".into(),
             |e| e.message.clone(),
         );
-    } else if let Err(e) = &write {
-        notice = format!("{} Your draft is retained.", e.message);
     } else {
-        notice="The server has not confirmed the requested state. Your draft is retained; refresh before trying again.".into();
+        notice = match &write {
+            Err(error) => error.message.clone(),
+            Ok(_) => "The server still shows the old state. Refresh before you try again.".into(),
+        };
+        if entered {
+            notice.push_str(" What you entered is still here.");
+        }
     }
     if password_changed && let Err(error) = &write {
         verified = false;
@@ -1854,6 +1888,86 @@ mod tests {
         (client.admin_session().unwrap(), thread)
     }
 
+    #[tokio::test]
+    async fn a_change_that_did_not_work_is_not_shown_as_done() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        for verified in [false, true] {
+            let out = Outcome {
+                loaded: Loaded::default(),
+                notice: "What came of it.".into(),
+                route: Route::Devices,
+                conflict: false,
+                sign_in: None,
+                verified,
+            };
+            let g = state.domains.settings.workspace.generation;
+            drop(update(&mut state, Message::Finished(g, Ok(out))));
+            let w = &state.domains.settings.workspace;
+            assert_eq!(w.notice.is_some(), verified);
+            assert_eq!(w.error.is_some(), !verified);
+            // Another section says nothing about this one.
+            drop(begin_root_section(&mut state));
+            let w = &state.domains.settings.workspace;
+            assert!(w.notice.is_none() && w.error.is_none());
+        }
+    }
+
+    /// Opens the page of the profile, and lets the server answer.
+    fn the_name_is(state: &mut State, name: &str) {
+        drop(enter(state, Route::Profile));
+        let g = state.domains.settings.workspace.generation;
+        let loaded = Loaded {
+            data: json!({"username": "ada", "display_name": name}),
+            ..Default::default()
+        };
+        drop(update(state, Message::Loaded(g, Ok(loaded))));
+    }
+
+    fn typed_name(state: &State) -> String {
+        let draft = state.domains.settings.workspace.draft();
+        draft.text("display_name").to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_page_that_is_read_again_can_be_used_meanwhile() {
+        let (session, _) = fixture(vec![]).await;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.settings.workspace.session = Some(session);
+        the_name_is(&mut state, "Ada");
+        drop(enter(&mut state, Route::Profile));
+        let late = state.domains.settings.workspace.generation;
+        assert!(state.domains.settings.workspace.busy);
+        let name = Message::Edit("display_name".into(), "Ada L.".into());
+        drop(update(&mut state, name));
+        assert_eq!(typed_name(&state), "Ada L.");
+
+        // A change has to have its answer, and brings the page with it.
+        drop(update(&mut state, Message::SaveName));
+        assert!(state.domains.settings.workspace.is_changing());
+        assert_ne!(state.domains.settings.workspace.generation, late);
+        let name = Message::Edit("display_name".into(), "Nobody".into());
+        drop(update(&mut state, name));
+        assert_eq!(typed_name(&state), "Ada L.");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_nobody_changed_here_follows_the_server() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        the_name_is(&mut state, "Ada");
+        the_name_is(&mut state, "Grace");
+        assert_eq!(typed_name(&state), "Grace");
+        // Another page was open in between.
+        drop(enter(&mut state, Route::Devices));
+        the_name_is(&mut state, "Ada");
+        assert_eq!(typed_name(&state), "Ada");
+
+        let name = Message::Edit("display_name".into(), "Linus".into());
+        drop(update(&mut state, name));
+        drop(enter(&mut state, Route::Devices));
+        the_name_is(&mut state, "Grace");
+        assert_eq!(typed_name(&state), "Linus");
+    }
+
     fn discovery_settings(revision: i64, choice: Value) -> Value {
         let effective = if choice.is_null() {
             json!({"model":"vendor/default", "provider":"default-provider"})
@@ -1989,7 +2103,7 @@ mod tests {
             .await
             .unwrap();
             assert!(!out.verified);
-            assert!(out.notice.contains("draft is retained"));
+            assert!(out.notice.contains("still here"));
             assert_eq!(server.join().unwrap().len(), 2);
         }
     }
@@ -2148,15 +2262,11 @@ mod tests {
             json!({"error":"Current password is incorrect"}),
         )])
         .await;
-        let draft = Draft {
-            fields: BTreeMap::from([("display_name".into(), "QA".into())]),
-            ..Default::default()
-        };
         let result = mutate(
             session,
             Route::Profile,
-            draft,
-            Action::Save,
+            Draft::default(),
+            Action::Password,
             "new-secret".into(),
             "wrong-secret".into(),
             false,
@@ -2182,15 +2292,11 @@ mod tests {
                 truncate,
             )
             .await;
-            let draft = Draft {
-                fields: BTreeMap::from([("display_name".into(), "QA".into())]),
-                ..Default::default()
-            };
             let out = mutate(
                 session,
                 Route::Profile,
-                draft,
-                Action::Save,
+                Draft::default(),
+                Action::Password,
                 "new-secret".into(),
                 "current-secret".into(),
                 false,
@@ -2201,7 +2307,7 @@ mod tests {
             .unwrap();
             if truncate {
                 assert!(matches!(out.sign_in, Some(SignInReason::Unconfirmed)));
-                assert!(out.notice.contains("unconfirmed"));
+                assert!(out.notice.contains("may or may not"));
             } else {
                 assert!(matches!(
                     out.sign_in,
@@ -2276,7 +2382,7 @@ mod tests {
                 Some(SignInReason::ServerRevoked(None))
             ));
             assert!(out.notice.contains("Sign in with your password"));
-            assert!(!out.notice.contains("unconfirmed"));
+            assert!(!out.notice.contains("try again"));
             assert!(out.loaded.data.is_null() && out.loaded.trusted.is_empty());
             assert!(!out.verified);
             assert_eq!(
@@ -2319,7 +2425,8 @@ mod tests {
             assert!(out.sign_in.is_none() && out.verified);
             assert!(out.loaded.device_is_current(current));
             assert!(!out.loaded.device_is_current(device));
-            assert_eq!(out.notice, "Saved and verified.");
+            let ended = if trust { "Forgotten. " } else { "Signed out." };
+            assert!(out.notice.starts_with(ended));
             let path = if trust { "revoke-trust" } else { "revoke" };
             assert_eq!(
                 server.join().unwrap(),
@@ -2409,12 +2516,12 @@ mod tests {
             .await;
             if readback_unauthorized {
                 assert!(
-                    matches!(result, Err(error) if error.contains("unconfirmed"))
+                    matches!(result, Err(error) if error.contains("may have"))
                 );
             } else {
                 let out = result.unwrap();
                 assert!(out.sign_in.is_none() && !out.verified);
-                assert!(out.notice.contains("draft is retained"));
+                assert!(out.notice.contains("Response interrupted"));
                 let mut workspace = Workspace {
                     route: Route::Devices,
                     drafts: BTreeMap::from([(Route::Devices, draft)]),
@@ -2481,16 +2588,12 @@ mod tests {
             (200, json!({"display_name":"QA"})),
         ])
         .await;
-        let draft = Draft {
-            fields: BTreeMap::from([("display_name".into(), "QA".into())]),
-            ..Default::default()
-        };
         assert!(
             mutate(
                 session,
                 Route::Profile,
-                draft,
-                Action::Save,
+                Draft::default(),
+                Action::Password,
                 "new-secret".into(),
                 "wrong-secret".into(),
                 false,

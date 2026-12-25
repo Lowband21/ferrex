@@ -13,7 +13,7 @@ use crate::{
     domains::{
         auth::permissions::{self, StatePermissionExt},
         ui::{
-            LibraryMaintenanceAction, catalog, messages::UiMessage,
+            LibraryMaintenanceAction, messages::UiMessage,
             settings_ui::SettingsUiMessage, theme,
             views::admin::view_library_form,
         },
@@ -25,8 +25,6 @@ use ferrex_core::player_prelude::{
     ArchivedLibraryType, Library, LibraryId, ScanLifecycleStatus,
     ScanPathReasonCategory, ScanPathReasonDetail, ScanRunMode, ScanSnapshotDto,
 };
-#[cfg(feature = "demo")]
-use iced::widget::text_input;
 use iced::{
     Color, Element, Length,
     widget::{Space, button, column, container, row, scrollable, text},
@@ -254,16 +252,10 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
 
     content = content.push(scan_status_panel(state));
 
-    #[cfg(feature = "demo")]
-    {
-        content = content.push(demo_controls_panel(state));
-    }
-
     // Libraries list
     let initialized =
         state.domains.library.state.repo_accessor.is_initialized();
-    let personal = catalog::management_rows(state, destructive_action_pending);
-    if !initialized && personal.is_empty() {
+    if !initialized {
         content = content.push(
             container(
                 column![
@@ -283,7 +275,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             .center_x(Length::Fill)
             .center_y(Length::Fill),
         );
-    } else if initialized {
+    } else {
         let libraries_list = column(
             state
                 .domains
@@ -302,19 +294,14 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
 
         content = content.push(libraries_list);
     }
-    for card in personal {
-        content = content.push(card);
-    }
 
+    let kit = ferrex_player_kit::Kit::new(sizes.scale(1.0));
     crate::domains::settings::workspace::track_viewport(
         state,
         crate::domains::settings::workspace::Location::Section(
             crate::domains::settings::SettingsSection::Libraries,
         ),
-        scrollable(container(content).width(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::Scrollable::style()),
+        ferrex_player_kit::scroll(&kit, content),
     )
     .into()
 }
@@ -1816,153 +1803,4 @@ mod tests {
             "…lie (2001)/Amélie (2001) - 1080p.BluRay.mkv"
         );
     }
-}
-
-#[cfg(feature = "demo")]
-fn demo_controls_panel(state: &State) -> Element<'_, UiMessage> {
-    let controls = &state.domains.library.state.demo_controls;
-
-    let header = row![
-        icon_text(Icon::Sparkles),
-        text("Demo Controls")
-            .size(20)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-    ]
-    .spacing(10)
-    .align_y(iced::Alignment::Center);
-
-    let inputs = row![
-        column![
-            text("Movies")
-                .size(14)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            text_input("Desired movie count", &controls.movies_input)
-                .on_input(SettingsUiMessage::DemoMoviesTargetChanged)
-                .padding(8)
-                .size(16),
-            text(
-                controls
-                    .movies_current
-                    .map(|count| format!("Current: {count}"))
-                    .unwrap_or_else(|| "Current: –".into()),
-            )
-            .size(12)
-            .color(theme::MediaServerTheme::TEXT_SUBDUED),
-        ]
-        .spacing(6)
-        .width(Length::FillPortion(1)),
-        column![
-            text("Series")
-                .size(14)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            text_input("Desired series count", &controls.series_input)
-                .on_input(SettingsUiMessage::DemoSeriesTargetChanged)
-                .padding(8)
-                .size(16),
-            text(
-                controls
-                    .series_current
-                    .map(|count| format!("Current: {count}"))
-                    .unwrap_or_else(|| "Current: –".into()),
-            )
-            .size(12)
-            .color(theme::MediaServerTheme::TEXT_SUBDUED),
-        ]
-        .spacing(6)
-        .width(Length::FillPortion(1)),
-    ]
-    .spacing(16);
-
-    let mut actions = row![].spacing(12);
-
-    let apply_label = if controls.is_updating {
-        "Applying…"
-    } else {
-        "Apply Size"
-    };
-
-    let apply_button = if controls.is_updating {
-        button(apply_label)
-            .style(theme::Button::Secondary.style())
-            .padding([10, 20])
-    } else {
-        button(apply_label)
-            .on_press(SettingsUiMessage::DemoApplySizing)
-            .style(theme::Button::Primary.style())
-            .padding([10, 20])
-    };
-
-    actions = actions.push(apply_button);
-
-    let refresh_label = if controls.is_loading {
-        "Refreshing…"
-    } else {
-        "Refresh Status"
-    };
-
-    let refresh_button = if controls.is_loading {
-        button(refresh_label)
-            .style(theme::Button::Secondary.style())
-            .padding([10, 20])
-    } else {
-        button(refresh_label)
-            .on_press(SettingsUiMessage::DemoRefreshStatus)
-            .style(theme::Button::Secondary.style())
-            .padding([10, 20])
-    };
-
-    actions = actions.push(refresh_button);
-
-    let info = column![
-        text(
-            controls
-                .demo_root
-                .as_ref()
-                .map(|root| format!("Media root: {}", root.display()))
-                .unwrap_or_else(|| "Media root: –".into()),
-        )
-        .size(12)
-        .color(theme::MediaServerTheme::TEXT_SUBDUED),
-        text(
-            controls
-                .demo_username
-                .as_ref()
-                .map(|user| format!("Demo account: {}", user))
-                .unwrap_or_else(|| "Demo account: –".into()),
-        )
-        .size(12)
-        .color(theme::MediaServerTheme::TEXT_SUBDUED),
-        text(format!(
-            "Registered demo libraries: {}",
-            controls.demo_library_ids.len()
-        ))
-        .size(12)
-        .color(theme::MediaServerTheme::TEXT_SUBDUED),
-    ]
-    .spacing(4);
-
-    let mut content = column![header, inputs, actions, info]
-        .spacing(16)
-        .padding(20);
-
-    if let Some(error) = &controls.error {
-        let error_row = container(
-            row![
-                icon_text(Icon::OctagonAlert),
-                text(error).size(14).color(theme::MediaServerTheme::ERROR)
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-        )
-        .padding([10, 14])
-        .style(theme::Container::ErrorBox.style());
-        content = content.push(error_row);
-    }
-
-    let element: Element<'_, SettingsUiMessage> = container(content)
-        .width(Length::Fill)
-        .style(theme::Container::Card.style())
-        .into();
-
-    element.map(UiMessage::Settings)
 }

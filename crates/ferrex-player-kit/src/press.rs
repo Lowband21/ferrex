@@ -54,6 +54,13 @@ impl operation::Focusable for Focus {
 }
 
 impl Focus {
+    /// Whether Tab may stop here. A control may turn off while it holds the
+    /// keyboard, such as Apply after it applied, or a switch that waits for
+    /// an answer. Tab then goes on from here and not from the top.
+    pub(crate) fn stops(self, usable: bool) -> bool {
+        usable || self != Self::None
+    }
+
     /// Follows a pointer press. Returns whether anything changed.
     pub(crate) fn press(&mut self, here: bool) -> bool {
         let before = *self;
@@ -97,6 +104,7 @@ pub fn press<'a, Message: 'a>(
             ..Frame::default()
         },
         busy: None,
+        passed_by: false,
     }
 }
 
@@ -110,6 +118,7 @@ pub struct Press<'a, Message> {
     paint: Box<dyn Fn(Status) -> Paint + 'a>,
     frame: Frame,
     busy: Option<Color>,
+    passed_by: bool,
 }
 
 crate::opaque_debug!(Press);
@@ -185,6 +194,14 @@ impl<Message> Press<'_, Message> {
     #[must_use]
     pub fn measured(mut self) -> Self {
         self.frame.measure = self.kit.px(space::MEASURE);
+        self
+    }
+
+    /// Whether Tab passes it by, because the control beside it has a key that
+    /// does the same.
+    #[must_use]
+    pub(crate) fn passed_by(mut self, passed_by: bool) -> Self {
+        self.passed_by = passed_by;
         self
     }
 
@@ -359,9 +376,8 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer>
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        // An action may turn off while it holds the keyboard, such as Apply
-        // after it applied. Tab then goes on from here and not from the top.
-        if self.on_press.is_some() || state.focus != Focus::None {
+        let usable = self.on_press.is_some() && !self.passed_by;
+        if state.focus.stops(usable) {
             operation.focusable(self.id.as_ref(), bounds, &mut state.focus);
         }
         if let Some(message) = &self.on_press {

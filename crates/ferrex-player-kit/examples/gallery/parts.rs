@@ -3,12 +3,14 @@
 use super::{Gallery, Message, Page, fixtures};
 use ferrex_player_kit::field;
 use ferrex_player_kit::instrument::{meter, meter_attention};
+use ferrex_player_kit::notice::News;
 use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::{
     Icon, Ink, Kit, Shade, Source, Type, action, actions, attention, bar, cell,
-    changes, chips, choice, decision, dialog, empty, entry, failed, icon,
-    label, loading, panel, prose, ruled, scroll, segments, setting, space,
-    statement, surface, switch, tabs, tip, tone,
+    changes, chips, choice, decision, dialog, done, empty, entry, failed, icon,
+    item, label, loading, menu, panel, pin, prose, ruled, scroll, segments,
+    setting, slider, space, statement, surface, switch, tabs, tip, toast,
+    toggle, tone,
 };
 use iced::widget::{Column, Row, Space, column, responsive, row};
 use iced::{Alignment, Element, Length};
@@ -29,6 +31,7 @@ pub fn view(app: &Gallery) -> Element<'_, Message> {
             fields(app),
             rows(kit),
             places(kit),
+            menus(kit),
             states(kit),
         ];
         let mut sides: Vec<Column<'_, Message>> = (0..columns)
@@ -298,6 +301,24 @@ fn choices(app: &Gallery) -> Element<'_, Message> {
             .id("picture")
             .into(),
         ),
+        named(
+            "Poster spacing",
+            slider(kit, 0.0..=80.0, app.space, Message::Space)
+                .rest(24.0)
+                .id("space")
+                .into(),
+        ),
+        named(
+            "Genres",
+            row![
+                toggle(kit, "Drama", app.drama, Message::Genre),
+                toggle(kit, "Comedy", false, Message::Nothing),
+            ]
+            .spacing(kit.px(8.0))
+            .into(),
+        ),
+        switch(kit, app.convert, Message::Convert)
+            .named("Convert films that a device cannot play as they are"),
         row![
             label(kit, "Skip files ending in")
                 .ink(Ink::Text)
@@ -337,6 +358,10 @@ fn fields(app: &Gallery) -> Element<'_, Message> {
         field::secret(kit, &app.secret, app.revealed, Message::Reveal)
             .id("secret")
             .on_input(Message::Secret),
+        pin(kit, &app.pin, 4..=8)
+            .id("pin")
+            .on_input(Message::Pin)
+            .then(action(kit, "Continue").lead().on_press(Message::Nothing)),
         field::path(kit, "/mnt/media/films", Message::Nothing)
             .on_input(Message::Find),
         field::text(kit, "/mnt/media").locked(true),
@@ -432,6 +457,33 @@ fn places(kit: &Kit) -> Element<'_, Message> {
     part(kit, "Tabs, meters and hints", content)
 }
 
+fn menus(kit: &Kit) -> Element<'_, Message> {
+    let one = |words| item(kit, words).on_press(Message::Nothing);
+    let list = menu(
+        kit,
+        [
+            one("Play from the start").icon(Icon::RotateCcw),
+            one("Add to a collection").icon(Icon::Plus).detail("3"),
+            item(kit, "Send to a device")
+                .icon(Icon::Cast)
+                .remark("No other device is turned on"),
+        ],
+    )
+    .then([one("Remove from the list").icon(Icon::Trash2).danger()]);
+    let news = |news, words| {
+        toast(kit, news, words)
+            .on_press_maybe(Some(Message::Nothing))
+            .on_close(Message::Nothing)
+    };
+    let content = column![
+        list,
+        news(News::Good, "Films was scanned. 3 titles are new."),
+        news(News::Failure, "The backup could not be written."),
+    ]
+    .spacing(kit.px(14.0));
+    part(kit, "Menus and news", content)
+}
+
 fn states(kit: &Kit) -> Element<'_, Message> {
     let place = |content| {
         surface(Paint::none(), content)
@@ -442,6 +494,7 @@ fn states(kit: &Kit) -> Element<'_, Message> {
     let nothing = Message::Nothing;
     panel(column![
         bar(kit, "Nothing, not yet, no longer"),
+        done(kit, "The other devices are signed out."),
         place(Element::from(
             empty(
                 kit,

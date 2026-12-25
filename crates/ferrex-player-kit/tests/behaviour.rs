@@ -4,8 +4,9 @@
 mod stage;
 
 use ferrex_player_kit::field;
-use ferrex_player_kit::keyboard::keyboard_action_with_id;
+use ferrex_player_kit::keyboard::{NativeAction, keyboard_action_with_id};
 use ferrex_player_kit::paint::Paint;
+use ferrex_player_kit::pinned::PinnedPanel;
 use ferrex_player_kit::seam::{Change, Extent, Pane, Panes, Seam};
 use ferrex_player_kit::table::column;
 use ferrex_player_kit::tip::tip;
@@ -13,16 +14,21 @@ use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
 use ferrex_player_kit::{
-    Kit, above, action, attention, changes, choice, decision, dialog, focus,
-    label, over, press, ruled, scroll, segments, split, table,
+    Kit, above, action, alone, attention, changes, choice, decision, dialog,
+    ends, focus, item, label, menu, notice::News, over, pin, popup, press,
+    ruled, scroll, segments, setting, slider, split, statement, surface,
+    switch, table, toast,
 };
-use iced::advanced::widget::Id;
-use iced::keyboard::{Modifiers, key::Named};
+use iced::advanced::input_method;
+use iced::advanced::widget::{Id, Operation};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{Column, Space, button, row};
-use iced::{Element, Length, Rectangle, Size};
+use iced::{Element, Event, Length, Rectangle, Size, mouse};
 use iced_test::selector::{Candidate, Target};
-use stage::Stage;
+use stage::{Stage, pressed};
+use std::any::Any;
 use std::cell::RefCell;
+use std::sync::mpsc;
 
 const NONE: Modifiers = Modifiers::empty();
 
@@ -303,6 +309,29 @@ fn letting_go_beside_a_control_does_nothing() {
     assert!(stage.release(view()).is_empty());
 }
 
+#[test]
+fn actions_go_below_a_name_before_they_crowd_it() {
+    let mut stage = Stage::new(400.0, 120.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let steps = row![
+            action(&kit, "Add").on_press(Said::Inner),
+            action(&kit, "Move").on_press(Said::Row),
+        ];
+        let name = label(&kit, "Living room").fill();
+        ends(name, steps).gap(12.0).keep(160.0).wraps().into()
+    };
+    let places = |stage: &mut Stage| {
+        ["Living room", "Move"].map(|word| stage.find(view(), word).unwrap())
+    };
+    let [name, step] = places(&mut stage);
+    assert!(name.x + name.width <= step.x, "beside it");
+    assert!((name.center_y() - step.center_y()).abs() < 1.0);
+    stage.reset(Size::new(240.0, 120.0));
+    let [name, step] = places(&mut stage);
+    assert!(name.y + name.height <= step.y, "below it");
+}
+
 /// A long list in a scrolling area.
 fn long_list() -> Element<'static, Said> {
     let kit = kit();
@@ -345,6 +374,17 @@ fn tab_scrolls_what_it_reaches_into_view_and_wraps_around() {
         stage.key(long_list(), Named::Enter, NONE),
         [Said::Number(59)]
     );
+}
+
+#[test]
+fn a_row_that_barely_fits_is_shown_whole() {
+    // Each of the rows is 40 units high.
+    let mut stage = Stage::new(300.0, 44.0);
+    for at in 0..4 {
+        stage.operate(long_list(), focus::next::<()>());
+        let row = stage.find(long_list(), Id::from(format!("row-{at}")));
+        assert_eq!(row.map(|row| row.height), Some(40.0), "row {at}");
+    }
 }
 
 #[test]
@@ -409,6 +449,7 @@ fn the_keyboard_reads_a_drawing_as_one_stop() {
         let open = |day: &&str| stage.find(view(), *day).is_some();
         DAYS.into_iter().filter(open).collect()
     };
+    stage.key(view(), Named::Tab, NONE);
     stage.operate(view(), focus::next::<()>());
     assert_eq!(read(&mut stage), ["Monday"]);
     for (key, day) in [
@@ -424,8 +465,51 @@ fn the_keyboard_reads_a_drawing_as_one_stop() {
     stage.operate(view(), focus::next::<()>());
     assert!(read(&mut stage).is_empty());
     assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
+    stage.key(view(), Named::Tab, Modifiers::SHIFT);
     stage.operate(view(), focus::previous::<()>());
     assert_eq!(read(&mut stage), ["Monday"]);
+}
+
+#[test]
+fn a_hint_opens_for_a_key_that_leads_there_and_not_for_the_page() {
+    const HINTS: [&str; 2] = ["Shows a panel", "Hides the panel"];
+    let mut stage = Stage::new(400.0, 200.0);
+    let view = |open: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let [shows, hides] = HINTS;
+        let show = action(&kit, "Open").id("open").on_press(Said::Row);
+        let hide = action(&kit, "Close").id("close").on_press(Said::Inner);
+        Column::new()
+            .push(tip(&kit, show, shows))
+            .push(open.then(|| tip(&kit, hide, hides)))
+            .spacing(60.0)
+            .into()
+    };
+    let read = |stage: &mut Stage, open: bool| -> Vec<&str> {
+        stage.wait(view(open), 16);
+        let shown = |hint: &&str| stage.find(view(open), *hint).is_some();
+        HINTS.into_iter().filter(shown).collect()
+    };
+    stage.key(view(false), Named::Tab, NONE);
+    stage.operate(view(false), focus::next::<()>());
+    assert_eq!(read(&mut stage, false), [HINTS[0]]);
+    // It opens a panel, which takes the keyboard and gives it back later.
+    let said = stage.key(view(false), Named::Enter, NONE);
+    assert_eq!(said, [Said::Row]);
+    for id in ["close", "open"] {
+        stage.operate(view(true), focus::on::<()>(Id::new(id)));
+        assert!(read(&mut stage, true).is_empty(), "{id}");
+    }
+    stage.key(view(true), Named::Tab, NONE);
+    stage.operate(view(true), focus::next::<()>());
+    assert_eq!(read(&mut stage, true), [HINTS[1]]);
+    // The same with the pointer.
+    let at = stage.find(view(true), Id::new("close")).unwrap().center();
+    stage.point(view(true), at.x, at.y);
+    stage.press(view(true));
+    stage.leave();
+    stage.operate(view(true), focus::on::<()>(Id::new("open")));
+    assert!(read(&mut stage, true).is_empty());
 }
 
 fn films(chosen: usize) -> Element<'static, Said> {
@@ -467,6 +551,35 @@ fn a_list_opens_moves_and_chooses_with_the_keyboard() {
     stage.letter(films(1), "t");
     stage.letter(films(1), "e");
     assert_eq!(key(&mut stage, Named::Enter), [Said::Number(4)]);
+}
+
+#[test]
+fn a_list_without_entries_takes_no_keyboard() {
+    let mut stage = Stage::new(400.0, 400.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let nothing: [(usize, &str); 0] = [];
+        let list = choice(&kit, nothing, None, Said::Number);
+        let after = action(&kit, "After").on_press(Said::Inner);
+        row![list, after].into()
+    };
+    stage.operate(view(), focus::next::<()>());
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
+}
+
+#[test]
+fn small_moves_of_a_touchpad_add_up_in_a_list() {
+    let mut stage = Stage::new(400.0, 400.0);
+    stage.operate(films(0), focus::on::<()>(Id::new("films")));
+    stage.key(films(0), Named::ArrowDown, NONE);
+    let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -12.0 };
+    let little = Event::Mouse(mouse::Event::WheelScrolled { delta });
+    // An entry is 34 units high.
+    for _ in 0..6 {
+        stage.send(films(0), std::slice::from_ref(&little));
+    }
+    let said = stage.key(films(0), Named::Enter, NONE);
+    assert_eq!(said, [Said::Number(2)]);
 }
 
 #[test]
@@ -548,7 +661,7 @@ impl Long {
             self.asked.borrow_mut().push(index);
             vec![
                 label(kit, format!("Row {index}")).fill().into(),
-                label(kit, index).into(),
+                surface(Paint::none(), label(kit, index)).into(),
             ]
         })
         .selected(self.selected)
@@ -601,6 +714,23 @@ fn a_long_table_builds_only_what_it_shows_up_to_its_very_end() {
     assert_eq!(*long.asked.borrow(), [0, 1, 2]);
     long.count = 0;
     assert!(stage.find(long.view(), "Row 0").is_none());
+}
+
+#[test]
+fn a_column_leaves_a_narrow_table_with_what_is_in_its_cells() {
+    let mut stage = Stage::new(500.0, 452.0);
+    let long = Long {
+        count: 3,
+        selected: None,
+        asked: RefCell::default(),
+    };
+    for (width, stays) in [(500.0, true), (150.0, false)] {
+        stage.reset(Size::new(width, 452.0));
+        stage.wait(long.view(), 16);
+        assert!(stage.find(long.view(), "Row 2").is_some());
+        let size = stage.find(long.view(), "2");
+        assert_eq!(size.is_some(), stays, "at {width}");
+    }
 }
 
 #[test]
@@ -726,6 +856,442 @@ fn a_dialog_keeps_the_pointer_and_the_keyboard_to_itself() {
     }
     let said = stage.key(asking(true), Named::Escape, NONE);
     assert_eq!(said, [Said::Cancel]);
+}
+
+/// Two actions, the second of which can open a menu.
+fn with_menu(open: bool) -> Element<'static, Said> {
+    let kit = kit();
+    let more = action(&kit, "More").id("more").on_press(Said::Row);
+    let line = row![action(&kit, "First").on_press(Said::Inner), more];
+    let lines = open.then(|| {
+        let rename = item(&kit, "Rename").on_press(Said::Number(0));
+        let delete = item(&kit, "Delete").danger();
+        menu(&kit, [rename, item(&kit, "Copy")])
+            .then([delete.on_press(Said::Number(1))])
+            .into()
+    });
+    popup(&kit, line, lines, Said::Close).below("more").into()
+}
+
+#[test]
+fn a_menu_opens_below_its_control_and_has_the_keyboard_to_itself() {
+    let mut stage = Stage::new(600.0, 400.0);
+    let more = stage.find(with_menu(false), Id::new("more")).unwrap();
+    let first = stage.find(with_menu(true), "Rename").unwrap();
+    assert!(first.y > more.y + more.height && first.x > more.x);
+    let mut key = |key| stage.key(with_menu(true), key, NONE);
+    assert_eq!(key(Named::Enter), [Said::Number(0)]);
+    // The line that cannot be used is passed over.
+    assert!(key(Named::ArrowDown).is_empty());
+    assert_eq!(key(Named::Enter), [Said::Number(1)]);
+    assert!(key(Named::Tab).is_empty());
+    assert_eq!(key(Named::Enter), [Said::Number(0)]);
+    for (end, line) in [(Named::End, 1), (Named::End, 1), (Named::Home, 0)] {
+        assert!(key(end).is_empty());
+        assert_eq!(key(Named::Enter), [Said::Number(line)], "{end:?}");
+    }
+    assert_eq!(key(Named::Escape), [Said::Close]);
+    // A press beside it closes it and does nothing to what lies below.
+    stage.point(with_menu(true), 10.0, 10.0);
+    assert_eq!(stage.press(with_menu(true)), [Said::Close]);
+    assert!(stage.release(with_menu(true)).is_empty());
+}
+
+#[test]
+fn a_long_menu_stays_off_its_control_and_inside_the_window() {
+    let view = |above: f32, open: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let more = action(&kit, "More").id("more").on_press(Said::Row);
+        let lines = (0..20).map(|line| {
+            item(&kit, format!("Line {line}")).on_press(Said::Number(line))
+        });
+        let lines = open.then(|| menu(&kit, lines).id("lines").into());
+        let more = popup(&kit, more, lines, Said::Close);
+        Column::new()
+            .push(Space::new().height(above))
+            .push(more)
+            .into()
+    };
+    let mut stage = Stage::new(400.0, 400.0);
+    let mut places = |above| {
+        let more = stage.find(view(above, false), Id::new("more")).unwrap();
+        let lines = stage.find(view(above, true), Id::new("lines")).unwrap();
+        assert!(lines.y >= 0.0 && lines.y + lines.height <= 400.0);
+        (more, lines)
+    };
+    let (more, lines) = places(40.0);
+    assert!(lines.y >= more.y + more.height, "it opens below");
+    let (more, lines) = places(300.0);
+    assert!(lines.y + lines.height <= more.y, "it opens above");
+}
+
+#[test]
+fn a_notice_can_be_followed_and_closed() {
+    let mut stage = Stage::new(400.0, 80.0);
+    let view = |leads: bool| -> Element<'static, Said> {
+        toast(&kit(), News::Good, "Your videos are added.")
+            .on_press_maybe(leads.then_some(Said::Row))
+            .on_close(Said::Close)
+            .into()
+    };
+    let mut press = |leads, x: f32| {
+        stage.point(view(leads), x, 20.0);
+        stage.press(view(leads));
+        stage.release(view(leads))
+    };
+    assert_eq!(press(true, 100.0), [Said::Row]);
+    assert!(press(false, 100.0).is_empty());
+    assert_eq!(press(true, 342.0), [Said::Close]);
+}
+
+/// A form with nothing behind it.
+fn signing_in(problem: Option<&'static str>) -> Element<'static, Said> {
+    let kit = kit();
+    let input = |id: &'static str| {
+        let input = field::text(&kit, "").id(id).on_input(Said::Text);
+        field::named(&kit, id, input)
+    };
+    alone(&kit, "Sign in")
+        .aside(surface(Paint::none(), label(&kit, "Anna")))
+        .push(input("name"))
+        .push(input("password"))
+        .push(input("device"))
+        .problem(problem)
+        .action(action(&kit, "Back").on_press(Said::Cancel))
+        .action(action(&kit, "Go").lead().on_press(Said::Close))
+        .starts_on("password")
+        .into()
+}
+
+#[test]
+fn a_dialog_keeps_what_is_being_edited_in_view() {
+    let mut stage = Stage::new(900.0, 600.0);
+    let edited = |stage: &mut Stage, problem| {
+        // The first frame notices, the second shows it.
+        stage.wait(signing_in(problem), 16);
+        stage.wait(signing_in(problem), 16);
+        let input = stage.find(signing_in(problem), Id::new("password"));
+        assert!(input.unwrap().height >= 34.0, "all of it");
+        let said = stage.letter(signing_in(problem), "x");
+        assert_eq!(said, [Said::Text("x".into())]);
+    };
+    edited(&mut stage, None);
+    assert!(stage.find(signing_in(None), "Anna").is_some());
+    // The window gets smaller, and what stands aside leaves.
+    stage.size = Size::new(480.0, 220.0);
+    edited(&mut stage, None);
+    assert!(stage.find(signing_in(None), "Anna").is_none());
+    // The others would not fit beside it.
+    for other in ["name", "device"] {
+        let input = stage.find(signing_in(None), Id::new(other));
+        assert!(input.is_none_or(|input| input.height < 34.0), "{other}");
+    }
+    // What went wrong takes its room from the inputs, not from the actions.
+    let wrong = "The name or the password is not right.";
+    edited(&mut stage, Some(wrong));
+    assert!(stage.find(signing_in(Some(wrong)), wrong).is_some());
+    assert!(stage.find(signing_in(Some(wrong)), "Go").is_some());
+    // Nothing lies behind it that Escape could lead back to.
+    let said = stage.key(signing_in(None), Named::Escape, NONE);
+    assert!(said.is_empty());
+}
+
+#[test]
+fn a_dialog_places_the_keyboard_again_for_its_next_question() {
+    let mut stage = Stage::new(900.0, 600.0);
+    let view = |step: usize| -> Element<'static, Said> {
+        let kit = kit();
+        let asks = dialog(&kit, "Watched or not", Said::Cancel);
+        let asks = match step {
+            0 => asks
+                .action(action(&kit, "Mark").id("mark").on_press(Said::Row))
+                .starts_on("mark"),
+            1 => asks.push(label(&kit, "Looking for what can be marked.")),
+            _ => asks
+                .action(action(&kit, "Close").id("close").on_press(Said::Close))
+                .starts_on("close"),
+        };
+        over(label(&kit, "Page"), Some(asks))
+    };
+    let mut enter = |step| {
+        stage.wait(view(step), 16);
+        stage.key(view(step), Named::Enter, NONE)
+    };
+    assert_eq!(enter(0), [Said::Row]);
+    assert!(enter(1).is_empty(), "nothing to press while it works");
+    assert_eq!(enter(2), [Said::Close]);
+}
+
+#[test]
+fn the_arrow_keys_walk_between_the_actions_of_a_dialog() {
+    let mut stage = Stage::new(900.0, 600.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let mark = action(&kit, "Mark watched").lead().on_press(Said::Row);
+        let cancel = action(&kit, "Cancel").id("cancel");
+        let asks = dialog(&kit, "Mark 24 episodes watched?", Said::Cancel)
+            .action(cancel.on_press(Said::Close))
+            .action(mark)
+            .starts_on("cancel");
+        over(label(&kit, "Page"), Some(asks))
+    };
+    stage.wait(view(), 16);
+    for (key, reached) in [
+        (Named::ArrowRight, Said::Row),
+        (Named::ArrowRight, Said::Row),
+        (Named::ArrowLeft, Said::Close),
+    ] {
+        assert!(stage.key(view(), key, NONE).is_empty());
+        assert_eq!(stage.key(view(), Named::Enter, NONE), [reached]);
+    }
+}
+
+#[test]
+fn a_row_below_the_room_of_a_dialog_can_be_pressed() {
+    let mut stage = Stage::new(900.0, 600.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let body = alone(&kit, "Set up this server")
+            .push(label(&kit, "Nobody has an account yet."));
+        let quit = action(&kit, "Quit").on_press(Said::Close);
+        PinnedPanel::new(body, quit).into()
+    };
+    let press = |stage: &mut Stage, x: f32, y: f32| {
+        stage.point(view(), x, y);
+        stage.press(view());
+        stage.release(view())
+    };
+    // Beside the dialog, but in its room.
+    assert!(press(&mut stage, 4.0, 4.0).is_empty());
+    let quit = stage.find(view(), "Quit").unwrap().center();
+    assert_eq!(press(&mut stage, quit.x, quit.y), [Said::Close]);
+}
+
+#[test]
+fn tab_passes_the_eye_of_a_secret_and_a_key_does_the_same() {
+    let mut stage = Stage::new(400.0, 120.0);
+    let view = || -> Element<'static, Said> {
+        let secret = |id: &'static str| {
+            field::secret(&kit(), "key", false, Said::Inner)
+                .id(id)
+                .on_input(move |text| Said::Text(format!("{id}: {text}")))
+        };
+        Column::new()
+            .push(secret("first"))
+            .push(secret("again"))
+            .into()
+    };
+    stage.operate(view(), focus::on::<()>(Id::new("first")));
+    stage.operate(view(), focus::next::<()>());
+    let said = stage.letter(view(), "s");
+    assert_eq!(said, [Said::Text("again: keys".into())]);
+    let shows = Key::Character("h".into());
+    let shows = pressed(shows, Modifiers::CTRL, Some("\u{8}".into()));
+    assert_eq!(stage.send(view(), &[shows]), [Said::Inner]);
+    // The pointer finds the eye as before.
+    let eye = stage.find(view(), "Show or hide").unwrap().center();
+    stage.point(view(), eye.x, eye.y);
+    stage.press(view());
+    assert_eq!(stage.release(view()), [Said::Inner]);
+
+    // Before anything is typed, the field names that key beside the eye.
+    assert!(stage.find(view(), "Ctrl H").is_none());
+    let empty = || -> Element<'static, Said> {
+        let secret = field::secret(&kit(), "", false, Said::Inner);
+        secret.placeholder("A key").on_input(Said::Text).into()
+    };
+    stage.reset(Size::new(400.0, 60.0));
+    let words = stage.find(empty(), "A key").unwrap();
+    let keys = stage.find(empty(), "Ctrl H").unwrap();
+    let eye = stage.find(empty(), "Show or hide").unwrap();
+    assert!(words.x + words.width < 200.0 && keys.x > 200.0);
+    assert!(keys.x + keys.width < eye.x);
+}
+
+#[test]
+fn a_pin_takes_digits_at_its_end_and_no_more_than_it_may_have() {
+    let mut stage = Stage::new(400.0, 60.0);
+    let view = |value: &'static str| -> Element<'static, Said> {
+        pin(&kit(), value, 4..=6)
+            .id("pin")
+            .on_input(Said::Text)
+            .on_submit(Said::Close)
+            .into()
+    };
+    let typed = |text: &str| [Said::Text(text.into())];
+    stage.operate(view("12"), focus::on::<()>(Id::new("pin")));
+    assert_eq!(stage.letter(view("12"), "3"), typed("123"));
+    // Nothing changed. A full PIN that was refused would be sent once more
+    // with every key.
+    assert!(stage.letter(view("123"), "x").is_empty());
+    assert!(stage.letter(view("123456"), "7").is_empty());
+    // The digit too many is not kept where nobody sees it.
+    let seven = pressed(Key::Character("7".into()), NONE, Some("7".into()));
+    let back = pressed(Key::Named(Named::Backspace), NONE, None);
+    let said = stage.send(view("123456"), &[seven, back]);
+    assert_eq!(said, typed("12345"));
+    // A press before the first digit cannot lead the next one there, because
+    // nobody would see it.
+    stage.point(view("123"), 4.0, 20.0);
+    stage.press(view("123"));
+    stage.release(view("123"));
+    assert_eq!(stage.letter(view("123"), "4"), typed("1234"));
+    let said = stage.key(view("1234"), Named::Backspace, NONE);
+    assert_eq!(said, typed("123"));
+    assert_eq!(stage.key(view("1234"), Named::Enter, NONE), [Said::Close]);
+    // A key that is held down sends it once.
+    let mut held = pressed(Key::Named(Named::Enter), NONE, None);
+    if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) =
+        &mut held
+    {
+        *repeat = true;
+    }
+    assert!(stage.send(view("1234"), &[held]).is_empty());
+    // It has a cell for every digit that has to be there, and grows with more.
+    let mut wide = |value| stage.find(view(value), Id::new("pin")).unwrap();
+    assert_eq!(wide("").width, wide("1234").width);
+    assert!(wide("12345").width > wide("1234").width);
+}
+
+#[test]
+fn a_pin_that_is_marked_gives_way_to_what_comes_next() {
+    let mut stage = Stage::new(400.0, 60.0);
+    let view = |value: &'static str| -> Element<'static, Said> {
+        pin(&kit(), value, 4..=6)
+            .id("pin")
+            .on_input(Said::Text)
+            .into()
+    };
+    let typed = |text: &str| [Said::Text(text.into())];
+    let mark = |stage: &mut Stage| {
+        let all = Key::Character("a".into());
+        let all = pressed(all, Modifiers::COMMAND, None);
+        assert!(stage.send(view("1234"), &[all]).is_empty());
+    };
+    stage.operate(view("1234"), focus::on::<()>(Id::new("pin")));
+    mark(&mut stage);
+    assert_eq!(stage.letter(view("1234"), "5"), typed("5"));
+    mark(&mut stage);
+    let said = stage.key(view("1234"), Named::Backspace, NONE);
+    assert_eq!(said, typed(""));
+    // A letter that does not fit neither empties it nor lets go of it.
+    mark(&mut stage);
+    assert!(stage.letter(view("1234"), "x").is_empty());
+    assert_eq!(stage.letter(view("1234"), "5"), typed("5"));
+    // One press lets go of it, and the second one marks it.
+    mark(&mut stage);
+    stage.point(view("1234"), 40.0, 20.0);
+    stage.press(view("1234"));
+    stage.release(view("1234"));
+    assert_eq!(stage.letter(view("1234"), "5"), typed("12345"));
+    stage.press(view("1234"));
+    stage.release(view("1234"));
+    assert_eq!(stage.letter(view("1234"), "5"), typed("5"));
+    // Whoever pastes a whole PIN does not want it behind the old one.
+    let paste = |digits: &str| {
+        Event::InputMethod(input_method::Event::Commit(digits.into()))
+    };
+    let said = stage.send(view("1397"), &[paste("2580")]);
+    assert_eq!(said, typed("2580"));
+    let said = stage.send(view("12"), &[paste("34")]);
+    assert_eq!(said, typed("1234"));
+}
+
+#[test]
+fn a_code_may_be_pasted_with_what_parts_its_groups() {
+    let mut stage = Stage::new(500.0, 60.0);
+    let view = |value: &'static str| -> Element<'static, Said> {
+        let join = action(&kit(), "Join").on_press(Said::Inner);
+        pin(&kit(), value, 6..=6)
+            .code()
+            .id("code")
+            .on_input(Said::Text)
+            .then(join)
+            .into()
+    };
+    stage.operate(view(""), focus::on::<()>(Id::new("code")));
+    let pasted = input_method::Event::Commit("abc-234".into());
+    // Also over one that nobody knew.
+    for before in ["", "xyz999"] {
+        let pasted = Event::InputMethod(pasted.clone());
+        let said = stage.send(view(before), &[pasted]);
+        assert_eq!(said, [Said::Text("abc234".into())]);
+    }
+    // What happens with it is right behind the cells, which get narrower
+    // before it is cut.
+    let mut join = |width| {
+        stage.reset(Size::new(width, 60.0));
+        let cells = stage.find(view(""), Id::new("code")).unwrap();
+        let join = stage.find(view(""), "Join").unwrap();
+        assert!(join.x > cells.x + cells.width, "at {width}");
+        assert!((join.center_y() - cells.center_y()).abs() <= 1.0);
+        join.width
+    };
+    assert_eq!(join(500.0), join(220.0));
+}
+
+#[test]
+fn a_press_on_the_words_of_a_switch_turns_it() {
+    let mut stage = Stage::new(400.0, 60.0);
+    let view = || -> Element<'static, Said> {
+        switch(&kit(), false, |on| Said::Step(i32::from(on)))
+            .named("Stay signed in")
+            .into()
+    };
+    let words = stage.find(view(), "Stay signed in").unwrap();
+    assert!(words.x > 40.0, "beside the block");
+    stage.point(view(), words.x + 60.0, words.y + 8.0);
+    stage.press(view());
+    assert_eq!(stage.release(view()), [Said::Step(1)]);
+
+    // The same with the name of a person, up to the end of the line.
+    let person = || -> Element<'static, Said> {
+        let kit = kit();
+        let who = row![label(&kit, "Ada"), label(&kit, "@ada").fill()];
+        switch(&kit, true, |on| Said::Step(i32::from(on)))
+            .beside(who)
+            .into()
+    };
+    stage.reset(Size::new(400.0, 60.0));
+    stage.point(person(), 390.0, 10.0);
+    stage.press(person());
+    assert_eq!(stage.release(person()), [Said::Step(0)]);
+}
+
+/// Hears what each control would do, as somebody with a controller needs it.
+struct Listen(mpsc::Sender<Said>);
+
+impl Operation for Listen {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn custom(
+        &mut self,
+        _id: Option<&Id>,
+        _bounds: Rectangle,
+        state: &mut dyn Any,
+    ) {
+        if let Some(action) = state.downcast_ref::<NativeAction<Said>>() {
+            self.0.send(action.message.clone()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_switch_tells_what_a_press_would_do() {
+    let (tell, heard) = mpsc::channel();
+    let mut stage = Stage::new(400.0, 60.0);
+    let view = |on: bool, waits: bool| -> Element<'static, Said> {
+        switch(&kit(), on, |on| Said::Step(i32::from(on)))
+            .disabled(waits)
+            .into()
+    };
+    stage.operate(view(false, false), Listen(tell.clone()));
+    stage.operate(view(true, false), Listen(tell.clone()));
+    stage.operate(view(true, true), Listen(tell));
+    let heard: Vec<_> = heard.iter().collect();
+    assert_eq!(heard, [Said::Step(1), Said::Step(0)]);
 }
 
 #[test]
@@ -894,6 +1460,30 @@ fn a_bar_that_goes_away_gives_the_keyboard_back_to_the_page() {
 }
 
 #[test]
+fn the_way_back_to_the_default_gives_the_keyboard_to_the_setting() {
+    let view = |changed: bool, waits: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let louder = action(&kit, "Louder").id("louder");
+        let louder = louder.on_press_maybe((!waits).then_some(Said::Inner));
+        let row = setting(&kit, "Volume", louder);
+        let row = if changed { row.undo(Said::Cancel) } else { row };
+        row.into()
+    };
+    for waits in [false, true] {
+        let mut stage = Stage::new(900.0, 80.0);
+        stage.operate(view(true, false), focus::previous::<()>());
+        stage.wait(view(true, false), 16);
+        let said = stage.key(view(true, false), Named::Enter, NONE);
+        assert_eq!(said, [Said::Cancel]);
+        // The control may have to wait for the answer to that.
+        stage.wait(view(false, waits), 16);
+        stage.wait(view(false, false), 16);
+        let said = stage.key(view(false, false), Named::Enter, NONE);
+        assert_eq!(said, [Said::Inner], "waits: {waits}");
+    }
+}
+
+#[test]
 fn a_search_keeps_the_keyboard_after_the_first_letter() {
     let mut stage = Stage::new(600.0, 56.0);
     let view = |value: &'static str| -> Element<'static, Said> {
@@ -907,6 +1497,21 @@ fn a_search_keeps_the_keyboard_after_the_first_letter() {
     assert_eq!(stage.letter(view(""), "a"), [Said::Text("a".into())]);
     assert_eq!(stage.letter(view("a"), "b"), [Said::Text("ab".into())]);
     assert!(stage.find(view("a"), "Find a title").is_none());
+}
+
+#[test]
+fn the_shortcut_of_a_search_leaves_before_its_words_are_cut() {
+    let view = || -> Element<'static, Said> {
+        let search = field::search(&kit(), "", "Find a title");
+        search.shortcut("Ctrl K").into()
+    };
+    let mut stage = Stage::new(300.0, 56.0);
+    let whole = stage.find(view(), "Find a title").unwrap();
+    assert!(stage.find(view(), "Ctrl K").is_some());
+    stage.reset(Size::new(whole.x + whole.width + 20.0, 56.0));
+    let words = stage.find(view(), "Find a title").unwrap();
+    assert_eq!(words.width, whole.width);
+    assert!(stage.find(view(), "Ctrl K").is_none());
 }
 
 #[test]
@@ -986,6 +1591,48 @@ fn a_decision_never_cuts_its_actions_while_there_is_another_line() {
 }
 
 #[test]
+fn a_sentence_on_top_of_a_page_goes_on_on_a_second_line() {
+    const SENTENCE: &str = "The last backup is from yesterday 04:00";
+    for scale in [1.0, 1.5] {
+        let kit = Kit::new(scale);
+        let view = || {
+            let again = action(&kit, "Back up now").id("again");
+            let again = again.on_press(Said::Inner);
+            on_top(&kit, statement(&kit, SENTENCE).trail(again))
+        };
+        let mut stage = Stage::new(900.0 * scale, 400.0);
+        let lines = [900.0, 430.0, 220.0].map(|room| {
+            stage.reset(Size::new(room * scale, 400.0));
+            let sentence = letters(&mut stage, view(), SENTENCE);
+            let again = stage.find(view(), Id::new("again")).unwrap();
+            assert!(sentence.x + sentence.width <= room * scale);
+            let below = again.y >= sentence.y + sentence.height;
+            assert_eq!(below, room < 900.0, "{room} at {scale}");
+            sentence.height / kit.px(30.0)
+        });
+        // Two lines are enough at 430. At 220 the second one is cut.
+        assert_eq!(lines, [1.0, 2.0, 2.0]);
+    }
+}
+
+#[test]
+fn a_long_value_among_facts_goes_on_below_its_beginning() {
+    const COMMAND: &str = "sudo grep TOKEN /var/lib/service/secrets.env";
+    let kit = kit();
+    let view = || {
+        let known = [("NixOS", COMMAND.into())];
+        on_top(&kit, ferrex_player_kit::facts(&kit, known))
+    };
+    let mut stage = Stage::new(900.0, 400.0);
+    let one = letters(&mut stage, view(), COMMAND);
+    stage.reset(Size::new(300.0, 400.0));
+    let two = letters(&mut stage, view(), COMMAND);
+    assert_eq!((two.x, two.height), (one.x, 2.0 * one.height));
+    let below = stage.find(view(), Id::new("below")).unwrap();
+    assert!(below.y >= two.y + two.height);
+}
+
+#[test]
 fn a_warning_in_a_narrow_page_has_ordinary_buttons_below_its_words() {
     const DETAIL: &str = "They are missing until that is solved.";
     for scale in [1.0, 1.5] {
@@ -1038,6 +1685,31 @@ fn an_action_keeps_the_keyboard_when_its_word_changes() {
 }
 
 #[test]
+fn a_control_that_waits_keeps_its_place_for_the_keyboard() {
+    let view = |waits: bool| -> Element<'static, Said> {
+        let kit = kit();
+        let turn = switch(&kit, false, |_| Said::Number(1));
+        row![
+            action(&kit, "Before").on_press(Said::Number(0)),
+            turn.id("turn").disabled(waits),
+            action(&kit, "After").on_press(Said::Number(2)),
+        ]
+        .into()
+    };
+    let mut stage = Stage::new(400.0, 60.0);
+    stage.operate(view(false), focus::on::<()>(Id::new("turn")));
+    let turned = stage.key(view(false), Named::Enter, NONE);
+    assert_eq!(turned, [Said::Number(1)]);
+    // Tab goes on from it while the answer is on its way, and only one of
+    // them has the keyboard after that.
+    stage.operate(view(true), focus::next::<()>());
+    let after = stage.key(view(true), Named::Enter, NONE);
+    assert_eq!(after, [Said::Number(2)]);
+    let after = stage.key(view(false), Named::Enter, NONE);
+    assert_eq!(after, [Said::Number(2)]);
+}
+
+#[test]
 fn a_button_drawn_elsewhere_shows_its_ring_for_the_keyboard_only() {
     let mut stage = Stage::new(120.0, 60.0);
     let view = || -> Element<'static, Said> {
@@ -1054,4 +1726,42 @@ fn a_button_drawn_elsewhere_shows_its_ring_for_the_keyboard_only() {
     // The pointer left the keyboard here all the same, and a key shows it.
     assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
     assert!(stage.draw(view()) != rest);
+}
+
+#[test]
+fn a_slider_follows_the_pointer_and_tells_once_when_it_settles() {
+    let mut stage = Stage::new(210.0, 36.0);
+    let view = |amount: f32| -> Element<'static, Said> {
+        slider(&kit(), 0.0..=100.0, amount, |amount| {
+            Said::Number(amount as usize)
+        })
+        .rest(15.0)
+        .on_release(Said::Close)
+        .into()
+    };
+    stage.point(view(15.0), 105.0, 18.0);
+    assert_eq!(stage.press(view(15.0)), [Said::Number(50)]);
+    // The pointer may leave it, above or beyond its end.
+    assert_eq!(stage.point(view(50.0), 500.0, 90.0), [Said::Number(100)]);
+    assert!(stage.point(view(100.0), 600.0, 90.0).is_empty());
+    assert_eq!(stage.release(view(100.0)), [Said::Close]);
+
+    let less = stage.key(view(100.0), Named::ArrowLeft, NONE);
+    assert_eq!(less, [Said::Number(99), Said::Close]);
+    assert!(stage.key(view(100.0), Named::ArrowRight, NONE).is_empty());
+
+    // While it is off, Tab goes on from it.
+    let off = || -> Element<'static, Said> {
+        let level = slider(&kit(), 0.0..=100.0, 40.0, |_| Said::Row);
+        level.disabled(true).into()
+    };
+    stage.send(off(), &[pressed(Key::Named(Named::Shift), NONE, None)]);
+    let less = stage.key(view(100.0), Named::ArrowLeft, NONE);
+    assert_eq!(less, [Said::Number(99), Said::Close]);
+
+    stage.point(view(40.0), 85.0, 18.0);
+    assert!(stage.press(view(40.0)).is_empty());
+    assert!(stage.release(view(40.0)).is_empty());
+    let usual = stage.press(view(40.0));
+    assert_eq!(usual, [Said::Number(15), Said::Close]);
 }

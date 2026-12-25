@@ -26,16 +26,19 @@
 //! | panes that can be resized | [`split()`] with a [`Seam`], their sizes in [`Panes`] |
 //! | the bars that frame the work | [`header()`], [`cell()`], [`tabs()`], [`bar()`], [`foot()`], [`statement()`] |
 //! | a button, several joined ones, or those of a dialog | [`action()`], [`actions()`], [`footer()`] |
-//! | an input | [`field`] |
-//! | a choice | [`choice()`], [`segments()`], [`switch()`], [`chips()`] |
+//! | an input | [`field`], and [`pin()`] for a PIN |
+//! | a choice | [`choice()`], [`segments()`], [`switch()`], [`toggle()`], [`chips()`] |
+//! | an amount between two ends | [`slider()`] |
 //! | a row | [`ruled()`], [`entry()`], [`facts()`] |
 //! | thousands of rows | [`table()`] |
 //! | a setting, and changes that wait to be applied | [`setting()`], [`changes()`], [`above()`], [`code()`] |
-//! | what needs attention | [`attention()`] |
+//! | what needs attention, and that something worked | [`attention()`], [`done()`], [`toast()`] |
 //! | nothing, not yet, no longer | [`empty()`], [`loading()`], [`failed()`] |
 //! | measurements | [`instrument`] |
 //! | pictures | [`artwork()`], [`backdrop()`] |
 //! | a question that has to be answered first | [`dialog()`] with [`over()`] |
+//! | a form with nothing behind it, such as signing in | [`alone()`] |
+//! | what can be done with something | [`menu()`] in a [`popup()`] |
 //! | what a sign means | [`tip()`] |
 //! | something else that can be pressed | [`press()`] on a [`surface()`] of your own |
 
@@ -54,16 +57,19 @@ pub mod focus;
 pub mod instrument;
 pub mod keyboard;
 pub mod label;
+pub mod menu;
 pub mod modal_scope;
 pub mod notice;
 pub mod paint;
 pub mod picture;
+pub mod pin;
 pub mod pinned;
 pub mod press;
 pub mod row;
 pub mod scroll;
 pub mod seam;
 pub mod setting;
+pub mod slider;
 pub mod surface;
 pub mod table;
 pub mod tip;
@@ -74,17 +80,20 @@ pub mod workbench;
 pub use action::{action, actions, footer};
 pub use arrange::{ends, joined, keyed};
 pub use bar::{bar, cell, foot, header, statement, tabs};
-pub use choice::{chips, choice, segments, switch};
-pub use dialog::{dialog, over};
+pub use choice::{chips, choice, segments, switch, toggle};
+pub use dialog::{alone, dialog, over};
 pub use label::{Elide, icon, label, prose};
 pub use lucide_icons::Icon;
-pub use notice::{attention, empty, failed, loading};
+pub use menu::{item, menu, popup};
+pub use notice::{attention, done, empty, failed, loading, toast};
 pub use picture::{artwork, backdrop};
+pub use pin::pin;
 pub use press::press;
 pub use row::{entry, facts, ruled};
 pub use scroll::scroll;
 pub use seam::{Change, Panes, Seam, split};
 pub use setting::{Source, above, changes, code, decision, setting};
+pub use slider::slider;
 pub use surface::{panel, rule, surface};
 pub use table::table;
 pub use tip::tip;

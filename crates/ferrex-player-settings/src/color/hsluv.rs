@@ -51,56 +51,6 @@ impl HsluvColor {
             lightness: l as f32,
         }
     }
-
-    /// Create from wheel position (angle + normalized radius)
-    ///
-    /// # Arguments
-    /// * `angle_deg` - Hue angle in degrees (0-360)
-    /// * `radius_normalized` - Saturation as radius (0.0 = center/gray, 1.0 = edge/vivid)
-    /// * `lightness` - Lightness percentage (0-100)
-    pub fn from_wheel(
-        angle_deg: f32,
-        radius_normalized: f32,
-        lightness: f32,
-    ) -> Self {
-        Self {
-            hue: angle_deg.rem_euclid(360.0),
-            saturation: (radius_normalized * 100.0).clamp(0.0, 100.0),
-            lightness: lightness.clamp(0.0, 100.0),
-        }
-    }
-
-    /// Get wheel position (angle in degrees, radius normalized 0-1)
-    pub fn to_wheel(&self) -> (f32, f32) {
-        (self.hue, self.saturation / 100.0)
-    }
-
-    /// Create a new color with adjusted hue
-    pub fn with_hue(&self, hue: f32) -> Self {
-        Self::new(hue, self.saturation, self.lightness)
-    }
-
-    /// Create a new color with adjusted saturation
-    pub fn with_saturation(&self, saturation: f32) -> Self {
-        Self::new(self.hue, saturation, self.lightness)
-    }
-
-    /// Create a new color with adjusted lightness
-    pub fn with_lightness(&self, lightness: f32) -> Self {
-        Self::new(self.hue, self.saturation, lightness)
-    }
-
-    /// Rotate hue by given degrees
-    pub fn rotate_hue(&self, degrees: f32) -> Self {
-        Self::new(self.hue + degrees, self.saturation, self.lightness)
-    }
-}
-
-impl Default for HsluvColor {
-    fn default() -> Self {
-        // Magenta (current theme accent)
-        Self::new(300.0, 100.0, 50.0)
-    }
 }
 
 #[cfg(test)]
@@ -126,12 +76,5 @@ mod tests {
 
         let color = HsluvColor::new(-30.0, 50.0, 50.0);
         assert!((color.hue - 330.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn test_rotate_hue() {
-        let color = HsluvColor::new(350.0, 100.0, 50.0);
-        let rotated = color.rotate_hue(20.0);
-        assert!((rotated.hue - 10.0).abs() < 0.001);
     }
 }

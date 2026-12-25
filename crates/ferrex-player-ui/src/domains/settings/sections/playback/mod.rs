@@ -1,10 +1,4 @@
-//! Playback settings sub-domain
-//!
-//! Handles playback-related settings including:
-//! - General: Auto-play next, resume behavior, preferred quality
-//! - Seeking: Forward/backward coarse and fine seek amounts
-//! - Skip: Intro and credits skip durations
-//! - Subtitles: Enabled by default, preferred language, font scale
+//! How things play. How far the arrow keys skip is in `tuning`.
 
 pub mod messages;
 pub mod state;

@@ -4,7 +4,7 @@
 //! follow from how wide they are.
 
 use crate::paint::{Side, quad, strip};
-use crate::tokens::Kit;
+use crate::tokens::{Kit, height};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
@@ -28,6 +28,7 @@ pub fn ends<'a, Message: 'a>(
         keep: 72.0,
         height: Length::Shrink,
         folds: None,
+        wraps: false,
     }
 }
 
@@ -40,6 +41,7 @@ pub struct Ends<'a, Message> {
     keep: f32,
     height: Length,
     folds: Option<f32>,
+    wraps: bool,
 }
 
 crate::opaque_debug!(Ends);
@@ -78,6 +80,16 @@ impl<'a, Message> Ends<'a, Message> {
         self.children.push(instead.into());
         Self {
             folds: Some(below),
+            ..self
+        }
+    }
+
+    /// Puts the right one below the left one where that would keep too little
+    /// room beside it, see [`Ends::keep`].
+    #[must_use]
+    pub fn wraps(self) -> Self {
+        Self {
+            wraps: true,
             ..self
         }
     }
@@ -129,6 +141,19 @@ impl<Message> Widget<Message, Theme, Renderer> for Ends<'_, Message> {
             );
         }
         let keep = self.keep.min(room.width);
+        if self.wraps {
+            // As wide as it would be with the line for itself.
+            let whole = place(1, room, true);
+            if room.width - whole.size().width - self.gap < keep {
+                let left = place(0, room, true);
+                let down = left.size().height + self.gap;
+                let size = Size::new(room.width, down + whole.size().height);
+                let below = whole.move_to(Point::new(0.0, down));
+                let mut nodes = vec![left, below];
+                nodes.resize_with(self.children.len(), nothing);
+                return layout::Node::with_children(size, nodes);
+            }
+        }
         let size = Size::new(room.width - keep, room.height);
         let mut right = place(1, size, hugs);
         let wide = right.size().width;
@@ -826,13 +851,30 @@ impl<Message> Widget<Message, Theme, Renderer> for Arranged<'_, Message> {
             Size::INFINITE,
             Size::new(true, true),
         );
-        let sizes: Vec<Size> = (0..count)
+        let mut sizes: Vec<Size> = (0..count)
             .map(|index| {
                 let size = place(index, &free).size();
                 Size::new(size.width.ceil(), size.height)
             })
             .collect();
-        let places = (self.rule)(&self.kit, &sizes, room);
+        let mut places = (self.rule)(&self.kit, &sizes, room);
+        // What gets less than it would like may need more lines for it.
+        let mut taller = false;
+        for (index, at) in places.iter().enumerate() {
+            if at.width > 0.0 && at.width < sizes[index].width {
+                let limits = layout::Limits::with_compression(
+                    Size::ZERO,
+                    Size::new(at.width, f32::INFINITY),
+                    Size::new(false, true),
+                );
+                let height = place(index, &limits).size().height;
+                taller |= height > sizes[index].height;
+                sizes[index].height = sizes[index].height.max(height);
+            }
+        }
+        if taller {
+            places = (self.rule)(&self.kit, &sizes, room);
+        }
         let nodes = places
             .iter()
             .enumerate()
@@ -963,6 +1005,47 @@ impl<'a, Message: 'a> From<Arranged<'a, Message>> for Element<'a, Message> {
     fn from(arranged: Arranged<'a, Message>) -> Self {
         Self::new(arranged)
     }
+}
+
+/// Where actions go that share the room there is: on as many lines as they
+/// need, each of them filled. Only one that is wider than the room gets
+/// narrower.
+pub(crate) fn lines(
+    kit: &Kit,
+    sizes: &[Size],
+    room: f32,
+    top: f32,
+) -> Vec<Rectangle> {
+    let height = kit.px(height::ACTIONS);
+    let mut places = Vec::with_capacity(sizes.len());
+    let mut y = top;
+    let mut rest = sizes;
+    while let Some((first, more)) = rest.split_first() {
+        let mut widths = vec![first.width];
+        let mut used = first.width;
+        for one in more {
+            // Equal parts of the room can add up to a little more than it.
+            if used + 1.0 + one.width > room + 0.5 {
+                break;
+            }
+            used += 1.0 + one.width;
+            widths.push(one.width);
+        }
+        rest = &rest[widths.len()..];
+        let share = (room - used) / widths.len() as f32;
+        for width in &mut widths {
+            *width += share;
+        }
+        on_pixels(&mut widths);
+        let mut x = 0.0;
+        for width in widths {
+            let size = Size::new(width, height);
+            places.push(Rectangle::new(Point::new(x, y), size));
+            x += width + 1.0;
+        }
+        y += height + 1.0;
+    }
+    places
 }
 
 /// Content that starts afresh whenever its key changes.

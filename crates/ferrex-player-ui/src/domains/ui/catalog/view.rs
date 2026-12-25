@@ -3,10 +3,8 @@
 use super::*;
 use crate::domains::ui::theme::{Button, Container, MediaServerTheme};
 use iced::{
-    Alignment, ContentFit, Element, Length,
-    widget::{
-        Space, button, column, container, row, scrollable, text, text_input,
-    },
+    ContentFit, Element, Length,
+    widget::{Space, button, column, container, row, scrollable, text},
 };
 
 use crate::common::focus::FocusRect;
@@ -46,63 +44,9 @@ fn caption<'a>(value: impl Into<String>) -> iced::widget::Text<'a> {
         .color(MediaServerTheme::TEXT_SECONDARY)
 }
 
-fn action_button<'a>(
-    control: iced::widget::Button<'a, UiMessage>,
-    action: Option<UiMessage>,
-) -> Element<'a, UiMessage> {
-    let Some(message) = action else {
-        return control.into();
-    };
-    crate::domains::ui::widgets::keyboard_action::keyboard_action(
-        control.on_press(message.clone()),
-        message,
-        1.0,
-    )
-}
-
 impl Surface {
-    fn control(
-        &self,
-        label: &'static str,
-        action: Action,
-        enabled: bool,
-        style: Button,
-    ) -> Element<'static, UiMessage> {
-        let active = enabled && (!self.busy || matches!(action, Action::Back));
-        action_button(
-            button(text(label).size(16))
-                .padding([10, 16])
-                .style(style.style()),
-            active.then(|| {
-                UiMessage::Catalog(Message::Click(self.token(), action))
-            }),
-        )
-    }
-
-    fn click(&self, action: Action) -> UiMessage {
+    pub(super) fn click(&self, action: Action) -> UiMessage {
         UiMessage::Catalog(Message::Click(self.token(), action))
-    }
-
-    fn pager(&self) -> Element<'static, UiMessage> {
-        if self.previous.len() <= 1 && self.next.is_none() {
-            return Space::new().into();
-        }
-        row![
-            self.control(
-                "Previous",
-                Action::Previous,
-                self.previous.len() > 1,
-                Button::Secondary
-            ),
-            self.control(
-                "Next",
-                Action::Next,
-                self.next.is_some(),
-                Button::Secondary
-            ),
-        ]
-        .spacing(12)
-        .into()
     }
 
     fn art_view(
@@ -132,209 +76,6 @@ impl Surface {
             .into()
         }
     }
-}
-
-/// This replaces the indexed source fields in the normal Create Library form.
-/// The form continues to own the name, type, save and cancel actions.
-pub(crate) fn folders(state: &State) -> Element<'_, UiMessage> {
-    let Some(s) = active(state).filter(|_| can_create(state)) else {
-        return Space::new().into();
-    };
-    let secondary =
-        |label, action| s.control(label, action, true, Button::Secondary);
-    let mut body = column![caption("Only you can see this library until you grant access. Ferrex reads the original files in place.")].spacing(12);
-    if let Some(message) = &s.notice {
-        body = body.push(text(message));
-    }
-    if s.roots.is_empty() {
-        body = body.push(caption("Choose one or more folders on the server."))
-    }
-    for root in &s.roots {
-        body = body.push(
-            row![
-                text(root),
-                Space::new().width(Length::Fill),
-                secondary("Remove", Action::Choose(root.clone()))
-            ]
-            .align_y(Alignment::Center),
-        );
-    }
-
-    body = body.push(text(format!("Server folders /{}", s.parent)).size(20));
-    if !s.parent.is_empty() {
-        body = body.push(secondary(
-            "Up one folder",
-            Action::Parent(
-                s.parent.rsplit_once('/').map_or("", |p| p.0).into(),
-            ),
-        ));
-    }
-    for source in &s.sources {
-        let path = s.path(&source.name);
-        let picked = s.roots.contains(&path);
-        let select = s.control(
-            if picked {
-                "Selected"
-            } else if !source.selectable {
-                "In use"
-            } else {
-                "Add folder"
-            },
-            Action::Choose(path.clone()),
-            source.selectable && !picked,
-            Button::Secondary,
-        );
-        body = body.push(
-            row![
-                text(&source.name),
-                Space::new().width(Length::Fill),
-                secondary("Open", Action::Parent(path)),
-                select
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        );
-    }
-    if s.sources.is_empty() && !s.busy {
-        body = body.push(caption("No more folders available here."))
-    }
-
-    if s.busy {
-        body = body.push(caption("Working…"));
-    }
-    body.push(s.pager()).into()
-}
-
-pub(crate) fn management_rows(
-    state: &State,
-    blocked: bool,
-) -> Vec<Element<'_, UiMessage>> {
-    let Some(s) = active(state).filter(|_| admin(state)) else {
-        return Vec::new();
-    };
-    libraries(state)
-        .filter(|(_, folder)| s.controls.owned.contains(&folder.id))
-        .map(|(_, folder)| management_card(state, s, folder, blocked))
-        .collect()
-}
-
-fn management_card<'a>(
-    state: &'a State,
-    s: &'a Surface,
-    folder: &'a CatalogFolder,
-    blocked: bool,
-) -> Element<'a, UiMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let selected =
-        s.managing && s.selected().is_some_and(|row| row.id == folder.id);
-    let sharing =
-        selected && matches!(s.nav.visit().route, CatalogRoute::Sharing { .. });
-    let mut actions = row![].spacing(sizes.scale(10.0));
-    if sharing {
-        actions = actions.push(s.control(
-            "Done",
-            Action::Back,
-            true,
-            Button::Secondary,
-        ));
-    } else {
-        if s.controls.scan && state.permission_checker().can_scan_libraries() {
-            actions = actions.push(s.control(
-                "Start scan",
-                Action::Scan(folder.id.clone()),
-                !blocked,
-                Button::Secondary,
-            ));
-        }
-        actions = actions.push(s.control(
-            "Manage access",
-            Action::People(folder.id.clone()),
-            !blocked,
-            Button::Secondary,
-        ));
-    }
-    let heading = column![
-        text(&folder.name)
-            .size(sizes.font.body_lg)
-            .color(MediaServerTheme::TEXT_PRIMARY),
-        text("Personal Videos")
-            .size(sizes.font.caption)
-            .color(MediaServerTheme::TEXT_SECONDARY),
-    ]
-    .spacing(sizes.scale(5.0));
-    let mut body = column![
-        row![heading, Space::new().width(Length::Fill), actions.wrap()]
-            .align_y(Alignment::Center)
-            .wrap()
-    ]
-    .spacing(sizes.spacing.sm);
-    if selected {
-        if let Some(notice) = &s.notice {
-            body = body.push(caption(notice));
-        }
-        if s.busy {
-            body = body.push(caption("Working…"));
-        }
-    }
-    if sharing {
-        body = body.push(access_controls(s, blocked));
-    }
-    container(body)
-        .width(Length::Fill)
-        .padding(sizes.scale(15.0))
-        .style(Container::Card.style())
-        .into()
-}
-
-fn access_controls(s: &Surface, blocked: bool) -> Element<'_, UiMessage> {
-    let token = s.token();
-    let search = text_input("Username", &s.query)
-        .style(crate::domains::ui::theme::TextInput::style())
-        .on_input(move |value| {
-            UiMessage::Catalog(Message::Click(token, Action::Username(value)))
-        })
-        .on_submit_maybe((!blocked && !s.busy).then(|| s.click(Action::Find)))
-        .padding(10);
-    let mut body = column![
-        caption("Only invited accounts with library permission can see it. Search by exact username."),
-        row![
-            search,
-            s.control("Find", Action::Find, !blocked, Button::Primary),
-        ].spacing(12),
-    ].spacing(12);
-    for person in &s.people {
-        let label = if !person.eligible {
-            "Blocked by content permissions"
-        } else if person.shared {
-            "Has access"
-        } else {
-            "No access"
-        };
-        let action = s.control(
-            if person.shared {
-                "Revoke access"
-            } else {
-                "Grant access"
-            },
-            Action::Share(person.clone()),
-            !blocked && (person.shared || person.eligible),
-            if person.shared {
-                Button::Destructive
-            } else {
-                Button::Primary
-            },
-        );
-        let account =
-            column![text(&person.username).size(19), caption(label)].spacing(4);
-        body = body.push(
-            row![account, Space::new().width(Length::Fill), action]
-                .align_y(Alignment::Center),
-        );
-    }
-    if s.people.is_empty() && !s.busy {
-        body = body.push(caption("No matching accounts."));
-    }
-    body.push(s.pager()).into()
 }
 
 /// The existing library surface owns row geometry, scrollbars and card
@@ -754,14 +495,15 @@ pub(crate) fn library_content(state: &State) -> Element<'_, UiMessage> {
         if page.titles.is_empty() {
             let owner =
                 s.controls.scan && s.controls.owned.contains(&page.library);
-            body = body.push(
-                container(caption(if owner {
-                    "No videos yet. Start a scan in Settings under Libraries."
-                } else {
-                    "No videos yet."
-                }))
-                .padding(horizontal),
-            );
+            let place = SettingsSection::PersonalVideos.label();
+            let words = if owner {
+                format!(
+                    "No videos yet. Look for new ones in Settings under {place}."
+                )
+            } else {
+                "No videos yet.".to_owned()
+            };
+            body = body.push(container(caption(words)).padding(horizontal));
         } else {
             let visit = s.token();
             body = body.push(library_surface::view::surface_indexed_inset(

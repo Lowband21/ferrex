@@ -65,7 +65,7 @@ impl<P> Harness<P> {
             "destination":format!("{:?}",state.domains.ui.state.scope), "section":format!("{:?}",state.domains.settings.current_section),
             "selection_revision":bg.selection_revision,"structure":bg.structure,"transported":bg.selected_source.as_ref().map(|s|s.pixels.sha256()),
             "normal":bg.selected.normal_sha256,"material":bg.selected.material,"hue":bg.hue,
-            "phase":format!("{:?}",bg.phase),"editor":bg.editor,
+            "phase":format!("{:?}",bg.phase),
             "candidate":bg.candidate.as_ref().map(|c|json!({"epoch":c.epoch,"structure":c.recipe,"transported":c.source.as_ref().map(|s|s.pixels.sha256()),"normal":c.pair.as_ref().map(|p|&p.normal_sha256),"material":c.pair.as_ref().map(|p|&p.material)})),
             "operation":bg.commit.as_ref().map(|c|c.operation),"can_use":bg.can_use(),"can_cancel":bg.can_cancel(),
             "commit_material":bg.commit.as_ref().map(|c| &c.pair.material),

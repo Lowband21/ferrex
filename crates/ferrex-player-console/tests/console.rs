@@ -61,6 +61,10 @@ const BACKUP: &str = "ferrex-20261224-030000-schedule.tar";
 const USUAL: f32 = 1.0;
 const LARGE: f32 = 1.5;
 
+/// The button beside a secret. Tab goes past it, because Ctrl+H does the same
+/// while the secret is being typed.
+const EYE: &str = "Show or hide";
+
 fn ok(data: &impl Serialize) -> Answer {
     Ok((200, answer(data)))
 }
@@ -585,6 +589,15 @@ impl Walk<'_, '_> {
         })
     }
 
+    /// Whether the key for it shows or hides a secret here.
+    fn reveals(&mut self) -> bool {
+        let key = Key::Character("h".into());
+        // This is the text that a window sends with it.
+        let text = Some("\u{8}".into());
+        let (_, said) = self.send(stage::pressed(key, Modifiers::CTRL, text));
+        matches!(said[..], [Message::Desk(Do::Reveal(_))])
+    }
+
     fn give(&mut self, to: usize) {
         let give = Give {
             to: Some(to),
@@ -625,6 +638,7 @@ impl Walk<'_, '_> {
         let start = all.iter().position(|stop| stop.held);
         let start = start.map_or(0, |at| at + 1);
         let way: Vec<_> = (0..count).map(|at| (start + at) % count).collect();
+        let mut revealed = 0;
         for at in &way {
             self.tab(false);
             let stop = self.reached(*at)?;
@@ -639,12 +653,25 @@ impl Walk<'_, '_> {
             if !self.works(*at) {
                 self.wrong.push(format!("no key does anything: {stop:?}"));
             }
+            revealed += usize::from(self.reveals());
         }
         self.tab(false);
         self.reached(*way.first()?)?;
         for at in way.iter().rev() {
             self.tab(true);
             self.reached(*at)?;
+        }
+        let mut passed = self.all(|one| match one {
+            Candidate::Text {
+                content, bounds, ..
+            } => (content == EYE).then_some(bounds),
+            _ => None,
+        });
+        // Tab does reach it where the secret itself cannot be typed.
+        passed.retain(|eye| all.iter().all(|stop| stop.bounds != *eye));
+        if passed.len() != revealed {
+            let wrong = format!("a key shows {revealed} of {passed:?}");
+            self.wrong.push(wrong);
         }
         let long = self.all(|one| match one {
             Candidate::Scrollable {
@@ -742,7 +769,7 @@ fn every_page_can_be_used_with_the_keyboard_alone_and_large_text() {
     with_the_keyboard_alone(LARGE);
 }
 
-/// The places of all controls that take the keyboard.
+/// The places of all controls that the keyboard can use.
 #[derive(Default)]
 struct Keyboard(Vec<Rectangle>);
 
@@ -758,6 +785,12 @@ impl Operation for Keyboard {
         _state: &mut dyn Focusable,
     ) {
         self.0.push(bounds);
+    }
+
+    fn text(&mut self, _id: Option<&Id>, bounds: Rectangle, text: &str) {
+        if text == EYE {
+            self.0.push(bounds);
+        }
     }
 
     fn scrollable(

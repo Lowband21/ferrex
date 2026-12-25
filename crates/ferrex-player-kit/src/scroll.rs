@@ -14,7 +14,7 @@ use iced::advanced::{
 };
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::scrollable::{
-    self, AutoScroll, Direction, Rail, Scrollbar, Scroller,
+    self, Anchor, AutoScroll, Direction, Rail, Scrollbar, Scroller,
 };
 use iced::{
     Background, Border, Color, Element, Event, Length, Rectangle, Renderer,
@@ -34,15 +34,14 @@ pub fn scroll<'a, Message: 'a>(
     kit: &Kit,
     content: impl Into<Element<'a, Message>>,
 ) -> Scroll<'a, Message> {
-    let bar = Scrollbar::new()
-        .width(kit.px(10.0))
-        .scroller_width(kit.px(6.0))
-        .margin(0.0);
     let kit = *kit;
     Scroll {
         kit,
+        bar: Scrollbar::new()
+            .width(kit.px(10.0))
+            .scroller_width(kit.px(6.0))
+            .margin(0.0),
         content: iced::widget::scrollable(content)
-            .direction(Direction::Vertical(bar))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_, status| style(&kit, status)),
@@ -52,6 +51,7 @@ pub fn scroll<'a, Message: 'a>(
 /// See [`scroll`].
 pub struct Scroll<'a, Message> {
     kit: Kit,
+    bar: Scrollbar,
     content: iced::widget::Scrollable<'a, Message>,
 }
 
@@ -92,26 +92,40 @@ impl<'a, Message> Scroll<'a, Message> {
     #[must_use]
     pub fn from_end(self) -> Self {
         Self {
-            content: self.content.anchor_bottom(),
+            bar: self.bar.anchor(Anchor::End),
+            ..self
+        }
+    }
+
+    /// Puts a thin bar beside the content, for lines that reach to the edge
+    /// and have no margin it could lie in. It takes its room only while there
+    /// is something to scroll.
+    #[must_use]
+    pub fn beside(self) -> Self {
+        Self {
+            bar: self
+                .bar
+                .width(self.kit.px(6.0))
+                .scroller_width(self.kit.px(4.0))
+                .spacing(0.0),
             ..self
         }
     }
 }
 
 fn style(kit: &Kit, status: scrollable::Status) -> scrollable::Style {
-    let active = match status {
-        scrollable::Status::Active { .. } => false,
+    // Quiet beside the work, and plain to see for a hand near it.
+    let strength = match status {
+        scrollable::Status::Active { .. } => 0.3,
         scrollable::Status::Hovered {
-            is_vertical_scrollbar_hovered,
+            is_vertical_scrollbar_hovered: false,
             ..
-        } => is_vertical_scrollbar_hovered,
-        scrollable::Status::Dragged { .. } => true,
+        } => 0.45,
+        scrollable::Status::Hovered { .. }
+        | scrollable::Status::Dragged { .. } => 1.0,
     };
     let dim = kit.ink(Ink::Dim);
-    let color = Color {
-        a: if active { 1.0 } else { 0.45 },
-        ..dim
-    };
+    let color = dim.scale_alpha(strength);
     let rail = Rail {
         background: None,
         border: Border::default(),
@@ -136,9 +150,10 @@ fn style(kit: &Kit, status: scrollable::Status) -> scrollable::Style {
 
 impl<'a, Message: 'a> From<Scroll<'a, Message>> for Element<'a, Message> {
     fn from(scroll: Scroll<'a, Message>) -> Self {
+        let bar = Direction::Vertical(scroll.bar);
         Element::new(Paged {
             kit: scroll.kit,
-            content: scroll.content.into(),
+            content: scroll.content.direction(bar).into(),
         })
     }
 }

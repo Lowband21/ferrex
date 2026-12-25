@@ -4,4 +4,4 @@ pub mod messages;
 pub mod state;
 
 pub use messages::PlaybackMessage;
-pub use state::{PlaybackState, ResumeBehavior};
+pub use state::PlaybackState;

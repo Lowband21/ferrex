@@ -3,98 +3,38 @@ pub mod update;
 
 use ferrex_core::player_prelude::UserScale;
 use ferrex_model::{Library, LibraryId};
+use ferrex_player_auth::messages::ServerRecoveryMessage;
 pub use update::update_settings_ui;
 
-use crate::infra::design_tokens::ScalePreset;
-use crate::{
-    domains::{
-        library::media_root_browser,
-        settings::sections::devices::state::UserDevice,
-        settings::{
-            sections::{
-                display::messages::DisplayMessage,
-                theme::messages::ThemeMessage,
-            },
-            state::SettingsSection,
+use crate::domains::{
+    library::media_root_browser,
+    settings::sections::devices::state::UserDevice,
+    settings::{
+        sections::{
+            display::messages::DisplayMessage, playback::PlaybackMessage,
+            theme::messages::ThemeMessage,
         },
-        ui::{LibraryMaintenanceAction, messages::UiMessage},
+        state::SettingsSection,
+        tuning::Tuning,
     },
-    infra::units::ByteSize,
+    ui::{LibraryMaintenanceAction, messages::UiMessage},
 };
+use crate::infra::design_tokens::ScalePreset;
 
 use uuid::Uuid;
-
-/// Sub-message for RuntimeConfig adjustments
-#[derive(Clone, Debug)]
-pub enum RuntimeConfigMessage {
-    // Grid Scrolling
-    ScrollDebounce(u64),
-    ScrollBaseVelocity(f32),
-    ScrollMaxVelocity(f32),
-    ScrollDecayTau(u64),
-    ScrollRamp(u64),
-    ScrollBoost(f32),
-
-    // Carousel Motion
-    CarouselBaseVelocity(f32),
-    CarouselMaxVelocity(f32),
-    CarouselDecayTau(u64),
-    CarouselRamp(u64),
-    CarouselBoost(f32),
-
-    // Snap Animations
-    SnapItemDuration(u64),
-    SnapPageDuration(u64),
-    SnapHoldThreshold(u64),
-    SnapEpsilon(f32),
-
-    // Animation Effects
-    HoverScale(f32),
-    HoverTransition(u64),
-    HoverScaleDownDelay(u64),
-    AnimationDuration(u64),
-    TextureFadeInitial(u64),
-    TextureFade(u64),
-
-    // GPU/Memory
-    TextureUploads(u32),
-    PrefetchRowsAbove(usize),
-    PrefetchRowsBelow(usize),
-    CarouselPrefetch(usize),
-    CarouselBackground(usize),
-    KeepAlive(u64),
-
-    // Image Cache
-    ImageCacheRamMax(ByteSize),
-    ImageCacheDiskMax(ByteSize),
-    ImageCacheDiskTtlDays(u64),
-
-    // Player Seeking
-    SeekForwardCoarse(f64),
-    SeekBackwardCoarse(f64),
-    SeekForwardFine(f64),
-    SeekBackwardFine(f64),
-}
-
-impl From<RuntimeConfigMessage> for SettingsUiMessage {
-    fn from(msg: RuntimeConfigMessage) -> Self {
-        SettingsUiMessage::RuntimeConfig(msg)
-    }
-}
-
-impl From<RuntimeConfigMessage> for UiMessage {
-    fn from(msg: RuntimeConfigMessage) -> Self {
-        UiMessage::Settings(SettingsUiMessage::RuntimeConfig(msg))
-    }
-}
 
 #[derive(Clone)]
 pub enum SettingsUiMessage {
     Escape(iced::window::Id),
-    PerformanceScrolled(f32),
     Workspace(crate::domains::settings::workspace::Message),
-    // Unified settings navigation (new sidebar)
+    /// Opens a section.
     NavigateToSection(SettingsSection),
+    /// Enter in an input of a form goes on to the next one.
+    Onwards(iced::widget::Id),
+    /// A seam was moved.
+    Pane(ferrex_player_kit::Change),
+    /// Something about the way to another server.
+    Connection(ServerRecoveryMessage),
 
     // Admin views
     /// Opens the server console.
@@ -114,6 +54,9 @@ pub enum SettingsUiMessage {
     DemoSeriesTargetChanged(String),
     #[cfg(feature = "demo")]
     DemoApplySizing,
+    /// Puts back the numbers that the server has.
+    #[cfg(feature = "demo")]
+    DemoDiscardSizing,
     #[cfg(feature = "demo")]
     DemoRefreshStatus,
 
@@ -167,36 +110,29 @@ pub enum SettingsUiMessage {
     SetUserScale(UserScale),                // Proxy for Settings::SetUserScale
     SetScalePreset(ScalePreset), // Proxy for Settings::SetScalePreset
     ScaleSliderPreview(f32),     // Preview during slider drag (UI-only)
-    ScaleTextInput(String),      // Text input field update (UI-only)
+    /// The slide ended, so that its size can count.
+    ScaleSettled,
+    /// Somebody types a size in percent.
+    ScaleTyped(String),
+    /// Shows or hides the amounts for the last percent.
+    FineTuning,
 
-    // Playback settings (seeking - String for domain validation)
-    SetSeekForwardCoarse(String),
-    SetSeekBackwardCoarse(String),
-    SetSeekForwardFine(String),
-    SetSeekBackwardFine(String),
+    /// Sets an amount.
+    Tune(&'static Tuning, f32),
+    /// The amount is settled, so that it can be kept.
+    Tuned(&'static Tuning),
+    /// Leaves amounts to the app again.
+    Untune(Vec<&'static Tuning>),
 
-    // Display settings (String for domain validation)
-    SetPosterWidth(String),
-    SetPosterHeight(String),
-    SetCornerRadius(String),
-    SetGridSpacing(String),
-    SetRowSpacing(String),
-    SetHoverScale(String),
-    SetAnimationDuration(String),
-
-    // Performance settings (String for domain validation - legacy)
-    SetScrollDebounce(String),
-    SetScrollMaxVelocity(String),
-    SetScrollDecay(String),
-
-    // RuntimeConfig-based settings (sub-router)
-    RuntimeConfig(RuntimeConfigMessage),
+    Playback(PlaybackMessage),
 
     // Display settings (sub-router)
     Display(DisplayMessage),
 
     // Theme settings (sub-router)
     Theme(ThemeMessage),
+    /// Copies the accent as other programs write it.
+    CopyAccent,
     Background(crate::domains::settings::sections::theme::background::Message),
 
     // Library management proxies
@@ -247,10 +183,11 @@ impl SettingsUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Escape(_) => "UI::SettingsEscape",
-            Self::PerformanceScrolled(_) => "UI::PerformanceScrolled",
             Self::Workspace(_) => "UI::AccountWorkspace",
-            // Unified settings navigation
             Self::NavigateToSection(_) => "UI::NavigateToSection",
+            Self::Onwards(_) => "UI::SettingsOnwards",
+            Self::Pane(_) => "UI::SettingsPane",
+            Self::Connection(_) => "UI::SettingsConnection",
 
             // Admin views
             Self::OpenConsole => "UI::OpenConsole",
@@ -268,6 +205,8 @@ impl SettingsUiMessage {
             Self::DemoSeriesTargetChanged(_) => "UI::DemoSeriesTargetChanged",
             #[cfg(feature = "demo")]
             Self::DemoApplySizing => "UI::DemoApplySizing",
+            #[cfg(feature = "demo")]
+            Self::DemoDiscardSizing => "UI::DemoDiscardSizing",
             #[cfg(feature = "demo")]
             Self::DemoRefreshStatus => "UI::DemoRefreshStatus",
 
@@ -325,36 +264,21 @@ impl SettingsUiMessage {
             Self::SetUserScale(_) => "UI::SetUserScale",
             Self::SetScalePreset(_) => "UI::SetScalePreset",
             Self::ScaleSliderPreview(_) => "UI::ScaleSliderPreview",
-            Self::ScaleTextInput(_) => "UI::ScaleTextInput",
+            Self::ScaleSettled => "UI::ScaleSettled",
+            Self::ScaleTyped(_) => "UI::ScaleTyped",
+            Self::FineTuning => "UI::FineTuning",
 
-            // Playback settings
-            Self::SetSeekForwardCoarse(_) => "UI::SetSeekForwardCoarse",
-            Self::SetSeekBackwardCoarse(_) => "UI::SetSeekBackwardCoarse",
-            Self::SetSeekForwardFine(_) => "UI::SetSeekForwardFine",
-            Self::SetSeekBackwardFine(_) => "UI::SetSeekBackwardFine",
-
-            // Display settings
-            Self::SetPosterWidth(_) => "UI::SetPosterWidth",
-            Self::SetPosterHeight(_) => "UI::SetPosterHeight",
-            Self::SetCornerRadius(_) => "UI::SetCornerRadius",
-            Self::SetGridSpacing(_) => "UI::SetGridSpacing",
-            Self::SetRowSpacing(_) => "UI::SetRowSpacing",
-            Self::SetHoverScale(_) => "UI::SetHoverScale",
-            Self::SetAnimationDuration(_) => "UI::SetAnimationDuration",
-
-            // Performance settings (legacy)
-            Self::SetScrollDebounce(_) => "UI::SetScrollDebounce",
-            Self::SetScrollMaxVelocity(_) => "UI::SetScrollMaxVelocity",
-            Self::SetScrollDecay(_) => "UI::SetScrollDecay",
-
-            // RuntimeConfig sub-router
-            Self::RuntimeConfig(_) => "UI::RuntimeConfig",
+            Self::Tune(..) => "UI::Tune",
+            Self::Tuned(_) => "UI::Tuned",
+            Self::Untune(_) => "UI::Untune",
+            Self::Playback(msg) => msg.name(),
 
             // Display settings sub-router
             Self::Display(msg) => msg.name(),
 
             // Theme settings sub-router
             Self::Theme(msg) => msg.name(),
+            Self::CopyAccent => "UI::CopyAccent",
             Self::Background(_) => "UI::Background",
 
             // Library management proxies
@@ -393,14 +317,21 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::Escape(window) => {
                 write!(f, "UI::SettingsEscape({window:?})")
             }
-            SettingsUiMessage::PerformanceScrolled(_) => {
-                write!(f, "UI::PerformanceScrolled")
-            }
             SettingsUiMessage::Workspace(_) => {
                 write!(f, "UI::AccountWorkspace")
             }
             SettingsUiMessage::NavigateToSection(section) => {
                 write!(f, "UI::NavigateToSection({:?})", section)
+            }
+            SettingsUiMessage::Onwards(input) => {
+                write!(f, "UI::SettingsOnwards({input:?})")
+            }
+            SettingsUiMessage::Pane(change) => {
+                write!(f, "UI::SettingsPane({change:?})")
+            }
+            // It holds an address, or a link that lets people in.
+            SettingsUiMessage::Connection(_) => {
+                write!(f, "UI::SettingsConnection")
             }
             SettingsUiMessage::OpenConsole => {
                 write!(f, "UI::OpenConsole")
@@ -437,6 +368,10 @@ impl std::fmt::Debug for SettingsUiMessage {
             #[cfg(feature = "demo")]
             SettingsUiMessage::DemoApplySizing => {
                 write!(f, "UI::DemoApplySizing")
+            }
+            #[cfg(feature = "demo")]
+            SettingsUiMessage::DemoDiscardSizing => {
+                write!(f, "UI::DemoDiscardSizing")
             }
             #[cfg(feature = "demo")]
             SettingsUiMessage::DemoRefreshStatus => {
@@ -614,59 +549,27 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::ScaleSliderPreview(v) => {
                 write!(f, "UI::ScaleSliderPreview({:.2})", v)
             }
-            SettingsUiMessage::ScaleTextInput(s) => {
-                write!(f, "UI::ScaleTextInput({})", s)
+            SettingsUiMessage::ScaleSettled => {
+                write!(f, "UI::ScaleSettled")
+            }
+            SettingsUiMessage::ScaleTyped(percent) => {
+                write!(f, "UI::ScaleTyped({percent})")
+            }
+            SettingsUiMessage::FineTuning => {
+                write!(f, "UI::FineTuning")
             }
 
-            // Playback settings
-            SettingsUiMessage::SetSeekForwardCoarse(_) => {
-                write!(f, "UI::SetSeekForwardCoarse")
+            SettingsUiMessage::Tune(tuning, amount) => {
+                write!(f, "UI::Tune({tuning:?}, {amount:?})")
             }
-            SettingsUiMessage::SetSeekBackwardCoarse(_) => {
-                write!(f, "UI::SetSeekBackwardCoarse")
+            SettingsUiMessage::Tuned(tuning) => {
+                write!(f, "UI::Tuned({tuning:?})")
             }
-            SettingsUiMessage::SetSeekForwardFine(_) => {
-                write!(f, "UI::SetSeekForwardFine")
+            SettingsUiMessage::Untune(tunings) => {
+                write!(f, "UI::Untune({tunings:?})")
             }
-            SettingsUiMessage::SetSeekBackwardFine(_) => {
-                write!(f, "UI::SetSeekBackwardFine")
-            }
-
-            // Display settings
-            SettingsUiMessage::SetPosterWidth(_) => {
-                write!(f, "UI::SetPosterWidth")
-            }
-            SettingsUiMessage::SetPosterHeight(_) => {
-                write!(f, "UI::SetPosterHeight")
-            }
-            SettingsUiMessage::SetCornerRadius(_) => {
-                write!(f, "UI::SetCornerRadius")
-            }
-            SettingsUiMessage::SetGridSpacing(_) => {
-                write!(f, "UI::SetGridSpacing")
-            }
-            SettingsUiMessage::SetRowSpacing(_) => {
-                write!(f, "UI::SetRowSpacing")
-            }
-            SettingsUiMessage::SetHoverScale(_) => {
-                write!(f, "UI::SetHoverScale")
-            }
-            SettingsUiMessage::SetAnimationDuration(_) => {
-                write!(f, "UI::SetAnimationDuration")
-            }
-
-            // Performance settings
-            SettingsUiMessage::SetScrollDebounce(_) => {
-                write!(f, "UI::SetScrollDebounce")
-            }
-            SettingsUiMessage::SetScrollMaxVelocity(_) => {
-                write!(f, "UI::SetScrollMaxVelocity")
-            }
-            SettingsUiMessage::SetScrollDecay(_) => {
-                write!(f, "UI::SetScrollDecay")
-            }
-            SettingsUiMessage::RuntimeConfig(msg) => {
-                write!(f, "UI::RuntimeConfig({:?})", msg)
+            SettingsUiMessage::Playback(msg) => {
+                write!(f, "UI::Playback({msg:?})")
             }
             SettingsUiMessage::Display(msg) => {
                 write!(f, "UI::Display({:?})", msg)
@@ -677,6 +580,7 @@ impl std::fmt::Debug for SettingsUiMessage {
             SettingsUiMessage::Theme(msg) => {
                 write!(f, "UI::Theme({:?})", msg)
             }
+            SettingsUiMessage::CopyAccent => write!(f, "UI::CopyAccent"),
         }
     }
 }

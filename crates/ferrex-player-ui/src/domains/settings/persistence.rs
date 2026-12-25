@@ -1,7 +1,6 @@
 //! Local application preferences, deliberately separate from account credentials.
 use super::sections::{
-    display::DisplayState, performance::PerformanceState,
-    playback::PlaybackState, theme::ThemeState,
+    display::DisplayState, playback::PlaybackState, theme::ThemeState,
 };
 use crate::{infra::runtime_config::RuntimeConfig, state::State};
 use serde::{Deserialize, Serialize};
@@ -12,7 +11,6 @@ struct Preferences {
     display: DisplayState,
     playback: PlaybackState,
     theme: ThemeState,
-    performance: PerformanceState,
     runtime: RuntimeConfig,
 }
 impl Default for Preferences {
@@ -22,7 +20,6 @@ impl Default for Preferences {
             display: Default::default(),
             playback: Default::default(),
             theme: Default::default(),
-            performance: Default::default(),
             runtime: Default::default(),
         }
     }
@@ -38,7 +35,6 @@ pub fn save(state: &State) -> Result<(), String> {
         display: settings.display.clone(),
         playback: settings.playback.clone(),
         theme: settings.theme.clone(),
-        performance: settings.performance.clone(),
         runtime: state.runtime_config.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
@@ -73,6 +69,7 @@ pub fn record_save(
     }
 }
 pub fn restore(state: &mut State) {
+    state.domains.settings.panes = crate::infra::panes::stored("settings");
     let Some(path) = path() else {
         return;
     };
@@ -101,14 +98,12 @@ pub fn restore(state: &mut State) {
     s.display = prefs.display;
     s.playback = prefs.playback;
     s.theme = prefs.theme;
-    s.performance = prefs.performance;
     s.preferences.user_scale =
         ferrex_core::player_prelude::UserScale::Custom(scale);
     state.runtime_config = prefs.runtime;
     state.domains.player.state.seek_amounts =
         state.runtime_config.seek_amounts();
     state.domains.ui.state.scaling_context.set_user_scale(scale);
-    state.domains.ui.state.scale_text_input = format!("{scale:.2}");
     crate::infra::theme::set_accent(s.theme.effective_accent());
     crate::infra::shader_widgets::poster::set_hover_scale(
         state.runtime_config.animation_hover_scale(),
@@ -145,60 +140,11 @@ fn decode(bytes: &[u8]) -> Result<Preferences, serde_json::Error> {
 }
 fn normalize(p: &mut Preferences) {
     let d = &mut p.display;
-    d.poster_base_width = d.poster_base_width.clamp(100., 500.);
-    d.poster_base_height = d.poster_base_height.clamp(150., 750.);
-    d.poster_corner_radius = d.poster_corner_radius.clamp(0., 50.);
-    d.poster_text_area_height = d.poster_text_area_height.clamp(0., 200.);
     d.grid_poster_gap = d.grid_poster_gap.clamp(0., 100.);
-    d.grid_row_spacing = d.grid_row_spacing.clamp(0., 200.);
-    d.grid_viewport_padding = d.grid_viewport_padding.clamp(0., 200.);
-    d.grid_top_padding = d.grid_top_padding.clamp(0., 200.);
-    d.grid_bottom_padding = d.grid_bottom_padding.clamp(0., 300.);
     d.scrollbar_scroller_min_length_px =
         d.scrollbar_scroller_min_length_px.clamp(2., 120.);
-    d.animation_hover_scale = d.animation_hover_scale.clamp(1., 1.5);
-    d.animation_default_duration_ms =
-        d.animation_default_duration_ms.clamp(100, 2000);
-    d.animation_texture_fade_ms = d.animation_texture_fade_ms.min(5000);
-    d.animation_texture_fade_initial_ms =
-        d.animation_texture_fade_initial_ms.min(5000);
     let b = &mut p.playback;
-    b.seek_forward_coarse = b.seek_forward_coarse.clamp(0., 120.);
-    b.seek_backward_coarse = b.seek_backward_coarse.clamp(0., 120.);
-    b.seek_forward_fine = b.seek_forward_fine.clamp(0., 60.);
-    b.seek_backward_fine = b.seek_backward_fine.clamp(0., 60.);
     b.subtitle_font_scale = b.subtitle_font_scale.clamp(0.5, 2.);
-    let f = &mut p.performance;
-    f.scroll_tick_ns = f.scroll_tick_ns.clamp(1_000_000, 33_333_333);
-    f.scroll_debounce_ms = f.scroll_debounce_ms.clamp(5, 200);
-    f.scroll_decay_tau_ms = f.scroll_decay_tau_ms.clamp(50, 1000);
-    f.scroll_base_velocity = f.scroll_base_velocity.clamp(0.1, 20.);
-    f.scroll_max_velocity = f.scroll_max_velocity.clamp(1., 20.);
-    f.scroll_min_stop_velocity = f.scroll_min_stop_velocity.clamp(0., 2.);
-    f.scroll_ramp_ms = f.scroll_ramp_ms.min(5000);
-    f.scroll_boost_multiplier = f.scroll_boost_multiplier.clamp(1., 10.);
-    f.texture_max_uploads_per_frame =
-        f.texture_max_uploads_per_frame.clamp(1, 128);
-    f.prefetch_rows_above = f.prefetch_rows_above.min(10);
-    f.prefetch_rows_below = f.prefetch_rows_below.min(10);
-    f.prefetch_keep_alive_ms = f.prefetch_keep_alive_ms.clamp(1000, 300000);
-    f.carousel_prefetch_items = f.carousel_prefetch_items.min(128);
-    f.carousel_base_velocity = f.carousel_base_velocity.clamp(0.1, 20.);
-    f.carousel_max_velocity = f.carousel_max_velocity.clamp(0.1, 40.);
-    f.carousel_boost_multiplier = f.carousel_boost_multiplier.clamp(1., 10.);
-    f.carousel_ramp_ms = f.carousel_ramp_ms.min(5000);
-    f.carousel_decay_tau_ms = f.carousel_decay_tau_ms.clamp(50, 5000);
-    f.carousel_item_snap_ms = f.carousel_item_snap_ms.min(5000);
-    f.carousel_page_snap_ms = f.carousel_page_snap_ms.min(5000);
-    f.carousel_hold_tap_threshold_ms =
-        f.carousel_hold_tap_threshold_ms.min(2000);
-    f.carousel_snap_epsilon = f.carousel_snap_epsilon.clamp(0., 1.);
-    f.carousel_anchor_settle_ms = f.carousel_anchor_settle_ms.min(1000);
-    f.animation_hover_scale = f.animation_hover_scale.clamp(1., 1.2);
-    f.animation_hover_transition_ms =
-        f.animation_hover_transition_ms.clamp(50, 500);
-    f.animation_hover_scale_down_delay_ms =
-        f.animation_hover_scale_down_delay_ms.min(500);
     // Runtime overrides use the same valid envelope as their visible controls.
     let r = &mut p.runtime;
     macro_rules! bound {
@@ -227,7 +173,6 @@ fn normalize(p: &mut Preferences) {
     bound!(animation_default_duration_ms, 0, 5000);
     bound!(animation_texture_fade_initial_ms, 0, 5000);
     bound!(animation_texture_fade_ms, 0, 5000);
-    bound!(texture_max_uploads, 1, 128);
     bound!(prefetch_rows_above, 0, 10);
     bound!(prefetch_rows_below, 0, 10);
     bound!(carousel_prefetch_items, 0, 128);
@@ -244,11 +189,11 @@ mod tests {
     use super::*;
     #[test]
     fn older_preferences_retain_scale_and_missing_fields_use_defaults() {
-        let mut p=decode(br#"{"scale":1.5,"display":{"grid_poster_gap":37.0},"playback":{"subtitles_enabled":true},"future_field":"ignored"}"#).unwrap();
+        let mut p=decode(br#"{"scale":1.5,"display":{"grid_poster_gap":37.0},"playback":{"auto_play_next":false},"future_field":"ignored"}"#).unwrap();
         normalize(&mut p);
         assert_eq!(p.scale, 1.5);
         assert_eq!(p.display.grid_poster_gap, 37.);
-        assert!(p.playback.subtitles_enabled);
+        assert!(!p.playback.auto_play_next);
         assert_eq!(
             p.display.scrollbar_scroller_min_length_px,
             DisplayState::default().scrollbar_scroller_min_length_px
@@ -264,18 +209,55 @@ mod tests {
     fn story_card_visibility_is_a_local_preference_with_no_dialogue_or_enrollment()
      {
         let mut settings =
-            decode(br#"{"playback":{"subtitles_enabled":true}}"#).unwrap();
+            decode(br#"{"playback":{"subtitle_font_scale":1.5}}"#).unwrap();
         assert!(!settings.playback.hide_story_on_pause);
         let before = serde_json::to_value(&settings).unwrap();
         settings.playback.hide_story_on_pause = true;
         let mut saved =
             decode(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert!(saved.playback.hide_story_on_pause);
-        assert!(saved.playback.subtitles_enabled);
+        assert_eq!(saved.playback.subtitle_font_scale, 1.5);
         saved.playback.hide_story_on_pause = false;
         assert_eq!(serde_json::to_value(&saved).unwrap(), before);
     }
 
+    #[test]
+    fn preferences_with_settings_of_the_past_still_load() {
+        let old = br#"{
+            "scale": 1.2,
+            "display": {
+                "theme": "Dark",
+                "poster_corner_radius": 12.0,
+                "grid_row_spacing": 50.0,
+                "library_poster_quality": "W342"
+            },
+            "playback": {
+                "resume_behavior": "Ask",
+                "seek_forward_coarse": 30.0,
+                "skip_intro_duration": 0
+            },
+            "theme": {
+                "accent_color": {
+                    "primary_hue": 12.0,
+                    "primary_saturation": 80.0,
+                    "lightness": 60.0,
+                    "harmony_mode": "Triadic"
+                }
+            },
+            "performance": {"scroll_debounce_ms": 20}
+        }"#;
+        let read = decode(old).unwrap();
+        assert_eq!(read.scale, 1.2);
+        assert_eq!(read.theme.accent_color.primary_hue, 12.0);
+        assert_eq!(
+            read.display.library_poster_quality,
+            ferrex_model::PosterSize::W342
+        );
+        let written = serde_json::to_string(&read).unwrap();
+        for gone in ["corner_radius", "harmony", "resume", "performance"] {
+            assert!(!written.contains(gone), "{gone}");
+        }
+    }
     #[test]
     fn a_later_successful_save_clears_only_the_save_failure_banner() {
         let mut error = None;

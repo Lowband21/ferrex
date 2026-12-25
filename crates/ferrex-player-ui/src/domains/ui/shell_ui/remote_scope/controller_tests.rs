@@ -720,16 +720,14 @@ async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
         let region = node
             .regions
             .iter()
-            .find(|r| {
-                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
-            })
+            .find(|r| r.id == Some(library_page()))
             .unwrap();
         let offset =
             (node.bounds.y - region.content.y - region.bounds.height / 2.0)
                 .max(0.0)
                 .ceil();
         frame.operate(Box::new(operation::scrollable::scroll_to::<()>(
-            Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID),
+            library_page(),
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset }
                 .into(),
         )));
@@ -738,9 +736,7 @@ async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
             .measurement()
             .regions
             .iter()
-            .find(|r| {
-                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
-            })
+            .find(|r| r.id == Some(library_page()))
             .unwrap()
             .translation;
         frame.click_input_control(opener.clone()).await;
@@ -766,9 +762,7 @@ async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
         let scroll = after
             .regions
             .iter()
-            .find(|r| {
-                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
-            })
+            .find(|r| r.id == Some(library_page()))
             .unwrap();
         assert_eq!(
             scroll.translation, before,
@@ -784,6 +778,11 @@ async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
             "Prepare/Cancel preserves the exact retained request; no Start is executed"
         );
     }
+}
+
+fn library_page() -> Id {
+    use crate::domains::settings::{SettingsSection, workspace::Location};
+    Location::Section(SettingsSection::Libraries).scroll_id()
 }
 
 #[tokio::test]

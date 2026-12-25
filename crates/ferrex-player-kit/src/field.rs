@@ -1,11 +1,11 @@
 //! Inputs, each cut into the surface as a well.
 
-use crate::arrange::joined;
+use crate::arrange::Arranged;
 use crate::color::mix;
 use crate::focus::holds_input;
 use crate::label::{icon, label, prose};
 use crate::paint::{self, Edges, Paint, Side, outline};
-use crate::press::press;
+use crate::press::{Press, press};
 use crate::surface::surface;
 use crate::tip::tip;
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
@@ -15,42 +15,47 @@ use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
 };
 use iced::font::Weight;
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{Column, Row, row, stack, text_input};
 use iced::{
-    Alignment, Border, Color, Element, Event, Length, Padding, Rectangle,
-    Renderer, Size, Theme, Vector,
+    Alignment, Border, Color, Element, Event, Length, Padding, Point,
+    Rectangle, Renderer, Size, Theme, Vector,
 };
 use lucide_icons::Icon;
 use std::borrow::Cow;
 
 /// An input for text.
 pub fn text<'a, Message: 'a>(kit: &Kit, value: &'a str) -> Field<'a, Message> {
-    Field::new(kit, value, Kind::Text)
+    Field::new(kit, value.into(), Kind::Text)
 }
 
 /// An input for a number, with its unit in a cell of its own.
 ///
-/// The value stays text, so that nothing is lost while it is being typed. The
-/// up and down keys report steps through [`Field::on_step`].
+/// The value stays text, so that nothing is lost while it is being typed. Until
+/// then it may be made on the spot. The up and down keys report steps through
+/// [`Field::on_step`].
 pub fn number<'a, Message: 'a>(
     kit: &Kit,
-    value: &'a str,
+    value: impl Into<Cow<'a, str>>,
     unit: impl IntoFragment<'a>,
 ) -> Field<'a, Message> {
-    Field::new(kit, value, Kind::Number(unit.into_fragment()))
+    Field::new(kit, value.into(), Kind::Number(unit.into_fragment()))
         .width(kit.px(170.0))
 }
 
 /// An input for a key or a password. It shows dots until the user asks to see
 /// it, which `on_reveal` reports. The caller keeps whether it is `shown`.
+///
+/// Tab leads from here to the next input and not to the button that shows it,
+/// where a password would be typed into nothing. Ctrl+H does the same as that
+/// button.
 pub fn secret<'a, Message: 'a>(
     kit: &Kit,
     value: &'a str,
     shown: bool,
     on_reveal: Message,
 ) -> Field<'a, Message> {
-    Field::new(kit, value, Kind::Secret { shown, on_reveal })
+    Field::new(kit, value.into(), Kind::Secret { shown, on_reveal })
 }
 
 /// An input for a folder or a file on the server, joined with a button that
@@ -60,7 +65,22 @@ pub fn path<'a, Message: 'a>(
     value: &'a str,
     on_browse: Message,
 ) -> Field<'a, Message> {
-    Field::new(kit, value, Kind::Path { on_browse })
+    Field::new(kit, value.into(), Kind::Path { on_browse })
+}
+
+/// An input below its name, for a dialog or a narrow panel. On a page take a
+/// [`setting`](crate::setting::setting).
+pub fn named<'a, Message: 'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+    input: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let name = label(kit, name).size(Type::Small).ink(Ink::Soft).fill();
+    Column::new()
+        .push(name)
+        .push(input)
+        .spacing(kit.px(5.0))
+        .into()
 }
 
 /// A search that fills a cell of the header.
@@ -69,7 +89,7 @@ pub fn search<'a, Message: 'a>(
     value: &'a str,
     placeholder: &'a str,
 ) -> Field<'a, Message> {
-    Field::new(kit, value, Kind::Search)
+    Field::new(kit, value.into(), Kind::Search)
         .placeholder(placeholder)
         .icon(Icon::Search)
 }
@@ -85,7 +105,7 @@ enum Kind<'a, Message> {
 /// An input, see [`text`], [`number`], [`secret`], [`path`] and [`search`].
 pub struct Field<'a, Message> {
     kit: Kit,
-    value: &'a str,
+    value: Cow<'a, str>,
     placeholder: &'a str,
     kind: Kind<'a, Message>,
     icon: Option<Icon>,
@@ -102,7 +122,7 @@ pub struct Field<'a, Message> {
 crate::opaque_debug!(Field);
 
 impl<'a, Message> Field<'a, Message> {
-    fn new(kit: &Kit, value: &'a str, kind: Kind<'a, Message>) -> Self {
+    fn new(kit: &Kit, value: Cow<'a, str>, kind: Kind<'a, Message>) -> Self {
         Self {
             kit: *kit,
             value,
@@ -218,7 +238,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         let kit = self.kit;
         if self.locked {
             let value = row![
-                label(&kit, self.value).ink(Ink::Soft),
+                label(&kit, self.value.clone()).ink(Ink::Soft),
                 icon(&kit, Icon::Lock).ink(Ink::Dim),
             ]
             .spacing(kit.px(space::SMALL))
@@ -236,10 +256,17 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
             Weight::Normal
         };
         let (size, line) = kit.type_size(Type::Body);
-        let search = matches!(self.kind, Kind::Search);
-        // A search shows its placeholder together with its shortcut.
-        let placeholder = if search { "" } else { self.placeholder };
-        let input = text_input(placeholder, self.value)
+        let secret = matches!(self.kind, Kind::Secret { .. });
+        let keyed = secret || matches!(self.kind, Kind::Search);
+        // These show their placeholder together with a key.
+        let placeholder = if keyed { "" } else { self.placeholder };
+        // Tab goes past the button of a secret, so its key is named here.
+        let keys = if secret && self.on_input.is_some() {
+            Some("Ctrl H".into())
+        } else {
+            self.hint.take()
+        };
+        let input = text_input(placeholder, &self.value)
             .font(Kit::font(weight))
             .size(size)
             .line_height(LineHeight::Absolute(line.into()))
@@ -252,7 +279,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
             Some(id) => input.id(id),
             None => input,
         };
-        if !search {
+        if !keyed {
             return input.into();
         }
         let mut words: Vec<Element<'a, Message>> = Vec::new();
@@ -260,13 +287,19 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         // letter would replace the input by a new one without the keyboard.
         if self.value.is_empty() {
             words.push(label(&kit, self.placeholder).ink(Ink::Dim).into());
-            if let Some(keys) = self.hint.take() {
+            if let Some(keys) = keys {
                 let keys = surface(Paint::none(), key_cap(&kit, keys))
                     .padding(Padding::ZERO.left(kit.px(10.0)));
                 words.push(keys.into());
             }
         }
-        let words = surface(Paint::none(), joined(words)).padding(padding);
+        let words = Arranged {
+            kit,
+            children: words,
+            rule: if secret { apart } else { hinted },
+            cells: None,
+        };
+        let words = surface(Paint::none(), words).padding(padding);
         stack![input, words].into()
     }
 
@@ -281,6 +314,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
         let (_, line) = kit.type_size(Type::Body);
         let around = ((kit.px(tall) - line) / 2.0).floor().max(0.0);
         let side = kit.px(if flat { space::EDGE } else { 12.0 });
+        let typed = !self.locked && self.on_input.is_some();
         let sign = self.icon.map(|sign| {
             surface(Paint::none(), icon(&kit, sign).ink(Ink::Dim))
                 .padding(Padding::ZERO.left(side))
@@ -291,6 +325,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
             bottom: around,
             left: if sign.is_some() { kit.px(10.0) } else { side },
         });
+        let mut on_key = self.on_step.take().map(steps);
         // The cell at the right end, with a line before it.
         let end: Option<Element<'a, Message>> = match self.kind {
             Kind::Text | Kind::Search => None,
@@ -307,17 +342,23 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
                 .into(),
             ),
             Kind::Secret { shown, on_reveal } => {
-                let (sign, word) = if shown {
-                    (Icon::EyeOff, "Hide")
-                } else {
-                    (Icon::Eye, "Show")
+                let (sign, word) = match (shown, typed) {
+                    (true, true) => (Icon::EyeOff, "Hide · Ctrl H"),
+                    (true, false) => (Icon::EyeOff, "Hide"),
+                    (false, true) => (Icon::Eye, "Show · Ctrl H"),
+                    (false, false) => (Icon::Eye, "Show"),
                 };
-                let button = cell(&kit, icon(&kit, sign), word, on_reveal);
-                Some(tip(&kit, button, word).into())
+                if typed {
+                    on_key = Some(reveals(on_reveal.clone()));
+                }
+                // One name for both, so that it keeps the keyboard.
+                let sign = icon(&kit, sign);
+                let button = cell(&kit, sign, "Show or hide", on_reveal);
+                Some(tip(&kit, button.passed_by(typed), word).into())
             }
             Kind::Path { on_browse } if !self.locked => {
                 let word = label(&kit, "Browse").size(Type::Small).medium();
-                Some(cell(&kit, word, "Browse", on_browse))
+                Some(cell(&kit, word, "Browse", on_browse).into())
             }
             Kind::Path { .. } => None,
         };
@@ -338,7 +379,7 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
             },
             flat,
             problem: self.problem.is_some(),
-            on_step: self.on_step,
+            on_key,
         };
         if flat {
             return well.into();
@@ -367,13 +408,39 @@ impl<'a, Message: Clone + 'static> Field<'a, Message> {
     }
 }
 
+/// Where the words of an empty search and its shortcut go. The shortcut
+/// leaves before the words are cut.
+fn hinted(_: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let Some((&words, keys)) = sizes.split_first() else {
+        return Vec::new();
+    };
+    let first = Size::new(words.width.min(room), words.height);
+    let mut places = vec![Rectangle::with_size(first)];
+    places.extend(keys.first().map(|&keys| {
+        let fits = words.width + keys.width <= room;
+        let size = if fits { keys } else { Size::ZERO };
+        let y = ((words.height - size.height) / 2.0).round();
+        Rectangle::new(Point::new(words.width, y), size)
+    }));
+    places
+}
+
+/// The same with the key at the right end, beside the button that it presses.
+fn apart(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let mut places = hinted(kit, sizes, room);
+    if let Some(keys) = places.get_mut(1) {
+        keys.x = room - keys.width;
+    }
+    places
+}
+
 /// A button at the right end of a field.
 fn cell<'a, Message: Clone + 'static>(
     kit: &Kit,
     content: impl Into<Element<'a, Message>>,
     name: &str,
     on_press: Message,
-) -> Element<'a, Message> {
+) -> Press<'a, Message> {
     let kit = *kit;
     press(&kit, content, move |status| {
         let fill = match (status.pressed, status.hovered) {
@@ -392,7 +459,53 @@ fn cell<'a, Message: Clone + 'static>(
     .height(Length::Fill)
     .named(name)
     .on_press(on_press)
-    .into()
+}
+
+/// What a key does while an input is being edited, beyond what the input
+/// itself makes of it.
+pub(crate) type Keys<'a, Message> =
+    Box<dyn Fn(&keyboard::Event) -> Option<Message> + 'a>;
+
+fn steps<'a, Message: 'a>(
+    on_step: Box<dyn Fn(i32) -> Message + 'a>,
+) -> Keys<'a, Message> {
+    Box::new(move |event| {
+        let keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let far = if modifiers.shift() { 10 } else { 1 };
+        let step = match key {
+            Named::ArrowUp => far,
+            Named::ArrowDown => -far,
+            Named::PageUp => 10,
+            Named::PageDown => -10,
+            _ => return None,
+        };
+        Some(on_step(step))
+    })
+}
+
+fn reveals<'a, Message: Clone + 'a>(on_reveal: Message) -> Keys<'a, Message> {
+    Box::new(move |event| {
+        let keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat: false,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let letter = key.to_latin(*physical_key)?.to_ascii_lowercase();
+        let shows = letter == 'h' && *modifiers == Modifiers::CTRL;
+        shows.then(|| on_reveal.clone())
+    })
 }
 
 /// A key as it is printed on the keyboard.
@@ -421,8 +534,7 @@ fn style(kit: &Kit, status: text_input::Status) -> text_input::Style {
         icon: kit.ink(Ink::Dim),
         placeholder: kit.ink(Ink::Dim),
         value: kit.ink(value),
-        // Dark enough for the text on it with any accent.
-        selection: mix(tone::WELL, kit.mark(), 0.34),
+        selection: paint::selection(kit),
     }
 }
 
@@ -443,7 +555,7 @@ pub(crate) struct Well<'a, Message> {
     /// Lies flat in a bar instead of being cut into a panel.
     pub flat: bool,
     pub problem: bool,
-    pub on_step: Option<Box<dyn Fn(i32) -> Message + 'a>>,
+    pub on_key: Option<Keys<'a, Message>>,
 }
 
 #[derive(Debug, Default)]
@@ -496,12 +608,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Well<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout.child(0),
-            renderer,
-            operation,
-        );
+        let (content, inside) = (&mut tree.children[0], layout.child(0));
+        self.content
+            .as_widget_mut()
+            .operate(content, inside, renderer, operation);
+        // The program can hand it the keyboard without any event.
+        let editing = holds_input(&mut self.content, content, inside, renderer);
+        tree.state.downcast_mut::<State>().editing = editing;
     }
 
     fn update(
@@ -537,24 +650,13 @@ impl<Message> Widget<Message, Theme, Renderer> for Well<'_, Message> {
             *state = State { editing, hovered };
             shell.request_redraw();
         }
-        if let Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(key),
-            modifiers,
-            ..
-        }) = event
-            && let Some(on_step) = &self.on_step
+        if let Event::Keyboard(event) = event
+            && let Some(on_key) = &self.on_key
             && editing
             && !shell.is_event_captured()
+            && let Some(message) = on_key(event)
         {
-            let far = if modifiers.shift() { 10 } else { 1 };
-            let step = match key {
-                Named::ArrowUp => far,
-                Named::ArrowDown => -far,
-                Named::PageUp => 10,
-                Named::PageDown => -10,
-                _ => return,
-            };
-            shell.publish(on_step(step));
+            shell.publish(message);
             shell.capture_event();
         }
     }

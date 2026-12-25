@@ -1,11 +1,4 @@
-//! Display settings sub-domain
-//!
-//! Handles display/UI-related settings including:
-//! - Theme: Light/Dark/System
-//! - Grid Layout: Grid size, poster titles, show recently watched, show continue watching
-//! - Poster: Base dimensions, corner radius, text area height
-//! - Spacing: Grid spacing, row spacing, viewport padding
-//! - Animation: Hover scale, durations, texture fade
+//! How posters and lists look.
 
 pub mod messages;
 pub mod state;

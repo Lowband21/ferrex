@@ -423,7 +423,7 @@ pub fn handle_submit_setup(state: &mut State) -> Task<auth::AuthMessage> {
                     && let Err(e) = auth_service.set_device_pin(pin).await
                 {
                     let warning = format!(
-                        "Your admin account and device login are ready, but PIN setup failed: {}. You can set a PIN later in Settings > Security.",
+                        "Your admin account and device login are ready, but PIN setup failed: {}. You can set a PIN later in the settings, under Sign-in.",
                         e
                     );
                     return auth::AuthMessage::SetupCompletedWithWarning(

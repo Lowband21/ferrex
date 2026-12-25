@@ -2,7 +2,7 @@
 //! accent and the shadow of a well. Corners are square everywhere, so nothing
 //! here takes a radius.
 
-use crate::color::veil;
+use crate::color::{mix, veil};
 use crate::tokens::{Kit, tone};
 use iced::advanced::{Renderer as _, renderer};
 use iced::{
@@ -234,6 +234,11 @@ impl Paint {
             mark.draw(renderer, bounds);
         }
     }
+}
+
+/// The tone behind marked text, dark enough for that text with any accent.
+pub(crate) fn selection(kit: &Kit) -> Color {
+    mix(tone::WELL, kit.mark(), 0.34)
 }
 
 /// A square of one color on whole pixels.

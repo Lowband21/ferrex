@@ -1,4 +1,5 @@
-//! Production account and delegated user-management presentation.
+//! The pages for people, roles and the server, until the console has them.
+use super::sections::devices;
 use crate::{
     domains::{
         settings::workspace::{
@@ -8,11 +9,10 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_kit::{Kit, dialog, dialog::Dialog, label};
 use iced::{
     Element, Length,
-    widget::{
-        Space, button, checkbox, column, container, row, text, text_input,
-    },
+    widget::{Space, checkbox, column, container, row, text, text_input},
 };
 use uuid::Uuid;
 fn msg(m: Message) -> UiMessage {
@@ -43,140 +43,6 @@ fn action<'a>(
     };
     let id = format!("settings-{:?}-{key}", w.route);
     text_action(sizes, label, id, (!w.busy).then(|| msg(m)), role)
-}
-fn device_name(device: &serde_json::Value) -> &str {
-    device["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("Device")
-}
-fn device_identifier(loaded: &workspace::Loaded, id: Uuid) -> String {
-    // UUIDv7 prefixes describe creation time, so use the random suffix.
-    let compact = id.simple().to_string();
-    let suffix = &compact[20..];
-    let collision = loaded.data.as_array().into_iter().flatten().any(|v| {
-        v["id"]
-            .as_str()
-            .and_then(|v| v.parse::<Uuid>().ok())
-            .is_some_and(|other| {
-                other != id && other.simple().to_string().ends_with(suffix)
-            })
-    });
-    if collision {
-        id.to_string()
-    } else {
-        format!("…{suffix}")
-    }
-}
-fn device_activity(device: &serde_json::Value) -> String {
-    ["last_activity", "last_seen_at"]
-        .iter()
-        .find_map(|key| {
-            device[*key].as_str().and_then(|value| {
-                chrono::DateTime::parse_from_rfc3339(value).ok()
-            })
-        })
-        .map(|time| {
-            format!(
-                "Last active {}",
-                time.with_timezone(&chrono::Utc)
-                    .format("%Y-%m-%d %H:%M UTC")
-            )
-        })
-        .unwrap_or_else(|| "Last active unavailable".into())
-}
-fn device_identity<'a>(
-    state: &State,
-    id: Uuid,
-    confirmation: bool,
-) -> Element<'a, UiMessage> {
-    let loaded = &state.domains.settings.workspace.loaded;
-    let fonts = state.domains.ui.state.size_provider.font;
-    let Some(device) = loaded.device(id) else {
-        return column![
-            text(format!("Device ID {id}"))
-                .size(fonts.body)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            text("Device details are no longer in the loaded list.")
-                .size(fonts.caption)
-        ]
-        .spacing(8)
-        .into();
-    };
-    let name = device_name(device);
-    let mut info = column![
-        text(name.to_owned())
-            .size(fonts.body_lg)
-            .wrapping(text::Wrapping::WordOrGlyph)
-    ]
-    .spacing(6);
-    if loaded.device_is_current(id) {
-        info = info.push(
-            text("This device")
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::SUCCESS),
-        );
-    }
-    let platform = match device["platform"].as_str().unwrap_or("unknown") {
-        "linux" => "Linux",
-        "macos" => "macOS",
-        "windows" => "Windows",
-        "android" => "Android",
-        "ios" => "iOS",
-        "tvos" => "tvOS",
-        "web" => "Web",
-        "unknown" | "" => "Platform unavailable",
-        other => other,
-    };
-    let status = device["status"].as_str().unwrap_or("Unknown status");
-    info = info
-        .push(
-            text(format!("{platform} · {status}"))
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        )
-        .push(
-            text(device_activity(device))
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
-    let duplicate = loaded
-        .data
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|v| device_name(v) == name)
-        .take(2)
-        .count()
-        > 1;
-    if confirmation || duplicate {
-        info = info.push(
-            text(format!("Device ID {}", device_identifier(loaded, id)))
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        );
-    }
-    info.width(Length::Fill).into()
-}
-fn device_consequence(
-    loaded: &workspace::Loaded,
-    id: Uuid,
-    change: DeviceChange,
-) -> String {
-    let mut result = match change {
-        DeviceChange::Revoke => "End this device’s sessions. It will stay on the list and keep its name.",
-        DeviceChange::ForgetTrust => "Forget this account’s remembered trust on the device and end its sessions there.",
-        DeviceChange::Remove => "Remove this device from your account and free its name. Any active sessions on it will end.",
-    }.to_owned();
-    if loaded.device_is_current(id) {
-        result.push_str(" Your current session will end. Sign in with your password to continue.");
-    } else if loaded.current_device_session_id.is_none() {
-        result
-            .push_str(" If you are using this device, you will be signed out.");
-    }
-    result
 }
 fn field<'a>(
     state: &State,
@@ -225,13 +91,13 @@ fn secret<'a>(
     state: &State,
     label: &str,
     value: &str,
-    kind: u8,
+    again: bool,
 ) -> Element<'a, UiMessage> {
     let input = text_input(label, value)
-        .id(workspace::field_id(match kind {
-            0 => "password",
-            1 => "confirm_password",
-            _ => "current_password",
+        .id(workspace::field_id(if again {
+            "confirm_password"
+        } else {
+            "password"
         }))
         .secure(true)
         .size(state.domains.ui.state.size_provider.font.body)
@@ -241,16 +107,16 @@ fn secret<'a>(
         input
     } else {
         input.on_input(move |s| {
-            msg(match kind {
-                0 => Message::Password(s),
-                1 => Message::ConfirmPassword(s),
-                _ => Message::CurrentPassword(s),
+            msg(if again {
+                Message::ConfirmPassword(s)
+            } else {
+                Message::Password(s)
             })
         })
     };
     // Enter on the final secret field opens the same confirmation as Save.
     // Bind the callback to the rendered account/page/modal lifetime.
-    let input = if kind == 1 && !state.domains.settings.workspace.busy {
+    let input = if again && !state.domains.settings.workspace.busy {
         input.on_submit(msg(Message::SubmitFromField(
             state.focus.input_generation(),
         )))
@@ -290,7 +156,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     let d = w.draft();
     let fonts = state.domains.ui.state.size_provider.font;
     let title = match &w.route {
-        Route::Profile => "Profile".into(),
+        // They have pages of their own.
+        Route::Profile | Route::Devices => String::new(),
         Route::Users => "Users".into(),
         Route::User(None) => "Create account".into(),
         Route::User(Some(id)) => w
@@ -304,7 +171,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         Route::Content(_) => "Library access".into(),
         Route::Permissions(_) => "Permission overrides".into(),
         Route::Sessions(_) => "Sessions".into(),
-        Route::Devices => "Devices".into(),
         Route::Playback => "Playback".into(),
         Route::Policy => "Server security".into(),
         Route::Discovery => "Collection builder model".into(),
@@ -392,45 +258,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         );
     }
     match &w.route {
-        Route::Profile => {
-            c = c.push(
-                text(
-                    w.loaded.data["username"]
-                        .as_str()
-                        .unwrap_or("Your account")
-                        .to_owned(),
-                )
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            );
-            c = c.push(field(state, &d, "display_name", "Display name"));
-            c = c.push(
-                text("Change password (optional)")
-                    .font(super::heading())
-                    .size(fonts.body_lg),
-            );
-            c = c
-                .push(secret(state, "Current password", &w.current_password, 2))
-                .push(secret(state, "New password", &w.password, 0))
-                .push(secret(
-                    state,
-                    "Confirm new password",
-                    &w.confirm_password,
-                    1,
-                ));
-            c=c.push(text("Changing your password signs out your sessions. Passwords are cleared after submission.").size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY));
-            let logout: UiMessage = SettingsUiMessage::Logout.into();
-            c = c.push(row![
-                action(state, "Save profile", Message::Ask(Action::Save)),
-                action(state, "Sessions", Message::Open(Route::Sessions(None))),
-                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                    button(text("Log out").size(fonts.caption))
-                        .padding([sizes.scale(10.),sizes.spacing.md])
-                        .style(theme::Button::Destructive.style())
-                        .on_press(logout.clone()),
-                    logout, sizes.scale, "settings-log-out"),
-            ].spacing(sizes.spacing.sm).wrap());
-        }
+        Route::Profile | Route::Devices => {}
         Route::Users => {
             let mut tools = row![].spacing(8);
             if workspace::allowed(state, "users:create") {
@@ -524,13 +352,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                             "New password (optional)"
                         },
                         &w.password,
-                        0,
+                        false,
                     ))
                     .push(secret(
                         state,
                         "Confirm password",
                         &w.confirm_password,
-                        1,
+                        true,
                     ));
             } else if id.is_none() {
                 c = c.push(
@@ -737,70 +565,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 }
             }
         }
-        Route::Devices => {
-            c = c.push(action(
-                state,
-                "Sessions",
-                Message::Open(Route::Sessions(None)),
-            ));
-            if let Some(devices) = w.loaded.data.as_array() {
-                if devices.is_empty() {
-                    c = c.push(text("No devices found.").size(fonts.body));
-                }
-                for device in devices {
-                    if let Some(id) = device["id"]
-                        .as_str()
-                        .and_then(|s| s.parse::<Uuid>().ok())
-                    {
-                        let mut card =
-                            column![device_identity(state, id, false)]
-                                .spacing(12);
-                        let key = id.to_string();
-                        let name = state
-                            .remote
-                            .device_name_draft(&key, device_name(device));
-                        card=card.push(text_input("Device name",name).on_input({let id=key.clone();move |name|UiMessage::Remote(crate::remote::Message::DeviceNameDraft{id:id.clone(),name})}))
-                            .push(button("Save name").on_press(UiMessage::Remote(crate::remote::Message::SaveDeviceName(key))));
-                        let mut actions = row![].spacing(8);
-                        if device["status"].as_str() != Some("revoked") {
-                            actions = actions.push(action(
-                                state,
-                                "Revoke access",
-                                Message::Ask(Action::ChangeDevice(
-                                    id,
-                                    DeviceChange::Revoke,
-                                )),
-                            ));
-                            if w.loaded.device_is_remembered(id) {
-                                actions = actions.push(action(
-                                    state,
-                                    "Forget trust",
-                                    Message::Ask(Action::ChangeDevice(
-                                        id,
-                                        DeviceChange::ForgetTrust,
-                                    )),
-                                ));
-                            }
-                        }
-                        actions = actions.push(action(
-                            state,
-                            "Remove device",
-                            Message::Ask(Action::ChangeDevice(
-                                id,
-                                DeviceChange::Remove,
-                            )),
-                        ));
-                        card = card.push(actions.wrap());
-                        c = c.push(
-                            container(card)
-                                .padding(14)
-                                .width(Length::Fill)
-                                .style(theme::Container::Card.style()),
-                        );
-                    }
-                }
-            }
-        }
         Route::Discovery => {
             c = c.push(text("Choose the model that interprets collection ideas and selects titles. Drafts in progress keep their current model.").size(fonts.body));
             let effective = &w.loaded.data["effective"];
@@ -934,138 +698,201 @@ fn policy_label(name: &str) -> String {
     .into()
 }
 
-pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
+/// What has to be answered before something happens that others notice.
+pub(super) fn confirmation<'a>(
+    state: &State,
+    kit: &Kit,
+) -> Option<Dialog<'a, UiMessage>> {
     let w = &state.domains.settings.workspace;
-    let a = w.confirm.as_ref()?;
-    let fonts = state.domains.ui.state.size_provider.font;
-    let title = match a {
-        Action::Save if matches!(w.route, Route::Content(_)) => {
-            "Save library access?"
-        }
-        Action::Save => "Save these changes?",
-        Action::Delete(_) => "Permanently delete this account?",
-        Action::RevokeSession(_) => "Sign out this session?",
-        Action::Override(_, true) => "Allow this permission?",
-        Action::Override(_, false) => "Deny this permission?",
-        Action::ChangeDevice(_, DeviceChange::ForgetTrust) => {
-            "Forget this device’s trust?"
-        }
-        Action::ChangeDevice(_, DeviceChange::Revoke) => "Revoke access?",
-        Action::ChangeDevice(_, DeviceChange::Remove) => "Remove device?",
-        Action::SaveRoles => "Replace this account’s roles?",
-    };
-    let consequence = match a {
-        Action::Save => match &w.route {
-            Route::Profile if w.password.is_empty() => {
-                "Update your display name.".to_owned()
-            }
-            Route::Profile => "Update your display name and password. Changing your password signs out all your sessions.".to_owned(),
-            Route::User(None) => {
-                let mut consequence = if workspace::allowed(state, "users:manage_roles") {
-                    "Create this account with the entered details, password and selected roles."
-                } else {
-                    "Create this account with the entered details and password."
-                }.to_owned();
-                if !w.draft().flag("is_active") {
-                    consequence.push_str(" It cannot sign in until activated.");
-                }
-                consequence
-            }
-            Route::User(Some(_)) => {
-                let mut consequence = "Update this account’s details".to_owned();
-                if workspace::allowed(state, "users:manage_roles") {
-                    consequence.push_str(" and selected roles");
-                }
-                consequence.push('.');
-                if !w.draft().flag("is_active") {
-                    consequence.push_str(" The account will be inactive and all of its sessions will end.");
-                } else if !w.password.is_empty() {
-                    consequence.push_str(" Changing its password signs out all of its sessions.");
-                }
-                consequence
-            }
-            Route::Policy => "These password, PIN and remembered-device rules will apply across the server.".to_owned(),
-            Route::Discovery => if w.draft().flag("use_defaults") {
-                "Use the server’s default models for new collection drafts.".to_owned()
-            } else {
-                format!("Use {} through {} for new collection drafts across the server.", w.draft().text("model").trim(), w.draft().text("provider").trim())
-            },
-            _ => "Changes are checked against saved state.".to_owned(),
-        },
-        Action::Delete(_) => "Permanently delete this account and its watch progress. This cannot be undone.".to_owned(),
-        Action::RevokeSession(_) => "End this session’s access. Other sessions stay signed in.".to_owned(),
-        Action::Override(permission,true) if permission=="users:share_with" => "Allow this account to see other active users’ names and choose who can access their collections and channels.".into(),
-        Action::Override(permission,false) if permission=="users:share_with" => "Hide the user picker for this account. Existing choices stay in effect until the owner changes visibility.".into(),
-        Action::Override(permission, true) => format!("Allow “{permission}” for this account, even if its roles do not grant it."),
-        Action::Override(permission, false) => format!("Deny “{permission}” for this account, even if its roles grant it."),
-        Action::ChangeDevice(id, change) => device_consequence(&w.loaded, *id, *change),
-        Action::SaveRoles => "Replace this account’s current roles with the selected roles. Its permission overrides stay in place.".to_owned(),
-    };
-    let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
-    let account_id = match a {
+    let asked = w.confirm.as_ref()?;
+    let account = match asked {
         Action::Delete(id) => Some(*id),
         _ => w.route.account_id(),
     };
-    if let Some(id) = account_id {
-        body = body.push(text(w.account_label(id)).size(fonts.caption));
+    let account = account.map(|id| w.account_label(id));
+    let (title, consequence, yes) = match asked {
+        Action::Save | Action::Password => {
+            let (title, consequence) = saving(state);
+            (title, consequence, "Save")
+        }
+        Action::SaveRoles => (
+            "Replace the roles?",
+            "The account gets the chosen roles in place of those it has. \
+             Single permissions that were allowed or denied stay."
+                .into(),
+            "Replace",
+        ),
+        Action::Delete(_) => (
+            "Delete this account?",
+            "The account and what it watched are gone for good.".into(),
+            "Delete",
+        ),
+        Action::RevokeSession(_) => (
+            "Sign it out?",
+            "This one has to sign in again. All others stay signed in.".into(),
+            "Sign out",
+        ),
+        Action::Override(permission, allowed) => {
+            overriding(permission, *allowed)
+        }
+        Action::ChangeDevice(id, change) => {
+            changing_device(&w.loaded, *id, *change)
+        }
+    };
+    let ends = !matches!(yes, "Save" | "Replace" | "Allow");
+    let device = match asked {
+        Action::ChangeDevice(id, _) => {
+            let one = w.loaded.device(*id);
+            let name = one.map_or("Device", devices::name).to_owned();
+            Some(format!("{name}, {}", devices::number(&w.loaded, *id)))
+        }
+        _ => None,
+    };
+    let go = ferrex_player_kit::action(kit, yes)
+        .id("settings-confirm")
+        .on_press(msg(Message::Execute));
+    let mut dialog = dialog(kit, title, msg(Message::Cancel));
+    // A name twice in the list, or a list with many: say which one is meant.
+    if let Some(which) = device.or(account) {
+        dialog = dialog.push(label(kit, which).strong().fill());
     }
-    if let Action::ChangeDevice(id, _) = a {
-        body = body.push(device_identity(state, *id, true));
-    }
-    body = body.push(text(consequence).size(fonts.caption)).push(
-        row![
-            button(text("Cancel").size(fonts.caption))
-                .padding([10, 14])
-                .style(
-                    if state.domains.settings.workspace.confirm_selected {
-                        theme::Button::Secondary
-                    } else {
-                        theme::Button::Chosen
-                    }
-                    .style()
-                )
+    let dialog = dialog
+        .say(consequence)
+        .action(
+            ferrex_player_kit::action(kit, "Cancel")
+                .id("settings-cancel")
                 .on_press(msg(Message::Cancel)),
-            button(
-                text(
-                    if matches!(
-                        a,
-                        Action::ChangeDevice(_, DeviceChange::Remove)
-                    ) {
-                        "Remove device"
-                    } else {
-                        "Confirm"
-                    }
-                )
-                .size(fonts.caption)
-            )
-            .padding([10, 14])
-            .style(
-                if state.domains.settings.workspace.confirm_selected {
-                    theme::Button::Chosen
-                } else {
-                    theme::Button::Secondary
-                }
-                .style()
-            )
-            .on_press(msg(Message::Execute))
-        ]
-        .spacing(12)
-        .wrap(),
-    );
-    Some(
-        container(
-            container(iced::widget::scrollable(body).height(Length::Shrink))
-                .padding(20)
-                .max_width(state.domains.ui.state.size_provider.scale(520.))
-                .style(theme::Container::Card.style()),
         )
-        .padding(16)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .style(theme::Container::ModalOverlay.style())
-        .into(),
-    )
+        .action(if ends { go.danger() } else { go.lead() });
+    Some(dialog.starts_on(if ends {
+        "settings-cancel"
+    } else {
+        "settings-confirm"
+    }))
 }
+
+/// The question before the open page is saved.
+fn saving(state: &State) -> (&'static str, String) {
+    let w = &state.domains.settings.workspace;
+    let with_roles = workspace::allowed(state, "users:manage_roles");
+    let consequence = match &w.route {
+        Route::User(None) => {
+            let mut words = if with_roles {
+                "The account is made with these details and the chosen roles."
+            } else {
+                "The account is made with these details."
+            }
+            .to_owned();
+            if !w.draft().flag("is_active") {
+                words.push_str(" It cannot sign in until it is active.");
+            }
+            words
+        }
+        Route::User(Some(_)) => {
+            let mut words = if with_roles {
+                "The account gets these details and the chosen roles."
+            } else {
+                "The account gets these details."
+            }
+            .to_owned();
+            if !w.draft().flag("is_active") {
+                words.push_str(
+                    " It is inactive then, and signed out everywhere.",
+                );
+            } else if !w.password.is_empty() {
+                words.push_str(" The new password signs it out everywhere.");
+            }
+            words
+        }
+        Route::Policy => {
+            "These rules count for everybody on this server.".into()
+        }
+        Route::Discovery if w.draft().flag("use_defaults") => {
+            "New collection drafts use the models from the server's own \
+             settings."
+                .into()
+        }
+        Route::Discovery => format!(
+            "New collection drafts on this server use {} through {}.",
+            w.draft().text("model").trim(),
+            w.draft().text("provider").trim(),
+        ),
+        Route::Content(_) => {
+            "The account sees these libraries and no others.".into()
+        }
+        _ => "It counts at once.".into(),
+    };
+    let title = match &w.route {
+        Route::Content(_) => "Save which libraries it sees?",
+        Route::User(None) => "Make this account?",
+        _ => "Save this?",
+    };
+    (title, consequence)
+}
+
+fn overriding(
+    permission: &str,
+    allowed: bool,
+) -> (&'static str, String, &'static str) {
+    let title = if allowed { "Allow this?" } else { "Deny this?" };
+    let yes = if allowed { "Allow" } else { "Deny" };
+    let consequence = match (permission, allowed) {
+        ("users:share_with", true) => {
+            "The account sees the names of other active people and can choose \
+             who may open its collections and channels."
+                .into()
+        }
+        ("users:share_with", false) => {
+            "The account no longer sees other people's names. What it shared \
+             stays shared until it changes that."
+                .into()
+        }
+        (permission, true) => format!(
+            "The account may use {permission}, even if none of its roles \
+             allow it."
+        ),
+        (permission, false) => format!(
+            "The account may not use {permission}, even if one of its roles \
+             allows it."
+        ),
+    };
+    (title, consequence, yes)
+}
+
+fn changing_device(
+    loaded: &workspace::Loaded,
+    id: Uuid,
+    change: DeviceChange,
+) -> (&'static str, String, &'static str) {
+    let here = if loaded.device_is_current(id) {
+        " It is the device you use now, so you will be signed out here."
+    } else if loaded.current_device_session_id.is_none() {
+        " If it is the device you use now, you will be signed out here."
+    } else {
+        ""
+    };
+    let (title, consequence, yes) = match change {
+        DeviceChange::Revoke => (
+            "Sign this device out?",
+            "It has to sign in again. It stays on the list and keeps its \
+             name.",
+            "Sign out",
+        ),
+        DeviceChange::ForgetTrust => (
+            "Forget this device?",
+            "It is signed out, and it asks for the password next time.",
+            "Forget",
+        ),
+        DeviceChange::Remove => (
+            "Remove this device?",
+            "It is signed out and leaves the list. Another one can take its \
+             name.",
+            "Remove",
+        ),
+    };
+    (title, format!("{consequence}{here}"), yes)
+}
+
 trait ValueExt {
     fn string(&self) -> Option<&str>;
 }
@@ -1091,43 +918,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn device_identity_identifiers_stay_distinct_and_stable_after_reorder() {
-        let first: Uuid =
-            "01a15769-3782-79f3-8406-dca072b6cff5".parse().unwrap();
-        let second: Uuid =
-            "01a15769-3782-79f3-8406-123456789abc".parse().unwrap();
+    fn ending_access_warns_whoever_would_be_signed_out() {
+        let [current, other] = [Uuid::new_v4(), Uuid::new_v4()];
         let mut loaded = workspace::Loaded {
-            data: json!([{"id":first,"name":"same name"},{"id":second,"name":"same name"}]),
-            ..Default::default()
-        };
-        let a = device_identifier(&loaded, first);
-        let b = device_identifier(&loaded, second);
-        assert_ne!(a, b);
-        loaded.data.as_array_mut().unwrap().reverse();
-        assert_eq!(device_identifier(&loaded, first), a);
-        assert_eq!(device_identifier(&loaded, second), b);
-        let collision: Uuid =
-            "01a15769-3782-79f3-9999-dca072b6cff5".parse().unwrap();
-        loaded
-            .data
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id":collision,"name":"same name"}));
-        assert_eq!(device_identifier(&loaded, first), first.to_string());
-        assert_eq!(
-            device_identifier(&loaded, collision),
-            collision.to_string()
-        );
-    }
-
-    #[test]
-    fn device_identity_confirmation_warns_for_authoritative_self_without_trust()
-    {
-        let current = Uuid::new_v4();
-        let other = Uuid::new_v4();
-        let mut loaded = workspace::Loaded {
-            current_device_session_id: Some(current),
-            trusted: vec![json!({"device_id":other,"is_current":true})],
+            data: json!([{"id": current}, {"id": other}]),
             ..Default::default()
         };
         for change in [
@@ -1135,19 +929,15 @@ mod tests {
             DeviceChange::ForgetTrust,
             DeviceChange::Remove,
         ] {
-            assert!(
-                device_consequence(&loaded, current, change)
-                    .contains("Your current session will end")
-            );
-            assert!(
-                !device_consequence(&loaded, other, change)
-                    .contains("Your current session will end")
-            );
+            for (known, asked, warns) in [
+                (Some(current), current, true),
+                (Some(current), other, false),
+                (None, other, true),
+            ] {
+                loaded.current_device_session_id = known;
+                let (_, words, _) = changing_device(&loaded, asked, change);
+                assert_eq!(words.contains("signed out here"), warns);
+            }
         }
-        loaded.current_device_session_id = None;
-        assert!(
-            device_consequence(&loaded, other, DeviceChange::Remove)
-                .contains("If you are using this device")
-        );
     }
 }

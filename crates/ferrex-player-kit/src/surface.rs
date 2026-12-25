@@ -1,6 +1,6 @@
 //! A square surface around some content, and the frame it is laid out in.
 
-use crate::paint::{Edges, Paint, Side};
+use crate::paint::{self, Edges, Paint, Side};
 use crate::tokens::{Kit, space, tone};
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{
@@ -80,6 +80,7 @@ pub fn surface<'a, Message: 'a>(
             ..Frame::default()
         },
         clip: false,
+        floats: 0.0,
     }
 }
 
@@ -103,6 +104,7 @@ pub struct Surface<'a, Message> {
     paint: Paint,
     frame: Frame,
     clip: bool,
+    floats: f32,
 }
 
 crate::opaque_debug!(Surface);
@@ -181,6 +183,14 @@ impl<Message> Surface<'_, Message> {
     #[must_use]
     pub fn outline(mut self, color: iced::Color) -> Self {
         self.paint.edges = Edges::all(color);
+        self
+    }
+
+    /// Lifts it above the page, by a height in logical pixels. A shadow falls
+    /// on what lies below it.
+    #[must_use]
+    pub fn floats(mut self, height: f32) -> Self {
+        self.floats = height;
         self
     }
 
@@ -292,6 +302,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Surface<'_, Message> {
         let Some(visible) = bounds.intersection(viewport) else {
             return;
         };
+        if self.floats > 0.0 {
+            paint::float(renderer, bounds, self.floats);
+        }
         self.paint.draw(renderer, bounds);
         let style = renderer::Style {
             text_color: self.paint.text.unwrap_or(style.text_color),

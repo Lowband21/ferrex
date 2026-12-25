@@ -70,7 +70,7 @@ fn plate(radius: f32, selected: bool) -> container::Style {
         background: Some(
             iced::gradient::Linear::new(iced::Radians(2.5))
                 .add_stop(0., Color::from_rgb8(30, 57, 68))
-                .add_stop(1., MediaServerTheme::CARD_BG)
+                .add_stop(1., ferrex_player_kit::tone::PANEL)
                 .into(),
         ),
         border: Border {

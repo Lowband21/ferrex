@@ -19,7 +19,6 @@ use iced::{Subscription, Task};
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
-pub const COLOR_ID: &str = "appearance-background-color";
 pub const REGENERATE_ID: &str = "appearance-background-regenerate";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -53,7 +52,6 @@ pub struct Background {
     pub pattern_epoch: u64,
     pub candidate: Option<Candidate>,
     pub phase: Phase,
-    pub editor: bool,
     pub error: Option<String>,
     pub color_error: Option<String>,
     pub commit: Option<Commit>,
@@ -76,7 +74,6 @@ impl Default for Background {
             pattern_epoch: 0,
             candidate: None,
             phase: Phase::Idle,
-            editor: false,
             error: None,
             color_error: None,
             commit: None,
@@ -91,14 +88,6 @@ impl Background {
     }
     pub fn hue_degrees(&self) -> f32 {
         (190.0 + f32::from(self.hue.turn) * 360.0 / 65536.0) % 360.0
-    }
-    pub fn hue_name(&self) -> &'static str {
-        match self.hue.turn {
-            0 => "Blue",
-            14564 => "Violet",
-            27307 => "Rose",
-            _ => "Custom",
-        }
     }
     pub fn editable(&self) -> bool {
         self.loaded
@@ -389,8 +378,6 @@ impl Background {
 }
 #[derive(Debug, Clone)]
 pub enum Message {
-    OpenColor,
-    CloseColor,
     SetHue(u16),
     Regenerate,
     Cancel,
@@ -416,13 +403,6 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     let mut task = Task::none();
     let background = &mut state.background;
     match message {
-        Message::OpenColor if visible && background.editable() => {
-            background.editor = true
-        }
-        Message::CloseColor => {
-            background.editor = false;
-            task = crate::common::input_focus::main(COLOR_ID);
-        }
         Message::SetHue(turn) if visible && background.editable() => {
             if background.hue.turn != turn {
                 background.hue.turn = turn;
@@ -507,18 +487,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
         }
         Message::Escape if visible => {
-            if background.editor {
-                background.editor = false;
-                task = crate::common::input_focus::main(COLOR_ID);
-            } else {
-                background.discard();
-                task = Task::done(DomainMessage::Ui(
-                    UiShellMessage::NavigateBack.into(),
-                ));
-            }
+            background.discard();
+            task = Task::done(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            ));
         }
         Message::Left(scope) if scope == background.scope && !visible => {
-            background.editor = false;
             background.discard();
         }
         Message::Worker(event) => background.event(event),
@@ -536,9 +510,8 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         );
     }
     if !on_appearance(state)
-        && (state.background.editor
-            || (state.background.candidate.is_some()
-                && state.background.commit.is_none()))
+        && state.background.candidate.is_some()
+        && state.background.commit.is_none()
     {
         subscriptions.push(Subscription::run_with(
             (state.background.scope, state.background.pattern_epoch),

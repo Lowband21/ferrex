@@ -29,12 +29,19 @@ struct Pending {
     epoch: u64,
     session: AdminSession,
     choice: Option<SubtitleMode>,
+    /// Nobody asked for it, so nobody hears about it if it fails.
+    quiet: bool,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
     Select(SubtitleMode),
     Refresh,
-    Completed { request: Uuid, outcome: Outcome },
+    /// Reads the choice when its page opens. It may come from another device.
+    Look,
+    Completed {
+        request: Uuid,
+        outcome: Outcome,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct Outcome {
@@ -49,6 +56,10 @@ struct Preferences {
 impl StateData {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+    /// The choice that the server is asked to keep.
+    pub fn saving(&self) -> Option<SubtitleMode> {
+        self.pending.as_ref()?.choice
     }
     pub fn status(&self) -> Option<String> {
         self.pending.as_ref().map(|p| match p.choice {
@@ -79,7 +90,14 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     if let Message::Completed { request, outcome } = message {
         return complete(state, request, outcome);
     }
-    if state.domains.settings.subtitles.busy() {
+    let choice = match message {
+        Message::Select(mode) => Some(mode),
+        _ => None,
+    };
+    let quiet = matches!(message, Message::Look);
+    let known = &state.domains.settings.subtitles;
+    // A choice does not wait until the one before it was read.
+    if known.busy() && (known.saving().is_some() || choice.is_none()) {
         return DomainUpdateResult::task(Task::none());
     }
     let AuthenticationFlow::Authenticated { user, .. } =
@@ -88,12 +106,9 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     };
     let account = user.id;
-    let choice = match message {
-        Message::Select(mode) => Some(mode),
-        _ => None,
-    };
     let session = match state.companion_api.admin_session() {
         Ok(session) => session,
+        Err(_) if quiet => return DomainUpdateResult::task(Task::none()),
         Err(_) => {
             state.domains.settings.subtitles.error =
                 Some("Sign in again to save your subtitle preference.".into());
@@ -109,6 +124,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         epoch: state.connection.epoch(),
         session: session.clone(),
         choice,
+        quiet,
     });
     DomainUpdateResult::task(Task::perform(
         execute(session, choice),
@@ -138,8 +154,9 @@ fn complete(
         }
         return DomainUpdateResult::task(Task::none());
     }
-    state.domains.settings.subtitles.pending = None;
-    state.domains.settings.subtitles.error = outcome.error;
+    let subtitles = &mut state.domains.settings.subtitles;
+    let quiet = subtitles.pending.take().is_some_and(|asked| asked.quiet);
+    subtitles.error = outcome.error.filter(|_| !quiet);
     if let Some(mode) = outcome.mode {
         if let AuthenticationFlow::Authenticated { user, .. } =
             &mut state.domains.auth.state.auth_flow
@@ -312,6 +329,49 @@ mod tests {
         assert!(!state.domains.settings.subtitles.busy());
     }
 
+    #[tokio::test]
+    async fn the_page_reads_the_choice_and_holds_nobody_up_with_it() {
+        use crate::domains::{
+            settings::SettingsSection, ui::settings_ui::update_settings_ui,
+        };
+        let mut state = state().await;
+        let request = |state: &State| {
+            let pending = &state.domains.settings.subtitles.pending;
+            pending.as_ref().map(|asked| asked.request)
+        };
+        let open =
+            SettingsUiMessage::NavigateToSection(SettingsSection::Playback);
+        drop(update_settings_ui(&mut state, open));
+        let read = request(&state).expect("the page reads the choice");
+        let chosen = begin(&mut state);
+        assert_ne!(chosen, read);
+        let known = Outcome {
+            mode: Some(SubtitleMode::On),
+            error: None,
+        };
+        drop(complete(&mut state, read, known.clone()));
+        assert_eq!(mode(&state), SubtitleMode::Auto);
+        drop(complete(&mut state, chosen, saved()));
+        assert_eq!(mode(&state), SubtitleMode::Off);
+
+        // Somebody chose something else on another device.
+        drop(update(&mut state, Message::Look));
+        let read = request(&state).unwrap();
+        drop(complete(&mut state, read, known));
+        assert_eq!(mode(&state), SubtitleMode::On);
+
+        // What was known stays if the server does not answer.
+        drop(update(&mut state, Message::Look));
+        let read = request(&state).unwrap();
+        let failed = Outcome {
+            mode: None,
+            error: Some("Offline".into()),
+        };
+        drop(complete(&mut state, read, failed));
+        assert_eq!(mode(&state), SubtitleMode::On);
+        assert!(state.domains.settings.subtitles.error.is_none());
+    }
+
     async fn server(
         responses: Vec<(u16, serde_json::Value)>,
     ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
@@ -397,8 +457,14 @@ mod tests {
     async fn subtitle_preferences_desktop_controls_route_account_mode_and_disable_during_save()
      {
         let mut state = state().await;
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(600.0, 900.0),
-            crate::domains::ui::views::settings::sections::playback::view_playback_section(&state));
+        state.domains.settings.current_section =
+            crate::domains::settings::SettingsSection::Playback;
+        state.window_size = iced::Size::new(600.0, 900.0);
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            state.window_size,
+            crate::domains::ui::views::settings::view(&state),
+        );
         if let Ok(directory) = std::env::var("FERREX_SETTINGS_CAPTURE") {
             ui.snapshot(&iced::Theme::Dark)
                 .unwrap()
@@ -419,8 +485,11 @@ mod tests {
             )]
         ));
         let request = begin(&mut state);
-        let mut ui = iced_test::Simulator::with_size(iced::Settings::default(), iced::Size::new(600.0, 900.0),
-            crate::domains::ui::views::settings::sections::playback::view_playback_section(&state));
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            state.window_size,
+            crate::domains::ui::views::settings::view(&state),
+        );
         if let Ok(directory) = std::env::var("FERREX_SETTINGS_CAPTURE") {
             ui.snapshot(&iced::Theme::Dark)
                 .unwrap()

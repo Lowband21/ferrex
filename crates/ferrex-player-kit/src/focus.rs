@@ -56,6 +56,16 @@ pub fn inside<T: Send + 'static>(row: impl Into<Id>) -> impl Operation<T> {
     }
 }
 
+/// Moves the keyboard by so many controls and scrolls it into view. Beyond the
+/// last one it starts over with the first, or it stays there.
+pub(crate) fn step(by: isize, wrap: bool) -> impl Operation {
+    Look {
+        by,
+        wrap,
+        ..Look::default()
+    }
+}
+
 /// Moves the keyboard to a control, counted from the first one, and scrolls it
 /// into view.
 fn nth(at: usize) -> impl Operation {
@@ -556,6 +566,9 @@ pub(crate) struct Lent {
     from: usize,
     /// Whether the second part had it when it was last drawn.
     away: bool,
+    /// Whether it is on its way back. A control that waits for an answer
+    /// cannot take it yet.
+    back: bool,
     /// Whether a key was pressed last, and not the pointer.
     by_key: bool,
 }
@@ -573,22 +586,28 @@ impl Lent {
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
                 self.by_key = true;
+                self.back = false;
             }
             Event::Mouse(mouse::Event::ButtonPressed(_))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
                 self.by_key = false;
+                self.back = false;
             }
             Event::Window(window::Event::RedrawRequested(_)) => {
                 let first = holder(|operation| operate(0, operation));
                 let second = there
                     && holder(|operation| operate(1, operation)).is_some();
-                let lost = self.away && !there && first.is_none();
+                let lost = self.away && !there && self.by_key;
                 self.from = first.unwrap_or(self.from);
                 self.away = second;
-                if lost && self.by_key {
+                self.back = (self.back || lost) && first.is_none();
+                if self.back {
                     let back = nth(self.from);
                     complete(back, |operation| operate(0, operation));
-                    shell.request_redraw();
+                    if holder(|operation| operate(0, operation)).is_some() {
+                        self.back = false;
+                        shell.request_redraw();
+                    }
                 }
             }
             _ => {}

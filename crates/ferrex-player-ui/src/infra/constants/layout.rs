@@ -83,6 +83,8 @@ pub mod animation {
     /// Quick fade for transitioning from placeholder to actual poster
     pub const TEXTURE_FADE_INITIAL_DURATION_MS: u64 = 600;
     pub const TEXTURE_FADE_DURATION_MS: u64 = 400;
+    /// Fade after the first poster upload. Later ones fade as above.
+    pub const TEXTURE_FADE_INITIAL_MS: u64 = 120;
 }
 
 /// Grid layout constants

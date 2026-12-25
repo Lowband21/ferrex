@@ -7,7 +7,7 @@ use crate::{
         search::{SearchPresentation, SearchService},
         ui::{
             settings_ui::SettingsUiMessage, shell_ui::UiShellMessage,
-            windows::WindowKind,
+            types::ViewState, windows::WindowKind,
         },
     },
     state::State,
@@ -173,6 +173,11 @@ impl Field {
                     error: None,
                     loading: false,
                 };
+        }
+        if matches!(draft, Draft::Password | Draft::Pin) {
+            // Anywhere else the app forgets what was typed into the settings.
+            app.domains.ui.state.view = ViewState::UserSettings;
+            app.is_authenticated = true;
         }
         app.domains.search.state.query = value.into();
         app.domains.settings.security.password_new = value.into();
@@ -813,7 +818,6 @@ async fn input_single_field_tab_and_reactivation_preserve_selection() {
 #[tokio::test]
 async fn collection_detail_tab_traverses_native_targets_in_both_directions() {
     use crate::common::focus::FocusMessage;
-    use crate::domains::ui::types::ViewState;
 
     fn focused_inputs(tree: &Tree) -> Vec<bool> {
         if tree.tag

@@ -1,9 +1,10 @@
 //! Words and signs.
 //!
-//! A [`label`] is one line. When its room is too small it ends in "…" and
-//! shows the whole text as a hint, so nothing is cut without a trace. Its
-//! digits all have the same width, so live values do not jump and columns of
-//! numbers line up. [`prose`] is text that runs over several lines.
+//! A [`label`] is one line, unless it may have more. When its room is too
+//! small it ends in "…" and shows the whole text as a hint, so nothing is cut
+//! without a trace. Its digits all have the same width, so live values do not
+//! jump and columns of numbers line up. [`prose`] is text that runs over as
+//! many lines as it needs.
 
 use crate::tip::{Hover, Place, Wanted};
 use crate::tokens::{Ink, Kit, Type};
@@ -50,6 +51,7 @@ pub fn label<'a>(kit: &Kit, content: impl IntoFragment<'a>) -> Label<'a> {
         width: Length::Shrink,
         align: alignment::Horizontal::Left,
         elide: Elide::End,
+        lines: 1,
         yields: false,
     }
 }
@@ -66,6 +68,7 @@ pub struct Label<'a> {
     width: Length,
     align: alignment::Horizontal,
     elide: Elide,
+    lines: usize,
     yields: bool,
 }
 
@@ -147,6 +150,16 @@ impl Label<'_> {
     #[must_use]
     pub fn elide(self, elide: Elide) -> Self {
         Self { elide, ..self }
+    }
+
+    /// Goes on on another line before it gets shorter, on this many at most.
+    /// For a sentence that everybody has to read.
+    #[must_use]
+    pub fn lines(self, most: usize) -> Self {
+        Self {
+            lines: most,
+            ..self
+        }
     }
 
     /// Leaves entirely when only a few letters would fit. For a remark beside
@@ -328,6 +341,66 @@ fn shortened(
     }
 }
 
+/// How much of a text goes on the first line when it needs more than one. It
+/// breaks between words, or inside one that is longer than the line.
+fn first_line(content: &str, full: &Shaped, room: f32) -> usize {
+    let clusters = full.clusters();
+    // A letter that is wider than the line still has to go somewhere.
+    let least = clusters.first().map_or(content.len(), |first| first.0);
+    let (mut used, mut end, mut word) = (0.0, 0, 0);
+    for (next, width) in clusters {
+        // A space that ends a line may stick out of it.
+        let space = content[end..next].trim().is_empty();
+        used += width;
+        if used > room && !space {
+            break;
+        }
+        end = next;
+        if space {
+            word = end;
+        }
+    }
+    if word > 0 { word } else { end.max(least) }
+}
+
+/// What became of a text that is wider than its room.
+struct Broken {
+    room: f32,
+    rows: Vec<Shaped>,
+    /// Whether some of its words are missing.
+    cut: bool,
+}
+
+impl Broken {
+    fn new(label: &Label<'_>, full: &Shaped, look: &Look, room: f32) -> Self {
+        let mut rows = Vec::new();
+        let mut rest: &str = &label.content;
+        let mut shaped = None;
+        while rows.len() + 1 < label.lines {
+            let whole = shaped.as_ref().unwrap_or(full);
+            let end = first_line(rest, whole, room);
+            rows.push(Shaped::new(rest[..end].trim_end(), look));
+            rest = rest[end..].trim_start();
+            let next = Shaped::new(rest, look);
+            if next.width <= room {
+                rows.push(next);
+                let cut = false;
+                return Self { room, rows, cut };
+            }
+            shaped = Some(next);
+        }
+        let whole = shaped.as_ref().unwrap_or(full);
+        let last = shortened(rest, whole, look, label.elide, room)
+            .filter(|(_, count)| !label.yields || *count >= 4);
+        rows.extend(last.map(|(shaped, _)| shaped));
+        Self {
+            room,
+            rows,
+            cut: true,
+        }
+    }
+}
+
 /// A line of text that is only shaped again when it changes.
 #[derive(Default)]
 pub(crate) struct Line {
@@ -392,8 +465,7 @@ impl Line {
 #[derive(Default)]
 struct State {
     full: Line,
-    /// The room the text was cut for, and what is left of it.
-    cut: Option<(f32, Option<Shaped>)>,
+    broken: Option<Broken>,
     hover: Hover,
 }
 
@@ -401,28 +473,27 @@ impl State {
     fn shape(&mut self, label: &Label<'_>, room: f32) {
         let look = label.look();
         if self.full.set(&label.content, look) {
-            self.cut = None;
+            self.broken = None;
         }
         let Some(full) = &self.full.shaped else {
             return;
         };
         if full.width <= room {
-            self.cut = None;
+            self.broken = None;
             return;
         }
-        if self.cut.as_ref().is_some_and(|(cut, _)| *cut == room) {
+        if self.broken.as_ref().is_some_and(|one| one.room == room) {
             return;
         }
-        let cut = shortened(&label.content, full, &look, label.elide, room)
-            .filter(|(_, count)| !label.yields || *count >= 4)
-            .map(|(shaped, _)| shaped);
-        self.cut = Some((room, cut));
+        self.broken = Some(Broken::new(label, full, &look, room));
     }
 
-    fn shown(&self) -> Option<&Shaped> {
-        match &self.cut {
-            Some((_, cut)) => cut.as_ref(),
-            None => self.full.shaped.as_ref(),
+    /// Its lines, from the top.
+    fn shown(&self) -> &[Shaped] {
+        match (&self.broken, &self.full.shaped) {
+            (Some(broken), _) => &broken.rows,
+            (None, Some(full)) => std::slice::from_ref(full),
+            (None, None) => &[],
         }
     }
 }
@@ -449,9 +520,11 @@ impl<'a, Message: 'a> Widget<Message, Theme, Renderer> for Label<'a> {
         let state = tree.state.downcast_mut::<State>();
         let limits = limits.width(self.width);
         state.shape(self, limits.max().width);
-        let width = state.shown().map_or(0.0, |shown| shown.width.ceil());
+        let rows = state.shown();
+        let widths = rows.iter().map(|row| row.width.ceil());
         let (_, line) = self.kit.type_size(self.size);
-        let size = Size::new(width, line);
+        let tall = line * rows.len().max(1) as f32;
+        let size = Size::new(widths.fold(0.0, f32::max), tall);
         layout::Node::new(limits.resolve(self.width, Length::Shrink, size))
     }
 
@@ -477,7 +550,7 @@ impl<'a, Message: 'a> Widget<Message, Theme, Renderer> for Label<'a> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        let over = state.cut.is_some()
+        let over = state.broken.as_ref().is_some_and(|broken| broken.cut)
             && cursor
                 .position_over(layout.bounds())
                 .is_some_and(|at| viewport.contains(at));
@@ -496,17 +569,19 @@ impl<'a, Message: 'a> Widget<Message, Theme, Renderer> for Label<'a> {
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
-        let Some(shown) = tree.state.downcast_ref::<State>().shown() else {
-            return;
-        };
-        let left = bounds.width - shown.width;
-        let x = match self.align {
-            alignment::Horizontal::Left => bounds.x,
-            alignment::Horizontal::Center => bounds.x + left / 2.0,
-            alignment::Horizontal::Right => bounds.x + left,
-        };
         let color = self.ink.map_or(style.text_color, |ink| self.kit.ink(ink));
-        shown.draw(renderer, Point::new(x, bounds.y), color, *viewport);
+        let (_, line) = self.kit.type_size(self.size);
+        let mut y = bounds.y;
+        for row in tree.state.downcast_ref::<State>().shown() {
+            let left = bounds.width - row.width;
+            let x = match self.align {
+                alignment::Horizontal::Left => bounds.x,
+                alignment::Horizontal::Center => bounds.x + left / 2.0,
+                alignment::Horizontal::Right => bounds.x + left,
+            };
+            row.draw(renderer, Point::new(x, y), color, *viewport);
+            y += line;
+        }
     }
 
     fn overlay<'b>(
@@ -729,6 +804,48 @@ mod tests {
         let (head, tail) = text.split_once('…').unwrap();
         assert!(path.starts_with(head) && path.ends_with(tail));
         assert!(!head.is_empty() && !tail.is_empty() && width <= room);
+    }
+
+    #[test]
+    fn a_sentence_goes_on_on_another_line_before_words_are_missing() {
+        let look = plain();
+        let kit = Kit::new(1.0);
+        for sentence in [
+            "The last backup is from yesterday 04:00",
+            "千と千尋の神隠し千と千尋の神隠し",
+        ] {
+            let full = Shaped::new(sentence, &look);
+            let broken = |share: f32, lines: usize| {
+                let label = label(&kit, sentence).lines(lines);
+                let room = full.width * share;
+                let broken = Broken::new(&label, &full, &look, room);
+                let rows = &broken.rows;
+                assert!(rows.iter().all(|row| row.width <= room));
+                let text = |row: &Shaped| row.buffer.lines[0].text().to_owned();
+                (rows.iter().map(text).collect::<Vec<_>>(), broken.cut)
+            };
+            let same = |rows: &[String]| {
+                let words = sentence.replace(' ', "");
+                rows.concat().replace(' ', "") == words
+            };
+            let (rows, cut) = broken(0.7, 2);
+            assert!(rows.len() == 2 && !cut && same(&rows), "{rows:?}");
+            let (rows, cut) = broken(0.3, 2);
+            assert!(rows.len() == 2 && cut, "{rows:?}");
+            assert!(rows[1].ends_with('…') && !rows[0].ends_with('…'));
+            let (rows, cut) = broken(0.45, 3);
+            assert!(rows.len() == 3 && !cut && same(&rows), "{rows:?}");
+        }
+        // It breaks between words, and inside one that is too long.
+        let at = |content: &str, room: f32| {
+            let full = Shaped::new(content, &look);
+            content[..first_line(content, &full, room)].to_owned()
+        };
+        let wide = |content: &str| Shaped::new(content, &look).width;
+        let room = wide("The last back");
+        assert_eq!(at("The last backup", room), "The last ");
+        let head = at("Thelastbackup", room / 2.0);
+        assert!(!head.is_empty() && wide(&head) <= room / 2.0, "{head}");
     }
 
     #[test]

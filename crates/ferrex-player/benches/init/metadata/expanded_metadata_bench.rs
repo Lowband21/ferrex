@@ -158,7 +158,7 @@ pub async fn batch_metadata_operation(
         println!("💡 To fix this:");
         println!("   1. Open the Ferrex application");
         println!("   2. Sign in with your credentials");
-        println!("   3. Enable 'Auto-login' in Settings → Security");
+        println!("   3. Switch on 'Stay signed in' in Settings → Sign-in");
         println!("   4. Close the app and re-run the benchmark");
         return Err(
             format!("Authentication required for benchmarks: {}", e).into()

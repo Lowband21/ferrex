@@ -5,7 +5,8 @@
 //! existing `ferrex-player` imports continue to compile.
 
 pub use ferrex_player_foundation::auth::{
-    PIN_MAX_CONSECUTIVE_IDENTICAL, PIN_MAX_LENGTH, PIN_MIN_LENGTH,
-    PinPolicyRules, pin_pair_satisfies_policy, pin_satisfies_policy,
-    policy_label_for, validate_pin, validate_pin_with_policy,
+    PIN_LONGEST_ANYWHERE, PIN_MAX_CONSECUTIVE_IDENTICAL, PIN_MAX_LENGTH,
+    PIN_MIN_LENGTH, PinPolicyRules, pin_pair_satisfies_policy,
+    pin_satisfies_policy, policy_label_for, validate_pin,
+    validate_pin_with_policy,
 };

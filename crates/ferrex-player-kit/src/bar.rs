@@ -477,6 +477,7 @@ impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
         let sentence = label(&kit, statement.sentence)
             .size(Type::Statement)
             .ink(Ink::Text)
+            .lines(2)
             .strong();
         let none = (Cow::Borrowed(""), Ink::Dim);
         let (note, ink) = statement.note.unwrap_or(none);
@@ -541,7 +542,8 @@ mod tests {
             assert_eq!(widths((sentence, note, trail)), whole);
             assert_eq!(trail.x, 0.0);
             assert!(trail.y >= note.y + note.height);
-            // What has a line of its own and still does not fit is cut.
+            // What has a line of its own and still does not fit gets all of
+            // it.
             let (sentence, note, _) = at(150.0);
             assert_eq!(sentence.width, 150.0 * scale);
             assert_eq!(note.width, 150.0 * scale);

@@ -531,9 +531,9 @@ impl<'a, Message: Clone + 'static> Rail<'a, Message> {
         let content = surface(Paint::none(), arrows(Walk::Down, sections))
             .width(Length::Fill)
             .padding(kit.pad(10.0, 0.0));
-        surface(Paint::fill(tone::TRACK), scroll(&kit, content))
-            .fill()
-            .into()
+        // The marked section reaches to the edge, so the bar lies beside it.
+        let sections = scroll(&kit, content).beside();
+        surface(Paint::fill(tone::TRACK), sections).fill().into()
     }
 }
 

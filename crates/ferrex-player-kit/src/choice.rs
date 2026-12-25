@@ -4,9 +4,10 @@
 use crate::arrange::{Flow, give_way, on_pixels};
 use crate::color::mix;
 use crate::field::Well;
-use crate::label::{draw_icon, icon, label};
-use crate::paint::{self, Mark, Paint, Side, outline, quad, strip};
-use crate::press::{Focus, press};
+use crate::keyboard::NativeAction;
+use crate::label::{draw_icon, icon, label, prose};
+use crate::paint::{self, Edges, Mark, Paint, Side, outline, quad, strip};
+use crate::press::{Focus, Press, press};
 use crate::surface::surface;
 use crate::tip::{Place, beside};
 use crate::tokens::{Ink, Kit, Type, height, space, tone};
@@ -140,6 +141,11 @@ impl<'a, T, Message: 'a> Choice<'a, T, Message> {
         Self { disabled, ..self }
     }
 
+    /// Whether there is anything to choose.
+    fn usable(&self) -> bool {
+        !self.disabled && !self.names.is_empty()
+    }
+
     /// The entry a key leads to from where the list is.
     fn led(&self, key: Named, lit: usize) -> Option<usize> {
         let last = self.names.len().checked_sub(1)?;
@@ -176,6 +182,8 @@ struct ListState {
     /// Whether the keyboard led there, which draws a ring around it.
     keys: bool,
     offset: f32,
+    /// How far the wheel went towards the next entry.
+    rest: f32,
     hovered: bool,
     focus: Focus,
     typed: String,
@@ -187,6 +195,7 @@ impl ListState {
         self.open = true;
         self.lit = at.unwrap_or(0);
         self.keys = keys;
+        self.rest = 0.0;
         self.typed.clear();
     }
 }
@@ -209,7 +218,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<ListState>();
         state.lit = state.lit.min(self.names.len().saturating_sub(1));
-        if self.names.is_empty() || self.disabled {
+        if !self.usable() {
             state.open = false;
         }
         tree.diff_children(&self.labels);
@@ -270,7 +279,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<ListState>();
-        if !self.disabled {
+        if state.focus.stops(self.usable()) {
             let bounds = layout.bounds();
             operation.focusable(self.id.as_ref(), bounds, &mut state.focus);
         }
@@ -294,7 +303,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<ListState>();
-        let usable = !self.disabled && !self.names.is_empty();
+        let usable = self.usable();
         let over = usable
             && cursor
                 .position_over(layout.bounds())
@@ -399,7 +408,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.disabled && cursor.is_over(layout.bounds()) {
+        if self.usable() && cursor.is_over(layout.bounds()) {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::None
@@ -642,11 +651,17 @@ impl<T: Clone, Message> Overlay<Message, Theme, Renderer>
                     mouse::ScrollDelta::Pixels { y, .. } => -y,
                 };
                 // Scrolling carries the lit entry along, because that one
-                // decides what is visible.
+                // decides what is visible. A touchpad sends many moves that
+                // are each shorter than an entry.
+                let far = self.state.rest + by;
+                let steps = (far / entry).trunc();
                 let last = self.labels.len().saturating_sub(1) as f32;
-                let steps = (by / entry).round();
-                let lit = (self.state.lit as f32 + steps).clamp(0.0, last);
+                let to = self.state.lit as f32 + steps;
+                let lit = to.clamp(0.0, last);
                 self.state.lit = lit as usize;
+                // Beyond an end nothing adds up.
+                let on = lit == to;
+                self.state.rest = if on { far - steps * entry } else { 0.0 };
                 shell.capture_event();
                 shell.invalidate_layout();
                 shell.request_redraw();
@@ -910,7 +925,7 @@ impl<T: Clone, Message> Widget<Message, Theme, Renderer>
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<SegmentsState>();
-        if !self.disabled {
+        if state.focus.stops(!self.disabled) {
             let bounds = layout.bounds();
             operation.focusable(self.id.as_ref(), bounds, &mut state.focus);
         }
@@ -1107,6 +1122,7 @@ pub fn switch<'a, Message: 'a>(
         id: None,
         on,
         on_turn: Box::new(on_turn),
+        words: None,
         disabled: false,
     }
 }
@@ -1117,12 +1133,35 @@ pub struct Switch<'a, Message> {
     id: Option<Id>,
     on: bool,
     on_turn: Box<dyn Fn(bool) -> Message + 'a>,
+    words: Option<Element<'a, Message>>,
     disabled: bool,
 }
 
 crate::opaque_debug!(Switch);
 
-impl<Message> Switch<'_, Message> {
+impl<'a, Message> Switch<'a, Message> {
+    /// Says beside it what it turns on. A press on the words turns it too.
+    #[must_use]
+    pub fn named(self, words: impl IntoFragment<'a>) -> Self {
+        let words = prose(&self.kit, words, Type::Body, Ink::Text);
+        self.beside(words.width(Length::Fill))
+    }
+
+    /// Puts something beside it that is only looked at, such as the name of a
+    /// person. A press there turns it too.
+    #[must_use]
+    pub fn beside(self, content: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            words: Some(content.into()),
+            ..self
+        }
+    }
+
+    /// The block itself, without its words.
+    fn block(&self) -> Size {
+        Size::new(self.kit.px(38.0), self.kit.px(20.0))
+    }
+
     /// Names it, so that the keyboard can be sent here.
     #[must_use]
     pub fn id(self, id: impl Into<Id>) -> Self {
@@ -1147,7 +1186,9 @@ struct SwitchState {
     now: Instant,
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
+impl<Message: 'static> Widget<Message, Theme, Renderer>
+    for Switch<'_, Message>
+{
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SwitchState>()
     }
@@ -1162,31 +1203,74 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
         })
     }
 
+    fn children(&self) -> Vec<Tree> {
+        self.words.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(self.words.as_slice());
+    }
+
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Shrink)
+        let width = match self.words {
+            Some(_) => Length::Fill,
+            None => Length::Shrink,
+        };
+        Size::new(width, Length::Shrink)
     }
 
     fn layout(
         &mut self,
-        _tree: &mut Tree,
-        _renderer: &Renderer,
+        tree: &mut Tree,
+        renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let size = Size::new(self.kit.px(38.0), self.kit.px(20.0));
-        layout::Node::new(limits.resolve(Length::Shrink, Length::Shrink, size))
+        let block = self.block();
+        let Some(words) = &mut self.words else {
+            let size = limits.resolve(Length::Shrink, Length::Shrink, block);
+            return layout::Node::new(size);
+        };
+        // The block is as tall as the first line of the words.
+        let before = block.width + self.kit.px(space::GAP);
+        let words = words.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &limits.loose().shrink(Size::new(before, 0.0)),
+        );
+        let size = Size::new(
+            before + words.size().width,
+            words.size().height.max(block.height),
+        );
+        let words = words.move_to(Point::new(before, 0.0));
+        layout::Node::with_children(size, vec![words])
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        _renderer: &Renderer,
+        renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         let state = tree.state.downcast_mut::<SwitchState>();
-        if !self.disabled {
-            let bounds = layout.bounds();
+        let bounds = layout.bounds();
+        if state.focus.stops(!self.disabled) {
             operation.focusable(self.id.as_ref(), bounds, &mut state.focus);
+        }
+        if !self.disabled {
+            let mut turn = NativeAction {
+                message: (self.on_turn)(!self.on),
+                focused: state.focus != Focus::None,
+            };
+            operation.custom(self.id.as_ref(), bounds, &mut turn);
+        }
+        if let Some(words) = &mut self.words {
+            words.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.child(0),
+                renderer,
+                operation,
+            );
         }
     }
 
@@ -1290,13 +1374,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
         &self,
         tree: &Tree,
         renderer: &mut Renderer,
-        _theme: &Theme,
-        _style: &renderer::Style,
+        theme: &Theme,
+        style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let bounds = layout.bounds();
+        if let Some(words) = &self.words {
+            words.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout.child(0),
+                cursor,
+                viewport,
+            );
+        }
+        let bounds = Rectangle::new(layout.position(), self.block());
         let state = tree.state.downcast_ref::<SwitchState>();
         let kit = &self.kit;
         let share = state.slide.interpolate(0.0_f32, 1.0, state.now);
@@ -1331,10 +1426,40 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
     }
 }
 
-impl<'a, Message: 'a> From<Switch<'a, Message>> for Element<'a, Message> {
+impl<'a, Message: 'static> From<Switch<'a, Message>> for Element<'a, Message> {
     fn from(switch: Switch<'a, Message>) -> Self {
         Self::new(switch)
     }
+}
+
+/// One of several words that can each be on or off, such as the genres to
+/// look for.
+pub fn toggle<'a, Message: 'a>(
+    kit: &Kit,
+    word: impl IntoFragment<'a>,
+    on: bool,
+    turn: Message,
+) -> Press<'a, Message> {
+    let kit = *kit;
+    let word = word.into_fragment();
+    let name = word.clone().into_owned();
+    let word = label(&kit, word).size(Type::Small);
+    let word = if on { word.medium() } else { word };
+    press(&kit, word, move |status| {
+        let fill = match (status.pressed, on, status.hovered) {
+            (true, ..) => tone::PRESSED,
+            (_, true, _) => tone::SELECTED,
+            (_, _, true) => tone::HOVER,
+            _ => tone::TRACK,
+        };
+        let line = if on { kit.mark() } else { tone::SEAM_STRONG };
+        let ink = if on { Ink::Text } else { Ink::Soft };
+        Paint::fill(fill).edges(Edges::all(line)).text(kit.ink(ink))
+    })
+    .named(name)
+    .padding(kit.pad(0.0, 11.0))
+    .height(kit.px(30.0))
+    .on_press(turn)
 }
 
 /// A set of short words in a well, such as endings to skip.
@@ -1468,7 +1593,7 @@ impl<'a, Message: Clone + 'static> From<Chips<'a, Message>>
                     icon: kit.ink(Ink::Dim),
                     placeholder: kit.ink(Ink::Dim),
                     value: kit.ink(Ink::Text),
-                    selection: mix(tone::WELL, kit.mark(), 0.34),
+                    selection: paint::selection(&kit),
                 });
             match chips.id {
                 Some(id) => input.id(id).into(),
@@ -1494,7 +1619,7 @@ impl<'a, Message: Clone + 'static> From<Chips<'a, Message>>
             height: Length::Shrink,
             flat: false,
             problem: false,
-            on_step: None,
+            on_key: None,
         }
         .into()
     }

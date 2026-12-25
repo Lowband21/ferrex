@@ -16,9 +16,7 @@ use ferrex_player_ui::{
         },
         ui::{
             messages::UiMessage,
-            settings_ui::{
-                RuntimeConfigMessage, SettingsUiMessage, update_settings_ui,
-            },
+            settings_ui::{SettingsUiMessage, update_settings_ui},
             shell_ui::{Scope, UiShellMessage, update::update_shell_ui},
         },
     },
@@ -221,69 +219,19 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         // The initial section binding and viewport assertion above do not seed
         // workspace identity or depend on this fixture capability.
         state.domains.settings.workspace.session = Some(session.clone());
-        let security_scope = scope(&state);
+        // The password is changed in place, which moves nothing.
         let _ = update_settings_ui(
             &mut state,
             SettingsUiMessage::ShowChangePassword,
         );
-        assert_eq!(
-            state.domains.settings.current_section,
-            SettingsSection::Profile
-        );
-        assert_eq!(state.domains.settings.workspace.route, Route::Profile);
-        assert!(matches!(
-            state.domains.ui.state.view,
-            ViewState::UserSettings
-        ));
-        assert!(state.domains.ui.state.navigation.depth() == 2
-            && matches!(
-                ferrex_player_ui::domains::ui::shell_ui::navigation::below_view(&state),
-                Some(ViewState::Library)
-            ));
-        assert_eq!(offset(&state), 0.0);
-        let profile_scope = scope(&state);
-        let _ = dispatch(&mut state, Message::Scrolled(security_scope, 999.0));
-        let _ = dispatch(
-            &mut state,
-            Message::Scrolled(profile_scope.clone(), 999.0),
-        );
-        assert_eq!(
-            offset(&state),
-            0.0,
-            "late caller/loading viewports cannot replace the child target"
-        );
-        loaded(&mut state);
-        scrolled(&mut state, 80.0);
-        assert_eq!(offset(&state), 80.0);
-        assert!(
-            state
-                .focus
-                .active_field_ids()
-                .is_some_and(|fields| !fields.is_empty())
-        );
-
-        let back = dispatch(&mut state, Message::Back);
-        assert!(
-            outputs(back).await.is_empty(),
-            "local Back must not emit global navigation"
-        );
+        let _ = dispatch(&mut state, Message::Password("half typed".into()));
+        assert!(state.domains.settings.security.showing_password_change);
         assert_eq!(
             state.domains.settings.current_section,
             SettingsSection::Security
         );
         assert_eq!(offset(&state), 240.0);
         assert!(state.domains.settings.workspace.stack.is_empty());
-        assert!(
-            state.focus.active_field_ids().is_none(),
-            "hidden Profile fields must leave the focus group"
-        );
-        assert!(state.domains.ui.state.navigation.depth() == 2
-            && matches!(
-                ferrex_player_ui::domains::ui::shell_ui::navigation::below_view(&state),
-                Some(ViewState::Library)
-            ));
-        let _ = dispatch(&mut state, Message::Scrolled(profile_scope, 999.0));
-        assert_eq!(offset(&state), 240.0);
 
         // A fresh section does not borrow Security's viewport, and a late
         // callback cannot overwrite it. Returning to a section is a root entry.
@@ -292,6 +240,9 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
             &mut state,
             SettingsUiMessage::NavigateToSection(SettingsSection::Devices),
         );
+        // Whoever leaves takes nothing back that was typed there.
+        assert!(!state.domains.settings.security.showing_password_change);
+        assert!(state.domains.settings.workspace.password.is_empty());
         assert_eq!(offset(&state), 0.0);
         let _ = dispatch(&mut state, Message::Scrolled(security_scope, 999.0));
         assert_eq!(offset(&state), 0.0);
@@ -307,25 +258,16 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
             Location::new(SettingsSection::Security, &Route::User(Some(actor)))
         );
 
-        // Choosing Profile directly replaces the child history. Its Back must
-        // still use the existing outer shell navigation exactly once.
-        let _ = update_settings_ui(
-            &mut state,
-            SettingsUiMessage::ShowChangePassword,
-        );
-        loaded(&mut state);
+        // Back on a page of its own uses the existing outer shell navigation
+        // exactly once.
         let _ = update_settings_ui(
             &mut state,
             SettingsUiMessage::NavigateToSection(SettingsSection::Profile),
         );
         loaded(&mut state);
         assert!(state.domains.settings.workspace.stack.is_empty());
-        assert!(
-            state
-                .focus
-                .active_field_ids()
-                .is_some_and(|fields| !fields.is_empty())
-        );
+        // Tab reaches everything on it, not only a list of fields.
+        assert!(state.focus.active_field_ids().is_none());
         let direct_back = dispatch(&mut state, Message::Back);
         let mut outer = outputs(direct_back).await;
         assert_eq!(outer.len(), 1);
@@ -520,20 +462,14 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
     );
 
     // Exercise the actual emitted widget operations, not only the domain's
-    // viewport value. Owned scrollers can otherwise inherit the actor's old
-    // Iced state while the domain already reports zero. These operation sinks
-    // have no layout/renderer and make no native pixel-offset claim.
-    for (section, id) in [
-        (
-            SettingsSection::Display,
-            workspace::DISPLAY_SETTINGS_SCROLL_ID,
-        ),
-        (SettingsSection::Theme, "appearance-theme-scroll"),
-        (SettingsSection::Performance, "settings-performance"),
-        (
-            SettingsSection::Libraries,
-            workspace::LIBRARY_MANAGEMENT_SCROLL_ID,
-        ),
+    // viewport value. A page can otherwise inherit the actor's old Iced state
+    // while the domain already reports zero. These operation sinks have no
+    // layout/renderer and make no native pixel-offset claim.
+    for section in [
+        SettingsSection::Display,
+        SettingsSection::Theme,
+        SettingsSection::Performance,
+        SettingsSection::Libraries,
     ] {
         let _ = update_settings_ui(
             &mut state,
@@ -544,11 +480,10 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         loaded_with(&mut state, accounts(&renamed));
         scrolled(&mut state, 480.0);
         let caller_scope = scope(&state);
-        let caller_id = caller_scope.location.scroll_id().unwrap();
-        state.domains.settings.workspace.performance_scroll_y = 333.0;
+        let caller_id = caller_scope.location.scroll_id();
         let mut scrollers = [
             (
-                iced::widget::Id::from(id),
+                Location::Section(section).scroll_id(),
                 ScrollPosition {
                     y: 480.0,
                     writes: 0,
@@ -574,14 +509,6 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         assert_eq!(scope(&state).location, Location::Section(section));
         assert!(state.domains.settings.workspace.stack.is_empty());
         assert_eq!(offset(&state), 0.0);
-        assert_eq!(
-            state.domains.settings.workspace.performance_scroll_y,
-            if section == SettingsSection::Performance {
-                0.0
-            } else {
-                333.0
-            },
-        );
         let _ = dispatch(&mut state, Message::Scrolled(caller_scope, 999.0));
         assert_eq!(offset(&state), 0.0);
         assert_eq!(
@@ -595,43 +522,7 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
             y: 137.0,
             writes: 0,
         };
-        if section == SettingsSection::Performance {
-            let _ = update_settings_ui(
-                &mut state,
-                SettingsUiMessage::PerformanceScrolled(137.0),
-            );
-            let change = update_settings_ui(
-                &mut state,
-                SettingsUiMessage::RuntimeConfig(
-                    RuntimeConfigMessage::HoverTransition(258),
-                ),
-            );
-            let _ = drive_task(change, &mut scrollers).await;
-            assert_eq!(scrollers[0].1.y, 137.0);
-            assert_eq!(scrollers[0].1.writes, 1);
-            assert_eq!(scope(&state), entry_scope);
-
-            // An explicit fresh entry retires that cache before the next
-            // control change; the in-page retention above remains intact.
-            let entry = update_settings_ui(
-                &mut state,
-                SettingsUiMessage::NavigateToSection(section),
-            );
-            let _ = drive_task(entry, &mut scrollers).await;
-            assert_eq!(scrollers[0].1.y, 0.0);
-            assert_eq!(
-                state.domains.settings.workspace.performance_scroll_y,
-                0.0
-            );
-            let change = update_settings_ui(
-                &mut state,
-                SettingsUiMessage::RuntimeConfig(
-                    RuntimeConfigMessage::HoverTransition(259),
-                ),
-            );
-            let _ = drive_task(change, &mut scrollers).await;
-            assert_eq!(scrollers[0].1.y, 0.0);
-        } else if section == SettingsSection::Libraries {
+        if section == SettingsSection::Libraries {
             let refresh = update_settings_ui(
                 &mut state,
                 SettingsUiMessage::FetchScanMetrics,
@@ -700,17 +591,14 @@ async fn library_editor_entry_cancel_restores_measured_list_without_refresh_rese
         );
         scrolled(&mut state, 420.0);
         let caller_scope = scope(&state);
-        let caller_id = caller_scope
-            .location
-            .scroll_id()
-            .expect("measured Libraries viewport");
+        let caller_id = caller_scope.location.scroll_id();
         let open = library_settings_proxy(
             &mut state,
             SettingsUiMessage::ShowLibraryForm(library),
         )
         .await;
         let child_scope = scope(&state);
-        let child_id = child_scope.location.scroll_id().unwrap();
+        let child_id = child_scope.location.scroll_id();
         assert_ne!(child_scope.location, caller_scope.location);
         assert_ne!(
             child_id, caller_id,
@@ -801,7 +689,7 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
         SettingsUiMessage::NavigateToSection(SettingsSection::Libraries),
     );
     scrolled(&mut state, 420.0);
-    let list_id = scope(&state).location.scroll_id().unwrap();
+    let list_id = scope(&state).location.scroll_id();
     drop(
         library_settings_proxy(
             &mut state,
@@ -815,7 +703,7 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
     ));
     scrolled(&mut state, 600.0);
     let editor_scope = scope(&state);
-    let editor_id = editor_scope.location.scroll_id().unwrap();
+    let editor_id = editor_scope.location.scroll_id();
     for size in [
         iced::Size::new(1440.0, 900.0),
         iced::Size::new(960.0, 540.0),
@@ -837,7 +725,7 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
         assert_eq!(form.name, "Retained local draft");
         assert!(form.editing);
         assert_eq!(scope(&state), editor_scope);
-        assert_eq!(scope(&state).location.scroll_id(), Some(editor_id.clone()));
+        assert_eq!(scope(&state).location.scroll_id(), editor_id);
         assert_eq!(offset(&state), 600.0);
     }
     let mut scrollers = [
@@ -892,10 +780,6 @@ async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
 }
 
 fn return_to_security(state: &mut State) {
-    // An account page's load holds settings navigation until it settles.
-    if state.domains.settings.workspace.busy {
-        loaded(state);
-    }
     let _ = update_settings_ui(
         state,
         SettingsUiMessage::NavigateToSection(SettingsSection::Security),
@@ -924,6 +808,106 @@ fn assert_pin_form_closed(state: &State, after: &str) {
             && security.pin_confirm.is_empty(),
         "{after} left the Security PIN form open with its digits"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_way_out_of_the_settings_leaves_a_password_behind() {
+    use ferrex_player_ui::{domains::ui::shell_ui::navigation, update::update};
+    let mut state = isolated_state();
+    let shell = |message: UiShellMessage| DomainMessage::Ui(message.into());
+    for (way, message, signed_in) in [
+        ("Home", shell(UiShellMessage::NavigateHome), true),
+        ("Back", shell(UiShellMessage::NavigateBack), true),
+        (
+            "Opening the settings anew",
+            DomainMessage::Ui(SettingsUiMessage::ShowSettings.into()),
+            true,
+        ),
+        ("The end of the sign-in", DomainMessage::NoOp, false),
+    ] {
+        state.is_authenticated = true;
+        navigation::stack(
+            &mut state,
+            &[ViewState::Library, ViewState::UserSettings],
+        );
+        open_pin_form(&mut state);
+        for message in [
+            SettingsUiMessage::ShowChangePassword,
+            SettingsUiMessage::TogglePasswordVisibility,
+        ] {
+            let _ = update_settings_ui(&mut state, message);
+        }
+        for typed in [
+            Message::CurrentPassword("Old-secret-1".into()),
+            Message::Password("New-secret-2".into()),
+            Message::ConfirmPassword("New-secret-2".into()),
+        ] {
+            let _ = dispatch(&mut state, typed);
+        }
+        assert!(state.domains.settings.security.password_show);
+
+        state.is_authenticated = signed_in;
+        let _ = update(&mut state, message);
+        assert_pin_form_closed(&state, way);
+        let settings = &state.domains.settings;
+        let page = &settings.workspace;
+        assert!(
+            page.current_password.is_empty()
+                && page.password.is_empty()
+                && page.confirm_password.is_empty(),
+            "{way} left what was typed"
+        );
+        assert!(
+            !settings.security.showing_password_change
+                && !settings.security.password_show,
+            "{way} left the form open"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_page_on_its_way_keeps_nobody_there_but_a_change_does() {
+    let mut state = isolated_state();
+    state.domains.ui.state.view = ViewState::UserSettings;
+    let client = ferrex_player_api::ApiClient::new("http://127.0.0.1:9".into());
+    client
+        .set_token(Some(AuthToken {
+            access_token: "slow-fixture".into(),
+            refresh_token: "slow-fixture".into(),
+            expires_in: 3600,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(Uuid::new_v4()),
+            scope: Default::default(),
+        }))
+        .await;
+    state.domains.settings.workspace.session =
+        Some(client.admin_session().unwrap());
+    let go = |state: &mut State, section| {
+        let go = SettingsUiMessage::NavigateToSection(section);
+        let _ = update_settings_ui(state, go);
+        state.domains.settings.current_section == section
+    };
+
+    assert!(go(&mut state, SettingsSection::Profile));
+    assert!(state.domains.settings.workspace.busy);
+    assert!(go(&mut state, SettingsSection::Devices));
+    assert_eq!(state.domains.settings.workspace.route, Route::Devices);
+    let late = state.domains.settings.workspace.generation;
+    assert!(go(&mut state, SettingsSection::Playback));
+    assert!(!state.domains.settings.workspace.busy);
+    let late = Message::Loaded(late, Err("too late".into()));
+    let _ = dispatch(&mut state, late);
+    assert!(state.domains.settings.workspace.error.is_none());
+
+    // A name that is being saved needs its page until the answer is there.
+    assert!(go(&mut state, SettingsSection::Profile));
+    loaded(&mut state);
+    let name = Message::Edit("display_name".into(), "Ada".into());
+    let _ = dispatch(&mut state, name);
+    let _ = dispatch(&mut state, Message::SaveName);
+    assert!(state.domains.settings.workspace.is_changing());
+    assert!(!go(&mut state, SettingsSection::Playback));
 }
 
 #[tokio::test(flavor = "current_thread")]

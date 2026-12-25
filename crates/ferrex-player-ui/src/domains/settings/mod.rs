@@ -13,16 +13,17 @@ pub mod server_playback;
 pub mod state;
 pub mod story;
 pub mod subtitles;
+pub mod tuning;
 pub mod update;
 pub mod workspace;
 
 pub use ferrex_player_settings::{
-    AccentColorConfig, ColorPoint, HarmonyMode, HsluvColor, ScalePreset,
-    SettingsDomainState, SettingsMessage, SettingsSection,
+    AccentColorConfig, HsluvColor, ScalePreset, SettingsDomainState,
+    SettingsMessage, SettingsSection,
 };
 pub use sections::{
-    DevicesSection, DisplaySection, PerformanceSection, PlaybackSection,
-    ProfileSection, SecuritySection, ThemeSection,
+    DevicesSection, DisplaySection, PlaybackSection, ProfileSection,
+    SecuritySection, ThemeSection,
 };
 
 use std::sync::Arc;
@@ -36,14 +37,17 @@ use iced::Task;
 
 use sections::devices::state::DeviceManagementState;
 use sections::display::DisplayState;
-use sections::performance::PerformanceState;
 use sections::playback::PlaybackState;
 use sections::theme::ThemeState;
 
 /// Desktop settings domain wrapper.
 pub struct SettingsDomain {
-    /// Current section in the unified settings sidebar.
+    /// The section that is open.
     pub current_section: state::SettingsSection,
+    /// The sizes of the panes of the settings.
+    pub panes: ferrex_player_kit::Panes,
+    /// Whether the amounts for the last percent are shown.
+    pub fine_tuning: bool,
     pub workspace: workspace::Workspace,
     pub security: state::SecurityState,
     pub profile: state::ProfileState,
@@ -58,8 +62,6 @@ pub struct SettingsDomain {
     pub display: DisplayState,
     /// Theme settings section state.
     pub theme: ThemeState,
-    /// Performance settings section state.
-    pub performance: PerformanceState,
 
     /// Authenticated user's permissions, when available.
     pub user_permissions: Option<UserPermissions>,
@@ -75,6 +77,8 @@ impl SettingsDomain {
     pub fn new(state: SettingsDomainState) -> Self {
         Self {
             current_section: state.current_section,
+            panes: Default::default(),
+            fine_tuning: false,
             workspace: Default::default(),
             security: state.security,
             profile: state.profile,
@@ -85,7 +89,6 @@ impl SettingsDomain {
             playback: state.playback,
             display: state.display,
             theme: state.theme,
-            performance: state.performance,
             user_permissions: state.user_permissions,
             auth_service: state.auth_service,
             api_service: state.api_service,
@@ -101,6 +104,7 @@ impl SettingsDomain {
             CrossDomainEvent::UserAuthenticated(_user, permissions) => {
                 self.current_section = SettingsSection::Profile;
                 self.workspace = Default::default();
+                self.security = Default::default();
                 self.subtitles = Default::default();
                 self.story = Default::default();
                 self.user_permissions = Some(permissions.clone());
@@ -108,6 +112,7 @@ impl SettingsDomain {
             }
             CrossDomainEvent::UserLoggedOut => {
                 self.workspace = Default::default();
+                self.security = Default::default();
                 self.subtitles = Default::default();
                 self.story = Default::default();
                 self.user_permissions = None;
@@ -129,7 +134,6 @@ impl std::fmt::Debug for SettingsDomain {
             .field("playback", &self.playback)
             .field("display", &self.display)
             .field("theme", &self.theme)
-            .field("performance", &self.performance)
             .field("user_permissions", &self.user_permissions)
             .field("auth_service", &"AuthService(..)")
             .field("api_service", &"ApiClientAdapter(..)")

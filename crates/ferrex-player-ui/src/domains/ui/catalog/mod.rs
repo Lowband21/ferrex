@@ -1,11 +1,15 @@
-//! Personal libraries share the shell's picker, grid and admin forms. Title,
-//! artwork and player state stay with the selected library's current grant.
+//! Personal libraries share the shell's picker and grid. Their owners look
+//! after them on a page of the settings. Title, artwork and player state stay
+//! with the selected library's current grant.
+mod page;
 pub(crate) mod playback;
 mod view;
 mod viewing;
 use super::{messages::UiMessage, types::ViewState};
 use super::{shell_ui::Scope, views::library_surface::ViewMode};
-use crate::domains::auth::permissions::StatePermissionExt;
+use crate::domains::{
+    auth::permissions::StatePermissionExt, settings::SettingsSection,
+};
 use crate::{
     common::messages::{
         ContentTaskAuthority, DomainMessage, DomainUpdateResult,
@@ -21,6 +25,7 @@ use ferrex_presentation::catalog::{
     CatalogAction, CatalogNavigation, CatalogRoute, catalog_action,
 };
 use iced::{Subscription, Task, widget::image};
+pub(crate) use page::{details, has_page, new_library, page};
 pub(crate) use playback::remote_item;
 use std::{
     collections::HashMap,
@@ -29,9 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-pub(crate) use view::{
-    browse_targets, folders, library_content, management_rows,
-};
+pub(crate) use view::{browse_targets, library_content};
 
 const WINDOW: u16 = 12;
 const CHECK_EVERY: Duration = Duration::from_secs(4);
@@ -68,13 +71,20 @@ struct Surface {
     managing: bool,
     registering: bool,
     reviewing: bool,
+    name: String,
     parent: String,
     sources: Vec<CatalogSource>,
     roots: Vec<String>,
     query: String,
+    /// The user name somebody looked for, or nothing for all who may watch,
+    /// and whether the server has answered.
+    asked: String,
+    answered: bool,
     people: Vec<CatalogRecipient>,
     notice: Option<String>,
     busy: bool,
+    /// The last request did more than read.
+    changing: bool,
     replay: bool,
     play_on_open: bool,
     last_check: Instant,
@@ -106,15 +116,19 @@ impl Surface {
             managing: false,
             registering: false,
             reviewing: false,
+            name: String::new(),
             parent: String::new(),
             sources: vec![],
             roots: vec![],
             query: String::new(),
+            asked: String::new(),
+            answered: false,
             people: vec![],
             notice: None,
             replay: false,
             play_on_open: false,
             busy: false,
+            changing: false,
             last_check: Instant::now(),
         }
     }
@@ -165,6 +179,15 @@ impl Surface {
         };
         self.folders.iter().find(|s| s.id == id)
     }
+    /// Whether somebody is about to add a library.
+    fn creating(&self) -> bool {
+        matches!(self.nav.visit().route, CatalogRoute::Create)
+    }
+    /// A search for new videos or a change is on its way. Its answer should
+    /// find the page it belongs to.
+    fn occupied(&self) -> bool {
+        self.busy && self.changing
+    }
     fn session(&self) -> Option<&CatalogSession> {
         self.session.as_ref()
     }
@@ -176,6 +199,7 @@ impl Surface {
         self.previous.clear();
         self.next = None;
         self.people.clear();
+        self.answered = false;
         self.sources.clear();
     }
     fn reset(&mut self) {
@@ -183,6 +207,7 @@ impl Surface {
         self.clear_page();
         self.grid_pages.clear();
         self.grid = view::fresh_grid();
+        self.name.clear();
         self.parent.clear();
         self.roots.clear();
         self.query.clear();
@@ -201,6 +226,9 @@ impl Surface {
     fn request(&mut self, call: CatalogCall) -> Task<DomainMessage> {
         self.reviewing = false;
         self.busy = true;
+        self.changing = call
+            .request(&self.grant)
+            .is_ok_and(|request| !request.read_only);
         self.nav.refresh();
         self.last_check = Instant::now();
         let token = self.token();
@@ -233,7 +261,9 @@ impl Surface {
                 self.session()?.page(&library, WINDOW).ok()?
             }
             CatalogRoute::Sharing { library } => {
-                self.session()?.people(&library, &self.query).ok()?
+                self.asked = self.query.trim().to_owned();
+                self.answered = false;
+                self.session()?.people(&library, &self.asked).ok()?
             }
             CatalogRoute::Create => {
                 self.session()?.folders(&self.parent).ok()?
@@ -261,14 +291,20 @@ impl Surface {
     }
     fn action(&mut self, command: Action) -> Option<Task<DomainMessage>> {
         use Action::*;
-        if self.registering || self.busy && !matches!(command, Back) {
+        let free = match command {
+            Name(_) | Username(_) | Back => true,
+            // Whoever goes on need not wait for what is only being read.
+            New | People(_) | Find => !self.occupied(),
+            _ => !self.busy,
+        };
+        if self.registering || !free {
             return Some(Task::none());
         }
         let share_editor = matches!(command, People(_));
         let play_on_open = matches!(command, PlayTitle(_));
         let call = match command {
             Back => {
-                if self.managing {
+                if self.managing || self.creating() {
                     self.reset();
                     return Some(Task::none());
                 }
@@ -276,8 +312,6 @@ impl Surface {
                 self.clear_page();
                 self.notice = None;
                 self.query.clear();
-                self.roots.clear();
-                self.parent.clear();
                 if matches!(self.nav.visit().route, CatalogRoute::Titles { .. })
                     && !self.grid_pages.is_empty()
                 {
@@ -313,15 +347,18 @@ impl Surface {
                 }
                 return Some(Task::none());
             }
-            Register(name)
-                if self.controls.create
-                    && matches!(
-                        self.nav.visit().route,
-                        CatalogRoute::Create
-                    ) =>
-            {
-                let call =
-                    self.session()?.create(&name, self.roots.clone()).ok()?;
+            New => {
+                self.reset();
+                return self.visit(CatalogRoute::Create);
+            }
+            Name(name) => {
+                self.name = name;
+                return Some(Task::none());
+            }
+            Register if self.controls.create && self.creating() => {
+                let session = self.session()?;
+                let name = self.name.trim();
+                let call = session.create(name, self.roots.clone()).ok()?;
                 self.registering = true;
                 call
             }
@@ -453,9 +490,11 @@ pub enum Action {
     Back,
     Refresh,
     Layout(ViewMode),
+    New,
+    Name(String),
     Parent(String),
     Choose(String),
-    Register(String),
+    Register,
     Scan(String),
     People(String),
     Username(String),
@@ -538,7 +577,7 @@ pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     if state.catalog.pending.is_some()
         || state.catalog.surface.as_ref().is_some_and(|s| {
             s.session.is_some()
-                && (admin(state)
+                && (on_page(state)
                     || (matches!(
                         state.domains.ui.state.view,
                         ViewState::Library
@@ -615,114 +654,42 @@ pub(crate) fn libraries(
         })
 }
 
-fn admin(state: &State) -> bool {
-    matches!(
-        state.domains.ui.state.view,
-        ViewState::UserSettings | ViewState::LibraryManagement
-    ) && state.domains.settings.current_section
-        == crate::domains::settings::SettingsSection::Libraries
-        && state.permission_checker().can_view_library_settings()
-}
-
-pub(crate) fn can_create(state: &State) -> bool {
-    admin(state)
-        && state
-            .permission_checker()
-            .has_permission("libraries:create")
-        && state.permission_checker().can_scan_libraries()
-        && active(state).is_some_and(|s| s.controls.create)
-}
-
-pub(crate) const PERSONAL: &str = "PersonalVideos";
-
-pub(crate) fn registering(state: &State) -> bool {
-    active(state).is_some_and(|s| s.registering)
-}
-
-pub(crate) fn can_submit(state: &State) -> bool {
-    can_create(state)
-        && state
-            .domains
-            .library
-            .state
-            .library_form_data
-            .as_ref()
-            .is_some_and(|form| !form.name.trim().is_empty())
-        && active(state).is_some_and(|s| {
-            !s.busy
-                && !s.roots.is_empty()
-                && matches!(s.nav.visit().route, CatalogRoute::Create)
+/// Libraries of one's own that this device may look after.
+fn own(state: &State) -> impl Iterator<Item = &CatalogFolder> {
+    let owned = active(state).map(|s| &s.controls.owned);
+    libraries(state)
+        .map(|(_, folder)| folder)
+        .filter(move |folder| {
+            owned.is_some_and(|owned| owned.contains(&folder.id))
         })
 }
 
-pub(crate) fn personal_form(state: &State) -> bool {
-    state
-        .domains
-        .library
-        .state
-        .library_form_data
-        .as_ref()
-        .is_some_and(|form| !form.editing && form.library_type == PERSONAL)
+/// The page of the settings for personal videos is open.
+fn on_page(state: &State) -> bool {
+    matches!(state.domains.ui.state.view, ViewState::UserSettings)
+        && state.domains.settings.current_section
+            == SettingsSection::PersonalVideos
 }
 
-pub(crate) fn form_type(
-    state: &mut State,
-    kind: &str,
-) -> Option<Task<DomainMessage>> {
-    if state.domains.settings.workspace.busy {
-        return Some(Task::none());
-    }
-    let personal = kind == PERSONAL;
-    if personal
-        && (!can_create(state)
-            || !state
-                .domains
-                .library
-                .state
-                .library_form_data
-                .as_ref()
-                .is_some_and(|form| !form.editing))
-    {
-        return Some(Task::none());
-    }
-    let surface = state.catalog.surface.as_mut()?;
-    if surface.registering {
-        return Some(Task::none());
-    }
-    if matches!(surface.nav.visit().route, CatalogRoute::Create) {
-        if personal {
-            return Some(Task::none());
-        }
-        surface.reset();
-    }
-    if !personal {
-        return None;
-    }
-    let form = state.domains.library.state.library_form_data.as_mut()?;
-    form.library_type = kind.into();
-    state.domains.library.state.library_form_errors.clear();
-    surface.reset();
-    surface.visit(CatalogRoute::Create)
+fn may_create(state: &State) -> bool {
+    let rights = state.permission_checker();
+    rights.has_permission("libraries:create")
+        && rights.can_scan_libraries()
+        && active(state).is_some_and(|s| s.controls.create)
 }
 
-pub(crate) fn submit_form(state: &mut State) -> DomainUpdateResult {
-    let Some(form) = state.domains.library.state.library_form_data.as_ref()
-    else {
-        return none();
-    };
-    let Some(s) = active(state) else {
-        return none();
-    };
-    if !can_submit(state) || !personal_form(state) {
-        return none();
-    }
-    update(
-        state,
-        Message::Click(
-            s.token(),
-            Action::Register(form.name.trim().to_string()),
-        ),
-    )
+fn can_create(state: &State) -> bool {
+    on_page(state) && may_create(state)
+}
+
+fn can_submit(state: &State) -> bool {
+    can_create(state)
+        && active(state).is_some_and(|s| {
+            !s.busy
+                && s.creating()
+                && !s.name.trim().is_empty()
+                && !s.roots.is_empty()
+        })
 }
 
 /// Keep the shell's ordinary Browse destination and Back stack. No private
@@ -804,7 +771,8 @@ pub(crate) fn handles_back(state: &State) -> bool {
         CatalogRoute::Detail { .. } | CatalogRoute::Children { .. } => {
             visible(state)
         }
-        CatalogRoute::Sharing { .. } => admin(state),
+        CatalogRoute::Sharing { .. } => on_page(state),
+        CatalogRoute::Create => on_page(state) && !s.registering,
         _ => false,
     })
 }
@@ -813,7 +781,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     if state.catalog.surface.as_ref().is_some_and(|s| {
         !s.attached(state) || (s.session.is_some() && !s.current(state))
     }) {
-        let task = retire(state);
+        let task = playback::revoke(state);
         return Task::batch([task, discover(state)]);
     }
     if state.catalog.surface.is_none() {
@@ -845,13 +813,7 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     {
         return play;
     }
-    let settings = admin(state);
-    let in_settings = matches!(
-        ui.view,
-        ViewState::UserSettings | ViewState::LibraryManagement
-    );
-    let form = personal_form(state);
-    let restore_form = settings && form && can_create(state);
+    let on_page = on_page(state);
     let selected =
         state.domains.ui.state.scope.lib_id().filter(|_| {
             matches!(state.domains.ui.state.view, ViewState::Library)
@@ -876,19 +838,8 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
     let Some(s) = state.catalog.surface.as_mut() else {
         return play;
     };
-    // Switching settings sections preserves the form draft. After leaving
-    // Settings entirely the shell may still own the name and type, but the
-    // source list must be read again under the current grant.
-    if restore_form && !matches!(s.nav.visit().route, CatalogRoute::Create) {
-        s.reset();
-        let folders = s.visit(CatalogRoute::Create).unwrap_or_default();
-        return Task::batch([play, folders]);
-    }
     let retained = matches!(s.nav.visit().route, CatalogRoute::Libraries)
-        || (s.managing && settings && !form)
-        || (in_settings
-            && form
-            && matches!(s.nav.visit().route, CatalogRoute::Create));
+        || (on_page && (s.managing || s.creating()));
     if !retained {
         s.reset();
     }
@@ -921,16 +872,6 @@ fn clear_selection(state: &mut State) {
     }
 }
 
-fn retire(state: &mut State) -> Task<DomainMessage> {
-    let form = if personal_form(state) {
-        state.domains.library.state.library_form_data = None;
-        crate::domains::settings::workspace::finish_library_form(state)
-    } else {
-        Task::none()
-    };
-    Task::batch([form, playback::revoke(state)])
-}
-
 fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
     let Some(s) = state.catalog.surface.as_mut() else {
         return none();
@@ -949,17 +890,9 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
             ))
     {
         clear_selection(state);
-        state
-            .catalog
-            .surface
-            .as_mut()
-            .expect("active controller")
-            .unavailable();
-        if personal_form(state) {
-            return crate::domains::library::update::update_library(
-                state, crate::domains::library::messages::LibraryMessage::HideLibraryForm,
-            );
-        }
+        let s = state.catalog.surface.as_mut().expect("active controller");
+        s.unavailable();
+        s.notice = Some(page::unread(error.failure).into());
         return none();
     }
     s.registering = false;
@@ -985,7 +918,7 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
                 }),
                 Duration::from_secs(5));
         }
-        return done(Task::batch([retire(state), stale(epoch)]));
+        return done(Task::batch([playback::revoke(state), stale(epoch)]));
     }
     let explanation = match error.failure {
         HistoryFailure::Conflict => {
@@ -1001,8 +934,14 @@ fn failure(state: &mut State, error: HistoryError) -> DomainUpdateResult {
             "The server could not complete this action. Refresh the library to check access."
         }
     };
+    // After a search for new videos the page goes back to who may watch.
+    let library = s.selected().filter(|_| s.managing).map(|s| s.id.clone());
+    let titles = matches!(s.nav.visit().route, CatalogRoute::Titles { .. });
+    let people = library
+        .filter(|_| titles)
+        .and_then(|library| s.visit(CatalogRoute::Sharing { library }));
     s.notice = Some(explanation.into());
-    none()
+    done(people.unwrap_or_default())
 }
 
 pub(crate) fn back(state: &mut State) -> DomainUpdateResult {
@@ -1023,7 +962,7 @@ pub(crate) fn update(
         return none();
     };
     if !s.current(state) {
-        return done(retire(state));
+        return done(playback::revoke(state));
     }
     let token = s.token();
     if let Message::Guard(id, ok) = message {
@@ -1055,44 +994,33 @@ pub(crate) fn update(
                 return done(playback::retry(state));
             }
             let allowed = match &command {
-                Action::Register(_) | Action::Choose(_) | Action::Parent(_) => {
-                    can_create(state) && personal_form(state)
-                }
+                Action::New => can_create(state),
+                Action::Name(_)
+                | Action::Register
+                | Action::Choose(_)
+                | Action::Parent(_) => can_create(state) && s.creating(),
                 Action::Scan(_) => {
-                    admin(state)
+                    on_page(state)
                         && state.permission_checker().can_scan_libraries()
                         && s.controls.scan
-                        && state
-                            .domains
-                            .library
-                            .state
-                            .library_form_data
-                            .is_none()
                 }
-                Action::People(_) => {
-                    admin(state)
-                        && state
-                            .domains
-                            .library
-                            .state
-                            .library_form_data
-                            .is_none()
-                }
+                Action::People(_) => on_page(state),
                 Action::Find | Action::Username(_) | Action::Share(_) => {
-                    admin(state)
+                    on_page(state)
                         && s.managing
                         && matches!(
                             s.nav.visit().route,
                             CatalogRoute::Sharing { .. }
                         )
                 }
+                // The server did not name the libraries. It is asked again.
+                Action::Refresh if s.session.is_none() => on_page(state),
                 Action::Refresh
                 | Action::Next
                 | Action::Previous
                 | Action::Back => {
                     visible(state)
-                        || (admin(state)
-                            && (s.managing || personal_form(state)))
+                        || (on_page(state) && (s.managing || s.creating()))
                 }
                 _ => visible(state),
             };
@@ -1157,6 +1085,8 @@ pub(crate) fn update(
                         session.libraries(&s.grant),
                     ) else {
                         s.unavailable();
+                        let words = page::unread(HistoryFailure::Protocol);
+                        s.notice = Some(words.into());
                         return none();
                     };
                     if checking
@@ -1229,47 +1159,50 @@ pub(crate) fn update(
                         CatalogManaged::Created { .. } => {
                             let epoch = s.authority.authority.epoch;
                             s.unavailable();
-                            let finish = crate::domains::library::update::update_library(
-                                state, crate::domains::library::messages::LibraryMessage::HideLibraryForm,
+                            state.domains.ui.state.toast_manager.push(
+                                super::feedback_ui::ToastNotification::success(
+                                    "The library is added. Open it and press \
+                                     “Look for new videos”.",
+                                ),
+                                Duration::from_secs(5),
                             );
-                            state.domains.library.state.library_form_success =
-                                Some(
-                                    "Library created. Checking library access…"
-                                        .to_string(),
-                                );
-                            return done(Task::batch([
-                                finish.task,
-                                stale(epoch),
-                            ]));
+                            return done(stale(epoch));
                         }
                         CatalogManaged::Folders { parent, entries } => {
                             s.parent = parent;
                             s.sources = entries
                         }
                         CatalogManaged::People { entries, .. } => {
-                            s.people = entries
+                            s.people = entries;
+                            s.answered = true;
                         }
-                        CatalogManaged::Shared { shared, .. } => {
-                            s.people.clear();
+                        CatalogManaged::Shared {
+                            account_id, shared, ..
+                        } => {
+                            // The rows keep their places, and with them the
+                            // keyboard, until the list comes again.
+                            for person in &mut s.people {
+                                if person.account_id == account_id {
+                                    person.shared = shared;
+                                }
+                            }
                             s.notice = Some(
                                 if shared {
-                                    "Access granted."
+                                    "They may watch now."
                                 } else {
-                                    "Access revoked."
+                                    "They may no longer watch."
                                 }
                                 .into(),
                             );
                             return done(s.on_route().unwrap_or_default());
                         }
                         CatalogManaged::Scanned { report, .. } => {
-                            s.notice = Some(format!(
-                                "Scan finished. {} new or changed · {} unchanged · {} unavailable · {} skipped · {} warnings",
-                                report.published,
-                                report.unchanged,
-                                report.unavailable,
-                                report.quarantined,
-                                report.warnings
-                            ));
+                            let library = s.selected().map(|s| s.id.clone());
+                            let people = library.and_then(|library| {
+                                s.visit(CatalogRoute::Sharing { library })
+                            });
+                            s.notice = Some(page::said(&report));
+                            return done(people.unwrap_or_default());
                         }
                     }
                 }
@@ -1322,7 +1255,7 @@ pub(crate) fn update(
                 return none();
             }
             let epoch = s.authority.authority.epoch;
-            done(Task::batch([retire(state), stale(epoch)]))
+            done(Task::batch([playback::revoke(state), stale(epoch)]))
         }
         Message::Tick
             if !s.busy

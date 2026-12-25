@@ -130,8 +130,8 @@ pub struct UIDomainState {
     pub scaled_layout: ScaledLayout,
     /// Preview value during slider drag (not applied to UI until release)
     pub scale_slider_preview: Option<f32>,
-    /// Text input value for manual scale entry
-    pub scale_text_input: String,
+    /// The size in percent that somebody types. It counts with Enter.
+    pub scale_typed: Option<String>,
 
     pub expanded_shows: HashSet<String>,
     pub hovered_media_id: Option<PosterInstanceKey>,
