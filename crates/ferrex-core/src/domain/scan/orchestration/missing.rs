@@ -7,8 +7,9 @@
 //! missing after the grace period is tombstoned, unless its library root is
 //! unreachable (an unmounted share must not empty the catalog).
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::iter;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -235,29 +236,75 @@ async fn on_disk(path: &str) -> OnDisk {
     }
 }
 
-/// A file outside every library root may be tombstoned. A file under a root
-/// that cannot be listed, or lists nothing, waits: the share may be unmounted.
+/// What the folder of a library says while files settle.
+#[derive(Debug)]
+struct Root {
+    /// The folder as somebody entered it.
+    entered: PathBuf,
+    /// The folder without links, which files are named after. Nobody knows it
+    /// while a link leads nowhere.
+    real: Option<PathBuf>,
+    /// Whether it lists something. An unmounted share leaves an empty folder.
+    filled: bool,
+}
+
+impl Root {
+    async fn ask(folder: &str) -> Self {
+        let filled = match tokio::fs::read_dir(folder).await {
+            Ok(mut entries) => {
+                matches!(entries.next_entry().await, Ok(Some(_)))
+            }
+            Err(_) => false,
+        };
+        Self {
+            entered: folder.into(),
+            real: tokio::fs::canonicalize(folder).await.ok(),
+            filled,
+        }
+    }
+
+    /// The name of this folder that the path of a file begins with, if the
+    /// file is from here.
+    fn around(&self, file: &Path) -> Option<&Path> {
+        let mut names = iter::once(&self.entered).chain(&self.real);
+        names
+            .find(|name| file.starts_with(name))
+            .map(PathBuf::as_path)
+    }
+}
+
+/// Every folder is asked only once while files settle.
+async fn ask_once<'a>(
+    roots: &'a mut HashMap<String, Root>,
+    folder: &str,
+) -> &'a Root {
+    match roots.entry(folder.to_owned()) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(new) => new.insert(Root::ask(folder).await),
+    }
+}
+
+/// A file under a root that cannot be listed, or lists nothing, waits: the
+/// share may be unmounted. A file outside every library root may be tombstoned,
+/// but not while one of them is a link that leads nowhere. The file could be
+/// from there.
 async fn root_reachable(
     file: &MissingMediaFile,
-    cache: &mut HashMap<String, bool>,
+    roots: &mut HashMap<String, Root>,
 ) -> bool {
     let path = Path::new(&file.path_norm);
-    let Some(root) = file
-        .library_roots
-        .iter()
-        .find(|root| path.starts_with(Path::new(root.as_str())))
-    else {
-        return true;
-    };
-    if let Some(reachable) = cache.get(root) {
-        return *reachable;
+    let (mut inside, mut unknown) = (false, false);
+    for folder in &file.library_roots {
+        let root = ask_once(roots, folder).await;
+        if root.around(path).is_some() {
+            if !root.filled {
+                return false;
+            }
+            inside = true;
+        }
+        unknown |= root.real.is_none();
     }
-    let reachable = match tokio::fs::read_dir(root).await {
-        Ok(mut entries) => matches!(entries.next_entry().await, Ok(Some(_))),
-        Err(_) => false,
-    };
-    cache.insert(root.clone(), reachable);
-    reachable
+    inside || !unknown
 }
 
 #[cfg(test)]
@@ -339,6 +386,52 @@ mod tests {
             library_roots: vec![root.to_string_lossy().into_owned()],
             current_file_of_movie: None,
         }
+    }
+
+    /// Which of these files have left their library when the grace period is
+    /// over.
+    #[cfg(unix)]
+    async fn leave<const N: usize>(all: [MissingMediaFile; N]) -> [bool; N] {
+        let files = Arc::new(MemoryFiles::default());
+        let listed = all.iter().map(|file| (file.clone(), true));
+        files.files.lock().await.extend(listed);
+        let grace = std::time::Duration::from_secs(15 * 60);
+        let settler = MissingMediaSettler::new(files.clone(), grace);
+        settler.settle(Utc::now()).await.unwrap();
+        let left = files.files.lock().await;
+        all.map(|file| {
+            left.iter().any(|(one, stays)| one.id == file.id && !stays)
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_library_that_is_a_link_waits_for_its_share() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let long_ago = Utc::now() - Duration::hours(1);
+        let gone_from = |place: &str| {
+            let link = home.join(format!("Link to {place}"));
+            std::os::unix::fs::symlink(home.join(place), &link).unwrap();
+            MissingMediaFile {
+                library_roots: vec![link.to_string_lossy().into_owned()],
+                ..missing(&home.join(place), "Movie/gone.mkv", long_ago)
+            }
+        };
+        std::fs::create_dir(home.join("unmounted")).unwrap();
+        std::fs::create_dir_all(home.join("mounted/Other Movie")).unwrap();
+        let deleted = gone_from("mounted");
+        let taken_out = MissingMediaFile {
+            library_roots: deleted.library_roots.clone(),
+            ..missing(&home.join("elsewhere"), "Movie/gone.mkv", long_ago)
+        };
+        let files = [
+            gone_from("unmounted"),
+            gone_from("nowhere"),
+            deleted,
+            taken_out,
+        ];
+        assert_eq!(leave(files).await, [false, false, true, true]);
     }
 
     #[tokio::test]
