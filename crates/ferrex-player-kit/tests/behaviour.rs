@@ -188,6 +188,24 @@ fn a_seam_works_with_the_keyboard_alone() {
     assert_eq!(key(&mut app, Named::Enter, NONE), 200.0);
 }
 
+#[test]
+fn tab_goes_past_a_pane_that_is_folded_away() {
+    let mut stage = Stage::new(1000.0, 400.0);
+    let mut app = Panels::new();
+    let mut reached = |app: &Panels| {
+        stage.operate(app.view(), focus::next::<()>());
+        stage.key(app.view(), Named::Enter, NONE)
+    };
+    assert_eq!(reached(&app), [Panel::Left]);
+    assert!(matches!(reached(&app)[..], [Panel::Pane(_)]));
+    assert_eq!(reached(&app), [Panel::Right]);
+    app.panes.collapse(&LIST, true);
+    // The seam stays, which is the way to open it again.
+    assert!(matches!(reached(&app)[..], [Panel::Pane(_)]));
+    assert_eq!(reached(&app), [Panel::Right]);
+    assert!(matches!(reached(&app)[..], [Panel::Pane(_)]));
+}
+
 /// Details on the right, 334 units wide.
 const DETAILS: Seam = inspector_seam("details");
 
@@ -599,6 +617,36 @@ fn details_become_a_sheet_that_escape_closes_in_a_narrow_window() {
     stage.point(view(900.0), 300.0, 15.0);
     stage.press(view(900.0));
     assert_eq!(stage.release(view(900.0)), [Said::Row]);
+}
+
+#[test]
+fn tab_goes_past_what_lies_below_a_sheet() {
+    let panes = Panes::default();
+    let view = |width: f32| -> Element<'_, Said> {
+        let kit = kit();
+        let room = Room::new(&kit, Size::new(width, 600.0));
+        let near = action(&kit, "Near").on_press(Said::Row);
+        let far = action(&kit, "Far").on_press(Said::Inner);
+        let main = row![near, Space::new().width(Length::Fill), far];
+        let details = action(&kit, "Delete").on_press(Said::Cancel);
+        let seam = inspector_seam("inspector");
+        workbench(&kit, room, &panes, |_| Said::Pane, "page", main)
+            .inspector(seam, details, Said::Close)
+            .into()
+    };
+    let mut stage = Stage::new(1200.0, 600.0);
+    let mut reaches = |width: f32, all: &[Said]| {
+        stage.reset(Size::new(width, 600.0));
+        for _ in 0..2 {
+            for one in all {
+                stage.operate(view(width), focus::next::<()>());
+                let said = stage.key(view(width), Named::Enter, NONE);
+                assert_eq!(said, std::slice::from_ref(one), "{width}");
+            }
+        }
+    };
+    reaches(1200.0, &[Said::Row, Said::Inner, Said::Pane, Said::Cancel]);
+    reaches(900.0, &[Said::Row, Said::Close, Said::Cancel]);
 }
 
 /// A page with a field, whose value may be wrong, waiting or in the way.

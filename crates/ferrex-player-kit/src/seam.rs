@@ -15,6 +15,7 @@
 //! given: in a window too small for it, it is only shown smaller.
 
 use crate::color::mix;
+use crate::focus::Seen;
 use crate::paint::{self, Paint, Side, quad};
 use crate::press::Focus;
 use crate::tokens::{Ink, Kit, tone};
@@ -547,6 +548,19 @@ impl<'a, Message> Split<'a, Message> {
         }
     }
 
+    /// What shows of a pane. A sheet covers a part of the first one.
+    fn seen(&self, index: usize, layout: Layout<'_>) -> Rectangle {
+        let pane = layout.child(index).bounds();
+        if index == 0 && matches!(self.way, Second::Over(_)) {
+            let sheet = layout.child(1).bounds();
+            return Rectangle {
+                width: sheet.x - pane.x,
+                ..pane
+            };
+        }
+        pane
+    }
+
     /// The seam itself, between the two panes of a layout.
     fn line(&self, layout: Layout<'_>) -> Rectangle {
         let bounds = layout.bounds();
@@ -722,6 +736,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Split<'_, Message> {
         operation: &mut dyn Operation,
     ) {
         let line = self.line(layout);
+        let seen = [0, 1].map(|index| self.seen(index, layout));
         let (movable, way) = (self.movable(), self.way);
         let Tree {
             state, children, ..
@@ -746,7 +761,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Split<'_, Message> {
                     tree,
                     layout.child(index).child(0),
                     renderer,
-                    operation,
+                    &mut Seen::new(operation, seen[index]),
                 );
             }
         });

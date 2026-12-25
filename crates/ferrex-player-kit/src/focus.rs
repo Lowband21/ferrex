@@ -5,7 +5,7 @@
 //! not. [`arrows`] lets the arrow keys walk through a list or a rail.
 
 use iced::advanced::widget::operation::{
-    Focusable, Outcome, Scrollable, scrollable::AbsoluteOffset,
+    Focusable, Outcome, Scrollable, TextInput, scrollable::AbsoluteOffset,
 };
 use iced::advanced::widget::{Id, Operation, Tree, tree};
 use iced::advanced::{
@@ -13,6 +13,7 @@ use iced::advanced::{
 };
 use iced::keyboard::{self, Key, key::Named};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use std::any::Any;
 
 /// Moves the keyboard to the next control and scrolls it into view. After the
 /// last one comes the first.
@@ -304,6 +305,121 @@ impl<T: Send + 'static> Operation<T> for Scroll {
             });
         }
         self.at += 1;
+    }
+}
+
+/// Lets an operation into a pane without the controls that nobody can see
+/// there, because the pane is folded away or something lies over it.
+///
+/// What can be scrolled into view counts as seen. A control that already has
+/// the keyboard is let through, so that Tab goes on from there.
+pub(crate) struct Seen<'a> {
+    operation: &'a mut dyn Operation,
+    /// What shows, in the measures of the content it is asked about.
+    part: Rectangle,
+    /// The same for the area that announced itself last.
+    entering: Option<Rectangle>,
+}
+
+impl<'a> Seen<'a> {
+    pub(crate) fn new(
+        operation: &'a mut dyn Operation,
+        part: Rectangle,
+    ) -> Self {
+        Self {
+            operation,
+            part,
+            entering: None,
+        }
+    }
+}
+
+impl Operation for Seen<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        // An area announces itself right before it lets us into its content.
+        let part = self.entering.take().unwrap_or(self.part);
+        self.operation.traverse(&mut |operation| {
+            operate(&mut Seen::new(operation, part));
+        });
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        self.operation.container(id, bounds);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        offset: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        self.entering = Some(shown(self.part, bounds, content));
+        self.operation
+            .scrollable(id, bounds, content, offset, state);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        if state.is_focused() || self.part.intersects(&bounds) {
+            self.operation.focusable(id, bounds, state);
+        }
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn TextInput,
+    ) {
+        // An input announces itself here first and as focusable second. Both
+        // belong together.
+        if self.part.intersects(&bounds) {
+            self.operation.text_input(id, bounds, state);
+        }
+    }
+
+    fn text(&mut self, id: Option<&Id>, bounds: Rectangle, text: &str) {
+        self.operation.text(id, bounds, text);
+    }
+
+    fn custom(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn Any,
+    ) {
+        self.operation.custom(id, bounds, state);
+    }
+}
+
+/// What an area can show of its content, while only a part of everything
+/// around it shows.
+fn shown(part: Rectangle, area: Rectangle, content: Rectangle) -> Rectangle {
+    let Some(part) = part.intersection(&area) else {
+        return Rectangle::with_size(Size::ZERO);
+    };
+    // Along the way it scrolls, all of the content can come into view.
+    let (x, width) = if content.width > area.width {
+        (content.x, content.width)
+    } else {
+        (part.x, part.width)
+    };
+    let (y, height) = if content.height > area.height {
+        (content.y, content.height)
+    } else {
+        (part.y, part.height)
+    };
+    Rectangle {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
@@ -654,5 +770,22 @@ mod tests {
         // The last row is at the very end, never beyond it.
         assert_eq!(revealed(area(0.0), row(24.0)).y, 800.0);
         assert_eq!(revealed(area(800.0), row(0.0)).y, 0.0);
+    }
+
+    #[test]
+    fn what_can_be_scrolled_into_view_counts_as_seen() {
+        let place = |x, y, width, height| {
+            Rectangle::new(Point::new(x, y), Size::new(width, height))
+        };
+        // A sheet covers all but the left 300 pixels of the pane.
+        let pane = place(0.0, 0.0, 300.0, 600.0);
+        let area = place(0.0, 100.0, 800.0, 500.0);
+        let long = place(0.0, 100.0, 800.0, 3000.0);
+        assert_eq!(shown(pane, area, long), place(0.0, 100.0, 300.0, 3000.0));
+        // It is short enough and stands still.
+        assert_eq!(shown(pane, area, area), place(0.0, 100.0, 300.0, 500.0));
+        // Nothing of the area shows, so nothing in it can.
+        let folded = place(0.0, 0.0, 0.0, 600.0);
+        assert_eq!(shown(folded, area, long).size(), Size::ZERO);
     }
 }
