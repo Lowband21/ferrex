@@ -123,7 +123,7 @@ fn settings(out: &mut String, settings: &Settings) {
             Origin::Set => "the console",
         };
         any = true;
-        let _ = if setting.kind.is_secret() {
+        let _ = if setting.is_private() {
             writeln!(out, "{} is set, from {from}", setting.key)
         } else {
             let value = settings.value(setting);
@@ -249,6 +249,33 @@ fn address(text: &str) -> Option<(usize, IpAddr, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_settings::{Declared, Layer, Value};
+
+    #[test]
+    fn a_private_setting_is_only_known_to_be_there() {
+        let mut set = Layer::default();
+        for (setting, value) in [
+            (catalog::metadata::REGION.setting(), Value::from("DE")),
+            (
+                catalog::network::ADDRESS.setting(),
+                Value::from("https://muellers.example"),
+            ),
+            (
+                catalog::remote::ADDRESSES.setting(),
+                Value::List(vec!["muellers.example:33111".into()]),
+            ),
+        ] {
+            set.set(setting, Some(value));
+        }
+        let mut out = String::new();
+        settings(&mut out, &Settings::new(Declared::default(), set));
+        assert_eq!(
+            out,
+            "metadata.region = DE, from the console\n\
+             network.address is set, from the console\n\
+             remote.addresses is set, from the console\n"
+        );
+    }
 
     #[test]
     fn nobody_is_named() {

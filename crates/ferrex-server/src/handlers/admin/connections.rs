@@ -1,6 +1,7 @@
 //! Other programs that work with the server.
 
 use crate::infra::{
+    address,
     app_state::AppState,
     author::unrecorded,
     config::store::Author,
@@ -243,9 +244,10 @@ pub async fn try_target(
     Json(trial): Json<Trial>,
 ) -> Answer {
     let Trial { id, target } = trial;
+    let address = address::web(&state.settings());
     state
         .connections()
-        .try_target(id.as_deref(), target)
+        .try_target(id.as_deref(), target, address.as_deref())
         .await?;
     read(State(state), reader).await
 }
@@ -271,7 +273,7 @@ fn found_at(state: &AppState, asked: &Parts) -> Option<String> {
     let host = host.or_else(|| Some(asked.uri.authority()?.as_str()))?;
     // For another machine, this name is that machine itself.
     let url = url::Url::parse(&format!("http://{host}")).ok()?;
-    if programs::means_itself(&url) {
+    if address::means_itself(&url) {
         return None;
     }
     let proxy = state.config().security.trust_proxy_headers;
@@ -279,7 +281,7 @@ fn found_at(state: &AppState, asked: &Parts) -> Option<String> {
     let scheme = match secure {
         Some(scheme) if scheme == "https" => "https",
         Some(_) => "http",
-        None => programs::scheme(state),
+        None => address::scheme(state),
     };
     Some(format!("{scheme}://{host}"))
 }

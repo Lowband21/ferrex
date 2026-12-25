@@ -28,12 +28,12 @@ These are the most commonly used variables. See `.env.example` for the authorita
 
 - `TMDB_API_KEY` – Required for metadata lookups.
 - `SERVER_HOST` / `SERVER_PORT` – Bind address and port (defaults: `0.0.0.0` / `3000`).
-- `FERREX_SERVER_URL` – The URL clients use to reach the server (e.g., `http://localhost:3000`).
+- `FERREX_SERVER_URL` – Where browsers on other devices reach the server, such as `https://films.example.org`. It is an older name of the setting `network.address`. `http://localhost:3000` and its like count as not set.
 - `DATABASE_URL` – Postgres connection URL (host/local use) plus `DATABASE_URL_CONTAINER` for in-container commands. Any PostgreSQL from version 15 on works.
 - `FERREX_POSTGRES_BIN` – The folder with PostgreSQL's programs. Without `DATABASE_URL`, the server runs a database of its own with them, in its own folder. The packages and the development shells set it.
 - `RUST_LOG` – Server logging filter, e.g. `sqlx=trace,ferrex=debug`.
 - TLS options – Paths can be provided via env (if you terminate TLS at the app). If you use a reverse proxy, terminate TLS there instead.
-- Player URL – Run the player against a custom server with `FERREX_SERVER_URL=https://host:port`.
+- Player URL – The desktop app reads the same name from its own environment. Run it against a custom server with `FERREX_SERVER_URL=https://host:port`.
 
 ## Direct remote access
 

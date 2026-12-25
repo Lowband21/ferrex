@@ -3,10 +3,11 @@
 use anyhow::Result;
 use axum::http::StatusCode;
 use console::{Console, data};
+use ferrex_console::health::HEALTH;
 use ferrex_model::playback::conversion::ConversionLimits;
 use ferrex_server::infra::{config::store::Store, settings::moved};
 use ferrex_settings::{
-    catalog::scanning::WATCH_EVERY,
+    catalog::{network::ADDRESS, scanning::WATCH_EVERY},
     wire::{self, CheckAnswer, HistoryEntry, SettingsView},
 };
 use serde_json::{Value, json};
@@ -74,6 +75,30 @@ async fn a_change_is_checked_saved_and_undone(pool: PgPool) -> Result<()> {
     let undone: SettingsView = data(undone.json());
     assert_eq!(setting(&undone, EVERY).set, None);
     assert!(undone.waiting.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn phones_hear_where_a_browser_finds_the_console(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    for (entered, told) in [
+        ("", None),
+        (
+            "https://films.example.org/",
+            Some("https://films.example.org"),
+        ),
+        ("http://localhost:3000", None),
+    ] {
+        let change = json!({"key": ADDRESS.name(), "value": entered});
+        let change = json!({"changes": [change]});
+        let (status, body) = console.change(change).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let health: Value = console.get(HEALTH).await;
+        let address = health.get("address").and_then(Value::as_str);
+        assert_eq!(address, told, "{entered:?}");
+    }
     Ok(())
 }
 

@@ -43,7 +43,6 @@ let
     # Server
     SERVER_HOST = cfg.host;
     SERVER_PORT = toString cfg.port;
-    FERREX_SERVER_URL = cfg.serverUrl;
     FERREX_DIRECT_ENABLED = lib.boolToString cfg.direct.enable;
     FERREX_DIRECT_BIND = "${if lib.hasInfix ":" cfg.direct.host then "[${cfg.direct.host}]" else cfg.direct.host}:${toString cfg.direct.port}";
     FERREX_DIRECT_KEY_FILE = "/var/lib/ferrex/direct/identity.json";
@@ -81,6 +80,9 @@ let
     # TMDB
     TMDB_LANG = cfg.tmdb.lang;
     TMDB_REGION = cfg.tmdb.region;
+  }
+  // lib.optionalAttrs (cfg.serverUrl != null) {
+    FERREX_SERVER_URL = cfg.serverUrl;
   }
   // lib.optionalAttrs (cfg.database.adminUrl != null) {
     DATABASE_URL_ADMIN = cfg.database.adminUrl;
@@ -179,10 +181,14 @@ in
     };
 
     serverUrl = lib.mkOption {
-      type = lib.types.str;
-      default = "http://localhost:${toString cfg.port}";
-      defaultText = lib.literalExpression ''"http://localhost:''${toString cfg.port}"'';
-      description = "Public URL clients use to reach this server (FERREX_SERVER_URL).";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://films.example.org";
+      description = ''
+        Where a browser on another device finds this server. Phone apps and
+        messages lead to the console there. It is the setting
+        `network.address`, so the console can change it.
+      '';
     };
 
     direct = {

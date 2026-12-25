@@ -764,15 +764,14 @@ impl Desk {
         need: &Need,
     ) -> Option<(health::Remedy, &'static str)> {
         let remedy = need.remedy.clone()?;
-        let there = match remedy {
-            health::Remedy::OpenPlayback => Some(Page::Playback),
-            health::Remedy::OpenJobs => Some(Page::Jobs),
-            health::Remedy::OpenBackups => Some(Page::Backups),
-            health::Remedy::OpenReview => Some(Page::Review),
-            health::Remedy::OpenConnections { .. } => Some(Page::Connections),
-            _ => None,
-        };
-        let word = remedy.word().filter(|_| there != Some(self.page()))?;
+        // Those lead to one of many things on their page.
+        let leads_further = matches!(
+            remedy,
+            health::Remedy::OpenSetting { .. }
+                | health::Remedy::OpenLibrary { .. }
+        );
+        let is_there = !leads_further && remedy.page() == Some(self.page());
+        let word = remedy.word().filter(|_| !is_there)?;
         self.may(&Message::Remedy(remedy.clone()))
             .then_some((remedy, word))
     }
@@ -1505,6 +1504,7 @@ mod tests {
         ] {
             let key = key.to_owned();
             let remedy = health::Remedy::OpenSetting { key: key.clone() };
+            assert_eq!(remedy.page(), Some(page), "messages lead there");
             desk.update(Message::Remedy(remedy));
             assert_eq!((desk.page(), desk.tab), (page, tab), "{key}");
             assert!(desk.is_subject(&Subject::Setting(key)));

@@ -21,6 +21,7 @@ macro_rules! section {
             $(, applies: $applies:expr)?
             $(, level: $level:expr)?
             $(, place: $place:expr)?
+            $(, private: $private:expr)?
             $(, older: [$($older:expr),+ $(,)?])?
             $(,)?
         })+
@@ -55,6 +56,7 @@ macro_rules! section {
                 applies: section!(@or Applies::Restart $(, $applies)?),
                 level: section!(@or Level::Everyday $(, $level)?),
                 place: section!(@or Place::Console $(, $place)?),
+                private: section!(@or false $(, $private)?),
                 older: section!(@list $($($older),+)?),
             }),+],
         };
@@ -138,11 +140,20 @@ pub struct Setting {
     pub level: Level,
     /// Where it may be changed.
     pub place: Place,
+    /// Whether it is private although its kind does not say so.
+    private: bool,
     /// Environment variables that set it in earlier versions.
     pub older: &'static [OlderName],
 }
 
 impl Setting {
+    /// Whether the value may tell whose server it is, as the name of a machine
+    /// often does. A report for others only says that there is one.
+    pub fn is_private(&self) -> bool {
+        self.private
+            || matches!(self.kind, Kind::Secret { .. } | Kind::Url { .. })
+    }
+
     /// The value that holds when nobody chose anything.
     pub fn fallback(&self) -> Value {
         match self.fallback {
@@ -392,6 +403,39 @@ mod tests {
             assert!(!has_group(key), "{key} is a setting and a group");
         }
         assert!(contradictions(&Settings::default()).is_empty());
+    }
+
+    /// Whoever adds a setting that takes any text decides whether a report may
+    /// show it to everybody. If not, it needs `private: true`.
+    #[test]
+    fn what_can_name_a_machine_is_private() {
+        let shown = BTreeSet::from([
+            // Patterns and programs, because files are often the cause.
+            "scanning.files.skip_paths",
+            "conversion.ffmpeg",
+            "conversion.ffprobe",
+            // Languages, models and words that others have made up.
+            "metadata.language",
+            "metadata.region",
+            "network.https.ciphers",
+            "network.browsers.methods",
+            "network.browsers.headers",
+            "subtitles.search.languages",
+            "discovery.model",
+            "discovery.provider",
+            "discovery.local.model",
+            "log.filter",
+            // Mostly a number, and the report replaces those.
+            "network.listen",
+        ]);
+        let text = "https://muellers.example";
+        let any = [Value::from(text), Value::List(vec![text.into()])];
+        let takes_any = |setting: &&Setting| {
+            any.iter().any(|value| setting.kind.check(value).is_ok())
+        };
+        let open = settings().filter(|setting| !setting.is_private());
+        let open = open.filter(takes_any).map(|setting| setting.key);
+        assert_eq!(open.collect::<BTreeSet<_>>(), shown);
     }
 
     #[test]

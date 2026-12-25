@@ -127,18 +127,26 @@ async fn an_email_goes_out_encrypted_or_says_why_not() {
     };
     let ben = "ben@example.org";
     let (port, mails) = mail_server(tls.clone(), USUAL).await;
-    all.try_target(None, wanted(port, "right", ben))
-        .await
-        .unwrap();
-    let mail = mails.lock().unwrap().remove(0);
-    assert!(mail.contains("\r\nSubject: Ferrex: Messages from Ferrex arrive"));
-    let (_, body) = mail.split_once("\r\n\r\n").unwrap();
-    let body = body.trim_end_matches("\r\n.\r\n").replace("\r\n", "");
-    let body = String::from_utf8(STANDARD.decode(body).unwrap()).unwrap();
+    let arrives = async |address: Option<&str>| {
+        let target = wanted(port, "right", ben);
+        all.try_target(None, target, address).await.unwrap();
+        let mail = mails.lock().unwrap().remove(0);
+        let subject = "\r\nSubject: Ferrex: Messages from Ferrex arrive";
+        assert!(mail.contains(subject), "{mail}");
+        let (_, body) = mail.split_once("\r\n\r\n").unwrap();
+        let body = body.trim_end_matches("\r\n.\r\n").replace("\r\n", "");
+        String::from_utf8(STANDARD.decode(body).unwrap()).unwrap()
+    };
+    let body = arrives(None).await;
     assert!(body.starts_with("This is only a test."), "{body}");
+    assert!(!body.contains("Open the console"), "{body}");
+    let body = arrives(Some("https://films.example.org")).await;
+    let line = "\r\nOpen the console: https://films.example.org/#overview\r\n";
+    assert!(body.contains(line), "{body}");
 
     let why = async |port, password: &str, to: &str| {
-        let tried = all.try_target(None, wanted(port, password, to)).await;
+        let target = wanted(port, password, to);
+        let tried = all.try_target(None, target, None).await;
         let Err(ChangeError::Refused(why)) = tried else {
             panic!()
         };

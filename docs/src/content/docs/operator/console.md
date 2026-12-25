@@ -8,7 +8,9 @@ sidebar:
 The console is where you look after a server: what it is doing, what it needs, and every setting. It is the same in the desktop app and in a browser.
 
 - **Desktop.** Open your settings and choose **Server console**.
-- **Browser.** Open the server's address, such as `http://nas:3000`, and sign in.
+- **Browser.** Open the server's address, such as `http://nas:3000`, and sign in. Away from home, that takes a VPN or a reverse proxy in front of the server. A connection link (`ferrex://…`) does not help there, because only the apps can open one.
+
+On the page **Network**, enter the address that works in your browser as **Web address** (`network.address`). Then the phone apps and [messages](/operator/connections/#notifications) lead to the console as well.
 
 On a phone the browser version fits too. Rarely used pages are easier on a larger screen.
 

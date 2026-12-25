@@ -92,6 +92,7 @@ mod tests {
         let health = |needs| Health {
             version: "1".into(),
             started_at: String::new(),
+            address: None,
             needs,
         };
         let mut console = Console::new(Access::all());

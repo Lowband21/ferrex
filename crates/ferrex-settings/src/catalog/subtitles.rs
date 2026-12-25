@@ -112,5 +112,6 @@ section! {
         Kind::List { of: Item::Text },
         Fallback::List(&[]),
         level: Level::Advanced,
+        private: true,
     }
 }

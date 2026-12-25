@@ -4,6 +4,7 @@ use crate::{
     capital,
     clock::{Clock, lasting},
     connections::Part,
+    page::Page,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,11 @@ pub struct Health {
     pub version: String,
     /// When it started, as in `2026-12-25T01:30:00Z`.
     pub started_at: String,
+    /// Where a browser on another device finds the console, as in
+    /// `https://films.example.org`, if the server knows it. `/#backups` after
+    /// it opens the page with this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// What needs someone, the heaviest and oldest first.
     pub needs: Vec<Need>,
 }
@@ -147,6 +153,23 @@ impl Remedy {
             Self::Unknown => return None,
         })
     }
+
+    /// The page that it opens, if it opens one.
+    pub fn page(&self) -> Option<Page> {
+        Some(match self {
+            Self::OpenSetting { key } => {
+                let section = key.split('.').next().unwrap_or_default();
+                Page::with(section).map_or(Page::AllSettings, |(page, _)| page)
+            }
+            Self::OpenLibrary { .. } => Page::Libraries,
+            Self::OpenPlayback => Page::Playback,
+            Self::OpenJobs => Page::Jobs,
+            Self::OpenBackups => Page::Backups,
+            Self::OpenReview => Page::Review,
+            Self::OpenConnections { .. } => Page::Connections,
+            Self::LookAgain | Self::Unknown => return None,
+        })
+    }
 }
 
 /// Small numbers read better as words.
@@ -176,6 +199,7 @@ mod tests {
         Health {
             version: "1".into(),
             started_at: "2026-12-25T01:30:00Z".into(),
+            address: None,
             needs: needs.collect(),
         }
     }

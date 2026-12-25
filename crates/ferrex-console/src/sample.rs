@@ -182,6 +182,7 @@ pub fn health() -> Health {
     Health {
         version: "0.208.0".into(),
         started_at: "2026-12-21T09:00:00Z".into(),
+        address: None,
         needs: vec![
             Need {
                 key: "folder:/mnt/media/series-2".into(),

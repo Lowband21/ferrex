@@ -2,11 +2,13 @@
 //! <https://docs.discord.com/developers/resources/webhook#execute-webhook>.
 
 use super::{Message, Target, within};
-use crate::infra::connections::reach::{self, Failure};
+use crate::infra::connections::reach::{self, Answer, Failure};
+use axum::http::StatusCode;
 use chrono::SecondsFormat;
 use ferrex_console::connections::Wish;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use url::Url;
 
 /// What a message may have, with room for what has to be escaped.
 const TITLE: usize = 256;
@@ -63,29 +65,24 @@ pub(super) fn shown(address: &str) -> String {
 pub(super) async fn send(
     target: &Target,
     message: &Message,
+    link: Option<&str>,
 ) -> Result<(), Failure> {
     let mut url =
         reach::web_address(&target.address).map_err(Failure::lasting)?;
     // Without this, Discord does not say whether it took the message.
     url.query_pairs_mut().append_pair("wait", "true");
-    let color = match message.what {
-        _ if message.urgent => 0xd9_4f_4f,
-        Some(Wish::Well) => 0x4f_a8_6b,
-        _ => 0x6b_7a_90,
-    };
-    let body = json!({
-        "username": "Ferrex",
-        "embeds": [{
-            "title": within(&plain(&message.title), TITLE),
-            "description": within(&plain(&message.text), TEXT),
-            "color": color,
-            "timestamp": message.at.to_rfc3339_opts(SecondsFormat::Secs, true),
-        }],
-        // A film may be called @everyone.
-        "allowed_mentions": {"parse": []},
-    });
-    let request = reach::client().post(url).json(&body);
-    let answer = reach::send(request, reach::SHORT).await?;
+    let text = plain(&message.text);
+    let whole = embed(message, &within(&text, TEXT), link);
+    let mut answer = post(&url, &whole).await?;
+    if answer.status == StatusCode::BAD_REQUEST
+        && let Some(link) = link
+    {
+        // It takes no link to a name without a dot, such as `nas`, and no
+        // message with one. In the text it takes any.
+        let room = TEXT.saturating_sub(link.len() + 2);
+        let text = format!("{}\n\n{link}", within(&text, room));
+        answer = post(&url, &embed(message, &text, None)).await?;
+    }
     if answer.status.is_success() {
         let sent = answer.read::<Sent>().is_some();
         return sent.then_some(()).ok_or_else(|| Failure::lasting(WHERE));
@@ -103,6 +100,36 @@ pub(super) async fn send(
         ),
         _ => answer.unexpected(),
     })
+}
+
+/// What people see in the channel. Its title opens the link.
+fn embed(message: &Message, text: &str, link: Option<&str>) -> Value {
+    let color = match message.what {
+        _ if message.urgent => 0xd9_4f_4f,
+        Some(Wish::Well) => 0x4f_a8_6b,
+        _ => 0x6b_7a_90,
+    };
+    let mut embed = json!({
+        "title": within(&plain(&message.title), TITLE),
+        "description": text,
+        "color": color,
+        "timestamp": message.at.to_rfc3339_opts(SecondsFormat::Secs, true),
+    });
+    if let Some(link) = link {
+        embed["url"] = link.into();
+    }
+    embed
+}
+
+async fn post(url: &Url, embed: &Value) -> Result<Answer, Failure> {
+    let body = json!({
+        "username": "Ferrex",
+        "embeds": [embed],
+        // A film may be called @everyone.
+        "allowed_mentions": {"parse": []},
+    });
+    let request = reach::client().post(url.clone()).json(&body);
+    reach::send(request, reach::SHORT).await
 }
 
 /// Names are not meant to be formatted.

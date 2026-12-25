@@ -1,6 +1,6 @@
 //! How the server is, for the people who run it.
 
-use crate::infra::{app_state::AppState, http_app::release_version};
+use crate::infra::{address, app_state::AppState, http_app::release_version};
 use axum::{Extension, Json, extract::State};
 use chrono::SecondsFormat;
 use ferrex_console::health::Health;
@@ -17,6 +17,7 @@ pub async fn read(
     Json(ApiResponse::success(Health {
         version: release_version(),
         started_at: started.to_rfc3339_opts(SecondsFormat::Secs, true),
+        address: address::web(&state.settings()),
         needs: state
             .needs()
             .list(|library| corpus.permits_library(library)),

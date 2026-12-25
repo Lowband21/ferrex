@@ -24,6 +24,7 @@ section! {
         "Up to eight names or addresses with a port where the server can be reached, such as media.example.org:33111.",
         Kind::List { of: Item::Text },
         Fallback::List(&[]),
+        private: true,
         older: [OlderName::Same("FERREX_DIRECT_ADDRESSES")],
     }
     MAP_PORT: bool = "remote.map_port" {

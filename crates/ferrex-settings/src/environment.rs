@@ -12,12 +12,17 @@ use crate::{
 };
 use std::{collections::BTreeMap, io, time::Duration};
 
-/// What the example for `.env` had for folders. Many people have it in theirs
-/// and never chose one.
-const EXAMPLES: [(&str, &str); 2] = [
-    ("CACHE_DIR", "./cache"),
-    ("TRANSCODE_CACHE_DIR", "./cache/transcode"),
-];
+/// Whether somebody chose this value. The example for `.env` and `ferrexctl`
+/// fill in the others, and many people never looked at them.
+fn is_chosen(name: &str, text: &str) -> bool {
+    match name {
+        "CACHE_DIR" => text != "./cache",
+        "TRANSCODE_CACHE_DIR" => text != "./cache/transcode",
+        // `ferrexctl` adds the server's port. No other device gets there.
+        "FERREX_SERVER_URL" => !text.starts_with("http://localhost:"),
+        _ => true,
+    }
+}
 
 /// What the environment says.
 #[derive(Debug, Default)]
@@ -49,9 +54,7 @@ pub fn read(
     let given = |name: &str| {
         variable(name)
             .map(|text| text.trim().to_owned())
-            .filter(|text| {
-                !text.is_empty() && !EXAMPLES.contains(&(name, text.as_str()))
-            })
+            .filter(|text| !text.is_empty() && is_chosen(name, text))
     };
     let mut reading = Reading::default();
     for setting in catalog::settings() {
@@ -220,6 +223,7 @@ mod tests {
             (&name, "often"),
             ("TMDB_API_KEY", " "),
             ("CACHE_DIR", "./cache"),
+            ("FERREX_SERVER_URL", "http://localhost:443"),
         ]);
         assert!(reading.layer.is_empty());
         assert_eq!(reading.problems.len(), 1);

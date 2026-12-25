@@ -264,7 +264,8 @@ fn whoever_only_looks_finds_no_button_that_changes_something() {
         offers_none(&drawn, buttons);
     }
     let settings = draw_for(only_reads(), vec![Message::Open(Page::Network)]);
-    shows(&settings, &["Read only"]);
+    // The phone apps name both the page and this setting.
+    shows(&settings, &["<b>Web address</b>", "Read only"]);
     let overview = draw_for(only_reads(), vec![]);
     shows(&overview, &["Spirited Away", "<h2>Last 24 hours</h2>"]);
     assert!(!overview.contains("<h2>Storage</h2>"), "{overview}");

@@ -313,6 +313,15 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrex_settings::catalog::network;
+
+    /// The phone apps say "set the server's web address under Network".
+    #[test]
+    fn the_web_address_is_where_the_phone_apps_send_people() {
+        let address = network::ADDRESS.setting();
+        let (page, _) = Page::with(network::SECTION.id).unwrap();
+        assert_eq!((page.title(), address.title), ("Network", "Web address"));
+    }
 
     #[test]
     fn every_section_of_settings_has_one_page() {

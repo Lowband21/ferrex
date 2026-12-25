@@ -6,6 +6,8 @@
 
 use super::{Message, Target, send};
 use crate::infra::{
+    address,
+    config::store::Store,
     connections::{Connections, Seen, opens, reach::Failure},
     needs::Found,
 };
@@ -16,7 +18,7 @@ use ferrex_console::{
     health::Weight,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{task::JoinSet, time::MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -203,8 +205,13 @@ impl Connections {
     }
 }
 
-/// Delivers messages until the server stops.
-pub async fn deliver(all: Connections, stop: CancellationToken) {
+/// Delivers messages until the server stops. They lead to the address that
+/// the settings have when they are sent.
+pub async fn deliver(
+    all: Connections,
+    settings: Arc<Store>,
+    stop: CancellationToken,
+) {
     let mut going: JoinSet<(Letter, Result<(), Failure>)> = JoinSet::new();
     let mut busy = BTreeSet::new();
     let mut looks = tokio::time::interval(LOOK);
@@ -227,8 +234,10 @@ pub async fn deliver(all: Connections, stop: CancellationToken) {
                 continue;
             };
             busy.insert(letter.to.clone());
+            let address = address::web(&settings.settings());
             going.spawn(async move {
-                let how = send_alone(target, letter.message.clone()).await;
+                let message = letter.message.clone();
+                let how = send_alone(target, message, address).await;
                 (letter, how)
             });
         }
@@ -236,8 +245,14 @@ pub async fn deliver(all: Connections, stop: CancellationToken) {
 }
 
 /// A part of the server that breaks down must not take the others along.
-async fn send_alone(target: Target, message: Message) -> Result<(), Failure> {
-    let sent = tokio::spawn(async move { send(&target, &message).await });
+async fn send_alone(
+    target: Target,
+    message: Message,
+    address: Option<String>,
+) -> Result<(), Failure> {
+    let sent = tokio::spawn(async move {
+        send(&target, &message, address.as_deref()).await
+    });
     let broke = |_| Err(Failure::passing("Ferrex broke down over it"));
     sent.await.unwrap_or_else(broke)
 }

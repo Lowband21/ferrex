@@ -67,7 +67,7 @@ The address of a program is mostly the one at which you open it in your browser.
 - A name that your browser knows may be unknown there. Enter the IP address instead or, between two containers in the same network, the name of the container, as in `http://film-finder:8080`.
 - A proxy with a sign-in of its own lets only people through. Enter the address of the program behind it.
 
-The program has to find Ferrex as well. Ferrex tries the address at which you opened the console, unless that is `localhost`, and the one that its own machine or container has on the way to the program. If neither works, enter another one under **It finds Ferrex at**, such as `http://192.168.1.5:3000`, or `http://ferrex:3000` between two containers. If that is right and it still does not work, look for a firewall in between.
+The program has to find Ferrex as well. Ferrex tries the address at which you opened the console, unless that is `localhost`, the one that its own machine or container has on the way to the program, and the **Web address** from the page **Network**. If none of them works, enter another one under **It finds Ferrex at**, such as `http://192.168.1.5:3000`, or `http://ferrex:3000` between two containers. If that is right and it still does not work, look for a firewall in between.
 
 By hand, Ferrex cannot try any of them. It proposes one, and the address that you get begins with it. If no message comes, choose **New address** and enter another one there.
 
@@ -135,6 +135,8 @@ Ferrex can tell you what happens while nobody looks at the console. Add a place 
 
 **Send a test** says at once why if it does not work. Later on, a message that cannot be delivered is tried again for a day, and the console says that somebody should look at it. Ferrex follows no redirects, so enter the address that the place really has. In your own network, the same counts as for [the address of a program](#which-address).
 
+A message also leads to the page of the console that it is about, once the server knows where browsers find it. Enter that on the page **Network** as **Web address**. Only new titles have no link, since the console says nothing about them.
+
 ### ntfy
 
 Choose a topic, subscribe to it in the ntfy app, and enter its address, such as `https://ntfy.sh/a-topic-that-nobody-guesses`. Whoever knows a topic on a public server can read it. For a topic that asks for a sign-in, enter a name and a password, or only an access token as the password.
@@ -158,11 +160,12 @@ Ferrex sends a `POST` with JSON to the address. A password without a name goes a
   "text": "/media/films cannot be scanned. Its titles stay in the library for now, but they do not play.",
   "urgent": false,
   "at": "2026-12-25T18:42:00Z",
-  "about": "folder:0193fbd2-6a1c-7e40-9b1d-52f6c0a7e318:0"
+  "about": "folder:0193fbd2-6a1c-7e40-9b1d-52f6c0a7e318:0",
+  "link": "https://films.example.org/#libraries"
 }
 ```
 
-`event` is `needs`, `well`, `backup`, `device`, `titles` or `test`. `about` stays the same for a trouble and its end, and is `null` otherwise.
+`event` is `needs`, `well`, `backup`, `device`, `titles` or `test`. `about` stays the same for a trouble and its end, and is `null` otherwise. `link` opens the console. It is `null` for `titles`, and as long as the server does not know its web address.
 
 ### Certificates of your own
 

@@ -17,7 +17,10 @@ use super::{
 };
 use crate::infra::log::hide;
 use chrono::{DateTime, Utc};
-use ferrex_console::connections::{By, WantedTarget, Wish};
+use ferrex_console::{
+    connections::{By, WantedTarget, Wish},
+    page::Page,
+};
 use ferrex_core::domain::server_changes::{self, Change};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Value, json};
@@ -208,18 +211,21 @@ pub struct Message {
     /// The need that it is about, to recognise the message that it is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// The page of the console to open for it, if not the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 impl Message {
     fn new(what: Wish, title: String, text: String) -> Self {
-        let (at, about) = (Utc::now(), None);
         Self {
             what: Some(what),
             title,
             text,
             urgent: false,
-            at,
-            about,
+            at: Utc::now(),
+            about: None,
+            page: None,
         }
     }
 
@@ -234,7 +240,20 @@ impl Message {
             urgent: false,
             at: Utc::now(),
             about: None,
+            page: None,
         }
+    }
+
+    /// Where the console says more, on a server that browsers find at this
+    /// address. Others may see the link, so there is nothing else in it. New
+    /// titles have none, because the console says nothing about them, and a
+    /// whole family may hear of them.
+    fn link(&self, address: &str) -> Option<String> {
+        if self.what == Some(Wish::Titles) {
+            return None;
+        }
+        let page = self.page.as_deref().unwrap_or(Page::Overview.name());
+        Some(format!("{address}/#{page}"))
     }
 
     /// Something small to recognise it by.
@@ -262,13 +281,20 @@ fn within(text: &str, bytes: usize) -> String {
     format!("{}{MORE}", text[..end].trim_end())
 }
 
-/// Sends a message and waits until it has arrived.
-async fn send(target: &Target, message: &Message) -> Result<(), Failure> {
+/// Sends a message and waits until it has arrived. It can lead to the console
+/// if browsers find this server at an address.
+async fn send(
+    target: &Target,
+    message: &Message,
+    address: Option<&str>,
+) -> Result<(), Failure> {
+    let link = address.and_then(|address| message.link(address));
+    let link = link.as_deref();
     match target.by {
-        By::Ntfy => ntfy::send(target, message).await,
-        By::Discord => discord::send(target, message).await,
-        By::Email => email::send(target, message).await,
-        By::Webhook => webhook::send(target, message).await,
+        By::Ntfy => ntfy::send(target, message, link).await,
+        By::Discord => discord::send(target, message, link).await,
+        By::Email => email::send(target, message, link).await,
+        By::Webhook => webhook::send(target, message, link).await,
         By::Unknown => Err(Failure::lasting("This server cannot send it")),
     }
 }
@@ -385,14 +411,15 @@ impl Connections {
     }
 
     /// Sends a message there to see whether it arrives, and says exactly why
-    /// if it does not.
+    /// if it does not. Browsers find this server at the address.
     pub async fn try_target(
         &self,
         id: Option<&str>,
         wanted: WantedTarget,
+        address: Option<&str>,
     ) -> Result<(), ChangeError> {
         let target = self.wanted_target(id, wanted)?;
-        let tried = send(&target, &Message::trial()).await;
+        let tried = send(&target, &Message::trial(), address).await;
         tried.map_err(|why| ChangeError::Refused(why.told()))?;
         // What waits need not wait any longer, if it is what is saved.
         if let Some(id) = id

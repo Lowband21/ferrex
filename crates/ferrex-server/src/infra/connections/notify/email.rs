@@ -82,9 +82,11 @@ pub(super) fn server(address: &str) -> Result<(String, u16), String> {
 pub(super) async fn send(
     target: &Target,
     message: &Message,
+    link: Option<&str>,
 ) -> Result<(), Failure> {
     let (host, port) = server(&target.address).map_err(Failure::lasting)?;
-    let done = timeout(PATIENCE, hand_over(&host, port, target, message));
+    let text = compose(target, message, link, Uuid::new_v4());
+    let done = timeout(PATIENCE, hand_over(&host, port, target, &text));
     done.await.unwrap_or_else(|_| Err(Failure::silent()))
 }
 
@@ -92,7 +94,7 @@ async fn hand_over(
     host: &str,
     port: u16,
     target: &Target,
-    message: &Message,
+    text: &str,
 ) -> Result<(), Failure> {
     let places = lookup_host((host, port)).await;
     let places: Vec<SocketAddr> =
@@ -156,7 +158,6 @@ async fn hand_over(
     let why = "The mail server does not take the message";
     mail.say("DATA").await?.expect(354, why)?;
     // No line of it begins with a dot, which would need special care.
-    let text = compose(target, message, Uuid::new_v4());
     mail.say(&format!("{text}\r\n.")).await?.expect(250, why)?;
     // It has the message, however this ends.
     let _ = mail.say("QUIT").await;
@@ -297,13 +298,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Talk<S> {
 }
 
 /// The message as an email.
-fn compose(target: &Target, message: &Message, id: Uuid) -> String {
+fn compose(
+    target: &Target,
+    message: &Message,
+    link: Option<&str>,
+    id: Uuid,
+) -> String {
     let host = target.from.rsplit('@').next().unwrap_or("localhost");
     let subject = subject(&format!("Ferrex: {}", message.title));
+    let link = link.map(|link| format!("\r\n\r\nOpen the console: {link}"));
     let text = format!(
-        "{}\r\n\r\n-- \r\nYour Ferrex server sent this. Choose in its console \
-         under Connections what you want to hear of.\r\n",
-        message.text.replace('\n', "\r\n")
+        "{}{}\r\n\r\n-- \r\nYour Ferrex server sent this. Choose in its \
+         console under Connections what you want to hear of.\r\n",
+        message.text.replace('\n', "\r\n"),
+        link.unwrap_or_default()
     );
     let text = STANDARD.encode(text);
     let lines = text.as_bytes().chunks(76).map(String::from_utf8_lossy);
@@ -405,7 +413,8 @@ mod tests {
             at: DateTime::from_timestamp(1_798_225_080, 0).unwrap(),
             ..Message::new(Wish::Titles, title.into(), text.clone())
         };
-        let mail = compose(&target(), &message, Uuid::nil());
+        let link = "https://films.example.org/#overview";
+        let mail = compose(&target(), &message, Some(link), Uuid::nil());
         assert!(mail.lines().all(|line| {
             line.len() <= 78 && !line.starts_with('.') && line.is_ascii()
         }));
@@ -426,5 +435,8 @@ mod tests {
         assert_eq!(parts.collect::<String>(), format!("Ferrex: {title}"));
         let body = read(&body.replace("\r\n", ""));
         assert!(body.starts_with(&text.replace('\n', "\r\n")), "{body}");
+        let (told, _) = body.split_once("\r\n\r\n-- \r\n").unwrap();
+        let last = told.lines().next_back();
+        assert_eq!(last, Some(&*format!("Open the console: {link}")));
     }
 }

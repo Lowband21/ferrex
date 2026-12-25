@@ -15,13 +15,15 @@ use ferrex_console::{
     capital,
     clock::{lasting, many},
     connections::Wish,
-    health::{Need, Weight},
+    health::{Need, Remedy, Weight},
+    page::Page,
 };
 use ferrex_core::domain::scan::orchestration::job::JobKind;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
 use tokio::time::{MissedTickBehavior, timeout};
@@ -200,9 +202,11 @@ impl Connections {
         if let Some(id) = need.key.strip_prefix("connection:") {
             to.remove(id);
         }
+        let page = need.remedy.as_ref().and_then(Remedy::page);
         let message = Message {
             urgent: need.weight >= Weight::Trouble,
             about: Some(need.key.clone()),
+            page: page.map(|page| page.name().into()),
             ..Message::new(what, need.title, need.detail)
         };
         self.note(|seen| {
@@ -249,7 +253,8 @@ impl Connections {
 /// Looks for news until the server stops.
 pub async fn watch(state: AppState, stop: CancellationToken) {
     let all = state.connections().clone();
-    tokio::spawn(post::deliver(all.clone(), stop.clone()));
+    let settings = Arc::clone(state.settings_store());
+    tokio::spawn(post::deliver(all.clone(), settings, stop.clone()));
     let mut looks = tokio::time::interval(LOOK);
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -341,6 +346,7 @@ pub async fn devices(
         );
         Message {
             urgent: true,
+            page: Some(Page::People.name().into()),
             ..Message::new(Wish::Device, title, text)
         }
     });

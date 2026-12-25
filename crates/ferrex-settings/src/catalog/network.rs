@@ -5,6 +5,14 @@ use super::Rule;
 section! {
     "network", "Network", "How the server is reached at home and through your own proxy.";
 
+    ADDRESS: Option<String> = "network.address" {
+        "Web address",
+        "Where a browser on another device finds this server, such as https://films.example.org. Phone apps and messages lead to the console there, and programs that bring films and series try it as well.",
+        Kind::Url { https: false },
+        Fallback::Text(""),
+        applies: Applies::AtOnce,
+        older: [OlderName::Same("FERREX_SERVER_URL")],
+    }
     LISTEN: String = "network.listen" {
         "Listen on",
         "0.0.0.0 answers on every network of this machine, 127.0.0.1 only on the machine itself.",
@@ -104,6 +112,7 @@ section! {
         Kind::List { of: Item::Text },
         Fallback::List(&["http://localhost:3000", "http://localhost:5173"]),
         level: Level::Advanced,
+        private: true,
         older: [OlderName::Same("CORS_ALLOWED_ORIGINS")],
     }
     ORIGIN_METHODS: Vec<String> = "network.browsers.methods" {

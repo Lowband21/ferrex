@@ -4,6 +4,7 @@
 //! configuration re-exports, caches, middleware, websocket fan-out, scan
 //! orchestration, startup helpers, content negotiation, and shared Axum state.
 
+pub mod address;
 /// Dependency container assembled during startup.
 pub mod app_context;
 /// Shared Axum application state.

@@ -19,6 +19,8 @@ struct Body<'a> {
     message: String,
     priority: u8,
     tags: [&'static str; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    click: Option<&'a str>,
 }
 
 /// What ntfy says about a message that it took.
@@ -53,6 +55,7 @@ fn place(address: &str) -> Result<(Url, String), String> {
 pub(super) async fn send(
     target: &Target,
     message: &Message,
+    link: Option<&str>,
 ) -> Result<(), Failure> {
     let (server, topic) = place(&target.address).map_err(Failure::lasting)?;
     let body = Body {
@@ -66,6 +69,7 @@ pub(super) async fn send(
             _ => 3,
         },
         tags: [message.sign()],
+        click: link,
     };
     let request = reach::client().post(server).json(&body);
     let request = signed_in(request, target);

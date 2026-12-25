@@ -21,6 +21,7 @@ use ferrex_core::{
     },
 };
 use ferrex_server::infra::connections::programs::watch::{look_after, watch};
+use ferrex_settings::{catalog::network::ADDRESS, wire};
 use finder::{Finder, KEY, field};
 use scanned::{Scanned, film};
 use serde::de::DeserializeOwned;
@@ -465,6 +466,16 @@ async fn what_is_wrong_is_said_plainly(pool: PgPool) -> Result<()> {
     // Another program there takes everything that comes.
     let why = ask(&finder.address, KEY, &other.address).await;
     assert_eq!(why, unheard(&other.address));
+    // Where browsers find this server is the last place to try. This name is
+    // too long to be one, so nobody is asked for it.
+    let web = format!("https://{}.invalid", "a".repeat(64));
+    let change = json!({"key": ADDRESS.name(), "value": web});
+    let change = json!({"changes": [change]});
+    let request = console.server.put(wire::SETTINGS).json(&change);
+    let changed = request.add_header("authorization", &console.bearer).await;
+    changed.assert_status_ok();
+    let why = ask(&finder.address, KEY, "").await;
+    assert!(why.contains(&format!(" or {web}. Enter where")), "{why}");
     assert!(console.programs().await.is_empty());
     assert!(finder.hooks().is_empty());
     Ok(())
@@ -1118,12 +1129,17 @@ async fn a_program_that_ferrex_cannot_set_up_gets_an_address(
         assert_eq!(answer, StatusCode::UNAUTHORIZED, "{wrong}");
     }
 
+    let wanted = json!({"name": "A third one", "reach": "at home"});
+    let why = console.why(connections::PROGRAMS, &wanted).await;
+    assert!(why.starts_with("Enter where the program finds"), "{why}");
+
     // Another name needs no other address. Whoever lost it gets a new one.
     let wanted = json!({"name": "Recorder", "reach": console.address()});
     let done = console.change(&id, &wanted).await;
     assert_eq!(done.enter, None);
     assert_eq!(send(&address, &form).await, StatusCode::NO_CONTENT);
-    let wanted = json!({"renew": true, "reach": "http://ferrex:3000"});
+    // Whoever copies this from a browser has the page as well.
+    let wanted = json!({"renew": true, "reach": " ferrex:3000/#connections"});
     let new = console.change(&id, &wanted).await.enter.unwrap();
     assert!(new.starts_with("http://ferrex:3000/api/"), "{new}");
     let new = new.replace("http://ferrex:3000", &console.address());

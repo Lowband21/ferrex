@@ -25,8 +25,8 @@ use super::{
     reach::{self, Failure},
 };
 use crate::infra::{
-    app_state::AppState, errors::AppResult, folders::LibraryFolders, log::hide,
-    needs::Found,
+    address, app_state::AppState, errors::AppResult, folders::LibraryFolders,
+    log::hide, needs::Found,
 };
 use api::{Api, HOOK, Lists, Title, Untold, goes_by};
 use arrivals::Arrivals;
@@ -48,7 +48,6 @@ use ferrex_core::{
     },
     types::{Library, LibraryId, library::LibraryType},
 };
-use ferrex_settings::catalog::network;
 use folders::{Folders, Place, Shelves, place};
 use message::Message;
 use serde::{Deserialize, Serialize};
@@ -65,7 +64,7 @@ use tokio::{
     net::UdpSocket, sync::Notify, task::spawn_blocking, time::timeout,
 };
 use tracing::warn;
-use url::{Host, Url};
+use url::Host;
 
 /// A program that is restarted or updated is back within this time.
 const PATIENCE: TimeDelta = TimeDelta::minutes(10);
@@ -80,6 +79,9 @@ const PLACES: Duration = Duration::from_secs(16);
 /// After this time, everything that a program knows is read again.
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 const HOUR: Duration = Duration::from_secs(3_600);
+/// What somebody has to enter if it is wrong or nobody knows it.
+const WHERE: &str = "Enter where the program finds Ferrex, such as \
+    http://192.168.1.5:3000";
 /// An address that belongs to no machine. The way there leads out of here.
 const ELSEWHERE: &str = "http://192.0.2.1";
 /// Somebody copied the address from a browser that runs beside the program.
@@ -626,7 +628,7 @@ async fn look(
     let refused = |why: Failure| ChangeError::Refused(why.told());
     let found = Api::find(&wanted.address, &key).await;
     let at_home = reach::web_address(&wanted.address)
-        .is_ok_and(|address| means_itself(&address));
+        .is_ok_and(|address| address::means_itself(&address));
     let found = found.map_err(|why| match before {
         // One that is there already worked at its address.
         None if at_home && why.passes => Failure::passing(AT_HOME),
@@ -791,7 +793,7 @@ pub async fn look_at(
         });
     }
     let look = look(state, before.as_ref(), wanted, reader).await?;
-    let reach = match entered(wanted) {
+    let reach = match entered(wanted)? {
         Some(entered) => entered,
         None => {
             let known = [before.map(|before| before.reach), found_at];
@@ -823,9 +825,14 @@ fn known(
 }
 
 /// Where the program finds this server, if somebody entered that.
-fn entered(wanted: &WantedProgram) -> Option<String> {
-    let entered = wanted.reach.as_deref()?.trim().trim_end_matches('/');
-    (!entered.is_empty()).then(|| entered.to_owned())
+fn entered(wanted: &WantedProgram) -> Result<Option<String>, ChangeError> {
+    let entered = wanted.reach.as_deref().unwrap_or_default().trim();
+    if entered.is_empty() {
+        return Ok(None);
+    }
+    let address = reach::web_address(entered);
+    let address = address.map_err(|_| ChangeError::refused(WHERE))?;
+    Ok(Some(address::plain(address)))
 }
 
 /// Where the program may find this server, the most likely first. If nobody
@@ -838,7 +845,16 @@ async fn places(
     let mut places: Vec<String> = Vec::new();
     let there = api.map_or(ELSEWHERE, |api| &api.address);
     let way = way_to(state, there).await;
-    for place in known.into_iter().chain([way]).flatten() {
+    let web = address::web(&state.settings());
+    // The machine only knows its own part of the way to somewhere else.
+    let others = if api.is_some() {
+        [way, web]
+    } else {
+        [web, way]
+    };
+    for place in known.into_iter().chain(others).flatten() {
+        // What somebody wrote into the file can be any text.
+        let place = reach::web_address(&place).map_or(place, address::plain);
         if !place.is_empty() && !places.contains(&place) {
             places.push(place);
         }
@@ -868,28 +884,7 @@ async fn way_to(state: &AppState, address: &str) -> Option<String> {
     socket.connect(there).await.ok()?;
     let here = socket.local_addr().ok()?.ip();
     let here = SocketAddr::new(here, state.config().server.port);
-    Some(format!("{}://{here}", scheme(state)))
-}
-
-/// Whether an address means the machine itself that uses it, as `localhost`
-/// does. In a container, that is only the container.
-pub fn means_itself(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    }
-}
-
-/// Whether this server itself speaks `http` or `https`.
-pub fn scheme(state: &AppState) -> &'static str {
-    let certificate = state.settings().get(&network::CERTIFICATE);
-    if certificate.is_some() {
-        "https"
-    } else {
-        "http"
-    }
+    Some(format!("{}://{here}", address::scheme(state)))
 }
 
 /// What became of a connection that somebody made or changed.
@@ -972,7 +967,7 @@ pub async fn connect(
     } else {
         // Nobody lets the program in with a key that cannot be saved.
         all.can_change()?;
-        let places = match entered(wanted) {
+        let places = match entered(wanted)? {
             Some(entered) => vec![entered],
             None => {
                 let before = before.as_ref().map(|b| b.reach.clone());
@@ -1084,17 +1079,13 @@ async fn by_hand(
 ) -> Result<Connected, ChangeError> {
     let all = state.connections();
     let known = before.as_ref();
-    let reach = match entered(wanted) {
+    let reach = match entered(wanted)? {
         Some(entered) => entered,
         None => {
             let known = [known.map(|known| known.reach.clone()), found_at];
             let places = places(state, None, known).await;
-            places.into_iter().next().ok_or_else(|| {
-                ChangeError::refused(
-                    "Enter where the program finds Ferrex, such as \
-                     http://192.168.1.5:3000",
-                )
-            })?
+            let first = places.into_iter().next();
+            first.ok_or_else(|| ChangeError::refused(WHERE))?
         }
     };
     let new = known.is_none() || wanted.renew;
@@ -1167,10 +1158,14 @@ async fn stays<'a>(
     before: Option<&'a Program>,
     wanted: &WantedProgram,
 ) -> Option<&'a Program> {
+    let same_reach = |before: &Program| {
+        let entered = entered(wanted);
+        entered.is_ok_and(|one| one.is_none_or(|one| one == before.reach))
+    };
     let same = before.filter(|before| {
         before.address == api.address
             && !before.hash.is_empty()
-            && entered(wanted).is_none_or(|reach| reach == before.reach)
+            && same_reach(before)
     })?;
     let hooks = api.hooks(id).await.ok()?;
     let mut hooks = hooks.iter();

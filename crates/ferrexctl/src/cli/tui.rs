@@ -1056,7 +1056,9 @@ fn help_text(item: MenuItem) -> &'static str {
             "Bind address for ferrex-server (0.0.0.0 in containers)."
         }
         MenuItem::ServerPort => "Port ferrex-server listens on.",
-        MenuItem::ServerUrl => "Public URL clients reach (used in redirects).",
+        MenuItem::ServerUrl => {
+            "Where browsers on other devices reach the server."
+        }
         MenuItem::MediaRoot => "Path to your media library (optional).",
         MenuItem::TmdbApiKey => {
             "TMDB API key; blank disables metadata fetches."

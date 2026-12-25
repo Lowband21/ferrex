@@ -82,6 +82,8 @@ ferrex-server direct share --format qr
 
 `direct descriptor` is an alias for the full-link export. `share` defaults to a full `ferrex://connect/v1/...` link containing the public key, server UUID, address candidates, and the optional directory and relay addresses. It contains no account credentials, session token, playback ticket, or client loopback capability. It can expose the server's network addresses, so give it to intended viewers.
 
+Only the apps can open such a link. The [console in a browser](/operator/console/) needs a web address: the one at home, one in a VPN, or that of a reverse proxy.
+
 Use the SVG QR export when a terminal is too narrow for the terminal QR. QR codes contain the full descriptor and work without a directory. If a descriptor is too large for QR, share its text link; it is never silently truncated.
 
 - **Desktop and ten-foot mode:** choose Change server and paste the full link or code link into the server address field.

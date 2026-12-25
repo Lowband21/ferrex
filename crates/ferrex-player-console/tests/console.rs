@@ -883,7 +883,8 @@ fn whoever_only_looks_finds_no_button_that_changes_something() {
                 &["Add a person", "Sign out", "Change", "Delete"]
             }
             (Page::Network, _) => {
-                assert!(has("Read only"));
+                // The phone apps name both the page and this setting.
+                assert!(has("Web address") && has("Read only"));
                 &[]
             }
             _ => &[],

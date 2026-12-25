@@ -8,6 +8,7 @@ use serde_json::json;
 pub(super) async fn send(
     target: &Target,
     message: &Message,
+    link: Option<&str>,
 ) -> Result<(), Failure> {
     let url = reach::web_address(&target.address).map_err(Failure::lasting)?;
     // Others rely on these names, so they only ever become more.
@@ -22,6 +23,7 @@ pub(super) async fn send(
         "urgent": message.urgent,
         "at": message.at.to_rfc3339_opts(SecondsFormat::Secs, true),
         "about": message.about,
+        "link": link,
     });
     let request = signed_in(reach::client().post(url).json(&body), target);
     let answer = reach::send(request, reach::SHORT).await?;

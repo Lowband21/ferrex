@@ -2,6 +2,7 @@
 //! answer is copied from their documentation.
 
 use anyhow::Result;
+use axum::http::StatusCode;
 use chrono::{TimeDelta, Utc};
 use console::Console;
 use fake::Fake;
@@ -9,15 +10,17 @@ use ferrex_console::connections::{
     self, By, Connections as View, Trial, WantedTarget, Wish,
 };
 use ferrex_server::infra::{
+    config::store::Store,
     connections::{
         ChangeError, Connections,
         notify::{post, watch},
     },
     needs,
 };
+use ferrex_settings::{catalog::network, wire};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::fs;
+use std::{fs, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -33,6 +36,13 @@ const NTFY_TOOK_IT: &str = r#"{"id":"sPs71M8A2T","time":1643935928,
     "expires":1643936928,"event":"message","topic":"mytopic","priority":3,
     "tags":["bell"],"title":"Messages from Ferrex arrive here",
     "message":"This is only a test."}"#;
+/// <https://docs.discord.com/developers/resources/webhook#execute-webhook>
+const DISCORD_TOOK_IT: &str =
+    r#"{"id":"1234567890","type":0,"content":"","embeds":[]}"#;
+
+/// Where browsers find the server.
+const ADDRESS: &str = "https://films.example.org";
+const OVERVIEW: &str = "https://films.example.org/#overview";
 
 fn wanted(by: By, address: String) -> WantedTarget {
     WantedTarget {
@@ -48,16 +58,16 @@ fn wanted(by: By, address: String) -> WantedTarget {
 async fn why(target: WantedTarget) -> String {
     let home = TempDir::new().unwrap();
     let all = Connections::open(home.path());
-    match all.try_target(None, target).await {
+    match all.try_target(None, target, None).await {
         Err(ChangeError::Refused(why)) => why,
         other => panic!("{other:?}"),
     }
 }
 
-async fn arrives(target: WantedTarget) {
+async fn arrives(target: WantedTarget, address: Option<&str>) {
     let home = TempDir::new().unwrap();
     let all = Connections::open(home.path());
-    all.try_target(None, target).await.unwrap();
+    all.try_target(None, target, address).await.unwrap();
 }
 
 #[tokio::test]
@@ -69,14 +79,14 @@ async fn ntfy_gets_the_message_as_json() {
         password: token,
         ..wanted(By::Ntfy, topic.clone())
     };
-    arrives(with_token).await;
+    arrives(with_token, Some(ADDRESS)).await;
     let user = ("testuser", "fakepassword");
     let with_password = WantedTarget {
         user: user.0.into(),
         password: Some(user.1.into()),
         ..wanted(By::Ntfy, topic)
     };
-    arrives(with_password).await;
+    arrives(with_password, None).await;
     let [first, second] = &ntfy.asked()[..] else {
         panic!()
     };
@@ -84,6 +94,8 @@ async fn ntfy_gets_the_message_as_json() {
     assert_eq!(first.body["topic"], "mytopic");
     assert_eq!(first.body["title"], "Messages from Ferrex arrive here");
     assert!(first.body["priority"].is_u64() && first.body["tags"].is_array());
+    assert_eq!(first.body["click"], OVERVIEW);
+    assert_eq!(second.body.get("click"), None);
     let token = "Bearer tk_AgQdq7mVBoFD37zQVN29RhuMzNIz2";
     assert_eq!(first.header("authorization"), token);
     let basic = "Basic dGVzdHVzZXI6ZmFrZXBhc3N3b3Jk";
@@ -113,19 +125,22 @@ async fn a_message_that_ntfy_does_not_take_says_why() {
 
 #[tokio::test]
 async fn discord_gets_the_message_as_an_embed() {
-    let sent = r#"{"id":"1234567890","type":0,"content":"","embeds":[]}"#;
-    let discord = Fake::saying(200, sent).await;
+    let discord = Fake::saying(200, DISCORD_TOOK_IT).await;
     let address = format!(
         "{}/api/webhooks/223704706495545344/3d89bb7",
         discord.address
     );
-    arrives(wanted(By::Discord, address.clone())).await;
+    arrives(wanted(By::Discord, address.clone()), None).await;
     let asked = discord.asked().remove(0);
     let path = "/api/webhooks/223704706495545344/3d89bb7?wait=true";
     assert_eq!(asked.path, path, "it only says how it went if asked");
     let embed = &asked.body["embeds"][0];
     assert_eq!(embed["title"], "Messages from Ferrex arrive here");
+    assert_eq!(embed.get("url"), None);
     assert_eq!(asked.body["allowed_mentions"], json!({"parse": []}));
+    arrives(wanted(By::Discord, address), Some(ADDRESS)).await;
+    let asked = discord.asked().remove(1);
+    assert_eq!(asked.body["embeds"][0]["url"], OVERVIEW);
 
     let gone = r#"{"message": "Unknown Webhook", "code": 10015}"#;
     let discord = Fake::saying(404, gone).await;
@@ -137,17 +152,43 @@ async fn discord_gets_the_message_as_an_embed() {
     );
 }
 
+/// People say that Discord takes no link to a name without a dot.
+#[tokio::test]
+async fn a_link_that_discord_refuses_is_in_the_text() {
+    let refusal = r#"{"code": 50035, "message": "Invalid Form Body"}"#;
+    let discord = Fake::answering(move |asked| {
+        if asked.body["embeds"][0].get("url").is_some() {
+            (StatusCode::BAD_REQUEST, refusal.into())
+        } else {
+            (StatusCode::OK, DISCORD_TOOK_IT.into())
+        }
+    })
+    .await;
+    let address = format!("{}/api/webhooks/2/3d89bb7", discord.address);
+    arrives(wanted(By::Discord, address), Some("http://nas:3000")).await;
+    let asked = discord.asked().remove(1);
+    let text = asked.body["embeds"][0]["description"].as_str().unwrap();
+    assert!(text.starts_with("This is only a test."), "{text}");
+    assert!(text.ends_with("\n\nhttp://nas:3000/#overview"), "{text}");
+}
+
 #[tokio::test]
 async fn a_webhook_gets_names_that_stay_the_same() {
     let program = Fake::saying(204, "").await;
     let address = format!("{}/hook?from=ferrex", program.address);
-    arrives(wanted(By::Webhook, address.clone())).await;
-    let asked = program.asked().remove(0);
+    arrives(wanted(By::Webhook, address.clone()), None).await;
+    arrives(wanted(By::Webhook, address), Some(ADDRESS)).await;
+    let [asked, with_link] = &program.asked()[..] else {
+        panic!()
+    };
     assert_eq!(asked.path, "/hook?from=ferrex");
     let names: Vec<_> = asked.body.as_object().unwrap().keys().collect();
-    let wanted_names = ["about", "at", "event", "text", "title", "urgent"];
+    let wanted_names =
+        ["about", "at", "event", "link", "text", "title", "urgent"];
     assert_eq!(names, wanted_names);
     assert_eq!(asked.body["event"], "test");
+    assert_eq!(asked.body["link"], Value::Null);
+    assert_eq!(with_link.body["link"], OVERVIEW);
 
     let program = Fake::saying(500, "a stack trace with secrets").await;
     let said = why(wanted(By::Webhook, program.address.clone())).await;
@@ -227,19 +268,24 @@ async fn new_titles_are_one_message_once_the_scan_is_done(
     watch::titles(&all, &pool, later).await?;
     assert_eq!(waiting(&all), 1);
 
-    // The server starts again before the message is sent.
+    // The server starts again before the message is sent, and somebody has
+    // written down where browsers find it.
     drop(all);
+    let address = format!("{} = \"{ADDRESS}\"\n", network::ADDRESS.name());
+    fs::write(home.path().join("ferrex.toml"), address)?;
+    let settings = Arc::new(Store::open(home.path().into()));
     let all = Connections::open(home.path());
     watch::titles(&all, &pool, later).await?;
     let stop = CancellationToken::new();
-    tokio::spawn(post::deliver(all.clone(), stop.clone()));
+    tokio::spawn(post::deliver(all.clone(), settings, stop.clone()));
     let asked = program.wait_for(1).await;
     assert_eq!(asked[0].body["title"], "23 new films");
+    assert_eq!(asked[0].body["link"], Value::Null, "a family gets this");
     let text = asked[0].body["text"].as_str().unwrap();
     assert!(text.starts_with("Film 10\nFilm 11\n"), "{text}");
     assert!(text.ends_with("\nand 3 more"), "{text}");
     assert!(!text.contains("Film 1\n"), "it was there before");
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(program.asked().len(), 1);
     assert_eq!(waiting(&all), 0);
     stop.cancel();
@@ -277,11 +323,57 @@ async fn a_mistake_in_the_file_is_the_same_on_another_line(
     Ok(())
 }
 
+/// Enters where browsers find the server.
+async fn enter_address(console: &Console) {
+    let change = json!({"key": network::ADDRESS.name(), "value": ADDRESS});
+    let change = json!({"changes": [change]});
+    let request = console.server.put(wire::SETTINGS).json(&change);
+    let changed = request.add_header("authorization", &console.bearer).await;
+    changed.assert_status_ok();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_needs_somebody_leads_to_the_page_that_helps(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    enter_address(&console).await;
+    let (state, all) = (&console.state, console.state.connections());
+    let program = Fake::saying(200, "{}").await;
+    all.add_target(wanted(By::Webhook, program.address.clone()))?;
+    let text = fs::read_to_string(all.path())?;
+    fs::write(all.path(), text + "\n[keys.a]\nname = 5\n")?;
+    all.refresh();
+    let stop = CancellationToken::new();
+    tokio::spawn(needs::watch(state.clone(), stop.clone()));
+    state.needs().look_again().await;
+    tokio::spawn(watch::watch(state.clone(), stop.clone()));
+    // This server may need somebody for other reasons as well, and one
+    // message goes after the other.
+    let mut told = None;
+    for _ in 0..200 {
+        let mut bodies = program.asked().into_iter().map(|one| one.body);
+        told = bodies.find(|body| {
+            let about = body["about"].as_str().unwrap_or_default();
+            about.starts_with("connection:")
+        });
+        if told.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let told = told.expect("the mistake is told");
+    assert_eq!(told["link"], format!("{ADDRESS}/#connections"));
+    stop.cancel();
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn the_console_sets_up_a_place_and_hears_of_sign_ins(
     pool: PgPool,
 ) -> Result<()> {
     let console = Console::open(&pool).await?;
+    enter_address(&console).await;
     let program = Fake::saying(200, "{}").await;
     let target = WantedTarget {
         password: Some("a long secret".into()),
@@ -295,10 +387,9 @@ async fn the_console_sets_up_a_place_and_hears_of_sign_ins(
     let request = server.post(connections::TRY_TARGET).json(&trial);
     let tried = request.add_header("authorization", &console.bearer).await;
     tried.assert_status_ok();
-    assert_eq!(
-        program.asked()[0].header("authorization"),
-        "Bearer a long secret"
-    );
+    let asked = program.asked().remove(0);
+    assert_eq!(asked.header("authorization"), "Bearer a long secret");
+    assert_eq!(asked.body["link"], OVERVIEW);
     let request = server.post(connections::TARGETS).json(&target);
     let added = request.add_header("authorization", &console.bearer).await;
     added.assert_status_ok();
@@ -315,11 +406,13 @@ async fn the_console_sets_up_a_place_and_hears_of_sign_ins(
     watch::devices(all, &pool, now + TimeDelta::seconds(60)).await?;
     watch::devices(all, &pool, now + TimeDelta::seconds(90)).await?;
     let stop = CancellationToken::new();
-    tokio::spawn(post::deliver(all.clone(), stop.clone()));
+    let settings = Arc::clone(console.state.settings_store());
+    tokio::spawn(post::deliver(all.clone(), settings, stop.clone()));
     let asked = program.wait_for(2).await;
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[1].body["title"], "ben signed in on a new device");
     assert_eq!(asked[1].body["event"], "device");
+    assert_eq!(asked[1].body["link"], format!("{ADDRESS}/#people"));
 
     let gone = connections::TARGET.replace("{id}", &view.targets[0].id);
     let request = server.delete(&gone);
