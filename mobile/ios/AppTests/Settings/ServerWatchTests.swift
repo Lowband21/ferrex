@@ -117,10 +117,10 @@ final class ServerWatchTests: XCTestCase {
     func testAConsoleThatIsNotThereIsFoundOutAndAskedForAgainAfterAnUpdate() async throws {
         let (source, time, site) = (ServerFakeSource(), ServerFakeTime(), ServerFakeSite())
         source.answers()
-        let watch = ServerWatch(source: source, visit: { await site.visit($0) }, now: { time.now },
-                                pause: { try await time.wait($0) })
-        let address = try XCTUnwrap(ServerWords.console("https://films.example"))
-        let open = Task { await watch.follow(console: address) }
+        let watch = ServerWatch(source: source, origin: "https://films.example", visit: { await site.visit($0) },
+                                now: { time.now }, pause: { try await time.wait($0) })
+        let address = try XCTUnwrap(watch.console())
+        let open = Task { await watch.lookForConsole(at: address) }
         await until("the first question", time) { site.visited.count == 1 }
         await settle()
         XCTAssertFalse(watch.hasNoConsole, "Without an answer nobody knows")
@@ -131,10 +131,45 @@ final class ServerWatchTests: XCTestCase {
         XCTAssertEqual(site.visited, [address, address], "It is not asked again while the page is open")
         // Somebody updates the server and pulls.
         site.status = 200
-        await watch.refresh(console: address)
+        await watch.refresh()
         XCTAssertFalse(watch.hasNoConsole)
         XCTAssertEqual(site.visited.count, 3)
         open.cancel()
+    }
+
+    @MainActor
+    func testADirectConnectionHasTheConsoleWhereTheServerSays() async {
+        let (source, site) = (ServerFakeSource(), ServerFakeSite())
+        source.answers()
+        let watch = ServerWatch(source: source, origin: SessionFixtures.directServer, visit: { await site.visit($0) })
+        await watch.refresh()
+        XCTAssertNotNil(watch.health.known)
+        XCTAssertNil(watch.console())
+        XCTAssertEqual(site.visited, [], "There is nowhere to look")
+        source.answers(health: ServerSample.healthAt("https://films.example.org"))
+        await watch.refresh()
+        XCTAssertEqual(watch.console(page: "settings")?.absoluteString, "https://films.example.org/#settings")
+        site.status = 404
+        await watch.lookForConsole(at: watch.console())
+        XCTAssertEqual(site.visited.map(\.absoluteString), ["https://films.example.org/"])
+        XCTAssertTrue(watch.hasNoConsole)
+        source.answers(health: ServerSample.healthAt("https://home.example.org"))
+        await watch.refresh()
+        XCTAssertFalse(watch.hasNoConsole, "The old address tells nothing about the new one")
+        source.answers(health: ServerSample.healthAt("ftp://films.example.org"))
+        await watch.refresh()
+        XCTAssertNil(watch.console())
+    }
+
+    @MainActor
+    func testWhoeverIsConnectedByAWebAddressKeepsIt() async {
+        let (source, site) = (ServerFakeSource(), ServerFakeSite())
+        source.answers(health: ServerSample.healthAt("https://films.example.org"))
+        let watch = ServerWatch(source: source, origin: "http://nas:3000", visit: { await site.visit($0) })
+        for _ in 0..<2 { await watch.refresh() }
+        XCTAssertEqual(watch.health.known?.address, "https://films.example.org")
+        XCTAssertEqual(watch.console(page: "jobs")?.absoluteString, "http://nas:3000/#jobs")
+        XCTAssertEqual(Set(site.visited.map(\.absoluteString)), ["http://nas:3000/"], "Nobody looks elsewhere")
     }
 
     /// The questions are real, and so is the server that they go to.
@@ -314,7 +349,8 @@ final class ServerWatchTests: XCTestCase {
         let (store, suite) = makeSettingsStore()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let view = try settingsReadyConnectionView()
-        let session = SettingsFakeSession(state: try settingsReadyState(view, account: "alice"), connection: view)
+        let session = SettingsFakeSession(
+            state: try settingsReadyState(view, account: "alice", server: SessionFixtures.directServer), connection: view)
         let account = SettingsFakeAccountService()
         account.overviewAnswer = .success(AccountOverview(username: "alice"))
         var dependencies = AccountSettingsDependencies(preferences: store, session: session, account: account,
@@ -338,13 +374,14 @@ final class ServerWatchTests: XCTestCase {
         model.open(.server)
         XCTAssertEqual(model.path, [.server])
         let first = try XCTUnwrap(model.server)
+        XCTAssertNil(first.console())
         await first.refresh()
         XCTAssertEqual(first.calls, 2)
 
         session.state = try settingsReadyState(view, account: "bob")
         await model.bindCurrentAccount()
         XCTAssertEqual(model.path, [])
-        XCTAssertNotNil(model.server)
+        XCTAssertEqual(model.server?.console()?.absoluteString, "https://ferrex.test/", "Bob is connected by a web address")
         XCTAssertEqual(model.server?.calls, 0)
         let before = source.json.requests.count
         XCTAssertNil(first.stop(try XCTUnwrap(first.playback.known?.watching.first)), "It belongs to the login before")

@@ -98,8 +98,19 @@ final class ServerPageTests: XCTestCase {
     func testOnlyAnAddressThatABrowserUnderstandsIsOffered() {
         XCTAssertEqual(ServerWords.console("https://films.example")?.absoluteString, "https://films.example/")
         XCTAssertEqual(ServerWords.console("http://nas:3000/", page: "settings")?.absoluteString, "http://nas:3000/#settings")
-        XCTAssertNil(ServerWords.console("ferrex://server/abc"))
-        XCTAssertNil(ServerWords.console(nil))
+        for other in [nil, "ferrex://server/abc", "ftp://films.example", "films.example", "https://", "https://no host", ""] {
+            XCTAssertNil(ServerWords.console(other), other ?? "nil")
+        }
+    }
+
+    func testOnlyWhoeverMaySetAnAddressIsToldTo() {
+        XCTAssertEqual(ServerWords.noWebAddress(.init(granted: ["server:read_settings", "server:update_settings"])),
+                       "This app reaches the server through a direct connection, which no browser can use. "
+                           + "Open the console on a computer in its network and set the server's web address under Network. "
+                           + "Then it opens from here too.")
+        XCTAssertEqual(ServerWords.noWebAddress(.init(granted: ["server:read_settings"])),
+                       "This app reaches the server through a direct connection, which no browser can use. "
+                           + "Open the console on a computer in its network.")
     }
 
     func testAMissingConsoleIsSaidInWordsThatHoldBehindAProxyToo() throws {
@@ -109,8 +120,8 @@ final class ServerPageTests: XCTestCase {
                 + "It may need an update, or a proxy in front of it may let only the apps through.")
     }
 
-    /// Nothing is wider than the screen, also at the largest text size, and the rows ask for
-    /// themselves once the page is there.
+    /// Nothing is wider than the screen, also at the largest text size. Once the page is there, it asks
+    /// by itself, and it looks for the console where a browser would.
     @MainActor
     func testThePageFitsForACalmServerForTroubleAndForAnOlderOne() async throws {
         let calm = ServerFakeSource()
@@ -120,27 +131,35 @@ final class ServerPageTests: XCTestCase {
         trouble.answers(playback: ServerSample.playback(ServerSample.anna, ServerSample.ben, ServerSample.clara))
         let older = ServerFakeSource()
         older.answers(health: nil, playback: #"{"watching":[]}"#, libraries: nil, jobs: nil)
+        let direct = ServerFakeSource()
+        direct.answers(health: ServerSample.healthAt("https://films.example.org"))
         let administrator = AccountPermissions(roles: ["admin"])
         let pages: [(String, ServerFakeSource, DynamicTypeSize, AccountPermissions)] = [
             ("calm", calm, .large, administrator), ("trouble", trouble, .large, administrator),
             ("largest-text", trouble, .accessibility5, administrator), ("older", older, .large, administrator),
             ("looks", trouble, .large, AccountPermissions(granted: ["server:read_settings"])),
+            ("direct", direct, .large, administrator),
         ]
         for (name, source, text, rights) in pages {
-            let status = name == "older" ? 404 : 200
-            let watch = ServerWatch(source: source, visit: { _ in status }, now: { ServerSample.now })
-            try await draw(watch, name, text: text, rights: rights)
+            let site = ServerFakeSite()
+            site.status = name == "older" ? 404 : 200
+            let watch = ServerWatch(source: source, origin: name == "direct" ? SessionFixtures.directServer : "http://nas:3000",
+                                    visit: { await site.visit($0) }, now: { ServerSample.now })
+            try await draw(watch, name, site: site, text: text, rights: rights)
             XCTAssertEqual(watch.hasNoConsole, name == "older", name)
+            XCTAssertEqual(Set(site.visited.map(\.absoluteString)),
+                           [name == "direct" ? "https://films.example.org/" : "http://nas:3000/"], name)
             XCTAssertEqual(Set(source.json.paths()).count, 4, name)
         }
     }
 
     @MainActor
-    private func draw(_ watch: ServerWatch, _ name: String, text: DynamicTypeSize, rights: AccountPermissions) async throws {
+    private func draw(_ watch: ServerWatch, _ name: String, site: ServerFakeSite, text: DynamicTypeSize,
+                      rights: AccountPermissions) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let page = NavigationStack { ServerPageView(watch: watch, rights: rights, address: "http://nas:3000") }
+        let page = NavigationStack { ServerPageView(watch: watch, rights: rights) }
             .environment(\.scenePhase, .active)
             .environment(\.dynamicTypeSize, text)
             .preferredColorScheme(.dark)
@@ -150,7 +169,7 @@ final class ServerPageTests: XCTestCase {
         defer { window.isHidden = true }
         let end = ContinuousClock.now.advanced(by: .seconds(10))
         while watch.playback.known == nil || !(watch.jobs.known != nil || watch.jobs.missing)
-            || watch.hasNoConsole != (name == "older"), ContinuousClock.now < end {
+            || site.visited.isEmpty || watch.hasNoConsole != (name == "older"), ContinuousClock.now < end {
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(5))

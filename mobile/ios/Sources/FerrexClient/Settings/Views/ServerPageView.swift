@@ -7,23 +7,23 @@ struct ServerPageView: View {
     let watch: ServerWatch
     /// They tell which parts and buttons there are.
     let rights: AccountPermissions
-    /// The server's address as this login has it.
-    let address: String?
     @State private var toasts = FerrexToastCenter()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         @Bindable var binding = watch
-        let console = ServerWords.console(address)
+        // On a direct connection it is known only once the server has told how it is.
+        let console = scenePhase == .active ? watch.console() : nil
         TimelineView(.everyMinute) { _ in
-            ServerList(watch: watch, rights: rights, clock: ServerClock(now: watch.now), address: console) { open($0) }
+            ServerList(watch: watch, rights: rights, clock: ServerClock(now: watch.now)) { open($0) }
         }
         .ferrexToastHost(toasts)
         .settingsPage(SettingsRoute.server.settingsTitle)
         .task(id: scenePhase) {
-            if scenePhase == .active { await watch.follow(console: console) }
+            if scenePhase == .active { await watch.follow() }
         }
+        .task(id: console) { await watch.lookForConsole(at: console) }
         .onChange(of: watch.notice) { _, notice in
             guard let notice else { return }
             toasts.show(notice.text, tone: notice.wrong ? .error : .secondary,
@@ -39,7 +39,7 @@ struct ServerPageView: View {
     }
 
     private func open(_ page: String?) {
-        guard let url = ServerWords.console(address, page: page) else { return }
+        guard let url = watch.console(page: page) else { return }
         openURL(url) { accepted in
             if !accepted { toasts.show("The browser did not open.", tone: .error) }
         }
@@ -65,10 +65,11 @@ private struct ServerList: View {
     let watch: ServerWatch
     let rights: AccountPermissions
     let clock: ServerClock
-    /// Where the browser finds the console, if it can.
-    let address: URL?
     /// Opens a page of the console.
     let open: @MainActor (String?) -> Void
+
+    /// Where the browser finds the console, if it can.
+    private var address: URL? { watch.console() }
 
     var body: some View {
         List {
@@ -84,7 +85,7 @@ private struct ServerList: View {
             console
         }
         .settingsList()
-        .refreshable { await watch.refresh(console: address) }
+        .refreshable { await watch.refresh() }
     }
 
     /// An account that may see nothing at all hears why. Otherwise a part is just left out.
@@ -198,22 +199,25 @@ private struct ServerList: View {
         }
     }
 
+    @ViewBuilder
     private var console: some View {
         let more = rights.isAdministrator ? "Settings, backups, people and logs are" : "What else this account may do is"
-        return Section {
-            if let address, !watch.hasNoConsole {
-                Button { open(nil) } label: {
-                    SettingsRowLabel(title: "Open the whole console",
-                                     detail: "\(more) there. It opens in the browser at \(address.absoluteString)",
-                                     symbol: "safari")
-                }
-                .settingsRow()
-            } else if let address {
-                SettingsNote(ServerWords.noConsole(at: address)).settingsRow()
-            } else {
-                SettingsNote("\(more) in the server's console. This app reaches the server through a direct connection, "
-                             + "which no browser can use. Open the console on a computer in its network.")
+        let health = watch.health
+        // Until the server has told how it is, nobody knows whether a direct connection needs these words.
+        if address != nil || health.known != nil || health.over || !rights.allowsAny(AccountPermissions.work) {
+            Section {
+                if let address, !watch.hasNoConsole {
+                    Button { open(nil) } label: {
+                        SettingsRowLabel(title: "Open the whole console",
+                                         detail: "\(more) there. It opens in the browser at \(address.absoluteString)",
+                                         symbol: "safari")
+                    }
                     .settingsRow()
+                } else if let address {
+                    SettingsNote(ServerWords.noConsole(at: address)).settingsRow()
+                } else {
+                    SettingsNote("\(more) in the server's console. \(ServerWords.noWebAddress(rights))").settingsRow()
+                }
             }
         }
     }

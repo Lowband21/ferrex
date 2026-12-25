@@ -321,8 +321,9 @@ composition have no real phone grant, recorder or TV transport.
   out. The page also asks once at the server's own address, without the login,
   what a browser would find there. After a 404 it has no button that leads
   there. It says that the server may need an update, or that a proxy in front
-  of it may let only the apps through. A direct connection has no address that
-  a browser could open, and the page says that instead.
+  of it may let only the apps through. No browser can use a direct connection.
+  The page then goes by the web address that the server names in its health
+  answer. Without one, it says where to set it.
 - **Account → App & connection → Diagnostics** or **Export diagnostics** in
   connection recovery. The user can review counts, clear just diagnostics, or
   prepare a ZIP for the iOS share sheet. No automatic upload runs. The recorder

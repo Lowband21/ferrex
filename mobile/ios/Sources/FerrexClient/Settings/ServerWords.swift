@@ -89,11 +89,13 @@ enum ServerWords {
     }
 
     /// Where the browser finds a page of the console. Nil for a direct connection, which only this
-    /// app can use.
+    /// app can use, and for whatever else is no web address.
     static func console(_ server: String?, page: String? = nil) -> URL? {
         guard let server, server.hasPrefix("http://") || server.hasPrefix("https://") else { return nil }
         let address = server.hasSuffix("/") ? server : server + "/"
-        return URL(string: address + (page.map { "#" + $0 } ?? ""))
+        guard let url = URL(string: address + (page.map { "#" + $0 } ?? "")), let host = url.host() else { return nil }
+        // What cannot be in the name of a host is encoded by now.
+        return host.isEmpty || host.contains("%") ? nil : url
     }
 
     /// An older server has none, but a proxy in front of a new one can say the same.
@@ -101,6 +103,14 @@ enum ServerWords {
         let place = address.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return "The server shows no console at \(place), where settings, backups, people and logs would be. "
             + "It may need an update, or a proxy in front of it may let only the apps through."
+    }
+
+    /// Why there is no way to the console from here. Whoever can change that is told how.
+    static func noWebAddress(_ rights: AccountPermissions) -> String {
+        let way = "This app reaches the server through a direct connection, which no browser can use. "
+            + "Open the console on a computer in its network"
+        return rights.allows("server:update_settings")
+            ? "\(way) and set the server's web address under Network. Then it opens from here too." : "\(way)."
     }
 }
 

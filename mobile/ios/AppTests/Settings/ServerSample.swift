@@ -17,6 +17,10 @@ enum ServerSample {
       "title":"The last backup could not be made","detail":"The disk is full. The server tries again in an hour.",
       "remedy":{"do":"open_setting","key":"backup.folder"}}]}
     """
+    /// The same, once somebody has set where browsers reach the server.
+    static func healthAt(_ address: String) -> String {
+        health.replacingOccurrences(of: #"{"version""#, with: #"{"address":"\#(address)","version""#)
+    }
     static let well = #"{"version":"0.208.0","started_at":"2026-12-21T09:00:00Z","needs":[]}"#
 
     static func id(_ number: Int) -> String { "00000000-0000-0000-0000-" + String(format: "%012ld", number) }

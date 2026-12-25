@@ -200,7 +200,7 @@ struct SettingsRouteView: View {
             }
         case .server:
             if model.showsServer, let watch = model.server, let rights = model.permissions {
-                ServerPageView(watch: watch, rights: rights, address: model.session?.state.server)
+                ServerPageView(watch: watch, rights: rights)
             } else {
                 unavailable
             }

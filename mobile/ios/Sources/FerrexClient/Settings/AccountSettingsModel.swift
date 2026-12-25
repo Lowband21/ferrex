@@ -332,7 +332,9 @@ public final class AccountSettingsModel {
         endAccount()
         bound = true
         boundScope = scope
-        if let serverSource, canManageAccount { server = ServerWatch(source: serverSource, isCurrent: accountFence()) }
+        if let serverSource, canManageAccount {
+            server = ServerWatch(source: serverSource, origin: session?.state.server, isCurrent: accountFence())
+        }
     }
 
     func endAccount() {

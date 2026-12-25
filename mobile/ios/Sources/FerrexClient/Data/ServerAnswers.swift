@@ -8,10 +8,12 @@ import Foundation
 struct ServerHealth: Decodable, Equatable, Sendable {
     var version = ""
     var startedAt = ""
+    /// Where browsers reach the server from other devices, if somebody has set it.
+    var address: String?
     var needs: [ServerNeed]
 
     private enum CodingKeys: String, CodingKey {
-        case version, startedAt = "started_at", needs
+        case version, startedAt = "started_at", address, needs
     }
 
     init(version: String = "", startedAt: String = "", needs: [ServerNeed]) {
@@ -24,6 +26,7 @@ struct ServerHealth: Decodable, Equatable, Sendable {
         let answer = try decoder.container(keyedBy: CodingKeys.self)
         version = answer.text(.version)
         startedAt = answer.text(.startedAt)
+        address = answer.maybe(String.self, .address)
         needs = try answer.rows(.needs)
     }
 }

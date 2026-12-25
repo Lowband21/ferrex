@@ -51,10 +51,12 @@ final class ServerWatch {
     private let playbackFeed: ServerFeed<ServerPlayback>
     private let librariesFeed: ServerFeed<ServerLibraries>
     private let jobsFeed: ServerFeed<ServerJobs>
+    /// The server's address as this login has it.
+    private let origin: String?
     private let visit: @Sendable (URL) async -> Int?
 
-    /// Nothing is at the server's own address, where a browser would find the console.
-    private(set) var hasNoConsole = false
+    /// Where somebody answered, but not with a console.
+    private var deserted: URL?
     private(set) var notice: ServerNotice?
     /// Whom to stop, while that waits for a yes.
     private(set) var question: ServerViewer?
@@ -62,11 +64,13 @@ final class ServerWatch {
     private var underway: Set<String> = []
     @ObservationIgnored private var notices = 0
 
-    init(source: any ServerSource, visit: @escaping @Sendable (URL) async -> Int? = { await ServerVisit.status(at: $0) },
+    init(source: any ServerSource, origin: String? = nil,
+         visit: @escaping @Sendable (URL) async -> Int? = { await ServerVisit.status(at: $0) },
          isCurrent: @escaping @MainActor () -> Bool = { true }, now: @escaping @MainActor () -> Date = { Date() },
          pause: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         let line = ServerLine(source: source, isCurrent: isCurrent, now: now, pause: pause)
         self.line = line
+        self.origin = origin
         self.visit = visit
         healthFeed = ServerFeed("api/v1/admin/health", every: 15, line: line)
         playbackFeed = ServerFeed("api/v1/admin/playback", every: 5, line: line)
@@ -84,19 +88,33 @@ final class ServerWatch {
     /// How many things need somebody, for the sign.
     var calls: Int { health.known?.needs.filter { $0.calls }.count ?? 0 }
 
+    /// Where the browser finds a page of the console: at the address that this app uses too. No
+    /// browser can use a direct connection, and then the server may name an address that it can.
+    func console(page: String? = nil) -> URL? {
+        ServerWords.console(origin, page: page) ?? ServerWords.console(health.known?.address, page: page)
+    }
+
+    /// Somebody answers there, but not with a console.
+    var hasNoConsole: Bool { deserted != nil && deserted == console() }
+
     // MARK: Asking
 
-    /// Asks again and again while the page is open. At `console`, where a browser finds the console,
-    /// one answer is enough.
-    func follow(console address: URL? = nil) async {
+    /// Asks again and again while the page is open.
+    func follow() async {
         // How something ended while nobody looked is on the page anyway.
         notice = nil
         async let health: Void = healthFeed.follow()
         async let playback: Void = playbackFeed.follow()
         async let libraries: Void = librariesFeed.follow()
         async let jobs: Void = jobsFeed.follow()
-        async let console: Void = lookForConsole(at: address)
-        _ = await (health, playback, libraries, jobs, console)
+        _ = await (health, playback, libraries, jobs)
+    }
+
+    /// Finds out whether a browser finds a console at `address`. One answer is enough.
+    func lookForConsole(at address: URL?) async {
+        while !(await findConsole(at: address)) {
+            guard await line.waits(30) else { return }
+        }
     }
 
     /// Asks for the sign: once when the app comes to the front, and then every few minutes.
@@ -112,26 +130,21 @@ final class ServerWatch {
     }
 
     /// Asks for everything at once, also for what was refused before.
-    func refresh(console address: URL? = nil) async {
+    func refresh() async {
+        let address = console()
         async let health: Void = healthFeed.look()
         async let playback: Void = playbackFeed.look()
         async let libraries: Void = librariesFeed.look()
         async let jobs: Void = jobsFeed.look()
-        async let console: Bool = findConsole(at: address)
-        _ = await (health, playback, libraries, jobs, console)
-    }
-
-    private func lookForConsole(at address: URL?) async {
-        while !(await findConsole(at: address)) {
-            guard await line.waits(30) else { return }
-        }
+        async let visited: Bool = findConsole(at: address)
+        _ = await (health, playback, libraries, jobs, visited)
     }
 
     /// False if nobody answered. Then nothing is known, and it stays as it was.
     private func findConsole(at address: URL?) async -> Bool {
         guard let address else { return true }
         guard let status = await visit(address), !Task.isCancelled else { return false }
-        hasNoConsole = status == 404
+        deserted = status == 404 ? address : nil
         return true
     }
 
