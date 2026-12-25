@@ -1075,6 +1075,11 @@
             ferrex-player = darwinPlayer;
             default = darwinPlayer;
           };
+          ferrexServerTrials = pkgs.callPackage ./nix/trial {
+            module = self.nixosModules.ferrex-server;
+            server = self.packages.${system}.ferrex-server;
+            ctl = self.packages.${system}.ferrexctl;
+          };
         in
         if pkgsPlayer.stdenv.hostPlatform.isDarwin then darwinPlayerPackages else
         {
@@ -1130,6 +1135,13 @@
           ferrex-server-unwrapped = ferrexServerBin;
           ferrex-web = ferrexWeb;
           ferrex-web-trial = ferrexWeb.trial;
+          # Households on NixOS: one loses its database, in another one several
+          # things break at once, and the third one is looked after in a
+          # browser. They need KVM.
+          ferrex-server-trial = ferrexServerTrials.household;
+          ferrex-server-faults = ferrexServerTrials.faults;
+          ferrex-server-programs = ferrexServerTrials.programs;
+          ferrex-server-browser = ferrexServerTrials.browser;
           ferrexctl =
             pkgs.runCommand "ferrexctl-${workspaceVersion}" {
               nativeBuildInputs = [ pkgs.makeWrapper ];
