@@ -119,6 +119,18 @@ impl Bench {
                 spawn_forever(self.ask(request));
             }
             Effect::Save(file) => web::download(&file.path, &file.name),
+            Effect::Bring(path) => {
+                let chosen = web::choose(".tar");
+                let brought = async move {
+                    let file = chosen.await?;
+                    Some(web::bring(&path, &file).await)
+                };
+                spawn_forever(async move {
+                    if let Some(answer) = self.wait(brought).await {
+                        self.act(Message::Brought(answer));
+                    }
+                });
+            }
             Effect::Copy(text) => {
                 spawn_forever(async move { web::copy(&text).await });
             }

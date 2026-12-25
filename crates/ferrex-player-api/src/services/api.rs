@@ -116,6 +116,17 @@ pub trait ApiService: Send + Sync + Debug {
         ))
     }
 
+    /// Send a file of this device to the server, and return what it says.
+    async fn upload(
+        &self,
+        _path: &str,
+        _from: std::path::PathBuf,
+    ) -> RepositoryResult<FilmReply> {
+        Err(RepositoryError::QueryFailed(
+            "This connection cannot send files".into(),
+        ))
+    }
+
     /// Whether a film's own address still works, asked with the headers that
     /// the player sends. `None` when no answer came in time.
     async fn look_at_film(

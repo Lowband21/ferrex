@@ -99,6 +99,8 @@ pub struct Desk {
     wanted: Option<String>,
     /// Something that waits for a yes.
     pub question: Option<Question>,
+    /// Whether a backup of another server is on its way to this one.
+    pub is_bringing: bool,
     /// Where the artwork is that was asked for.
     pictures: BTreeSet<String>,
 }
@@ -221,6 +223,10 @@ pub enum Message {
     /// A file was saved, or why not. Nobody wants to hear that they changed
     /// their mind.
     Saved(Result<bool, String>),
+    /// Somebody has a backup of another server.
+    BringBackup,
+    /// What the server says about it, unless they changed their mind.
+    Brought(Option<Answer>),
     /// Has failed work done once more.
     TryAgain(Which),
     /// Forgets failed work.
@@ -260,6 +266,9 @@ pub enum Effect {
     Picture(String),
     /// Fetch this file and save it, and come back with [`Message::Saved`].
     Save(Download),
+    /// Let the person choose a file, POST it to this address as it is, and
+    /// come back with [`Message::Brought`].
+    Bring(String),
     /// Put this on the clipboard.
     Copy(String),
     /// Bring the row of this setting into view, and the keyboard to its
@@ -475,6 +484,26 @@ impl Desk {
                         let words = format!("The file was not saved: {why}.");
                         self.console.tell(words, true);
                     }
+                }
+                Vec::new()
+            }
+            Message::BringBackup => {
+                self.is_bringing = true;
+                return vec![Effect::Bring(backup::UPLOAD.to_owned())];
+            }
+            Message::Brought(answer) => {
+                self.is_bringing = false;
+                match answer.map(read) {
+                    Some(Ok(all)) => {
+                        self.console.backups = Some(all);
+                        let words = "The backup is with the others".into();
+                        self.console.tell(words, false);
+                    }
+                    Some(Err(trouble)) => {
+                        let words = format!("{}.", trouble.message);
+                        self.console.tell(words, true);
+                    }
+                    None => {}
                 }
                 Vec::new()
             }
@@ -904,6 +933,11 @@ impl Desk {
                 let path = libraries::RESET.replace("{id}", &id.to_string());
                 self.console.act(about, Method::Post, path, nothing, None)
             }
+            Question::StartFromNothing => {
+                let path = backup::START_FROM_NOTHING.to_owned();
+                let said = Some("Everything is gone. The server starts again");
+                self.console.act(about, Method::Post, path, nothing, said)
+            }
             Question::RemoveBackup { name, .. } => {
                 self.subject = None;
                 let path = backup::BACKUP.replace("{name}", &name);
@@ -957,6 +991,40 @@ mod tests {
         let mut desk = Desk::new(Place::default());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         desk
+    }
+
+    #[test]
+    fn a_backup_of_another_server_joins_the_others() {
+        let mut desk = desk();
+        let effects = desk.update(Message::BringBackup);
+        assert_eq!(effects, [Effect::Bring(backup::UPLOAD.into())]);
+        assert!(desk.is_bringing);
+        desk.update(Message::Brought(None));
+        assert!(!desk.is_bringing, "they changed their mind");
+        assert!(desk.console.notices().is_empty());
+        let refused = r#"{"error":{"message":"This is no backup"}}"#;
+        let refused = Ok((422, refused.to_owned()));
+        desk.update(Message::Brought(Some(refused)));
+        assert!(desk.console.notices()[0].wrong);
+        let all = backup::Backups {
+            folder: "/b".into(),
+            ..Default::default()
+        };
+        let all = serde_json::json!({ "status": "success", "data": all });
+        desk.update(Message::Brought(Some(Ok((200, all.to_string())))));
+        assert_eq!(desk.console.backups.as_ref().unwrap().folder, "/b");
+    }
+
+    #[test]
+    fn nobody_starts_from_nothing_by_a_slip() {
+        let mut desk = desk();
+        let ask = Message::Ask(Question::StartFromNothing);
+        assert_eq!(asked(&desk.update(ask.clone())), Vec::<String>::new());
+        desk.update(Message::No);
+        assert_eq!(asked(&desk.update(Message::Yes)), Vec::<String>::new());
+        desk.update(ask);
+        let sent = asked(&desk.update(Message::Yes));
+        assert_eq!(sent, [backup::START_FROM_NOTHING]);
     }
 
     #[test]

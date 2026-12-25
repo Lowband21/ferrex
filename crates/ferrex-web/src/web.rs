@@ -11,9 +11,9 @@ use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AddEventListenerOptions, Element, HtmlAnchorElement, HtmlElement,
-    HtmlTextAreaElement, KeyboardEvent, RequestCredentials, RequestInit,
-    Response, Storage, VisibilityState,
+    AddEventListenerOptions, Element, Event, File, HtmlAnchorElement,
+    HtmlElement, HtmlInputElement, HtmlTextAreaElement, KeyboardEvent,
+    RequestCredentials, RequestInit, Response, Storage, VisibilityState,
 };
 
 /// The time, and how far this place is ahead of UTC.
@@ -144,6 +144,16 @@ pub async fn fetch(
     path: &str,
     body: Option<&str>,
 ) -> Option<(u16, String)> {
+    let body = body.map(JsValue::from_str);
+    let json = "application/json";
+    send(method, path, body.as_ref().map(|body| (body, json))).await
+}
+
+async fn send(
+    method: &str,
+    path: &str,
+    body: Option<(&JsValue, &str)>,
+) -> Option<(u16, String)> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
@@ -153,9 +163,9 @@ pub async fn fetch(
     let headers = web_sys::Headers::new().ok()?;
     headers.set(OURS, "1").ok()?;
     headers.set("accept", "application/json").ok()?;
-    if let Some(body) = body {
-        headers.set("content-type", "application/json").ok()?;
-        init.set_body(&JsValue::from_str(body));
+    if let Some((body, kind)) = body {
+        headers.set("content-type", kind).ok()?;
+        init.set_body(body);
     }
     init.set_headers(&headers);
     let window = web_sys::window()?;
@@ -182,6 +192,52 @@ pub fn download(path: &str, name: &str) {
         Some(())
     };
     click();
+}
+
+/// Lets somebody choose a file of this kind. A browser only asks right after
+/// a press, so this has to be called at once.
+pub fn choose(kind: &str) -> impl Future<Output = Option<File>> + use<> {
+    let field = || -> Option<HtmlInputElement> {
+        let document = web_sys::window()?.document()?;
+        let field = document.create_element("input").ok()?;
+        let field: HtmlInputElement = field.dyn_into().ok()?;
+        field.set_type("file");
+        field.set_accept(kind);
+        field.set_class_name("unseen");
+        document.body()?.append_child(&field).ok()?;
+        Some(field)
+    };
+    let field = field();
+    let chosen = field.clone().map(|field| {
+        Promise::new(&mut |done, _| {
+            let once = AddEventListenerOptions::new();
+            once.set_once(true);
+            for how in ["change", "cancel"] {
+                let _ = field
+                    .add_event_listener_with_callback_and_add_event_listener_options(
+                        how, &done, &once,
+                    );
+            }
+            field.click();
+        })
+    });
+    async move {
+        let (field, chosen) = (field?, chosen?);
+        let how = JsFuture::from(chosen).await.ok()?;
+        let how = how.dyn_into::<Event>().ok()?.type_();
+        let file = field.files().and_then(|files| files.get(0));
+        field.remove();
+        file.filter(|_| how == "change")
+    }
+}
+
+/// Sends a file as it is.
+pub async fn bring(path: &str, file: &File) -> Answer {
+    let once = async || {
+        let body = (file.as_ref(), "application/x-tar");
+        send("POST", path, Some(body)).await
+    };
+    with_sign_in(once).await
 }
 
 /// Puts text on the clipboard.

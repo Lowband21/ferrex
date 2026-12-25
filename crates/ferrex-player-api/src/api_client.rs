@@ -1805,6 +1805,28 @@ impl ApiClient {
         Ok(reply)
     }
 
+    /// Send a file of this device, however large it is.
+    pub(crate) async fn upload(
+        &self,
+        path: &str,
+        from: &std::path::Path,
+    ) -> Result<FilmReply> {
+        let file = tokio::fs::File::open(from).await?;
+        let bytes = file.metadata().await?.len();
+        let builder = self
+            .client
+            .post(self.build_url(path))
+            .timeout(Duration::from_secs(12 * 3_600))
+            .header(reqwest::header::CONTENT_LENGTH, bytes)
+            .body(file);
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let builder = self.build_request(builder).await;
+        let response = self.send_authenticated(builder).await?;
+        let reply = film_reply(response, 1 << 20).await?;
+        self.ensure_session_generation(generation)?;
+        Ok(reply)
+    }
+
     /// Fetch something into a file. Until all of it is there, the file has
     /// another name, so that nobody takes a part for the whole.
     pub(crate) async fn download(

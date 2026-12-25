@@ -9,7 +9,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 use ferrex_console::{
-    backup::{BACKUP, Backup, PRIVATE},
+    backup::{BACKUP, Backup, NOTHING, PRIVATE},
     capital,
     desk::{Download, Message, Subject},
     question::Question,
@@ -26,6 +26,16 @@ pub fn view(bench: Bench) -> Parts {
     let busy = known.busy.is_some() || desk.console.is_busy("backup");
     let make = action("Back up now").lead().busy(busy);
     let make = make.on_press(Message::BackUp).view(bench);
+    let bring = action("Bring one in").busy(desk.is_bringing);
+    let bring = bring.on_press(Message::BringBackup).view(bench);
+    let both = rsx! { div { class: "group", {bring} {make} } };
+    let nothing = Question::StartFromNothing;
+    let is_busy = desk.console.is_busy(&nothing.about());
+    let nothing = action("Start from nothing")
+        .danger()
+        .busy(is_busy)
+        .on_press(Message::Ask(nothing))
+        .view(bench);
     let next = known.next(clock);
     let trouble = known.trouble(clock);
     let rows = known.list.iter().map(|one| row(bench, one));
@@ -36,7 +46,7 @@ pub fn view(bench: Bench) -> Parts {
     let place = format!("They are in {}.", known.folder);
     let main = rsx! {
         div { class: "scroll",
-            {statement(&known.summary(clock), next.as_deref(), Some(make))}
+            {statement(&known.summary(clock), next.as_deref(), Some(both))}
             if let Some((title, why)) = trouble {
                 {attention(&title, why, None)}
             }
@@ -51,6 +61,7 @@ pub fn view(bench: Bench) -> Parts {
                 {statement("When and where", Some(&place), None)}
                 {settings::rows(bench, section)}
             }
+            {statement("Begin again", Some(NOTHING), Some(nothing))}
         }
         {settings::changes(bench)}
     };

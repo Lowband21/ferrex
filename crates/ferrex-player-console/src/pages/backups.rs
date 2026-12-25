@@ -3,15 +3,15 @@
 use super::{Parts, settings};
 use crate::window::Window;
 use ferrex_console::{
-    backup::{BACKUP, Backup, PRIVATE},
+    backup::{BACKUP, Backup, NOTHING, PRIVATE},
     capital,
     desk::{Download, Message, Subject},
     question::Question,
 };
 use ferrex_player_kit::{
-    Icon, Ink, Kit, Seam, Type, above, action, attention, bar, entry, footer,
-    instrument::meter, label, paint::Paint, panel, prose, scroll, space,
-    statement, surface, tone, workbench::inspector_seam,
+    Icon, Ink, Kit, Seam, Type, above, action, actions, attention, bar, entry,
+    footer, instrument::meter, label, paint::Paint, panel, prose, scroll,
+    space, statement, surface, tone, workbench::inspector_seam,
 };
 use iced::{
     Element, Length,
@@ -30,7 +30,11 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .lead()
         .busy(busy)
         .on_press(Message::BackUp);
-    let head = statement(kit, known.summary(clock)).trail(make);
+    let bring = action(kit, "Bring one in")
+        .busy(desk.is_bringing)
+        .on_press(Message::BringBackup);
+    let both = actions(kit, [bring, make]);
+    let head = statement(kit, known.summary(clock)).trail(both);
     let head = match known.next(clock) {
         Some(next) => head.note(next, Ink::Soft),
         None => head,
@@ -77,6 +81,13 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
             .push(statement(kit, "When and where").note(place, Ink::Dim))
             .extend(settings::rows(desk, kit, section));
     }
+    let nothing = Question::StartFromNothing;
+    let nothing = action(kit, "Start from nothing")
+        .danger()
+        .busy(desk.console.is_busy(&nothing.about()))
+        .on_press(Message::Ask(nothing));
+    let last = statement(kit, "Begin again").note(NOTHING, Ink::Dim);
+    all = all.push(last.trail(nothing));
     let list = above(panel(scroll(kit, all)), settings::bar_of(desk, kit));
     let section: Vec<_> = section.into_iter().collect();
     if let Some(details) = settings::details(desk, kit, &section) {

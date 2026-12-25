@@ -60,6 +60,8 @@ pub enum Question {
         /// Its name.
         name: String,
     },
+    /// Deletes every account and library.
+    StartFromNothing,
     /// Deletes a backup.
     RemoveBackup {
         /// The backup.
@@ -81,6 +83,7 @@ impl Question {
             | Self::RemoveLibrary { id, .. } => format!("remove {id}"),
             Self::ResetLibrary { id, .. } => format!("reset {id}"),
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
+            Self::StartFromNothing => "start from nothing".into(),
         }
     }
 
@@ -107,6 +110,7 @@ impl Question {
             Self::RemoveBackup { made, .. } => {
                 format!("Delete the backup from {made}?")
             }
+            Self::StartFromNothing => "Start from nothing?".into(),
         }
     }
 
@@ -151,6 +155,15 @@ impl Question {
             Self::RemoveBackup { .. } => {
                 "The file is gone for good. The others stay.".into()
             }
+            Self::StartFromNothing => {
+                "Every account and library goes, with all that anybody \
+                 watched, collected or set up. Private libraries of others go \
+                 as well, if there are any. The server makes a backup first, \
+                 keeps its settings and the record of changes, and starts \
+                 again. Then it asks for a new administrator, with the code \
+                 from its log. Your films and series stay where they are."
+                    .into()
+            }
         }
     }
 
@@ -161,6 +174,7 @@ impl Question {
             Self::Restore { .. } => "Restore",
             Self::SignOut { .. } | Self::RemoveDevice { .. } => "Sign out",
             Self::ResetLibrary { .. } => "Forget and scan",
+            Self::StartFromNothing => "Delete everything",
             Self::RemoveBackup { .. }
             | Self::RemoveAccount { .. }
             | Self::RemoveLibrary { .. } => "Delete",

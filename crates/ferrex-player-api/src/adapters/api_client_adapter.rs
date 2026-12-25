@@ -1760,6 +1760,15 @@ impl ApiService for ApiClientAdapter {
         saved.map_err(|error| RepositoryError::QueryFailed(error.to_string()))
     }
 
+    async fn upload(
+        &self,
+        path: &str,
+        from: std::path::PathBuf,
+    ) -> RepositoryResult<FilmReply> {
+        let reply = self.client.upload(path, &from).await;
+        reply.map_err(|error| RepositoryError::QueryFailed(error.to_string()))
+    }
+
     async fn look_at_film(
         &self,
         url: reqwest::Url,

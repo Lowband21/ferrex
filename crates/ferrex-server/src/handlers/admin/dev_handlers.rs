@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-use axum::{Extension, Json, extract::State};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde::Serialize;
 use sqlx::PgPool;
 use tracing::{info, warn};
@@ -275,18 +275,11 @@ pub async fn check_reset_status(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<ResetCheckResponse>>> {
-    // Check if user has admin permissions
-    let perms = state
-        .unit_of_work()
-        .rbac
-        .get_user_permissions(user.id)
-        .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to get permissions: {}", e))
-        })?;
-
-    let can_reset = perms.has_permission("server:reset_database")
-        || perms.has_role("admin");
+    let can_reset = match may_reset(&state, &user).await {
+        Ok(()) => true,
+        Err(error) if error.status == StatusCode::FORBIDDEN => false,
+        Err(error) => return Err(error),
+    };
 
     // Get current counts
     let users =

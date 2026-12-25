@@ -159,6 +159,10 @@ pub struct Holds {
     pub channels: u64,
 }
 
+/// What it means to start from nothing, in short.
+pub const NOTHING: &str = "Deletes every account and library, after a backup. \
+    Your films and series stay where they are.";
+
 /// What to tell about every backup.
 pub const PRIVATE: &str = "It holds password hashes and keys. Keep a copy \
     only where nobody else can read it.";

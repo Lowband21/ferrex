@@ -207,6 +207,11 @@ fn carry_out(
         desk::Effect::Save(file) => Task::perform(save(api, file), |done| {
             on_desk(desk::Message::Saved(done))
         }),
+        desk::Effect::Bring(path) => {
+            Task::perform(bring(api, path), |answer| {
+                on_desk(desk::Message::Brought(answer))
+            })
+        }
         desk::Effect::Copy(text) => iced::clipboard::write(text),
         desk::Effect::Show(key) => {
             reach(focus::inside(format!("setting:{key}")))
@@ -309,6 +314,25 @@ async fn save(
     };
     let saved = api.download(&file.path, place.path().to_owned()).await;
     saved.map(|()| true).map_err(|error| error.to_string())
+}
+
+/// Lets somebody choose a file, and sends it to the server.
+async fn bring(api: Arc<dyn ApiService>, path: String) -> Option<Answer> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Choose a backup")
+        .add_filter("Backups", &["tar"]);
+    let file = dialog.pick_file().await?;
+    let reply = api.upload(&path, file.path().to_owned()).await;
+    Some(match reply {
+        Ok(reply) => {
+            let body = String::from_utf8_lossy(&reply.body).into_owned();
+            Ok((reply.status, body))
+        }
+        Err(error) => Err(Trouble {
+            message: format!("The file was not sent: {error}"),
+            ..Trouble::unreachable()
+        }),
+    })
 }
 
 fn panes_file() -> Option<PathBuf> {

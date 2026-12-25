@@ -93,9 +93,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def change(self):
         size = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(size) or b"null")
-        assert self.headers.get(OURS), f"{self.path} without our header"
+        body = self.rfile.read(size)
         path = urlsplit(self.path).path
+        assert self.headers.get(OURS), f"{self.path} without our header"
+        if path == "/api/v1/admin/backups/upload":
+            self.server.changes.append((self.command, path, body))
+            backups = self.server.samples / "api/v1/admin/backups/answer.json"
+            return self.answer(200, backups.read_bytes())
+        body = json.loads(body or b"null")
         self.server.changes.append((self.command, path, body))
         if path == "/api/v1/auth/browser/refresh":
             return self.answer(401)
@@ -198,6 +203,14 @@ def visit(browser, server, pictures, engine):
     method, path, body = server.changes[-1]
     assert (method, path) == ("POST", "/api/v1/admin/libraries"), path
     assert (body["name"], body["folders"]) == ("Films", ["/mnt/media"]), body
+
+    # A backup of another server is brought in.
+    open_page("Backups")
+    with page.expect_file_chooser() as chosen:
+        page.get_by_role("button", name="Bring one in").click()
+    chosen.value.set_files({"name": "a.tar", "mimeType": "application/x-tar", "buffer": b"all of it"})
+    expect(page.get_by_text("The backup is with the others")).to_be_visible()
+    assert server.changes[-1] == ("POST", "/api/v1/admin/backups/upload", b"all of it")
 
     # A file is compared with the titles it could be, alone or with others.
     open_page("Review")

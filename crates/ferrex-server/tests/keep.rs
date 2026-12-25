@@ -605,6 +605,8 @@ async fn a_server_that_starts_from_nothing_waits_for_its_first_administrator(
     .execute(&pool)
     .await?;
     assert_eq!(post(START, &ben, json!(null)).await?.status(), 403);
+    let check = get(&url, v1::admin::dev::RESET_CHECK, &ben).await?;
+    assert_eq!(check["data"]["can_reset"], false);
     sqlx::raw_sql("UPDATE account_content_policies SET all_libraries = true")
         .execute(&pool)
         .await?;

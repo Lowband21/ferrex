@@ -63,6 +63,8 @@ To get everything back, restore the backup from step 1. If nobody should be able
 2. Start Ferrex with an empty database. It restores the backup by itself.
 3. If your media lies in another place there, change the folders of your libraries.
 
+If the new server is running already, choose **Bring one in** on its Backups page instead, take the backup you downloaded, and then **Restore**. Everything that was on the new server is replaced.
+
 The server keeps its identity, so paired devices find it again once they can reach it.
 
 ## Keep them safe
