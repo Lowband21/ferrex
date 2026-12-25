@@ -4,7 +4,8 @@ use axum::{
 };
 
 use ferrex_console::{
-    backup, day, health, jobs, libraries, log, machine, people, viewing,
+    backup, browser, day, health, jobs, libraries, log, machine, people,
+    viewing,
 };
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
@@ -89,6 +90,8 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
         .route(v1::auth::REGISTER, post(auth::handlers::register))
         .route(v1::auth::LOGIN, post(auth::handlers::login))
         .route(v1::auth::REFRESH, post(auth::handlers::refresh))
+        .route(browser::LOGIN, post(auth::browser::login))
+        .route(browser::GO_ON, post(auth::browser::renew))
         // Device authentication endpoints
         .route(
             v1::auth::device::LOGIN,
@@ -154,6 +157,10 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .merge(auth::tv_authorization::protected_routes())
         // Auth endpoints
         .route(v1::auth::LOGOUT, post(auth::handlers::logout))
+        .route(
+            browser::SESSION,
+            get(auth::browser::who).delete(auth::browser::leave),
+        )
         .route("/api/v1/auth/logout-everywhere", post(auth::handlers::logout_everywhere))
         .route(v1::auth::device::ENROLLMENT, get(auth::device_enrollment::status).post(auth::device_enrollment::enroll))
         .route(v1::auth::device::ENROLLMENT_CHALLENGE, post(auth::device_enrollment::challenge))

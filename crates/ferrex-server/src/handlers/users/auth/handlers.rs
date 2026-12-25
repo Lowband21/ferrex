@@ -55,18 +55,25 @@ pub async fn login(
             })
         })?;
 
-    let token_bundle = state
-        .auth_service()
-        .authenticate_with_password(&request.username, &request.password)
-        .await
-        .map_err(map_auth_error)?;
-    let auth_token = bundle_to_auth_token(token_bundle);
+    let tokens = enter(&state, &request.username, &request.password).await?;
+    let auth_token = bundle_to_auth_token(tokens);
 
     Ok(json_or_flatbuffers(
         response_format,
         ApiResponse::success(auth_token.clone()),
         || fb_auth::serialize_auth_token(&auth_token_to_fb(&auth_token)),
     ))
+}
+
+/// Signs in with a password.
+pub(super) async fn enter(
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> AppResult<TokenBundle> {
+    let auth = state.auth_service();
+    let tokens = auth.authenticate_with_password(username, password).await;
+    tokens.map_err(map_auth_error)
 }
 
 pub async fn refresh(
@@ -84,6 +91,21 @@ pub async fn refresh(
             })
         })?;
 
+    let tokens = go_on(&state, &request.refresh_token).await?;
+    let auth_token = bundle_to_auth_token(tokens);
+
+    Ok(json_or_flatbuffers(
+        response_format,
+        ApiResponse::success(auth_token.clone()),
+        || fb_auth::serialize_auth_token(&auth_token_to_fb(&auth_token)),
+    ))
+}
+
+/// Goes on with a sign-in whose token has run out.
+pub(super) async fn go_on(
+    state: &AppState,
+    refresh_token: &str,
+) -> AppResult<TokenBundle> {
     let security_settings = state
         .unit_of_work()
         .security_settings
@@ -93,24 +115,16 @@ pub async fn refresh(
             AppError::internal_logged("Failed to load security settings", e)
         })?;
     let trust_policy = &security_settings.device_trust_policy;
-
-    let token_bundle = state
+    state
         .auth_service()
         .refresh_session_with_policy(
-            &request.refresh_token,
+            refresh_token,
             trust_policy.pin_max_attempts,
             Duration::minutes(i64::from(trust_policy.pin_lockout_minutes)),
             Duration::days(i64::from(trust_policy.trust_duration_days)),
         )
         .await
-        .map_err(map_auth_error)?;
-    let auth_token = bundle_to_auth_token(token_bundle);
-
-    Ok(json_or_flatbuffers(
-        response_format,
-        ApiResponse::success(auth_token.clone()),
-        || fb_auth::serialize_auth_token(&auth_token_to_fb(&auth_token)),
-    ))
+        .map_err(map_auth_error)
 }
 
 pub async fn logout(

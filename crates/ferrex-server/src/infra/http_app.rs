@@ -1,5 +1,6 @@
 //! Shared HTTP application for the conventional listener and encrypted direct ingress.
 use crate::{
+    handlers::users::auth::browser::OverHttps,
     infra::{
         app_state::AppState, config::HstsSettings,
         middleware::attempts::Attempts,
@@ -33,6 +34,26 @@ fn build_hsts_header(settings: &HstsSettings) -> Option<HeaderValue> {
 
     let header = directives.join("; ");
     HeaderValue::from_str(&header).ok()
+}
+
+/// Whether a request came over HTTPS, here or at the proxy in front.
+fn over_https(
+    request: &Request<Body>,
+    terminates_here: bool,
+    trusted_proxy: bool,
+) -> bool {
+    if terminates_here {
+        // The rustls listener is the only one then, and a request over
+        // HTTP/1.1 does not tell its scheme.
+        return true;
+    }
+    let scheme = if trusted_proxy {
+        let header = request.headers().get("x-forwarded-proto");
+        header.and_then(|value| value.to_str().ok())
+    } else {
+        request.uri().scheme_str()
+    };
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
 }
 
 pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
@@ -95,28 +116,17 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     let hsts_header_value = build_hsts_header(&state.config().security.hsts);
     let trust_proxy_for_hsts = state.config().security.trust_proxy_headers;
     let hsts_layer = axum::middleware::from_fn(
-        move |req: Request<Body>, next: axum::middleware::Next| {
+        move |mut req: Request<Body>, next: axum::middleware::Next| {
             let header_value = hsts_header_value.clone();
             async move {
                 use axum::http::header;
 
-                // The rustls listener is the only one when TLS terminates
-                // here, and HTTP/1.1 origin-form URIs carry no scheme.
-                let is_https = if https_terminates_here {
-                    true
-                } else if trust_proxy_for_hsts {
-                    req.headers()
-                        .get("x-forwarded-proto")
-                        .and_then(|v| v.to_str().ok())
-                        .map(|v| v.eq_ignore_ascii_case("https"))
-                        .unwrap_or(false)
-                } else {
-                    req.uri()
-                        .scheme()
-                        .map(|s| s.as_str().eq_ignore_ascii_case("https"))
-                        .unwrap_or(false)
-                };
-
+                let is_https = over_https(
+                    &req,
+                    https_terminates_here,
+                    trust_proxy_for_hsts,
+                );
+                req.extensions_mut().insert(OverHttps(is_https));
                 let mut response: Response<Body> = next.run(req).await;
                 if is_https && let Some(value) = &header_value {
                     response.headers_mut().insert(
@@ -159,24 +169,9 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
                     return Ok::<_, Infallible>(next.run(req).await);
                 }
 
-                // Check if request is HTTPS
                 let trust_proxy =
                     app_state.config().security.trust_proxy_headers;
-
-                let is_https = if trust_proxy {
-                    req.headers()
-                        .get("x-forwarded-proto")
-                        .and_then(|v| v.to_str().ok())
-                        .map(|v| v.eq_ignore_ascii_case("https"))
-                        .unwrap_or(false)
-                } else {
-                    req.uri()
-                        .scheme()
-                        .map(|s| s.as_str().eq_ignore_ascii_case("https"))
-                        .unwrap_or(false)
-                };
-
-                if !is_https {
+                if !over_https(&req, false, trust_proxy) {
                     // Build HTTPS URL
                     let uri = req.uri();
                     let host = req

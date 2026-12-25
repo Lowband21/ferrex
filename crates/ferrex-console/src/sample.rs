@@ -4,6 +4,7 @@
 use crate::{
     ask::Ask,
     backup::{self, Backup, Backups, Holds, Why},
+    browser::{self, Person},
     clock::Clock,
     day::{self, Work as Done},
     desk::Message,
@@ -775,7 +776,12 @@ pub fn news() -> Vec<Message> {
 
 /// What a server with this household answers, by the address that is asked.
 pub fn answers() -> Vec<(&'static str, String)> {
+    let anna = Person {
+        name: "Anna".into(),
+        looks_after: true,
+    };
     vec![
+        (browser::SESSION, answer(&anna)),
         (health::HEALTH, answer(&health())),
         (machine::MACHINE, answer(&machine())),
         (playback::ACTIVITY, answer(&activity())),

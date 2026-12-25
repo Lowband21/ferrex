@@ -1,4 +1,5 @@
 mod admin_route_policy;
+pub mod browser;
 pub mod device_handlers;
 pub mod device_validation;
 pub mod handlers;

@@ -14,6 +14,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use ferrex_console::browser;
 use ferrex_core::api::routes::v1::{auth, setup};
 use std::{
     collections::HashMap,
@@ -70,6 +71,16 @@ fn limit(path: &str) -> Option<Limit> {
     })
 }
 
+/// Whoever guesses passwords gains nothing by going from the app's door to the
+/// browser's.
+fn same_door(path: &str) -> &str {
+    match path {
+        browser::LOGIN => auth::LOGIN,
+        browser::GO_ON => auth::REFRESH,
+        path => path,
+    }
+}
+
 /// Remembers who failed, and when.
 #[derive(Debug, Clone, Default)]
 pub struct Attempts(Arc<Mutex<HashMap<(String, IpAddr), Vec<Instant>>>>);
@@ -83,7 +94,7 @@ impl Attempts {
         next: Next,
     ) -> Response {
         let path = request.extensions().get::<MatchedPath>();
-        let path = path.map(|path| path.as_str().to_owned());
+        let path = path.map(|path| same_door(path.as_str()).to_owned());
         let Some((path, limit)) = path
             .and_then(|path| Some((limit(&path)?, path)))
             .map(|(limit, path)| (path, limit))

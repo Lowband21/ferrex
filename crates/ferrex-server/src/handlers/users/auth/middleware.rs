@@ -33,7 +33,7 @@ pub async fn remote_auth_middleware(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let token = extract_bearer_token(&request)?;
+    let token = session_token(&request)?;
 
     let session = state
         .auth_service()
@@ -112,7 +112,7 @@ async fn authenticate_content_request(
     state: &AppState,
     request: &mut Request,
 ) -> Result<ContentAuthentication, StatusCode> {
-    let token = extract_bearer_token(request)?;
+    let token = session_token(request)?;
 
     let session = state
         .auth_service()
@@ -270,7 +270,7 @@ pub async fn optional_auth_middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Ok(token) = extract_bearer_token(&request)
+    if let Ok(token) = session_token(&request)
         && let Ok(session) =
             state.auth_service().validate_session_token(&token).await
         && let Ok(Some(user)) = state
@@ -350,18 +350,14 @@ pub async fn admin_middleware(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-fn extract_bearer_token(request: &Request) -> Result<String, StatusCode> {
-    let auth_header = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    if !auth_header.starts_with("Bearer ") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    Ok(auth_header[7..].to_string())
+/// What a request signs in with: the header of an app, or the cookie of a
+/// browser.
+fn session_token(request: &Request) -> Result<String, StatusCode> {
+    let Some(header) = request.headers().get(header::AUTHORIZATION) else {
+        return super::browser::token(request).ok_or(StatusCode::UNAUTHORIZED);
+    };
+    let bearer = header.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
+    bearer.map(str::to_owned).ok_or(StatusCode::UNAUTHORIZED)
 }
 
 fn map_authentication_error_to_status(err: AuthenticationError) -> StatusCode {

@@ -6,6 +6,7 @@
 pub mod activity;
 pub mod ask;
 pub mod backup;
+pub mod browser;
 pub mod clock;
 pub mod console;
 pub mod day;
