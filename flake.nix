@@ -260,7 +260,10 @@
             ];
             config.allowUnfree = true;
           };
-          ffmpegPkg = if pkgs ? ffmpeg-full then pkgs.ffmpeg-full else pkgs.ffmpeg;
+          # What the server reads films with. The FFmpeg that converts them (ferrexFfmpeg) cannot
+          # do it: `ffmpeg-next` does not compile against the picture formats that it adds. The
+          # full variant would bring hundreds of megabytes that the server never uses.
+          ffmpegLibrary = pkgs.ffmpeg-headless;
           libclang = pkgs.llvmPackages.libclang;
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
 
@@ -552,7 +555,7 @@
           };
           commonArgs = cargoCommonArgs // {
             nativeBuildInputs = [ pkgs.pkg-config pkgs.llvmPackages.clang ];
-            buildInputs = [ libclang pkgs.openssl ffmpegPkg.dev ];
+            buildInputs = [ libclang pkgs.openssl ffmpegLibrary.dev ];
             LIBCLANG_PATH = "${libclang.lib}/lib";
           };
           # The player needs no server-side FFmpeg headers or bindgen toolchain.
