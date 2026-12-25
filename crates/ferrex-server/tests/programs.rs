@@ -957,6 +957,25 @@ async fn an_entry_that_somebody_wrote_by_hand_is_completed(
     let text = fs::read_to_string(all.path())?;
     assert!(text.contains("# the old one"), "{text}");
     assert!(!text.contains(field(&finder.hooks()[0], "password")));
+
+    // One of two edits is a mistake, so neither of them counts yet. What the
+    // server has to write down meanwhile undoes none of them.
+    let mine = || all.now().programs["mine"].clone();
+    let before = mine();
+    let edited = text.replace("\"Finder\"", "\"Films\"");
+    let edited = edited.replace("reach = \"http:", "reach = \"htp:");
+    fs::write(all.path(), &edited)?;
+    finder.lose_hooks();
+    look_after(&console.state, "mine", true).await;
+    let after = mine();
+    assert_ne!(after.hash, before.hash);
+    let text = fs::read_to_string(all.path())?;
+    assert_eq!(text, edited.replace(&before.hash, &after.hash));
+
+    fs::write(all.path(), text.replace("\"htp:", "\"http:"))?;
+    assert!(all.refresh(), "{:?}", all.problems());
+    let last = mine();
+    assert_eq!((&*last.name, &last.hash), ("Films", &after.hash));
     Ok(())
 }
 

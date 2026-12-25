@@ -208,11 +208,15 @@ fn read_as<T: DeserializeOwned>(value: Value) -> Result<T, de::Error> {
 
 /// Writes what differs between two contents into the text of the file.
 /// Comments, order and everything else that people wrote stay as they are.
+///
+/// What somebody edited does not count while its entry has a mistake. If the
+/// server changes such an entry `by_itself`, it leaves that alone.
 pub(super) fn rewrite(
     text: &str,
     name: &str,
     from: &Contents,
     to: &Contents,
+    by_itself: bool,
 ) -> Result<String, Problem> {
     let blank = text.trim().is_empty();
     let mut document: DocumentMut =
@@ -229,9 +233,9 @@ pub(super) fn rewrite(
             }
         })?;
     let root = document.as_table_mut();
-    write(root, &from.keys, &to.keys);
-    write(root, &from.targets, &to.targets);
-    write(root, &from.programs, &to.programs);
+    write(root, &from.keys, &to.keys, by_itself);
+    write(root, &from.targets, &to.targets, by_itself);
+    write(root, &from.programs, &to.programs, by_itself);
     let text = document.to_string();
     Ok(if blank && !text.trim().is_empty() {
         format!("{HEADER}\n{}", text.trim_start())
@@ -240,12 +244,22 @@ pub(super) fn rewrite(
     })
 }
 
-fn write<T: Entry>(root: &mut Table, from: &Entries<T>, to: &Entries<T>) {
+fn write<T: Entry>(
+    root: &mut Table,
+    from: &Entries<T>,
+    to: &Entries<T>,
+    by_itself: bool,
+) {
     let changed = |id: &str| from.get(id) != to.get(id);
     if !from.keys().chain(to.keys()).any(|id| changed(id)) {
         return;
     }
-    if !root.get(T::GROUP).is_some_and(Item::is_table_like) {
+    // With a mistake in the group itself, the text has none of its entries.
+    let none = !root.get(T::GROUP).is_some_and(Item::is_table_like);
+    if none && by_itself {
+        return;
+    }
+    if none {
         let mut group = Table::new();
         // It only has tables, so its own heading would say nothing.
         group.set_implicit(true);
@@ -256,10 +270,13 @@ fn write<T: Entry>(root: &mut Table, from: &Entries<T>, to: &Entries<T>) {
     for id in from.keys().filter(|id| !to.contains_key(*id)) {
         group.remove(id);
     }
-    for (id, entry) in to.iter().filter(|(id, _)| changed(id)) {
-        let new = table(entry);
+    let mistaken = |item: &Item| entry::<T>(item).is_err();
+    for (id, one) in to.iter().filter(|(id, _)| none || changed(id)) {
+        let (was, new) = (from.get(id).map(table), table(one));
+        let spare = by_itself && group.get(id).is_some_and(mistaken);
         match group.get_mut(id).and_then(Item::as_table_like_mut) {
-            Some(old) => update(old, from.get(id).map(table).as_ref(), &new),
+            Some(old) => update(old, was.as_ref(), &new, spare),
+            None if by_itself => {}
             None => {
                 group.insert(id, Item::Table(new));
             }
@@ -277,15 +294,27 @@ fn table<T: Entry>(entry: &T) -> Table {
         .into_table()
 }
 
-/// Changes only what is different, and leaves notes beside it alone.
-fn update(old: &mut dyn TableLike, was: Option<&Table>, new: &Table) {
+/// Changes only what is different, and leaves notes beside it alone. With
+/// `spare`, what somebody edited stays as well.
+fn update(
+    old: &mut dyn TableLike,
+    was: Option<&Table>,
+    new: &Table,
+    spare: bool,
+) {
+    let known = |name: &str| was?.get(name).and_then(plain);
+    let stays = |item: Option<&Item>, name: &str| {
+        spare && item.and_then(plain) != known(name)
+    };
     let gone = was.into_iter().flat_map(Table::iter);
     for (name, _) in gone.filter(|(name, _)| !new.contains_key(name)) {
-        old.remove(name);
+        if !stays(old.get(name), name) {
+            old.remove(name);
+        }
     }
     for (name, item) in new.iter() {
         let before = old.get(name);
-        if before.and_then(plain) == plain(item) {
+        if before.and_then(plain) == plain(item) || stays(before, name) {
             continue;
         }
         let mut item = item.clone();
@@ -341,11 +370,11 @@ mod tests {
             ("homepage-k3f9", key("Homepage", May::Look)),
             ("script-7abc", key("My \"script\"", May::Everything)),
         ]);
-        let text = rewrite("", NAME, &nothing, &some).unwrap();
+        let text = rewrite("", NAME, &nothing, &some, false).unwrap();
         assert!(text.starts_with("# The programs that work with"), "{text}");
         assert!(text.contains("\n[keys.homepage-k3f9]\nname = \"Homepage\"\n"));
         assert_eq!(read_fine(&text), some);
-        let empty = rewrite(&text, NAME, &some, &nothing).unwrap();
+        let empty = rewrite(&text, NAME, &some, &nothing, false).unwrap();
         assert!(!empty.contains("[keys"), "{empty}");
         assert_eq!(read_fine(&empty), nothing);
     }
@@ -354,7 +383,8 @@ mod tests {
     fn one_mistake_does_not_spoil_the_others() {
         let before =
             contents(&[("a", key("A", May::Look)), ("b", key("B", May::Look))]);
-        let text = rewrite("", NAME, &Contents::default(), &before).unwrap();
+        let nothing = Contents::default();
+        let text = rewrite("", NAME, &nothing, &before, false).unwrap();
         let first = text.replacen("\"look\"", "\"lok\"", 1);
         let text = format!("{first}\n[keys.c]\nname = \"C\"\n\n[radar]\n");
         let (after, problems) = read(&text, NAME, &before).unwrap();
@@ -421,14 +451,44 @@ mod tests {
         let before = read_fine(&text);
         let mut after = before.clone();
         after.keys.get_mut("b").unwrap().may = May::Scan;
-        let changed = rewrite(&text, NAME, &before, &after).unwrap();
+        let changed = rewrite(&text, NAME, &before, &after, false).unwrap();
         assert_eq!(changed, text.replacen("\"look\"", "\"scan\"", 1));
 
         let (kept, _) = changed.split_once("\n[keys.a]").unwrap();
         after.keys.insert("c".into(), key("C", May::Look));
         after.keys.remove("a");
-        let other = rewrite(&text, NAME, &before, &after).unwrap();
+        let other = rewrite(&text, NAME, &before, &after, false).unwrap();
         assert!(other.starts_with(kept), "{other}");
         assert_eq!(read_fine(&other), after);
+    }
+
+    #[test]
+    fn only_people_write_over_an_edit_with_a_mistake() {
+        let before =
+            contents(&[("a", key("A", May::Look)), ("b", key("B", May::Look))]);
+        let nothing = Contents::default();
+        let text = rewrite("", NAME, &nothing, &before, false).unwrap();
+        let [old, new] = ["0", "1"].map(|digit| digit.repeat(64));
+        let mut after = before.clone();
+        after.keys.get_mut("a").unwrap().hash = format!("sha256:{new}");
+        let write = |edited: &str, by_itself: bool| {
+            let (known, _) = read(edited, NAME, &before).unwrap();
+            assert_eq!(known, before, "nothing of it counts yet");
+            rewrite(edited, NAME, &before, &after, by_itself).unwrap()
+        };
+        // The new name is no mistake, but there is one beside it.
+        let renamed = text.replace("\"A\"", "\"C\"");
+        let renamed = renamed.replacen("\"look\"", "\"lok\"", 1);
+        assert_eq!(write(&renamed, true), renamed.replacen(&old, &new, 1));
+        // These have nothing that the server could add to.
+        let (_, b) = text.split_once("[keys.b]").unwrap();
+        let (entry, group) =
+            (format!("[keys]\na = 1\n\n[keys.b]{b}"), "keys = 1\n");
+        for edited in [&*entry, group] {
+            assert_eq!(write(edited, true), edited);
+        }
+        for edited in [&*renamed, &*entry, group] {
+            assert_eq!(read_fine(&write(edited, false)), after);
+        }
     }
 }

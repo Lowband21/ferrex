@@ -45,7 +45,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use thiserror::Error;
-use tokio::time::MissedTickBehavior;
+use tokio::{task::spawn_blocking, time::MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -66,7 +66,14 @@ struct Inner {
     /// Held while the notes are written. Everybody who writes them uses the
     /// same file beside them, and an older text must not come last.
     writing: Mutex<()>,
+    /// Held by whoever changes something, however long the disk takes.
+    changing: Mutex<()>,
+    /// Held only for a moment, so that nobody who needs a connection waits
+    /// for a disk.
     state: Mutex<State>,
+    /// What was in the file before and after somebody edited it, until that
+    /// is on record.
+    edits: Mutex<Vec<[Arc<Contents>; 2]>>,
     seen: Mutex<Notes>,
     programs: Live,
 }
@@ -77,9 +84,6 @@ struct State {
     problems: Vec<Problem>,
     /// Tells whether someone touched the file.
     touched: Option<(SystemTime, u64)>,
-    /// What was in the file before and after somebody edited it, until that
-    /// is on record.
-    edits: Vec<[Arc<Contents>; 2]>,
 }
 
 #[derive(Debug, Default)]
@@ -168,11 +172,15 @@ impl Connections {
         let all = Self(Arc::new(Inner {
             home: home.to_path_buf(),
             writing: Mutex::default(),
+            changing: Mutex::default(),
             state: Mutex::default(),
+            edits: Mutex::default(),
             seen: Mutex::new(seen),
             programs: Live::default(),
         }));
-        all.read(&mut all.state());
+        let mut state = State::default();
+        all.read(&mut state);
+        all.keep(state, false);
         all
     }
 
@@ -196,9 +204,28 @@ impl Connections {
         &self,
         how: impl FnOnce(&mut Contents) -> Result<T, ChangeError>,
     ) -> Result<T, ChangeError> {
-        let mut state = self.state();
+        self.save(how, false)
+    }
+
+    /// Writes down what the server found out by itself. What somebody edited
+    /// in the same entry stays, even if it does not count because of a mistake.
+    fn learn<T>(
+        &self,
+        how: impl FnOnce(&mut Contents) -> Result<T, ChangeError>,
+    ) -> Result<T, ChangeError> {
+        self.save(how, true)
+    }
+
+    fn save<T>(
+        &self,
+        how: impl FnOnce(&mut Contents) -> Result<T, ChangeError>,
+        by_itself: bool,
+    ) -> Result<T, ChangeError> {
+        let _alone = lock(&self.0.changing);
+        let mut state = self.state().clone();
         // A hand edit that nobody noticed yet must not be written over.
-        self.take_edits(&mut state);
+        let edited = self.read(&mut state);
+        self.keep(state.clone(), edited);
         let mut new = Contents::clone(&state.now);
         let done = how(&mut new)?;
         if new == *state.now {
@@ -214,12 +241,16 @@ impl Connections {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(failed(error)),
         };
-        let text = file::rewrite(&old, FILE, &state.now, &new)
+        let text = file::rewrite(&old, FILE, &state.now, &new, by_itself)
             .map_err(ChangeError::Broken)?;
         fs::create_dir_all(&self.0.home).map_err(failed)?;
         replace(&path, &text).map_err(failed)?;
+        // It counts from now on, whatever the disk says next.
+        state.now = Arc::new(new);
+        self.keep(state.clone(), false);
         state.touched = None;
-        self.read(&mut state);
+        let edited = self.read(&mut state);
+        self.keep(state, edited);
         Ok(done)
     }
 
@@ -228,31 +259,38 @@ impl Connections {
     pub fn refresh(&self) -> bool {
         // A disk can take minutes to answer. So the file is read into a copy,
         // and nobody who needs a connection waits for it.
-        let mut copy = self.state().clone();
-        let before = Arc::clone(&copy.now);
-        let edited = self.take_edits(&mut copy);
-        let mut state = self.state();
-        if Arc::ptr_eq(&state.now, &before) {
-            *state = copy;
-            return edited;
-        }
-        // What was changed meanwhile is newer than the copy, and the log has
-        // to learn its keys and passwords once more.
-        state.touched = None;
-        self.take_edits(&mut state)
-    }
-
-    /// Reads the file if somebody edited it, and remembers what that changed.
-    fn take_edits(&self, state: &mut State) -> bool {
+        let mut state = self.state().clone();
         let before = Arc::clone(&state.now);
-        let edited = self.read(state);
-        if edited {
-            state.edits.push([before, Arc::clone(&state.now)]);
+        let edited = self.read(&mut state);
+        // Whoever changed something meanwhile has read the file as well, and
+        // what they wrote is no edit.
+        let _alone = lock(&self.0.changing);
+        if !Arc::ptr_eq(&self.state().now, &before) {
+            return false;
         }
+        self.keep(state, edited);
         edited
     }
 
-    /// Reads the file if it is not the one it knows.
+    /// Lets everybody have what was read. If somebody `edited` it by hand,
+    /// that still has to get on record.
+    fn keep(&self, new: State, edited: bool) {
+        let mut state = self.state();
+        if !Arc::ptr_eq(&state.now, &new.now) {
+            let keys = new.now.programs.values().map(|one| &*one.key);
+            let secrets = new.now.targets.values();
+            let secrets = secrets.flat_map(Target::secrets).chain(keys);
+            log::remember("connections", secrets.map(str::to_owned));
+        }
+        if edited {
+            let edit = [Arc::clone(&state.now), Arc::clone(&new.now)];
+            lock(&self.0.edits).push(edit);
+        }
+        *state = new;
+    }
+
+    /// Reads the file if it is not the one it knows, and says whether that
+    /// changed anything.
     fn read(&self, state: &mut State) -> bool {
         let path = self.path();
         let about = fs::metadata(&path).ok();
@@ -270,20 +308,20 @@ impl Connections {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Ok(Default::default())
             }
-            Err(error) => Err(Problem {
-                place: FILE.into(),
-                message: format!("cannot be read: {error}"),
-            }),
+            Err(error) => {
+                // Nobody knows what is in it, so the next look tries again.
+                state.touched = None;
+                Err(Problem {
+                    place: FILE.into(),
+                    message: format!("cannot be read: {error}"),
+                })
+            }
         };
         match read {
             Ok((new, problems)) => {
                 state.problems = problems;
                 let changed = new != *state.now;
                 state.now = Arc::new(new);
-                let keys = state.now.programs.values().map(|one| &*one.key);
-                let secrets = state.now.targets.values();
-                let secrets = secrets.flat_map(Target::secrets).chain(keys);
-                log::remember("connections", secrets.map(str::to_owned));
                 changed
             }
             // What was there before is still what people chose.
@@ -359,21 +397,35 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             () = stop.cancelled() => break,
             _ = looks.tick() => {}
         }
-        if all.refresh() {
-            info!("{FILE} was edited");
-            all.0.programs.changed.notify_one();
-        }
-        record_edits(&state).await;
+        aside(&all, Connections::refresh).await;
+        take_in_edits(&state).await;
         if look % LOOKS == 0 {
-            all.write_down();
+            aside(&all, Connections::write_down).await;
         }
     }
-    all.write_down();
+    aside(&all, Connections::write_down).await;
 }
 
-/// Puts on record what somebody changed in the file by hand.
-async fn record_edits(state: &AppState) {
-    let edits = std::mem::take(&mut state.connections().state().edits);
+/// Works on the files where nobody else has to wait for the disk.
+async fn aside<T: Send + 'static>(
+    all: &Connections,
+    work: fn(&Connections) -> T,
+) {
+    let all = all.clone();
+    // If it breaks off, the log has it already.
+    let _ = spawn_blocking(move || work(&all)).await;
+}
+
+/// Goes on from what somebody changed in the file by hand, and puts it on
+/// record.
+async fn take_in_edits(state: &AppState) {
+    let all = state.connections();
+    let edits = std::mem::take(&mut *lock(&all.0.edits));
+    if edits.is_empty() {
+        return;
+    }
+    info!("{FILE} was edited");
+    all.0.programs.changed.notify_one();
     let changes = edits
         .iter()
         .flat_map(|[before, after]| described::by_hand(before, after));
@@ -535,33 +587,70 @@ mod tests {
         assert!(matches!(gone, Err(ChangeError::Gone)));
     }
 
-    /// A pipe says nothing until somebody writes into it, like a disk that
-    /// hangs.
+    /// Does something while the disk hangs, and something else `meanwhile`.
+    /// A pipe says nothing until somebody writes into it.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn a_key_stays_revoked_however_long_the_disk_takes() {
+    fn while_the_disk_hangs<T: Send>(
+        all: &Connections,
+        slow: impl FnOnce() -> T + Send,
+        meanwhile: impl FnOnce(),
+    ) -> T {
         use rustix::fs::{CWD, Mode, mkfifoat};
         use std::io::Write;
-        let home = tempfile::tempdir().unwrap();
-        let all = Connections::open(home.path());
-        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
         let path = all.path();
         let text = fs::read_to_string(&path).unwrap();
         fs::remove_file(&path).unwrap();
         mkfifoat(CWD, &path, Mode::RWXU).unwrap();
         std::thread::scope(|threads| {
-            let looks = threads.spawn(|| all.refresh());
+            let slow = threads.spawn(slow);
             // Goes on once the other one waits for what is in the file.
             let mut pipe = fs::File::options().write(true).open(&path).unwrap();
-            assert!(all.0.state.try_lock().is_ok(), "everybody has to wait");
             fs::remove_file(&path).unwrap();
-            edit(&all, &text);
-            all.revoke_key(&made.id).unwrap();
+            edit(all, &text);
+            assert!(all.0.state.try_lock().is_ok(), "everybody has to wait");
+            meanwhile();
             pipe.write_all(text.as_bytes()).unwrap();
             drop(pipe);
+            slow.join().unwrap()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_stays_revoked_however_long_the_disk_takes() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let revoke = || all.revoke_key(&made.id).map(drop).unwrap();
+        assert!(!while_the_disk_hangs(&all, || all.refresh(), revoke));
+        assert!(all.find_key(&made.key).is_none());
+
+        // Whoever revokes it waits for the disk, and nobody else does.
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        while_the_disk_hangs(&all, || all.revoke_key(&made.id), || ()).unwrap();
+        assert!(all.find_key(&made.key).is_none());
+    }
+
+    #[test]
+    fn what_the_server_writes_is_no_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        // The file says it already, and the server has not got further.
+        let changing = lock(&all.0.changing);
+        edit(&all, "");
+        std::thread::scope(|threads| {
+            let looks = threads.spawn(|| all.refresh());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(all.find_key(&made.key).is_some(), "not yet");
+            let mut state = all.state().clone();
+            all.read(&mut state);
+            all.keep(state, false);
+            drop(changing);
             assert!(!looks.join().unwrap());
         });
         assert!(all.find_key(&made.key).is_none());
+        assert_eq!(lock(&all.0.edits).len(), 0);
     }
 
     #[test]
@@ -622,6 +711,30 @@ mod tests {
         let all = start();
         assert!(!all.tmdb_refuses(key, Some(false)));
         assert!(!all.tmdb_refuses(key, None));
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_read_later() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let text = fs::read(all.path()).unwrap();
+        let at = SystemTime::now() + LOOK;
+        let write = |text: &[u8]| {
+            fs::write(all.path(), text).unwrap();
+            let file = fs::File::options().append(true).open(all.path());
+            file.unwrap().set_modified(at).unwrap();
+        };
+        // As long as before, but no text, as from a disk with a fault.
+        write(&vec![0xff; text.len()]);
+        assert!(!all.refresh());
+        let why = all.problems().remove(0).message;
+        assert!(why.starts_with("cannot be read"), "{why}");
+        assert!(all.find_key(&made.key).is_some(), "nobody revoked it");
+
+        write(&text);
+        all.refresh();
+        assert_eq!(all.problems(), []);
     }
 
     #[test]

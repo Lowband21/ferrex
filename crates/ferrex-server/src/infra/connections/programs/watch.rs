@@ -105,7 +105,7 @@ pub async fn look_after(state: &AppState, id: &str, titles: bool) {
 
 /// Writes down where a program really is.
 fn correct(all: &Connections, id: &str, before: &str, address: &str) {
-    let saved = all.change(|all| {
+    let saved = all.learn(|all| {
         let program = all.programs.get_mut(id).ok_or(ChangeError::Gone)?;
         if program.address == before {
             address.clone_into(&mut program.address);
@@ -163,7 +163,7 @@ async fn check(
         find_folders(state, Some(program), &api, has, &mut folders).await;
         let lasts = remember_titles(state, id, &folders, &titles).await;
         let mut learned = folders.clone();
-        let saved = all.change(|all| {
+        let saved = all.learn(|all| {
             let program = all.programs.get_mut(id).ok_or(ChangeError::Gone)?;
             // What somebody entered meanwhile counts more.
             learned.retain(|there, _| !program.folders.contains_key(there));
@@ -254,7 +254,7 @@ async fn enter(
     })?;
     let hash = expected.hash.clone();
     let webhook = Webhook { reach, hash };
-    let saved = all.change(|all| {
+    let saved = all.learn(|all| {
         let program = all.programs.get_mut(id).ok_or(ChangeError::Gone)?;
         program.reach.clone_from(&webhook.reach);
         program.hash.clone_from(&webhook.hash);

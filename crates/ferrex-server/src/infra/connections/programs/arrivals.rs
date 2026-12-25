@@ -830,7 +830,7 @@ fn learn(all: &Connections, id: &str, sought: &Sought) {
     }
     let learned = all.standing(id).learned;
     let mut kept = Folders::new();
-    let saved = all.change(|all| {
+    let saved = all.learn(|all| {
         let program = all.programs.get_mut(id).ok_or(ChangeError::Gone)?;
         let folders = &mut program.folders;
         folders.retain(|there, here| {

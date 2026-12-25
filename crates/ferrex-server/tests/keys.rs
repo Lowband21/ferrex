@@ -215,6 +215,40 @@ async fn an_edit_of_the_file_is_on_record(pool: PgPool) -> Result<()> {
     Ok(())
 }
 
+/// A pipe says nothing until somebody writes into it, like a disk that hangs.
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_disk_that_hangs_holds_up_nobody(pool: PgPool) -> Result<()> {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    use std::{io::Write, sync::mpsc, thread};
+    let console = Console::open(&pool).await?;
+    let made = console.make_key("Homepage", "look").await;
+    let file = console.state.connections().path();
+    let text = fs::read(&file)?;
+    fs::remove_file(&file)?;
+    mkfifoat(CWD, &file, Mode::RWXU)?;
+    let (tell, told) = mpsc::channel();
+    let disk = thread::spawn(move || {
+        // Goes on once somebody waits for what is in the file.
+        let mut pipe = fs::File::options().write(true).open(&file)?;
+        fs::remove_file(&file)?;
+        fs::write(&file, &text)?;
+        let in_time = told.recv_timeout(Duration::from_secs(10)).is_ok();
+        pipe.write_all(&text)?;
+        io::Result::Ok(in_time)
+    });
+
+    let stop = CancellationToken::new();
+    let watching = tokio::spawn(watch(console.state.clone(), stop.clone()));
+    assert_eq!(console.look(&made.key).await, StatusCode::OK);
+    tell.send(())?;
+    let disk = tokio::task::spawn_blocking(|| disk.join().unwrap());
+    assert!(disk.await??, "everybody had to wait for the disk");
+    stop.cancel();
+    watching.await?;
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_key_falls_with_the_administrator_who_made_it(
     pool: PgPool,
