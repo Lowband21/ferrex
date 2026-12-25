@@ -1,0 +1,546 @@
+//! The bars that frame the work: cells along the top of the window, the bar
+//! on a panel, tabs, and the strip along the bottom.
+
+use crate::action::{Action, Setting};
+use crate::arrange::{Arranged, Joined, ends, joined};
+use crate::label::{icon, label};
+use crate::paint::{Mark, Paint, Side};
+use crate::press::press;
+use crate::surface::surface;
+use crate::tokens::{Ink, Kit, Type, height, space, tone};
+use iced::advanced::text::IntoFragment;
+use iced::advanced::widget::Id;
+use iced::widget::{Row, Space, row};
+use iced::{Alignment, Element, Length, Point, Rectangle, Size};
+use lucide_icons::Icon;
+use std::borrow::Cow;
+
+/// A square cell in the header, or a tab.
+///
+/// Without a message it only shows something.
+pub fn cell<'a, Message: 'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+) -> Cell<'a, Message> {
+    Cell {
+        kit: *kit,
+        name: name.into_fragment(),
+        note: None,
+        icon: None,
+        ink: None,
+        strong: false,
+        selected: false,
+        on_press: None,
+        id: None,
+    }
+}
+
+/// See [`cell`].
+pub struct Cell<'a, Message> {
+    kit: Kit,
+    name: Cow<'a, str>,
+    note: Option<(Cow<'a, str>, Ink)>,
+    icon: Option<Icon>,
+    ink: Option<Ink>,
+    strong: bool,
+    selected: bool,
+    on_press: Option<Message>,
+    id: Option<Id>,
+}
+
+crate::opaque_debug!(Cell);
+
+impl<'a, Message> Cell<'a, Message> {
+    /// Adds a smaller remark, such as a version or a count.
+    #[must_use]
+    pub fn note(self, note: impl IntoFragment<'a>, ink: Ink) -> Self {
+        Self {
+            note: Some((note.into_fragment(), ink)),
+            ..self
+        }
+    }
+
+    /// Puts a sign before the name.
+    #[must_use]
+    pub fn icon(self, icon: Icon) -> Self {
+        Self {
+            icon: Some(icon),
+            ..self
+        }
+    }
+
+    /// Gives the name and the sign a meaning.
+    #[must_use]
+    pub fn ink(self, ink: Ink) -> Self {
+        Self {
+            ink: Some(ink),
+            ..self
+        }
+    }
+
+    /// Sets the name in a heavier weight.
+    #[must_use]
+    pub fn strong(self) -> Self {
+        Self {
+            strong: true,
+            ..self
+        }
+    }
+
+    /// Marks it as the place the user is in.
+    #[must_use]
+    pub fn selected(self, selected: bool) -> Self {
+        Self { selected, ..self }
+    }
+
+    /// Sends a message when it is pressed.
+    #[must_use]
+    pub fn on_press(self, message: Message) -> Self {
+        Self {
+            on_press: Some(message),
+            ..self
+        }
+    }
+
+    /// Names it, so that the keyboard can be sent here.
+    #[must_use]
+    pub fn id(self, id: impl Into<Id>) -> Self {
+        Self {
+            id: Some(id.into()),
+            ..self
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'static> Cell<'a, Message> {
+    fn view(self) -> Element<'a, Message> {
+        let kit = self.kit.lit(self.selected);
+        let selected = self.selected;
+        let paint = move |hovered: bool, pressed: bool| {
+            let fill = if pressed {
+                tone::PRESSED
+            } else if selected {
+                tone::SELECTED
+            } else if hovered {
+                tone::HOVER
+            } else {
+                tone::TRACK
+            };
+            let mark = Mark::new(Side::Bottom, kit.px(2.0), kit.mark());
+            Paint::fill(fill)
+                .text(kit.ink(Ink::Text))
+                .mark(selected.then_some(mark))
+        };
+        let inked = |ink: Option<Ink>| ink.unwrap_or(Ink::Text);
+        let sign = self.icon.map(|sign| {
+            let sign = icon(&kit, sign);
+            match self.ink {
+                Some(ink) => sign.ink(ink),
+                None => sign,
+            }
+        });
+        let name = label(&kit, self.name.clone()).ink(inked(self.ink));
+        let name = if self.strong { name.strong() } else { name };
+        let note = self
+            .note
+            .map(|(note, ink)| label(&kit, note).size(Type::Small).ink(ink));
+        let content = Row::new()
+            .push(sign)
+            .push(name)
+            .push(note)
+            .spacing(kit.px(10.0))
+            .align_y(Alignment::Center);
+        let padding = kit.pad(0.0, space::EDGE);
+        let Some(message) = self.on_press else {
+            return surface(paint(false, false), content)
+                .padding(padding)
+                .height(Length::Fill)
+                .align_y(Alignment::Center)
+                .into();
+        };
+        let control = press(&kit, content, move |status| {
+            paint(status.hovered, status.pressed)
+        })
+        .padding(padding)
+        .height(Length::Fill)
+        .named(self.name)
+        .on_press(message);
+        match self.id {
+            Some(id) => control.id(id).into(),
+            None => control.into(),
+        }
+    }
+}
+
+impl<'a, Message: Clone + 'static> From<Cell<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(cell: Cell<'a, Message>) -> Self {
+        cell.view()
+    }
+}
+
+/// The header of the window: cells at both ends, and something between them
+/// that takes the rest, such as a search.
+pub fn header<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    lead: impl IntoIterator<Item = Cell<'a, Message>>,
+    middle: impl Into<Element<'a, Message>>,
+    trail: impl IntoIterator<Item = Cell<'a, Message>>,
+) -> Element<'a, Message> {
+    let lead = joined(lead.into_iter().map(Element::from))
+        .line(tone::SEAM_STRONG)
+        .after()
+        .height(Length::Fill);
+    let trail = joined(trail.into_iter().map(Element::from))
+        .line(tone::SEAM_STRONG)
+        .before()
+        .height(Length::Fill);
+    let middle: Element<'a, Message> = middle.into();
+    let cells = row![lead, middle, trail].height(Length::Fill);
+    surface(Paint::fill(tone::TRACK), cells)
+        .width(Length::Fill)
+        .height(kit.px(height::HEADER))
+        .padding(iced::Padding::ZERO.bottom(1.0))
+        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .into()
+}
+
+/// A row of tabs. When it gets narrow, long names are shortened first.
+pub fn tabs<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    tabs: impl IntoIterator<Item = Cell<'a, Message>>,
+) -> Element<'a, Message> {
+    let cells = joined(tabs.into_iter().map(Element::from))
+        .line(tone::SEAM_STRONG)
+        .after()
+        .height(Length::Fill);
+    let cells = crate::focus::arrows(crate::focus::Walk::Across, cells);
+    surface(Paint::fill(tone::TRACK), cells)
+        .width(Length::Fill)
+        .height(kit.px(height::BAR) + 2.0)
+        .padding([1.0, 0.0])
+        .edge(Side::Top, tone::SEAM_STRONG)
+        .edge(Side::Bottom, tone::SEAM_STRONG)
+        .into()
+}
+
+/// The bar on top of a panel: a name, a remark and actions that are joined to
+/// it at full height.
+pub fn bar<'a, Message: 'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+) -> Bar<'a, Message> {
+    Bar {
+        kit: *kit,
+        name: name.into_fragment(),
+        note: None,
+        ink: Ink::Text,
+        warm: false,
+        actions: Vec::new(),
+        trail: None,
+    }
+}
+
+/// See [`bar`].
+pub struct Bar<'a, Message> {
+    kit: Kit,
+    name: Cow<'a, str>,
+    note: Option<Cow<'a, str>>,
+    ink: Ink,
+    warm: bool,
+    actions: Vec<Action<'a, Message>>,
+    trail: Option<Element<'a, Message>>,
+}
+
+crate::opaque_debug!(Bar);
+
+impl<'a, Message> Bar<'a, Message> {
+    /// Adds a remark after the name. It gives way before the name does.
+    #[must_use]
+    pub fn note(self, note: impl IntoFragment<'a>) -> Self {
+        Self {
+            note: Some(note.into_fragment()),
+            ..self
+        }
+    }
+
+    /// Joins an action to the right end.
+    #[must_use]
+    pub fn action(mut self, action: Action<'a, Message>) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    /// Puts something else at the right end, before the actions.
+    #[must_use]
+    pub fn trail(self, trail: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            trail: Some(trail.into()),
+            ..self
+        }
+    }
+
+    /// Turns it into the bar of a panel that asks for attention.
+    #[must_use]
+    pub fn attention(self) -> Self {
+        Self {
+            ink: Ink::Attention,
+            warm: true,
+            ..self
+        }
+    }
+}
+
+/// Joins actions to the right end of a bar.
+pub(crate) fn ending<'a, Message: Clone + 'static>(
+    actions: Vec<Action<'a, Message>>,
+    setting: Setting,
+) -> Joined<'a, Message> {
+    let line = if setting == Setting::WarmBar {
+        tone::WARM_SEAM
+    } else {
+        tone::SEAM
+    };
+    joined(actions.into_iter().map(|one| one.view(setting)))
+        .line(line)
+        .before()
+        .height(Length::Fill)
+}
+
+impl<'a, Message: Clone + 'static> From<Bar<'a, Message>>
+    for Element<'a, Message>
+{
+    fn from(bar: Bar<'a, Message>) -> Self {
+        let kit = bar.kit;
+        let (seam, setting) = if bar.warm {
+            (tone::WARM_SEAM, Setting::WarmBar)
+        } else {
+            (tone::SEAM, Setting::Bar)
+        };
+        let note = bar.note.map(|note| {
+            let note = label(&kit, note).size(Type::Small).ink(Ink::Dim);
+            note.fill().yields()
+        });
+        let name = label(&kit, bar.name).strong().ink(bar.ink);
+        let lead = surface(
+            Paint::none(),
+            Row::new()
+                .push(name)
+                .push(note)
+                .spacing(kit.px(space::GAP))
+                .align_y(Alignment::Center),
+        )
+        .padding(iced::Padding::ZERO.left(kit.px(space::EDGE)))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+        let none = bar.actions.is_empty();
+        let mut trail = Row::new().push(bar.trail).align_y(Alignment::Center);
+        if none {
+            trail =
+                trail.push(Space::new().width(kit.px(space::EDGE)).height(1.0));
+        } else {
+            trail = trail.push(ending(bar.actions, setting));
+        }
+        let line = ends(lead, trail.height(Length::Fill))
+            .gap(kit.px(space::GAP))
+            .height(Length::Fill);
+        surface(Paint::none(), line)
+            .width(Length::Fill)
+            .height(kit.px(height::BAR))
+            .padding(iced::Padding::ZERO.bottom(1.0))
+            .edge(Side::Bottom, seam)
+            .into()
+    }
+}
+
+/// The strip along the bottom of the window: the newest line of the log, and
+/// what is going on.
+pub fn foot<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    time: impl IntoFragment<'a>,
+    line: impl IntoFragment<'a>,
+    actions: impl IntoIterator<Item = Action<'a, Message>>,
+) -> Element<'a, Message> {
+    let words = row![
+        icon(kit, Icon::AlignLeft).ink(Ink::Dim),
+        label(kit, time).size(Type::Small).ink(Ink::Dim),
+        label(kit, line).size(Type::Small).ink(Ink::Soft).fill(),
+    ]
+    .spacing(kit.px(space::GAP))
+    .align_y(Alignment::Center);
+    let lead = surface(Paint::none(), words)
+        .padding(iced::Padding::ZERO.left(kit.px(space::EDGE)))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+    let trail = ending(actions.into_iter().collect(), Setting::Foot);
+    let line = ends(lead, trail)
+        .gap(kit.px(space::GAP))
+        .height(Length::Fill);
+    surface(Paint::fill(tone::TRACK), line)
+        .width(Length::Fill)
+        .height(kit.px(height::FOOT))
+        .into()
+}
+
+/// Where a sentence, a remark and what belongs to the right end go.
+///
+/// They share a line if they can. If not, the remark gets a line of its own
+/// below the sentence. The right end moves below both when the sentence needs
+/// its room.
+fn heading(kit: &Kit, sizes: &[Size], room: f32) -> Vec<Rectangle> {
+    let &[sentence, note, trail] = sizes else {
+        return Vec::new();
+    };
+    let (between, gap) = (kit.px(16.0), kit.px(space::GAP));
+    let mut end = 0.0;
+    let mut tall = sentence.height;
+    let aside = trail.width > 0.0 && sentence.width + gap + trail.width <= room;
+    if aside {
+        end = gap + trail.width;
+        tall = tall.max(trail.height);
+    }
+    let at = |x: f32, y: f32, size: Size| {
+        let size = Size::new(size.width.min(room - x), size.height);
+        Rectangle::new(Point::new(x, y), size)
+    };
+    let middle = |size: Size| ((tall - size.height) / 2.0).round();
+    let first = at(0.0, middle(sentence), sentence);
+    let mut last = at(room - trail.width, middle(trail), trail);
+    let remark = if note.width <= 0.0
+        || sentence.width + between + note.width + end <= room
+    {
+        // Both stand on the same line of writing, and the remark is smaller.
+        at(sentence.width + between, first.y + kit.px(6.0), note)
+    } else {
+        let below = at(0.0, tall + kit.px(2.0), note);
+        tall = below.y + below.height;
+        below
+    };
+    if !aside {
+        last = at(0.0, tall + gap, trail);
+    }
+    vec![first, remark, last]
+}
+
+/// The one sentence on top of a page: its name, or how things are.
+pub fn statement<'a, Message: 'a>(
+    kit: &Kit,
+    sentence: impl IntoFragment<'a>,
+) -> Statement<'a, Message> {
+    Statement {
+        kit: *kit,
+        sentence: sentence.into_fragment(),
+        note: None,
+        trail: None,
+    }
+}
+
+/// See [`statement`].
+pub struct Statement<'a, Message> {
+    kit: Kit,
+    sentence: Cow<'a, str>,
+    note: Option<(Cow<'a, str>, Ink)>,
+    trail: Option<Element<'a, Message>>,
+}
+
+crate::opaque_debug!(Statement);
+
+impl<'a, Message> Statement<'a, Message> {
+    /// Adds a remark after it, or below it when there is too little room.
+    #[must_use]
+    pub fn note(self, note: impl IntoFragment<'a>, ink: Ink) -> Self {
+        Self {
+            note: Some((note.into_fragment(), ink)),
+            ..self
+        }
+    }
+
+    /// Puts something at the right end, such as actions for the whole page.
+    #[must_use]
+    pub fn trail(self, trail: impl Into<Element<'a, Message>>) -> Self {
+        Self {
+            trail: Some(trail.into()),
+            ..self
+        }
+    }
+}
+
+impl<'a, Message: 'a> From<Statement<'a, Message>> for Element<'a, Message> {
+    fn from(statement: Statement<'a, Message>) -> Self {
+        let kit = statement.kit;
+        let sentence = label(&kit, statement.sentence)
+            .size(Type::Statement)
+            .ink(Ink::Text)
+            .strong();
+        let none = (Cow::Borrowed(""), Ink::Dim);
+        let (note, ink) = statement.note.unwrap_or(none);
+        let note = label(&kit, note).ink(ink);
+        let trail = statement.trail.unwrap_or_else(|| Space::new().into());
+        let line = Arranged {
+            kit,
+            children: vec![sentence.into(), note.into(), trail],
+            rule: heading,
+            cells: None,
+        };
+        surface(Paint::none(), line)
+            .width(Length::Fill)
+            .padding(iced::Padding {
+                top: kit.px(20.0),
+                right: kit.px(space::WIDE),
+                bottom: kit.px(16.0),
+                left: kit.px(space::WIDE),
+            })
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remark_gets_a_line_of_its_own_before_it_is_cut() {
+        for scale in [1.0, 1.5] {
+            let kit = Kit::new(scale);
+            let sizes = [(448.0, 30.0), (200.0, 20.0), (234.0, 36.0)]
+                .map(|(wide, tall)| Size::new(wide * scale, tall * scale));
+            let whole = sizes.map(|size| size.width);
+            let at = |room: f32| {
+                let places = heading(&kit, &sizes, room * scale);
+                let [sentence, note, trail] = places[..] else {
+                    panic!("three places")
+                };
+                assert!((trail.x + trail.width) <= room * scale + 0.01);
+                (sentence, note, trail)
+            };
+            let widths = |(sentence, note, trail): (_, _, _)| {
+                [sentence, note, trail].map(|one: Rectangle| one.width)
+            };
+            // All of it on one line, then the remark on one of its own.
+            let (sentence, note, trail) = at(910.0);
+            assert_eq!(widths((sentence, note, trail)), whole);
+            assert!(note.x >= sentence.x + sentence.width);
+            assert!(note.x + note.width <= trail.x);
+            for room in [909.0, 848.0, 694.0] {
+                let (sentence, note, trail) = at(room);
+                assert_eq!(widths((sentence, note, trail)), whole, "{room}");
+                assert_eq!(note.x, 0.0);
+                assert!(note.y >= sentence.y + sentence.height);
+                assert!(note.y >= trail.y + trail.height);
+                assert_eq!(trail.x + trail.width, room * scale);
+            }
+            // The actions leave the line before the sentence is cut.
+            let (sentence, note, trail) = at(693.0);
+            assert_eq!(widths((sentence, note, trail)), whole);
+            assert_eq!(trail.x, 0.0);
+            assert!(trail.y >= note.y + note.height);
+            // What has a line of its own and still does not fit is cut.
+            let (sentence, note, _) = at(150.0);
+            assert_eq!(sentence.width, 150.0 * scale);
+            assert_eq!(note.width, 150.0 * scale);
+        }
+    }
+}

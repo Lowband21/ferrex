@@ -208,6 +208,11 @@ impl SizeProvider {
         Self::new(ScalingContext::from_preset(preset))
     }
 
+    /// The square components at the same text scale, with the saved accent.
+    pub fn kit(&self) -> ferrex_player_kit::Kit {
+        ferrex_player_kit::Kit::new(self.scale)
+    }
+
     /// Measure Iced logical bounds for responsive composition. System DPI has
     /// already been applied by Iced; only explicit user scale is removed here.
     pub fn viewport(&self, width: f32, height: f32) -> ViewportBudget {

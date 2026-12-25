@@ -1,0 +1,634 @@
+//! Where the keyboard is, and how it moves.
+//!
+//! [`next`] and [`previous`] are operations for Tab and Shift+Tab. They wrap
+//! around, and they scroll what they reach into view, which Iced's own ones do
+//! not. [`arrows`] lets the arrow keys walk through a list or a rail.
+
+use iced::advanced::widget::operation::{
+    Focusable, Outcome, Scrollable, scrollable::AbsoluteOffset,
+};
+use iced::advanced::widget::{Id, Operation, Tree, tree};
+use iced::advanced::{
+    Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
+};
+use iced::keyboard::{self, Key, key::Named};
+use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+
+/// Moves the keyboard to the next control and scrolls it into view. After the
+/// last one comes the first.
+pub fn next<T: Send + 'static>() -> impl Operation<T> {
+    Look {
+        by: 1,
+        wrap: true,
+        ..Look::default()
+    }
+}
+
+/// Moves the keyboard to the control before and scrolls it into view. Before
+/// the first one comes the last.
+pub fn previous<T: Send + 'static>() -> impl Operation<T> {
+    Look {
+        by: -1,
+        wrap: true,
+        ..Look::default()
+    }
+}
+
+/// Moves the keyboard to a control and scrolls it into view.
+pub fn on<T: Send + 'static>(target: impl Into<Id>) -> impl Operation<T> {
+    Look {
+        target: Some(target.into()),
+        ..Look::default()
+    }
+}
+
+/// Scrolls the control that holds the keyboard into view.
+pub fn reveal<T: Send + 'static>() -> impl Operation<T> {
+    Find::default()
+}
+
+/// Counts the controls and notes where the keyboard is.
+#[derive(Debug, Default)]
+struct Look {
+    by: isize,
+    wrap: bool,
+    target: Option<Id>,
+    seen: usize,
+    focused: Option<usize>,
+    named: Option<usize>,
+}
+
+impl Look {
+    /// The control the keyboard should go to.
+    fn goal(&self) -> Option<usize> {
+        if self.target.is_some() {
+            return self.named;
+        }
+        let last = self.seen.checked_sub(1)?;
+        let goal = match self.focused {
+            None if self.by < 0 => return Some(last),
+            None => return Some(0),
+            Some(at) => at as isize + self.by,
+        };
+        let goal = if self.wrap {
+            goal.rem_euclid(self.seen as isize)
+        } else {
+            goal.clamp(0, last as isize)
+        };
+        Some(goal as usize)
+    }
+}
+
+impl<T: Send + 'static> Operation<T> for Look {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        _bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        if state.is_focused() {
+            self.focused = Some(self.seen);
+        }
+        if id.is_some() && id == self.target.as_ref() {
+            self.named = Some(self.seen);
+        }
+        self.seen += 1;
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        match self.goal() {
+            Some(goal) => Outcome::Chain(Box::new(Go { goal, at: 0 })),
+            None => Outcome::None,
+        }
+    }
+}
+
+/// Hands the keyboard over.
+#[derive(Debug)]
+struct Go {
+    goal: usize,
+    at: usize,
+}
+
+impl<T: Send + 'static> Operation<T> for Go {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        _bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        // Focusing an input again would move its cursor.
+        match (self.at == self.goal, state.is_focused()) {
+            (true, false) => state.focus(),
+            (false, true) => state.unfocus(),
+            _ => {}
+        }
+        self.at += 1;
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        Outcome::Chain(Box::new(Find::default()))
+    }
+}
+
+/// A scrolling area, as it was laid out.
+#[derive(Debug, Clone, Copy)]
+struct Area {
+    bounds: Rectangle,
+    content: Rectangle,
+    offset: Vector,
+}
+
+/// Looks for the control that holds the keyboard and the areas around it.
+#[derive(Debug, Default)]
+struct Find {
+    areas: Vec<Area>,
+    around: Vec<usize>,
+    entering: Option<usize>,
+    found: Option<(Rectangle, Vec<usize>)>,
+}
+
+impl<T: Send + 'static> Operation<T> for Find {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        // An area announces itself right before it lets us into its content.
+        let entered = self.entering.take();
+        self.around.extend(entered);
+        operate(self);
+        if entered.is_some() {
+            self.around.pop();
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        offset: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.entering = Some(self.areas.len());
+        self.areas.push(Area {
+            bounds,
+            content,
+            offset,
+        });
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        if state.is_focused() {
+            self.found = Some((bounds, self.around.clone()));
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        let Some((target, around)) = &self.found else {
+            return Outcome::None;
+        };
+        let mut target = *target;
+        let mut moves = Vec::new();
+        for index in around.iter().rev() {
+            let area = self.areas[*index];
+            let offset = revealed(area, target);
+            if offset != area.offset {
+                moves.push((*index, offset));
+            }
+            // What the area around this one has to show is where the target
+            // appears on screen now.
+            target = (target - offset)
+                .intersection(&area.bounds)
+                .unwrap_or(area.bounds);
+        }
+        if moves.is_empty() {
+            Outcome::None
+        } else {
+            Outcome::Chain(Box::new(Scroll { moves, at: 0 }))
+        }
+    }
+}
+
+/// The nearest offset at which an area shows a part of its content.
+fn revealed(area: Area, target: Rectangle) -> Vector {
+    let along = |offset: f32,
+                 (start, length): (f32, f32),
+                 content: f32,
+                 (from, size): (f32, f32)| {
+        let end = (content - length).max(0.0);
+        // Leave a little air, so that the neighbour shows there is more.
+        let air = (length / 8.0).min(24.0);
+        let lowest = from + size - start - length + air;
+        let highest = from - start - air;
+        if size > length {
+            from - start
+        } else if offset > highest {
+            highest
+        } else if offset < lowest {
+            lowest
+        } else {
+            offset
+        }
+        .clamp(0.0, end)
+    };
+    Vector::new(
+        along(
+            area.offset.x,
+            (area.bounds.x, area.bounds.width),
+            area.content.width,
+            (target.x, target.width),
+        ),
+        along(
+            area.offset.y,
+            (area.bounds.y, area.bounds.height),
+            area.content.height,
+            (target.y, target.height),
+        ),
+    )
+}
+
+/// Scrolls the areas that were found.
+#[derive(Debug)]
+struct Scroll {
+    moves: Vec<(usize, Vector)>,
+    at: usize,
+}
+
+impl<T: Send + 'static> Operation<T> for Scroll {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        _bounds: Rectangle,
+        _content: Rectangle,
+        _offset: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        let offset = self.moves.iter().find(|(index, _)| *index == self.at);
+        if let Some((_, offset)) = offset {
+            state.scroll_to(AbsoluteOffset {
+                x: Some(offset.x),
+                y: Some(offset.y),
+            });
+        }
+        self.at += 1;
+    }
+}
+
+/// Runs an operation and everything that follows from it on one element.
+pub(crate) fn run<Message>(
+    element: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    operation: impl Operation + 'static,
+) {
+    let mut operation: Box<dyn Operation> = Box::new(operation);
+    loop {
+        element.as_widget_mut().operate(
+            tree,
+            layout,
+            renderer,
+            operation.as_mut(),
+        );
+        match operation.finish() {
+            Outcome::Chain(next) => operation = next,
+            Outcome::None | Outcome::Some(()) => break,
+        }
+    }
+}
+
+/// Whether anything inside an element holds the keyboard.
+pub(crate) fn holds_focus<Message>(
+    element: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> bool {
+    struct Held(bool);
+    impl Operation for Held {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            _id: Option<&Id>,
+            _bounds: Rectangle,
+            state: &mut dyn Focusable,
+        ) {
+            self.0 |= state.is_focused();
+        }
+    }
+    let mut held = Held(false);
+    element
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut held);
+    held.0
+}
+
+/// Whether a text input inside an element is being edited. A button beside the
+/// input shows its own focus and does not count.
+pub(crate) fn holds_input<Message>(
+    element: &mut Element<'_, Message>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> bool {
+    #[derive(Default)]
+    struct Held {
+        input: bool,
+        held: bool,
+    }
+    impl Operation for Held {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text_input(
+            &mut self,
+            _id: Option<&Id>,
+            _bounds: Rectangle,
+            _state: &mut dyn iced::advanced::widget::operation::TextInput,
+        ) {
+            // Iced announces an input as text first and as focusable second.
+            self.input = true;
+        }
+        fn focusable(
+            &mut self,
+            _id: Option<&Id>,
+            _bounds: Rectangle,
+            state: &mut dyn Focusable,
+        ) {
+            self.held |= self.input && state.is_focused();
+            self.input = false;
+        }
+    }
+    let mut held = Held::default();
+    element
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut held);
+    held.held
+}
+
+/// The way the arrow keys walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Walk {
+    /// Up and down.
+    Down,
+    /// Left and right.
+    Across,
+}
+
+/// Lets the arrow keys walk between the controls inside, once one of them
+/// holds the keyboard. Home and End go to the first and the last. Tab still
+/// visits every control.
+pub fn arrows<'a, Message: 'a>(
+    walk: Walk,
+    content: impl Into<Element<'a, Message>>,
+) -> Arrows<'a, Message> {
+    Arrows {
+        walk,
+        content: content.into(),
+    }
+}
+
+/// A group the arrow keys walk through, see [`arrows`].
+pub struct Arrows<'a, Message> {
+    walk: Walk,
+    content: Element<'a, Message>,
+}
+
+crate::opaque_debug!(Arrows);
+
+impl<Message> Widget<Message, Theme, Renderer> for Arrows<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        struct Tag;
+        tree::Tag::of::<Tag>()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.content.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            limits,
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let tree = &mut tree.children[0];
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        let Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modifiers,
+            ..
+        }) = event
+        else {
+            return;
+        };
+        if shell.is_event_captured() || !modifiers.is_empty() {
+            return;
+        }
+        let by = match (self.walk, key) {
+            (Walk::Down, Named::ArrowDown)
+            | (Walk::Across, Named::ArrowRight) => 1,
+            (Walk::Down, Named::ArrowUp) | (Walk::Across, Named::ArrowLeft) => {
+                -1
+            }
+            (_, Named::Home) => isize::MIN / 2,
+            (_, Named::End) => isize::MAX / 2,
+            _ => return,
+        };
+        if !holds_focus(&mut self.content, tree, layout, renderer) {
+            return;
+        }
+        let step = Look {
+            by,
+            ..Look::default()
+        };
+        run(&mut self.content, tree, layout, renderer, step);
+        shell.capture_event();
+        shell.request_redraw();
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, Message: 'a> From<Arrows<'a, Message>> for Element<'a, Message> {
+    fn from(arrows: Arrows<'a, Message>) -> Self {
+        Self::new(arrows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::Point;
+
+    fn look(by: isize, wrap: bool, focused: Option<usize>) -> Option<usize> {
+        Look {
+            by,
+            wrap,
+            seen: 4,
+            focused,
+            ..Look::default()
+        }
+        .goal()
+    }
+
+    #[test]
+    fn tab_wraps_around_and_arrows_stop_at_the_ends() {
+        assert_eq!(look(1, true, None), Some(0));
+        assert_eq!(look(-1, true, None), Some(3));
+        assert_eq!(look(1, true, Some(3)), Some(0));
+        assert_eq!(look(-1, true, Some(0)), Some(3));
+        assert_eq!(look(1, false, Some(3)), Some(3));
+        assert_eq!(look(-1, false, Some(0)), Some(0));
+        // Home and End.
+        assert_eq!(look(isize::MIN / 2, false, Some(2)), Some(0));
+        assert_eq!(look(isize::MAX / 2, false, Some(2)), Some(3));
+    }
+
+    #[test]
+    fn a_control_below_the_fold_is_scrolled_into_view_and_no_further() {
+        let area = |y| Area {
+            bounds: Rectangle::new(
+                Point::new(0.0, 100.0),
+                Size::new(200.0, 200.0),
+            ),
+            content: Rectangle::new(
+                Point::new(0.0, 100.0),
+                Size::new(200.0, 1000.0),
+            ),
+            offset: Vector::new(0.0, y),
+        };
+        let row = |index: f32| {
+            Rectangle::new(
+                Point::new(0.0, 100.0 + index * 40.0),
+                Size::new(200.0, 40.0),
+            )
+        };
+        // Already visible: nothing moves.
+        assert_eq!(revealed(area(0.0), row(1.0)).y, 0.0);
+        // Row 9 ends at 400, so its area shows up to there and a little more.
+        assert_eq!(revealed(area(0.0), row(9.0)).y, 224.0);
+        // From below, it stops above the row.
+        assert_eq!(revealed(area(800.0), row(9.0)).y, 336.0);
+        // The last row is at the very end, never beyond it.
+        assert_eq!(revealed(area(0.0), row(24.0)).y, 800.0);
+        assert_eq!(revealed(area(800.0), row(0.0)).y, 0.0);
+    }
+}
