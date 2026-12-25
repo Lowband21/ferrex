@@ -1,4 +1,5 @@
-//! A server with one administrator, Anna, who is signed in.
+//! A server with one administrator, Anna, who is signed in. A database that
+//! knows her already keeps her.
 
 use super::common;
 use anyhow::{Result, anyhow};
@@ -39,20 +40,24 @@ impl Console {
             .http_transport()
             .build(router.into_make_service_with_connect_info::<SocketAddr>())
             .map_err(|e| anyhow!(e.to_string()))?;
-        let role =
-            sqlx::query_scalar("SELECT id FROM roles WHERE name='admin'")
-                .fetch_one(pool)
+        let known = "SELECT EXISTS (SELECT FROM users WHERE username='anna')";
+        let is_known: bool = sqlx::query_scalar(known).fetch_one(pool).await?;
+        if !is_known {
+            let role =
+                sqlx::query_scalar("SELECT id FROM roles WHERE name='admin'")
+                    .fetch_one(pool)
+                    .await?;
+            UserService::new(&state)
+                .create_user(CreateUserParams {
+                    username: "anna".into(),
+                    display_name: "Anna".into(),
+                    password: "Password#123".into(),
+                    is_active: true,
+                    role_ids: vec![role],
+                    ..Default::default()
+                })
                 .await?;
-        UserService::new(&state)
-            .create_user(CreateUserParams {
-                username: "anna".into(),
-                display_name: "Anna".into(),
-                password: "Password#123".into(),
-                is_active: true,
-                role_ids: vec![role],
-                ..Default::default()
-            })
-            .await?;
+        }
         let login = json!({"username": "anna", "password": "Password#123"});
         let answer = server.post("/api/v1/auth/login").json(&login).await;
         let token = answer.json::<Value>()["data"]["access_token"].clone();

@@ -7,7 +7,11 @@ use super::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::http::{Method, StatusCode};
 use ferrex_console::libraries::{Kind, LIBRARIES, Libraries, Wanted};
-use ferrex_core::{api::types::ScanRunMode, types::LibraryId};
+use ferrex_core::{
+    api::types::ScanRunMode,
+    domain::scan::orchestration::LibraryActorConfig,
+    types::{LibraryId, LibraryReference},
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
@@ -91,6 +95,37 @@ impl Scanned {
         let new = all.all.iter().find(|one| one.name == name);
         self.libraries.push(new.context("a library")?.id);
         Ok(())
+    }
+
+    /// Another server with another database, for the same files. This one has
+    /// to be at rest.
+    #[allow(unused)]
+    pub async fn again(self, pool: &PgPool) -> Result<Self> {
+        let console = Console::open(pool).await?;
+        let tmdb = tmdb::open(console.state.metadata_provider()).await?;
+        let scans = console.state.scan_control().orchestrator();
+        // A server knows its libraries before it scans.
+        let work = console.state.unit_of_work();
+        for library in work.libraries.list_libraries().await? {
+            let config = LibraryActorConfig {
+                root_paths: library.paths.clone(),
+                library: LibraryReference {
+                    id: library.id,
+                    name: library.name,
+                    library_type: library.library_type,
+                    paths: library.paths,
+                },
+                max_outstanding_jobs: 8,
+            };
+            scans.register_library(config, false).await?;
+        }
+        scans.start().await?;
+        Ok(Self {
+            console,
+            pool: pool.clone(),
+            tmdb,
+            ..self
+        })
     }
 
     /// What the server answers to Anna.

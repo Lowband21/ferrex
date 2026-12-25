@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Ferrex works with a PostgreSQL database. It also keeps the server's identity, the libraries and the accounts in a folder of its own. If the database is lost, start the server with an empty one: it puts these back by itself. Paired devices still find the server, and everybody signs in with the password they had.
+Ferrex works with a PostgreSQL database. It also keeps the server's identity, the libraries, the accounts and the titles that you chose for files in a folder of its own. If the database is lost, start the server with an empty one: it puts these back by itself. Paired devices still find the server, and everybody signs in with the password they had.
 
 ## The server's folder
 
@@ -23,19 +23,20 @@ Every server needs a folder of its own, and must be able to write there. If it c
 | `server.json` | The identity by which paired devices know the server |
 | `libraries.json` | Libraries with their folders, their scan settings and whom a private one is shared with |
 | `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
+| `matches.json` | Titles that somebody chose or confirmed for files, and files that somebody ignored |
 | `keys.toml` | What the server made up when it first started, so that nobody can guess passwords from a stolen database. Passwords and PINs only work with it |
 | `remote.json` | The key for [direct remote access](/operator/direct-remote-access/), once that is turned on |
 
-The first three follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read the files.
+The first four follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read the files.
 
-When accounts or libraries are deleted, the file from before stays beside the new one as `people.previous.json` or `libraries.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
+When accounts, libraries or decisions about titles are deleted, the file from before stays beside the new one, such as `people.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
 
 ## What a new database gets back
 
 | What | How it comes back |
 | --- | --- |
 | The server's identity, libraries, accounts, passwords, PINs, roles and access to libraries | At once |
-| Titles, artwork and everything else that Ferrex finds in your folders | After a scan. Libraries that are scanned automatically start by themselves |
+| Titles, artwork and everything else that Ferrex finds in your folders | After a scan. Libraries that are scanned automatically start by themselves. Titles that you chose count from the first scan on |
 | Sign-ins | Everybody signs in again, on every device |
 | Watch history, collections, channels and artwork that you added | Only from a backup of the database |
 

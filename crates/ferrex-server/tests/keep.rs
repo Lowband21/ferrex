@@ -4,6 +4,10 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::Router;
 use axum_test::TestServer;
 use ferrex_connect::{Bridge, ConnectionDescriptor};
+use ferrex_console::{
+    libraries::Kind,
+    review::{DECIDE, Decided, Decision, REVIEW, Review, Verdict},
+};
 use ferrex_core::{
     api::{routes::v1, types::admin::ResetDatabaseRequest},
     database::PostgresDatabase,
@@ -16,6 +20,7 @@ use ferrex_server::infra::{
     needs,
     startup::NoopStartupHooks,
 };
+use scanned::Scanned;
 use serde_json::{Value, json};
 use sqlx::{
     ConnectOptions, Connection, PgConnection, PgPool,
@@ -34,11 +39,18 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod common;
+#[path = "fixtures/console.rs"]
+mod console;
+#[path = "fixtures/scanned.rs"]
+mod scanned;
+#[path = "fixtures/tmdb.rs"]
+mod tmdb;
 
 const SERVER: &str = "server.json";
 const LIBRARIES: &str = "libraries.json";
 const PEOPLE: &str = "people.json";
-const FILES: [&str; 3] = [SERVER, LIBRARIES, PEOPLE];
+const MATCHES: &str = "matches.json";
+const FILES: [&str; 4] = [SERVER, LIBRARIES, PEOPLE, MATCHES];
 
 async fn api(pool: &PgPool) -> Result<(TestServer, AppState, TempDir)> {
     let app =
@@ -128,7 +140,7 @@ async fn server_id(pool: &PgPool) -> Result<Uuid> {
     Ok(sqlx::query_scalar(id).fetch_one(pool).await?)
 }
 
-fn read(folder: &Path) -> [Option<String>; 3] {
+fn read(folder: &Path) -> [Option<String>; 4] {
     FILES.map(|name| fs::read_to_string(folder.join(name)).ok())
 }
 
@@ -351,7 +363,16 @@ async fn a_deleted_database_comes_back_as_the_same_server(
          INSERT INTO user_permissions
              (user_id, permission_id, granted, granted_by, reason)
          SELECT '{ben}', id, false, '{anna}', 'Too young' FROM permissions
-         WHERE name = 'media:download';",
+         WHERE name = 'media:download';
+         INSERT INTO match_verdicts (library_id, place, path, verdict,
+             subject, tmdb_id, title, year, says, was, before, decided_by)
+         VALUES ('{films}', 'The Fall/film.mkv', '/old/The Fall/film.mkv',
+             'choose', 'film', 14784, 'The Fall', 2006, 'film', 621191,
+             '{{}}', '{anna}');
+         INSERT INTO match_verdicts (library_id, place, path, verdict,
+             file_size, file_modified, decided_by)
+         VALUES ('{films}', 'odd.mkv', '/old/odd.mkv', 'ignore', 5, 7,
+             '{ben}');",
         home = work.join("home videos").display(),
     ))
     .execute(&pool)
@@ -421,12 +442,79 @@ async fn a_deleted_database_comes_back_as_the_same_server(
     }
     let keeper = Keeper::start(&pool, copy.path()).await;
     assert_eq!(keeper.write().await, Ok(Vec::new()));
+    let chosen: Vec<(String, Option<Value>)> = sqlx::query_as(
+        "SELECT path, before FROM match_verdicts ORDER BY place",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let there = |place: &str| {
+        let films = work.join("films").join(place);
+        (films.to_string_lossy().into_owned(), None)
+    };
+    assert_eq!(chosen, [there("The Fall/film.mkv"), there("odd.mkv")]);
     let scanned: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT last_scan FROM libraries WHERE id = $1")
             .bind(films)
             .fetch_one(&pool)
             .await?;
     assert_eq!(scanned, None, "its titles are gone and have to be found");
+    Ok(())
+}
+
+/// TMDB has no poster of this film and of this series.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_chosen_title_comes_back_with_a_scan(pool: PgPool) -> Result<()> {
+    let films = ["Nachtzug/Nachtzug.mkv"];
+    let shows = ["Hafenlichter/Season 1/Hafenlichter S01E01.mkv"];
+    let scanned =
+        Scanned::open(&pool, &[(Kind::Films, &films), (Kind::Series, &shows)])
+            .await?;
+    scanned.rest().await?;
+    let open: Review = scanned.console.get(REVIEW).await;
+    for (name, tmdb) in [("Nachtzug", 91961), ("Hafenlichter", 91974)] {
+        let item = open.items.iter().find(|one| one.name == name);
+        let decision = Decision {
+            ids: vec![item.context(name)?.id.clone()],
+            verdict: Verdict::Choose { tmdb },
+        };
+        let decided: Decided = scanned.post(DECIDE, json!(decision)).await?;
+        assert_eq!((decided.done.len(), decided.refused), (1, vec![]));
+    }
+    scanned.rest().await?;
+    let kept = TempDir::new()?;
+    Keeper::start(&pool, kept.path()).await.write().await?;
+
+    let scans = scanned.console.state.scan_control().orchestrator();
+    scans.shutdown().await?;
+    let pool = new_database(&pool).await?;
+    Keeper::start(&pool, kept.path()).await;
+    assert_eq!(count(&pool, "movie_references").await?, 0);
+    assert_eq!(count(&pool, "series").await?, 0);
+    let scanned = scanned.again(&pool).await?;
+    scanned.scan().await?;
+    let titles: Vec<(i64, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT tmdb_id, title, primary_poster_image_id FROM movie_metadata
+         UNION ALL
+         SELECT tmdb_id, name, primary_poster_image_id FROM series_metadata
+         ORDER BY tmdb_id",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let expected = [
+        (91961, "Night Train Home".into(), None),
+        (91974, "Harbour Lights".into(), None),
+    ];
+    assert_eq!(titles, expected);
+    assert_eq!(count(&pool, "episode_references").await?, 1);
+    let decided = format!("{REVIEW}?group=decided");
+    let decided: Review = scanned.console.get(&decided).await;
+    let mut why: Vec<_> = decided.items.iter().map(|one| &one.why).collect();
+    why.sort_unstable();
+    let expected = [
+        "Harbour Lights (1974), chosen by Anna",
+        "Night Train Home (1961), chosen by Anna",
+    ];
+    assert_eq!(why, expected);
     Ok(())
 }
 
@@ -555,8 +643,9 @@ async fn a_server_that_starts_from_nothing_waits_for_its_first_administrator(
     running.comes_up().await?;
     assert_eq!(parsed(&people)?["accounts"], json!([]));
     assert_eq!(parsed(&libraries)?["libraries"], json!([]));
-    for name in ["people.previous.json", "libraries.previous.json"] {
-        assert!(!folder.join(name).exists(), "{name}");
+    for name in ["people", "libraries", "matches"] {
+        let name = format!("{name}.previous.json");
+        assert!(!folder.join(&name).exists(), "{name}");
     }
     assert_eq!(machine(), before);
     let setup = get(&url, v1::setup::STATUS, "").await?;
@@ -604,7 +693,7 @@ async fn files_that_cannot_be_put_back_change_nothing_and_stay(
     let keeper = Keeper::start(&pool, path).await;
     keeper.write().await?;
     let id = server_id(&pool).await?.to_string();
-    let [server, libraries, people] = read(path).map(Option::unwrap);
+    let [server, libraries, people, matches] = read(path).map(Option::unwrap);
 
     let damaged: Expected =
         |trouble| matches!(trouble, Trouble::Damaged { .. });
@@ -643,8 +732,8 @@ async fn files_that_cannot_be_put_back_change_nothing_and_stay(
     let pool = new_database(&pool).await?;
     let new_id = server_id(&pool).await?;
     for (name, content, expected) in cases {
-        for (name, content) in FILES.iter().zip([&server, &libraries, &people])
-        {
+        let all = [&server, &libraries, &people, &matches];
+        for (name, content) in FILES.iter().zip(all) {
             fs::write(path.join(name), content)?;
         }
         match content {
@@ -749,8 +838,12 @@ async fn only_what_changed_is_written(pool: PgPool) -> Result<()> {
     }
     let films = library(&pool, "Films", &path.join("films")).await?;
     let keeper = Keeper::start(&pool, path).await;
-    assert_eq!(keeper.write().await?.len(), 3);
+    assert_eq!(keeper.write().await?.len(), 4);
     assert_eq!(keeper.write().await, Ok(Vec::new()));
+
+    // An older server did not have this file.
+    fs::remove_file(path.join(MATCHES))?;
+    assert_eq!(keeper.write().await, Ok(vec![MATCHES]));
 
     // A scan and a sign-in leave their traces in the database only.
     sqlx::raw_sql(
@@ -944,7 +1037,12 @@ async fn a_database_from_a_backup_catches_up_with_the_files(
              now() + interval '1 day' FROM users;
          INSERT INTO user_watch_progress (user_id, position, duration,
              last_watched, updated_at, media_uuid, media_type)
-         SELECT id, 60, 5400, 1, 1, '{film}', 0 FROM users;"
+         SELECT id, 60, 5400, 1, 1, '{film}', 0 FROM users;
+         INSERT INTO match_verdicts (library_id, place, path, verdict,
+             subject, tmdb_id, before, decided_by)
+         SELECT '{films}', name, '/films/' || name, 'choose', 'film', 1,
+             '{{}}', '{carl}'
+         FROM unnest(ARRAY['one.mkv', 'two.mkv', 'three.mkv']) AS name;"
     ))
     .execute(&pool)
     .await?;
@@ -972,6 +1070,11 @@ async fn a_database_from_a_backup_catches_up_with_the_files(
          SET all_libraries = false, revision = revision + 1
          WHERE account_id = '{ben}';
          INSERT INTO account_library_grants VALUES ('{ben}', '{films}');
+         DELETE FROM match_verdicts WHERE place = 'one.mkv';
+         UPDATE match_verdicts SET tmdb_id = 2, decided_at = now()
+         WHERE place = 'two.mkv';
+         INSERT INTO match_verdicts (library_id, place, path, verdict)
+         VALUES ('{films}', 'four.mkv', '/films/four.mkv', 'ignore');
          DELETE FROM libraries WHERE id = '{old}';
          INSERT INTO libraries (name, library_type, paths)
          VALUES ('New', 'tvshows', ARRAY['/new']);
@@ -1007,6 +1110,20 @@ async fn a_database_from_a_backup_catches_up_with_the_files(
     assert_eq!(read(path), today);
     let now = revisions(&pool, ben).await?;
     assert!(now.0 > seen.0 && now.1 > seen.1, "{now:?} after {seen:?}");
+
+    // Only what is still the same can be undone exactly.
+    let back: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT place, before IS NOT NULL FROM match_verdicts ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let back: Vec<_> = back
+        .iter()
+        .map(|(place, exact)| (&**place, *exact))
+        .collect();
+    let expected =
+        [("four.mkv", false), ("three.mkv", true), ("two.mkv", false)];
+    assert_eq!(back, expected);
 
     // What the files know nothing about is as it was yesterday.
     let who: Vec<String> = sqlx::query_scalar(
@@ -1074,7 +1191,7 @@ async fn newer_files_wait_until_they_can_be_used(pool: PgPool) -> Result<()> {
 /// The columns of every table that is kept, and those that are left out on
 /// purpose: what a scan or a sign-in leaves behind, what only means something
 /// inside one database, and revisions, which begin anew.
-const COLUMNS: [(&str, &str, &str); 12] = [
+const COLUMNS: [(&str, &str, &str); 13] = [
     (
         "content_access_server",
         "server_id",
@@ -1118,6 +1235,12 @@ const COLUMNS: [(&str, &str, &str); 12] = [
         "revision",
     ),
     ("account_library_grants", "account_id library_id", ""),
+    (
+        "match_verdicts",
+        "library_id place verdict subject tmdb_id title year says file_size \
+         file_modified was decided_by decided_at",
+        "id path before",
+    ),
 ];
 
 /// Whether a statement wakes the server to write files.
@@ -1172,9 +1295,16 @@ async fn every_column_is_kept_or_left_out_on_purpose(
             kept.iter().map(|column| wake(update(column))).collect();
         statements
             .push(wake(format!("DELETE FROM ferrex.{table} WHERE false")));
+        // The database makes the id of a match by itself.
+        let columns: Vec<_> = found
+            .iter()
+            .map(String::as_str)
+            .filter(|column| (table, *column) != ("match_verdicts", "id"))
+            .collect();
+        let columns = columns.join(", ");
         statements.push(wake(format!(
-            "INSERT INTO ferrex.{table} SELECT * FROM ferrex.{table}
-             WHERE false"
+            "INSERT INTO ferrex.{table} ({columns})
+             SELECT {columns} FROM ferrex.{table} WHERE false"
         )));
         // These change all the time.
         if matches!(table, "content_access_server" | "libraries" | "users") {

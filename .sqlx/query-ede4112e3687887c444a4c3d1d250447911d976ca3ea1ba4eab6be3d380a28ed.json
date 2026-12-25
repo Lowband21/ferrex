@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ferrex.match_verdicts AS known\n             (library_id, place, path, verdict, subject, tmdb_id, title, year,\n              says, file_size, file_modified, was, decided_by, decided_at)\n         SELECT l.id, $2,\n                CASE WHEN starts_with($2, '/') THEN $2\n                     ELSE rtrim(l.paths[1], '/') || '/' || $2 END,\n                $3, $4, $5, $6, $7, $8, $9, $10, $11,\n                (SELECT u.id FROM ferrex.users u WHERE u.id = $12), $13\n         FROM ferrex.libraries l\n         WHERE l.id = $1\n         ON CONFLICT (library_id, place) DO UPDATE\n         SET verdict = EXCLUDED.verdict, subject = EXCLUDED.subject,\n             tmdb_id = EXCLUDED.tmdb_id, title = EXCLUDED.title,\n             year = EXCLUDED.year, says = EXCLUDED.says,\n             file_size = EXCLUDED.file_size,\n             file_modified = EXCLUDED.file_modified, was = EXCLUDED.was,\n             before = CASE WHEN known.decided_at = EXCLUDED.decided_at\n                      THEN known.before END,\n             decided_by = EXCLUDED.decided_by,\n             decided_at = EXCLUDED.decided_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int4",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ede4112e3687887c444a4c3d1d250447911d976ca3ea1ba4eab6be3d380a28ed"
+}

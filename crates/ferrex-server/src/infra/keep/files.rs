@@ -1,4 +1,4 @@
-//! The three files: what is in them, and how they are read and replaced.
+//! The four files: what is in them, and how they are read and replaced.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -85,6 +85,7 @@ pub(super) struct Kept {
     pub server: Server,
     pub libraries: Libraries,
     pub people: People,
+    pub matches: Matches,
 }
 
 impl Kept {
@@ -100,7 +101,7 @@ pub(super) trait Document:
 {
     const NAME: &'static str;
     fn server_id(&self) -> Uuid;
-    /// How many libraries or accounts would be lost with it.
+    /// How many libraries, accounts or titles would be lost with it.
     fn entries(&self) -> usize;
 }
 
@@ -295,23 +296,82 @@ pub(super) struct Permission {
     pub description: Option<String>,
 }
 
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Matches {
+    version: u32,
+    server_id: Uuid,
+    pub matches: Vec<Match>,
+}
+
+impl Matches {
+    pub fn new(server_id: Uuid, matches: Vec<Match>) -> Self {
+        Self {
+            version: VERSION,
+            server_id,
+            matches,
+        }
+    }
+}
+
+impl Document for Matches {
+    const NAME: &'static str = "matches.json";
+    fn server_id(&self) -> Uuid {
+        self.server_id
+    }
+    fn entries(&self) -> usize {
+        self.matches.len()
+    }
+}
+
+/// What somebody decided about a file or the folder of a series. Everything
+/// that it takes to undo it exactly is left out. It ends with the database,
+/// and the title that it had before is enough then.
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Match {
+    pub library: Uuid,
+    /// Inside the library, wherever its disk is mounted.
+    pub place: String,
+    pub verdict: String,
+    /// Missing if somebody only ignored it.
+    pub subject: Option<String>,
+    pub tmdb_id: Option<i64>,
+    /// So that people can read the file.
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub says: Option<String>,
+    /// An ignored file, as it was then.
+    pub file_size: Option<i64>,
+    pub file_modified: Option<i64>,
+    pub was: Option<i64>,
+    pub decided_by: Option<Uuid>,
+    pub decided_at: DateTime<Utc>,
+}
+
 /// Reads what a server left in the folder. `None` means that it left nothing.
 pub(super) fn read(folder: &Path) -> Result<Option<Kept>, Trouble> {
     let server = parse::<Server>(&folder.join(Server::NAME))?;
     let libraries = parse::<Libraries>(&folder.join(Libraries::NAME))?;
     let people = parse::<People>(&folder.join(People::NAME))?;
+    let matches = parse::<Matches>(&folder.join(Matches::NAME))?;
     if server.is_none() && libraries.is_none() && people.is_none() {
         return Ok(None);
     }
     let missing = |name| Trouble::Missing(folder.join(name));
+    let server = server.ok_or_else(|| missing(Server::NAME))?;
     let mut kept = Kept {
-        server: server.ok_or_else(|| missing(Server::NAME))?,
         libraries: libraries.ok_or_else(|| missing(Libraries::NAME))?,
         people: people.ok_or_else(|| missing(People::NAME))?,
+        // Servers have written this one only since people can choose titles.
+        matches: matches
+            .unwrap_or_else(|| Matches::new(server.server_id, Vec::new())),
+        server,
     };
     for (name, server_id) in [
         (Libraries::NAME, kept.libraries.server_id),
         (People::NAME, kept.people.server_id),
+        (Matches::NAME, kept.matches.server_id),
     ] {
         if server_id != kept.server.server_id {
             return Err(Trouble::OtherServer(folder.join(name)));
@@ -340,10 +400,12 @@ pub(super) fn update(
     let server = replaceable::<Server>(folder, new)?;
     let people = replaceable::<People>(folder, new)?;
     let libraries = replaceable::<Libraries>(folder, new)?;
+    let matches = replaceable::<Matches>(folder, new)?;
     let mut written = Vec::new();
     written.extend(update_one(folder, server, &new.server)?);
     written.extend(update_one(folder, people, &new.people)?);
     written.extend(update_one(folder, libraries, &new.libraries)?);
+    written.extend(update_one(folder, matches, &new.matches)?);
     Ok(written)
 }
 
@@ -354,10 +416,12 @@ pub(super) fn write_anew(folder: &Path, new: &Kept) -> Result<(), Trouble> {
         server,
         libraries,
         people,
+        matches,
     } = new;
     write(&folder.join(Server::NAME), server)?;
     write_one_anew(folder, people)?;
-    write_one_anew(folder, libraries)
+    write_one_anew(folder, libraries)?;
+    write_one_anew(folder, matches)
 }
 
 fn write_one_anew<T: Document>(folder: &Path, new: &T) -> Result<(), Trouble> {

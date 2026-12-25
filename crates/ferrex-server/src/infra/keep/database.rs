@@ -2,7 +2,7 @@
 
 use super::files::{
     Access, Account, AccountPermission, AccountRole, Credentials, Kept,
-    Libraries, Library, People, Permission, Role, Server,
+    Libraries, Library, Match, Matches, People, Permission, Role, Server,
 };
 use sqlx::{PgConnection, PgExecutor, PgPool, types::Json};
 use uuid::Uuid;
@@ -194,10 +194,21 @@ pub(super) async fn read(pool: &PgPool) -> Result<Option<Kept>, sqlx::Error> {
             },
         })
         .collect();
+    let matches = sqlx::query_as!(
+        Match,
+        "SELECT library_id AS library, place, verdict, subject, tmdb_id, title,
+                year, says, file_size, file_modified, was, decided_by,
+                decided_at
+         FROM ferrex.match_verdicts
+         ORDER BY library_id, place"
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     Ok(Some(Kept {
         server: Server::new(server_id),
         libraries: Libraries::new(server_id, libraries),
         people: People::new(server_id, accounts, roles, permissions),
+        matches: Matches::new(server_id, matches),
     }))
 }
 
@@ -223,6 +234,23 @@ pub(super) async fn make_room(
     sqlx::query!("DELETE FROM ferrex.users WHERE id <> ALL($1)", &accounts)
         .execute(&mut *connection)
         .await?;
+    let matches = &kept.matches.matches;
+    let (places, of): (Vec<_>, Vec<_>) = matches
+        .iter()
+        .map(|one| (one.place.clone(), one.library))
+        .unzip();
+    sqlx::query!(
+        "DELETE FROM ferrex.match_verdicts said
+         WHERE NOT EXISTS (
+             SELECT FROM unnest($1::uuid[], $2::text[]) AS kept(library, place)
+             WHERE kept.library = said.library_id
+               AND kept.place = said.place
+         )",
+        &of,
+        &places,
+    )
+    .execute(&mut *connection)
+    .await?;
     // The files have all there is of these.
     sqlx::query!(
         "WITH credentials AS (DELETE FROM ferrex.user_credentials),
@@ -310,6 +338,9 @@ pub(super) async fn put_back(
     }
     for account in &kept.people.accounts {
         put_access_back(connection, account).await?;
+    }
+    for one in &kept.matches.matches {
+        put_match_back(connection, one).await?;
     }
     sqlx::query!(
         "UPDATE ferrex.content_access_server
@@ -453,6 +484,52 @@ async fn put_library_back(
          WHERE l.id = $1 AND u.id = ANY($2)",
         library.id,
         &library.members,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// The way back belongs to what the database has. If that is something else
+/// than in the file, only the title that it had before is left of it.
+async fn put_match_back(
+    connection: &mut PgConnection,
+    one: &Match,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "INSERT INTO ferrex.match_verdicts AS known
+             (library_id, place, path, verdict, subject, tmdb_id, title, year,
+              says, file_size, file_modified, was, decided_by, decided_at)
+         SELECT l.id, $2,
+                CASE WHEN starts_with($2, '/') THEN $2
+                     ELSE rtrim(l.paths[1], '/') || '/' || $2 END,
+                $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                (SELECT u.id FROM ferrex.users u WHERE u.id = $12), $13
+         FROM ferrex.libraries l
+         WHERE l.id = $1
+         ON CONFLICT (library_id, place) DO UPDATE
+         SET verdict = EXCLUDED.verdict, subject = EXCLUDED.subject,
+             tmdb_id = EXCLUDED.tmdb_id, title = EXCLUDED.title,
+             year = EXCLUDED.year, says = EXCLUDED.says,
+             file_size = EXCLUDED.file_size,
+             file_modified = EXCLUDED.file_modified, was = EXCLUDED.was,
+             before = CASE WHEN known.decided_at = EXCLUDED.decided_at
+                      THEN known.before END,
+             decided_by = EXCLUDED.decided_by,
+             decided_at = EXCLUDED.decided_at",
+        one.library,
+        one.place,
+        one.verdict,
+        one.subject,
+        one.tmdb_id,
+        one.title,
+        one.year,
+        one.says,
+        one.file_size,
+        one.file_modified,
+        one.was,
+        one.decided_by,
+        one.decided_at,
     )
     .execute(connection)
     .await?;

@@ -1,7 +1,7 @@
-//! Keeps the server's identity, libraries and accounts when the database is
-//! deleted.
+//! Keeps the server's identity, libraries, accounts and the titles that people
+//! chose when the database is deleted.
 //!
-//! Three files in the server's folder mirror them. While there is a database
+//! Four files in the server's folder mirror them. While there is a database
 //! it is the truth, and what changes there is in the files a moment later. A
 //! database without accounts and libraries takes in what the files hold, ids
 //! included. Paired devices then still find their server, and everybody signs
