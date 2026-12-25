@@ -66,6 +66,8 @@ pub enum Ask {
     LogPage(u64),
     /// All backups.
     Backups,
+    /// What works in the background.
+    Jobs,
     /// Something somebody pressed a button for. The number tells them apart.
     Deed(u32),
 }

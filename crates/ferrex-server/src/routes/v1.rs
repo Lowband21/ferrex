@@ -3,7 +3,7 @@ use axum::{
     routing::{get, post, put},
 };
 
-use ferrex_console::{backup, health, log, machine};
+use ferrex_console::{backup, health, jobs, log, machine};
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
 use ferrex_settings::wire;
@@ -29,8 +29,8 @@ use crate::{
     handlers::{
         admin::{
             backup as admin_backup, dev_handlers, health as admin_health,
-            log as admin_log, machine as admin_machine, media_root,
-            settings as admin_settings,
+            jobs as admin_jobs, log as admin_log, machine as admin_machine,
+            media_root, settings as admin_settings,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -813,6 +813,10 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         .route(machine::MACHINE, get(admin_machine::read))
         .route(log::LOG, get(admin_log::read))
         .route(log::REPORT, get(admin_log::report))
+        .route(jobs::JOBS, get(admin_jobs::read))
+        .route(jobs::TRY_AGAIN, post(admin_jobs::try_again))
+        .route(jobs::FORGET, post(admin_jobs::forget))
+        .route(jobs::RUN, post(admin_jobs::run))
         .route(
             backup::BACKUPS,
             get(admin_backup::read).post(admin_backup::make),

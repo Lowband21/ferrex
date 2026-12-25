@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE orchestrator_jobs j\n                 SET state = 'ready', attempts = 0, available_at = now(),\n                     last_error = NULL, updated_at = now(),\n                     lease_owner = NULL, lease_id = NULL,\n                     lease_expires_at = NULL\n                 WHERE j.id IN (\n                     SELECT DISTINCT ON (dedupe_key) id\n                     FROM orchestrator_jobs\n                     WHERE state IN ('failed', 'dead_letter') AND kind = $1\n                       AND library_id = $2\n                       AND COALESCE(last_error, '') = $3\n                     ORDER BY dedupe_key, updated_at DESC\n                 )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "187c94fbf2eec79fcbbb50731969be3fa89dc3c95c3f326e39943831a36d0c6a"
+}

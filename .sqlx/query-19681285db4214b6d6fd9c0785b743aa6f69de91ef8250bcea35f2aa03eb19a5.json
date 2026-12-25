@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM file_watch_events WHERE id IN (\n                 SELECT e.id FROM file_watch_events e\n                 WHERE e.detected_at < $1\n                   AND EXISTS (\n                       SELECT 1 FROM file_watch_consumer_offsets o\n                       WHERE o.library_id = e.library_id\n                   )\n                   AND NOT EXISTS (\n                       SELECT 1 FROM file_watch_consumer_offsets o\n                       WHERE o.library_id = e.library_id\n                         AND (o.last_detected_at IS NULL\n                              OR o.last_detected_at <= e.detected_at)\n                   )\n                 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "19681285db4214b6d6fd9c0785b743aa6f69de91ef8250bcea35f2aa03eb19a5"
+}

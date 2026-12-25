@@ -47,9 +47,7 @@ pub async fn make(
     info!(by = user.display_name, "making a backup");
     let making = state.clone();
     tokio::spawn(async move {
-        let pool = making.postgres().pool().clone();
-        let store = making.settings_store();
-        let made = making.backups().make(pool, store, Why::Asked).await;
+        let made = backup::make_and_tell(&making, Why::Asked).await;
         if let Err(error) = made {
             error!("the backup failed: {error:#}");
         }

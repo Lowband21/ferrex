@@ -9,6 +9,7 @@ pub mod backup;
 pub mod clock;
 pub mod console;
 pub mod health;
+pub mod jobs;
 pub mod log;
 pub mod machine;
 pub mod page;

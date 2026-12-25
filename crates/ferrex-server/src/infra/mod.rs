@@ -30,6 +30,7 @@ pub mod direct_status;
 pub mod errors;
 /// FlatBuffers request body parsing helpers.
 pub mod fb_request_parsing;
+pub mod jobs;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
 pub mod log;
@@ -42,6 +43,7 @@ pub mod orchestration;
 pub mod playback;
 /// PostgreSQL connection/session tuning helpers.
 pub mod postgres_tuning;
+pub mod regular;
 pub(crate) mod request_log;
 /// Scan runtime adapters, event buses, and control-plane helpers.
 pub mod scan;
@@ -51,6 +53,7 @@ pub mod setup_code;
 pub mod startup;
 /// Thumbnail resolution and serving support.
 pub mod thumbnail_service;
+pub mod upkeep;
 /// Websocket connection management and event messages.
 pub mod websocket;
 

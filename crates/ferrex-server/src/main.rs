@@ -1407,6 +1407,10 @@ where
         state.clone(),
         shutdown.child_token(),
     ));
+    tokio::spawn(ferrex_server::infra::upkeep::watch(
+        state.clone(),
+        shutdown.child_token(),
+    ));
     tokio::spawn(ferrex_server::infra::machine::watch(
         state.machine().clone(),
         config.cache_root().to_path_buf(),

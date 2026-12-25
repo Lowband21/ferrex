@@ -1,0 +1,252 @@
+//! What the server does in the background, for people to see and to repeat.
+
+use crate::infra::app_state::AppState;
+use anyhow::Context;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ferrex_console::jobs::{Failure, Jobs, Which, Work, reason};
+use ferrex_core::domain::scan::orchestration::job::JobKind;
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+/// More would not be read.
+const FAILURES: i64 = 100;
+
+/// Each kind of work: its name, and what to call it.
+const KINDS: [(JobKind, &str, &str); 8] = [
+    (JobKind::FolderScan, "scan", "Reading folders"),
+    (JobKind::SeriesResolve, "series", "Finding series"),
+    (JobKind::MediaAnalyze, "analyze", "Looking into files"),
+    (JobKind::EpisodeMatch, "episode", "Finding episodes"),
+    (JobKind::MetadataEnrich, "metadata", "Getting details"),
+    (JobKind::IndexUpsert, "index", "Adding to the library"),
+    (JobKind::ImageFetch, "image", "Getting artwork"),
+    (
+        JobKind::TranscriptExtract,
+        "transcript",
+        "Reading subtitles",
+    ),
+];
+
+fn title(kind: i16) -> (&'static str, &'static str) {
+    let known = KINDS.iter().find(|(one, ..)| *one as i16 == kind);
+    known.map_or(("other", "Other work"), |(_, name, title)| (name, title))
+}
+
+fn kind(name: &str) -> Option<i16> {
+    let known = KINDS.iter().find(|(_, one, _)| *one == name);
+    known.map(|(kind, ..)| *kind as i16)
+}
+
+/// What a job is about: the path or the id that its key ends with.
+fn about(key: &str) -> String {
+    // `metadata:LIBRARY:/media/Films/Arrival (2016)/Arrival.mkv`
+    key.splitn(3, ':').last().unwrap_or(key).to_owned()
+}
+
+fn said(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// Everything that is going on.
+pub async fn read(state: &AppState) -> anyhow::Result<Jobs> {
+    let postgres = state.postgres();
+    let pool = postgres.pool();
+    Ok(Jobs {
+        work: work(pool).await?,
+        failed: failed(pool).await?,
+        regular: state.regular().list(),
+    })
+}
+
+async fn work(pool: &PgPool) -> anyhow::Result<Vec<Work>> {
+    let counts = sqlx::query!(
+        r#"SELECT kind,
+                  count(*) FILTER (WHERE state = 'leased') AS "running!",
+                  count(*) FILTER (
+                      WHERE state = 'ready' AND available_at <= now()
+                  ) AS "waiting!",
+                  count(*) FILTER (
+                      WHERE state = 'deferred'
+                         OR state = 'ready' AND available_at > now()
+                  ) AS "later!",
+                  count(*) FILTER (
+                      WHERE state IN ('failed', 'dead_letter')
+                  ) AS "failed!",
+                  count(*) FILTER (
+                      WHERE state = 'completed'
+                        AND updated_at > now() - interval '24 hours'
+                  ) AS "done!"
+           FROM orchestrator_jobs
+           GROUP BY kind"#
+    )
+    .fetch_all(pool)
+    .await?;
+    let running = sqlx::query!(
+        "SELECT kind, dedupe_key FROM orchestrator_jobs
+         WHERE state = 'leased' ORDER BY available_at LIMIT 60"
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut now: BTreeMap<i16, Vec<String>> = BTreeMap::new();
+    for row in running {
+        let some = now.entry(row.kind).or_default();
+        if some.len() < 5 {
+            some.push(about(&row.dedupe_key));
+        }
+    }
+    let count = |number: i64| u64::try_from(number).unwrap_or(0);
+    let work = KINDS.into_iter().map(|(kind, name, title)| {
+        let number = kind as i16;
+        let counted = counts.iter().find(|row| row.kind == number);
+        Work {
+            kind: name.into(),
+            title: title.into(),
+            running: counted.map_or(0, |row| count(row.running)),
+            waiting: counted.map_or(0, |row| count(row.waiting)),
+            later: counted.map_or(0, |row| count(row.later)),
+            failed: counted.map_or(0, |row| count(row.failed)),
+            done: counted.map_or(0, |row| count(row.done)),
+            now: now.remove(&number).unwrap_or_default(),
+        }
+    });
+    Ok(work.collect())
+}
+
+async fn failed(pool: &PgPool) -> anyhow::Result<Vec<Failure>> {
+    let rows = sqlx::query!(
+        r#"SELECT j.kind, j.library_id, l.name AS library,
+                  COALESCE(j.last_error, '') AS "reason!",
+                  count(*) AS "count!", max(j.updated_at) AS "at!",
+                  (array_agg(j.dedupe_key ORDER BY j.updated_at DESC))[1:5]
+                      AS "about!"
+           FROM orchestrator_jobs j
+           JOIN libraries l ON l.id = j.library_id
+           WHERE j.state IN ('failed', 'dead_letter')
+           GROUP BY 1, 2, 3, 4
+           ORDER BY max(j.updated_at) DESC
+           LIMIT $1"#,
+        FAILURES
+    )
+    .fetch_all(pool)
+    .await?;
+    let failures = rows.into_iter().map(|row| {
+        let (name, title) = title(row.kind);
+        Failure {
+            title: title.into(),
+            library: row.library,
+            count: u64::try_from(row.count).unwrap_or(0),
+            at: said(row.at),
+            about: row.about.iter().map(|key| about(key)).collect(),
+            which: Which {
+                kind: name.into(),
+                library: row.library_id.to_string(),
+                reason: row.reason,
+            },
+        }
+    });
+    Ok(failures.collect())
+}
+
+/// What to do with work that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// Do it once more, as if it were new.
+    TryAgain,
+    /// Forget that it was tried.
+    Forget,
+}
+
+/// Deals with a group of failed work. Returns how much that was.
+pub async fn deal_with(
+    pool: &PgPool,
+    which: &Which,
+    then: Then,
+) -> anyhow::Result<u64> {
+    let kind = kind(&which.kind).context("there is no such work")?;
+    let library: Uuid = which.library.parse()?;
+    let done = match then {
+        // The same work may be queued anew already. Two of them would only
+        // get in each other's way, so the failed one goes then.
+        Then::TryAgain => {
+            let mut tx = pool.begin().await?;
+            let gone = sqlx::query!(
+                "DELETE FROM orchestrator_jobs j
+                 WHERE j.state IN ('failed', 'dead_letter') AND j.kind = $1
+                   AND j.library_id = $2 AND COALESCE(j.last_error, '') = $3
+                   AND EXISTS (
+                       SELECT 1 FROM orchestrator_jobs other
+                       WHERE other.dedupe_key = j.dedupe_key
+                         AND other.state IN ('ready', 'deferred', 'leased')
+                   )",
+                kind,
+                library,
+                which.reason,
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            let again = sqlx::query!(
+                "UPDATE orchestrator_jobs j
+                 SET state = 'ready', attempts = 0, available_at = now(),
+                     last_error = NULL, updated_at = now(),
+                     lease_owner = NULL, lease_id = NULL,
+                     lease_expires_at = NULL
+                 WHERE j.id IN (
+                     SELECT DISTINCT ON (dedupe_key) id
+                     FROM orchestrator_jobs
+                     WHERE state IN ('failed', 'dead_letter') AND kind = $1
+                       AND library_id = $2
+                       AND COALESCE(last_error, '') = $3
+                     ORDER BY dedupe_key, updated_at DESC
+                 )",
+                kind,
+                library,
+                which.reason,
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            tx.commit().await?;
+            gone + again
+        }
+        Then::Forget => sqlx::query!(
+            "DELETE FROM orchestrator_jobs
+             WHERE state IN ('failed', 'dead_letter') AND kind = $1
+               AND library_id = $2 AND COALESCE(last_error, '') = $3",
+            kind,
+            library,
+            which.reason,
+        )
+        .execute(pool)
+        .await?
+        .rows_affected(),
+    };
+    Ok(done)
+}
+
+/// A line for the log about a group of failed work.
+pub fn say(which: &Which) -> String {
+    let title = kind(&which.kind).map_or("Other work", |kind| title(kind).1);
+    format!("{title}: {}", reason(&which.reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_ends_with_what_the_job_is_about() {
+        let library = Uuid::nil();
+        let path = "/media/Films/Alien: Covenant (2017)/film.mkv";
+        assert_eq!(about(&format!("metadata:{library}:{path}")), path);
+        assert_eq!(about("odd"), "odd");
+    }
+
+    #[test]
+    fn every_kind_of_work_has_a_name() {
+        for one in JobKind::all_kinds() {
+            assert_ne!(title(*one as i16).0, "other", "{one:?}");
+        }
+    }
+}

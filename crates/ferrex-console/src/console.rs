@@ -9,6 +9,7 @@ use crate::{
     backup::{self, Backups},
     clock::Clock,
     health::{self, Health},
+    jobs::{self, Jobs},
     log::{Level, Line, Page as LogPage, Question},
     machine::{self, Machine, Measurements},
     page::Page,
@@ -53,6 +54,8 @@ pub struct Console {
     pub log: LogDesk,
     /// All backups.
     pub backups: Option<Backups>,
+    /// What works in the background.
+    pub jobs: Option<Jobs>,
 }
 
 /// Something that is asked for again and again.
@@ -65,6 +68,7 @@ enum Feed {
     Settings,
     Log,
     Backups,
+    Jobs,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -85,7 +89,7 @@ const PATIENCE: i64 = 30_000;
 const TELL_AFTER: u32 = 2;
 
 impl Feed {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Health,
         Self::Machine,
         Self::Activity,
@@ -93,6 +97,7 @@ impl Feed {
         Self::Settings,
         Self::Log,
         Self::Backups,
+        Self::Jobs,
     ];
 
     /// How often to ask, in milliseconds, while a page is open.
@@ -113,6 +118,9 @@ impl Feed {
             Self::Log => 5_000,
             Self::Backups if page == Page::Backups => 3_000,
             Self::Backups => return None,
+            Self::Jobs if page == Page::Jobs => 2_000,
+            // The menu says whether something failed.
+            Self::Jobs => 30_000,
         })
     }
 
@@ -125,6 +133,7 @@ impl Feed {
             Ask::Settings => Self::Settings,
             Ask::LogNews => Self::Log,
             Ask::Backups => Self::Backups,
+            Ask::Jobs => Self::Jobs,
             _ => return None,
         })
     }
@@ -222,6 +231,7 @@ impl Console {
                 Feed::Settings => (Ask::Settings, wire::SETTINGS.to_owned()),
                 Feed::Log => (Ask::LogNews, self.log.news().address()),
                 Feed::Backups => (Ask::Backups, backup::BACKUPS.to_owned()),
+                Feed::Jobs => (Ask::Jobs, jobs::JOBS.to_owned()),
             };
             requests.push(get(ask, path));
         }
@@ -234,6 +244,7 @@ impl Console {
             Ask::Health => put(&mut self.health, answer),
             Ask::Activity => put(&mut self.activity, answer),
             Ask::Backups => put(&mut self.backups, answer),
+            Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Coverage(device) => {
                 match read(answer) {
@@ -318,6 +329,7 @@ impl Console {
             Page::Activity => Feed::Activity,
             Page::Log => Feed::Log,
             Page::Backups => Feed::Backups,
+            Page::Jobs => Feed::Jobs,
             _ => Feed::Settings,
         };
         self.feeds.get(&feed).is_some_and(|timing| timing.denied)

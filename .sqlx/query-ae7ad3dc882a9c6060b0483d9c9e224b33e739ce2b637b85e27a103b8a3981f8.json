@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind,\n                  count(*) FILTER (WHERE state = 'leased') AS \"running!\",\n                  count(*) FILTER (\n                      WHERE state = 'ready' AND available_at <= now()\n                  ) AS \"waiting!\",\n                  count(*) FILTER (\n                      WHERE state = 'deferred'\n                         OR state = 'ready' AND available_at > now()\n                  ) AS \"later!\",\n                  count(*) FILTER (\n                      WHERE state IN ('failed', 'dead_letter')\n                  ) AS \"failed!\",\n                  count(*) FILTER (\n                      WHERE state = 'completed'\n                        AND updated_at > now() - interval '24 hours'\n                  ) AS \"done!\"\n           FROM orchestrator_jobs\n           GROUP BY kind",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "running!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "waiting!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "later!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "failed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "done!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ae7ad3dc882a9c6060b0483d9c9e224b33e739ce2b637b85e27a103b8a3981f8"
+}

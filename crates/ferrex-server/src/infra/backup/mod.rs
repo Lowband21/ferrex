@@ -13,6 +13,7 @@ use crate::infra::{
     config::store::{Author, Store},
     http_app::release_version,
     lifecycle, needs,
+    regular::Task,
 };
 use anyhow::{Context, bail, ensure};
 use archive::Files;
@@ -83,13 +84,10 @@ impl Backups {
     /// Everything the console shows.
     pub fn view(&self, store: &Store) -> wire::Backups {
         let places = Places::of(store);
-        let chosen = store.settings();
-        let hour = chosen.get(&settings::HOUR);
-        let next = times(Local::now().naive_local(), hour).1;
         let restored: Option<Restored> = read_json(&places.home.join(LAST));
         wire::Backups {
             folder: places.folder.display().to_string(),
-            next_at: chosen.get(&settings::DAILY).then(|| said(utc(next))),
+            next_at: due(store).map(|(_, next)| said(next)),
             busy: lock(&self.0.busy).map(|(since, done)| wire::Busy {
                 since: said(since),
                 done,
@@ -459,48 +457,75 @@ async fn is_empty(pool: &PgPool) -> anyhow::Result<bool> {
     Ok(empty.fetch_one(pool).await?)
 }
 
-/// Makes the daily backup until the server stops.
+/// Makes the daily backup until the server stops, and one whenever somebody
+/// has the task done now.
 pub async fn watch(state: AppState, stop: CancellationToken) {
     let started = tokio::time::Instant::now();
+    let regular = state.regular().clone();
     let mut looks = tokio::time::interval(Duration::from_secs(60));
     looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
+        let asked = tokio::select! {
             () = stop.cancelled() => return,
-            _ = looks.tick() => {}
-        }
+            _ = looks.tick() => false,
+            () = regular.wanted(Task::Backup) => true,
+        };
         let store = state.settings_store();
-        let chosen = store.settings();
-        if !chosen.get(&settings::DAILY)
-            || started.elapsed() < SETTLE
-            || !state.backups().may_try()
-        {
-            continue;
-        }
-        let hour = chosen.get(&settings::HOUR);
-        let due = utc(times(Local::now().naive_local(), hour).0);
-        let folder = Places::of(store).folder;
-        let done =
-            names(&folder)
-                .iter()
-                .map(|name| parse(name))
-                .any(|(at, why)| {
-                    why == Why::Schedule && at.is_some_and(|at| at >= due)
-                });
-        if done {
-            continue;
-        }
-        let pool = state.postgres().pool().clone();
+        let due = due(store);
+        regular.due(Task::Backup, due.map(|(_, next)| next));
+        let late = due.is_some_and(|(last, _)| {
+            started.elapsed() >= SETTLE
+                && state.backups().may_try()
+                && !has_one_since(&Places::of(store).folder, last)
+        });
+        let why = match (asked, late) {
+            (true, _) => Why::Asked,
+            (false, true) => Why::Schedule,
+            (false, false) => continue,
+        };
         // Someone who stops the server does not wait for a backup.
         tokio::select! {
             () = stop.cancelled() => return,
-            made = state.backups().make(pool, store, Why::Schedule) => {
+            made = make_and_tell(&state, why) => {
                 if let Err(error) = made {
-                    error!("the daily backup failed: {error:#}");
+                    error!("the backup failed: {error:#}");
                 }
             }
         }
     }
+}
+
+/// Makes a backup, and keeps how it went among the regular tasks.
+pub async fn make_and_tell(state: &AppState, why: Why) -> anyhow::Result<()> {
+    let (regular, store) = (state.regular(), state.settings_store());
+    let pool = state.postgres().pool().clone();
+    regular.begin(Task::Backup);
+    let made = state.backups().make(pool, store, why).await;
+    regular.end(
+        Task::Backup,
+        match &made {
+            Ok(()) => Ok("Made a backup".into()),
+            Err(error) => Err(format!("{error:#}")),
+        },
+    );
+    made
+}
+
+/// When the last daily backup was due, and when the next one is.
+fn due(store: &Store) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let chosen = store.settings();
+    chosen.get(&settings::DAILY).then(|| {
+        let hour = chosen.get(&settings::HOUR);
+        let (last, next) = times(Local::now().naive_local(), hour);
+        (utc(last), utc(next))
+    })
+}
+
+fn has_one_since(folder: &Path, due: DateTime<Utc>) -> bool {
+    names(folder)
+        .iter()
+        .map(|name| parse(name))
+        .any(|(at, why)| why == Why::Schedule && at.is_some_and(|at| at >= due))
 }
 
 /// The last time it was this hour, and the next.

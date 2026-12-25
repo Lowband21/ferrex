@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM orchestrator_jobs WHERE id IN (\n                 SELECT j.id FROM orchestrator_jobs j\n                 WHERE j.state = 'completed' AND j.updated_at < $1\n                   AND NOT EXISTS (\n                       SELECT 1 FROM library_scan_runs r\n                       WHERE r.correlation_id = j.correlation_id\n                         AND r.terminal_at IS NULL\n                   )\n                 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a7ec616c6513acc899cb6628e378c2427cb1ea48dbb0af48d148b7db46970173"
+}

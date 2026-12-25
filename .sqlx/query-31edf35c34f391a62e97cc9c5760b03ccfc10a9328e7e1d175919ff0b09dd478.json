@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM auth_sessions WHERE id IN (\n                 SELECT id FROM auth_sessions\n                 WHERE expires_at < $1 OR revoked_at < $1 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31edf35c34f391a62e97cc9c5760b03ccfc10a9328e7e1d175919ff0b09dd478"
+}
