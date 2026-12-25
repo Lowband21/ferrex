@@ -2439,6 +2439,11 @@ public final class NativeAuthorityOwner {
         let state = player.timeControlStatus
         let waits = playIntent && state == .waitingToPlayAtSpecifiedRate
         timeline.waiting(waits, playing: state == .playing && player.rate > 0)
+        if let item = player.currentItem, loading == nil {
+            // While it does not wait, AVPlayer loads as much as it likes.
+            let enough = waits ? max(item.preferredForwardBufferDuration, CookiePlaybackTransport.enough) : 0
+            if item.preferredForwardBufferDuration != enough { item.preferredForwardBufferDuration = enough }
+        }
         if !waits, pictureEnd == nil {
             primaryWait?.cancel()
             primaryWait = nil

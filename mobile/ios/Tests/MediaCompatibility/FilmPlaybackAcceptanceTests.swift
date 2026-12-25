@@ -181,6 +181,22 @@ final class FilmPlaybackAcceptanceTests: XCTestCase {
         XCTAssertEqual(server.questions.count, 1)
     }
 
+    /// AVPlayer alone waits for most of a long piece, and for ever with a film that comes more slowly than it plays.
+    func testAFilmBeginsWithAFewSecondsOfIt() async throws {
+        let pieces = try await pieces()
+        let tenth = pieces.dropFirst().map(\.count).reduce(0, +) / 320
+        for (pace, seconds) in [(1.3, 9), (0.9, 14)] {
+            let server = try await FilmServer(Data("Nothing here opens this file".utf8), pace: Int(Double(tenth) * pace))
+            defer { server.stop() }
+            server.answers = [server.plays("avplayer", stream: server.origin.addStream(pieces, joiningLast: 8))]
+            let begun = ContinuousClock.now
+            try await server.play()
+            try await picture(of: server.owner, after: 1)
+            XCTAssertLessThan(begun.duration(to: .now), .seconds(seconds), "\(pace) times as fast as it plays")
+            XCTAssertEqual(server.questions.count, 1)
+        }
+    }
+
     /// The original comes half as fast as it plays, until the server is asked for less.
     func testAFilmComesInAStreamUntilTheConnectionCarriesItAgain() async throws {
         let film = try await AuthenticatedPlaybackFixture.movie(durationSeconds: 60)

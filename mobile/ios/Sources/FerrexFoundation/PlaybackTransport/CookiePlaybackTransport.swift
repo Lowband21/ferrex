@@ -91,6 +91,9 @@ public final class CookiePlaybackTransport {
         failure ?? leased.flatMap { $0.item.status == .failed ? (FilmTrouble($0.item.error), $0.lease) : nil }
     }
     private var failure: (trouble: FilmTrouble, lease: PlaybackCookieLease)?
+    /// Seconds of a film to begin with. AVPlayer alone waits for a whole piece of a stream, and for ever if that comes
+    /// no faster than it plays.
+    static let enough = 3.0
     /// The access of what plays now.
     var lease: PlaybackCookieLease? { leased?.lease }
     /// The transient zero clock during renewal is not a playback checkpoint.
@@ -202,6 +205,7 @@ public final class CookiePlaybackTransport {
             let rate = player.rate
             let resumable = pauseIntent
             let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = Self.enough
             replacingItem = true
             defer { if generation == expected { replacingItem = false } }
             player.pause()
@@ -297,6 +301,14 @@ public final class CookiePlaybackTransport {
             MainActor.assumeIsolated {
                 guard let self, let item = self.leased?.item, ObjectIdentifier(item) == current else { return }
                 self.giveUp(trouble)
+            }
+        })
+        itemFailures.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.playbackStalledNotification,
+                                                                   object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let item = self?.leased?.item, ObjectIdentifier(item) == current else { return }
+                // More than to begin with, so that the next pause is not soon.
+                item.preferredForwardBufferDuration = 8
             }
         })
     }
