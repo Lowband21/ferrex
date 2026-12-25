@@ -334,7 +334,7 @@ async fn by_one_name(
 }
 
 /// Folders of a series can be named after a part of it.
-fn is_no_title(subject: Subject, name: &str) -> bool {
+pub(super) fn is_no_title(subject: Subject, name: &str) -> bool {
     let name = clean_series_title(name);
     let parts = ["unknown series", "extras", "special", "specials"];
     name.is_empty()

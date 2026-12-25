@@ -6,8 +6,10 @@ use regex::Regex;
 use tokio::io::AsyncReadExt;
 
 use super::{
+    choice::is_no_title,
     evidence::{
-        Name, ProviderId, Reading, Said, Source, Told, is_no_name, is_of_extra,
+        Name, ProviderId, Reading, Said, Source, Subject, Told, is_no_name,
+        is_of_extra,
     },
     local_nfo::{add_nfo, single_movie_in_directory},
 };
@@ -87,16 +89,28 @@ impl Said {
 
     /// What the folder of a series says by its name and the files in it.
     pub async fn of_series(root: &Path, hint: &SeriesHint) -> Result<Self> {
-        let mut said = Self::default();
-        if let Some(name) = root.file_name().and_then(|name| name.to_str()) {
-            said.add_ids(name, Source::Folder)?;
-        }
-        said.add_name(&hint.title, hint.year, Source::Folder);
+        let mut said = Self::of_series_name(root, hint)?;
         if let Some(xml) = read_sidecar(&root.join("tvshow.nfo")).await? {
             add_nfo(&mut said, &xml, "tvshow")?;
         }
         if let Some(hints) = read_sidecar(&root.join(".plexmatch")).await? {
             said.add_plexmatch(&hints)?;
+        }
+        Ok(said)
+    }
+
+    /// The same without looking at the disk.
+    pub(super) fn of_series_name(
+        root: &Path,
+        hint: &SeriesHint,
+    ) -> Result<Self> {
+        let mut said = Self::default();
+        if let Some(name) = root.file_name().and_then(|name| name.to_str()) {
+            said.add_ids(name, Source::Folder)?;
+        }
+        // The hint has words of its own for a folder that says nothing.
+        if !is_no_title(Subject::Series, &hint.title) {
+            said.add_name(&hint.title, hint.year, Source::Folder);
         }
         Ok(said)
     }
@@ -387,6 +401,7 @@ pub(super) async fn read_sidecar(path: &Path) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::scan::orchestration::series::DefaultSeriesResolver;
 
     #[test]
     fn numbers_survive_the_cleaning_of_the_title_and_compete() {
@@ -638,6 +653,19 @@ mod tests {
             let other = other.map(|name| (name.title.as_str(), name.year));
             assert_eq!(said.title(), Some(name.0), "{path}");
             assert_eq!((said.year(), other), (name.1, also), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_folder_with_one_season_does_not_say_the_series() {
+        for (folder, title) in [
+            ("The Office (2005)", Some("The Office")),
+            ("Season 1", None),
+            ("Specials", None),
+        ] {
+            let hint = DefaultSeriesResolver::derive_hint_from_folder(folder);
+            let said = Said::of_series_name(Path::new(folder), &hint).unwrap();
+            assert_eq!(said.title(), title, "{folder}");
         }
     }
 
