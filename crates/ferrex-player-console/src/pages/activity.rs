@@ -13,7 +13,9 @@ use ferrex_console::{
 use ferrex_player_kit::{
     Icon, Ink, Kit, Seam, Shade, Type, action, artwork, backdrop, choice,
     color::mix,
-    empty, entry, failed, field, footer,
+    empty, entry, failed, field,
+    focus::{Walk, arrows},
+    footer,
     instrument::meter,
     label, loading,
     paint::{Paint, Side},
@@ -336,9 +338,10 @@ fn days<'a>(
             .height(tall + 2.0)
             .align_x(Alignment::Center)
             .align_y(Alignment::End);
-        tip(kit, slot, bar.words).into()
+        tip(kit, slot, bar.words).stop().into()
     });
     let columns = Row::with_children(columns).spacing(gap);
+    let columns = arrows(Walk::Across, columns).one_stop();
     let columns = surface(Paint::none(), columns)
         .width(Length::Fill)
         .edge(Side::Bottom, tone::SEAM_STRONG)
@@ -400,9 +403,10 @@ fn week<'a>(kit: &Kit, all: &Statistics) -> Element<'a, Message> {
             let words =
                 seconds.map_or("nothing".into(), |one| length(one.seconds));
             let words = format!("{day}, {hour:02}:00: {words}");
-            tip(kit, square, words).into()
+            tip(kit, square, words).stop().into()
         });
         let squares = Row::with_children(squares).spacing(2.0);
+        let squares = arrows(Walk::Across, squares).one_stop();
         Row::new()
             .push(label(kit, *day).size(Type::Small).ink(Ink::Dim).width(name))
             .push(squares)

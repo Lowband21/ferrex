@@ -3,6 +3,7 @@
 
 use crate::focus::holds_focus;
 use crate::paint::{self, outline, quad};
+use crate::press::Focus;
 use crate::tokens::{Ink, Kit, Type, space, tone};
 use iced::advanced::graphics::text::Paragraph;
 use iced::advanced::text::paragraph::Plain;
@@ -18,7 +19,7 @@ use iced::font::Weight;
 use iced::time::{Duration, Instant};
 use iced::{
     Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
-    Vector, alignment, window,
+    Vector, alignment, touch, window,
 };
 use std::borrow::Cow;
 
@@ -44,7 +45,8 @@ pub enum Place {
 /// once when the keyboard reaches it.
 ///
 /// A control that shows only a sign needs one. The words must not carry
-/// anything that cannot be found elsewhere.
+/// anything that cannot be found elsewhere, except on a part of a drawing that
+/// is a [`Tip::stop`].
 pub fn tip<'a, Message: 'a>(
     kit: &Kit,
     content: impl Into<Element<'a, Message>>,
@@ -55,6 +57,7 @@ pub fn tip<'a, Message: 'a>(
         content: content.into(),
         hint: hint.into_fragment(),
         place: Place::default(),
+        stop: false,
     }
 }
 
@@ -64,6 +67,7 @@ pub struct Tip<'a, Message> {
     content: Element<'a, Message>,
     hint: Cow<'a, str>,
     place: Place,
+    stop: bool,
 }
 
 impl<Message> Tip<'_, Message> {
@@ -71,6 +75,13 @@ impl<Message> Tip<'_, Message> {
     #[must_use]
     pub fn place(self, place: Place) -> Self {
         Self { place, ..self }
+    }
+
+    /// Lets the keyboard stop here although there is no control inside, so
+    /// that nobody needs a pointer to read a drawing.
+    #[must_use]
+    pub fn stop(self) -> Self {
+        Self { stop: true, ..self }
     }
 }
 
@@ -170,6 +181,14 @@ impl Hover {
     }
 }
 
+/// What a [`Tip`] remembers.
+#[derive(Default)]
+struct State {
+    hover: Hover,
+    /// Whether the keyboard is on the tip itself.
+    focus: Focus,
+}
+
 struct Hint<'b> {
     kit: Kit,
     anchor: Rectangle,
@@ -207,6 +226,15 @@ impl<Message> Overlay<Message, Theme, Renderer> for Hint<'_> {
         let size = size.expand(padding);
         let at = beside(self.anchor, size, self.place, gap, window);
         layout::Node::new(size).move_to(at)
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.text(None, layout.bounds(), self.words);
     }
 
     fn draw(
@@ -270,11 +298,11 @@ pub(crate) fn beside(
 
 impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Hover>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Hover::default())
+        tree::State::new(State::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -313,6 +341,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if self.stop {
+            let focus = &mut tree.state.downcast_mut::<State>().focus;
+            operation.focusable(None, layout.bounds(), focus);
+        }
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             layout,
@@ -342,19 +374,28 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
             shell,
             viewport,
         );
-        let wanted = if holds_focus(
+        let inside = holds_focus(
             &mut self.content,
             &mut tree.children[0],
             layout,
             renderer,
-        ) {
+        );
+        let State { hover, focus } = tree.state.downcast_mut::<State>();
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                | Event::Touch(touch::Event::FingerPressed { .. })
+        );
+        if pressed && focus.press(false) {
+            shell.request_redraw();
+        }
+        let wanted = if inside || *focus != Focus::None {
             Wanted::Now
         } else if cursor.is_over(layout.bounds()) {
             Wanted::Soon
         } else {
             Wanted::No
         };
-        let hover = tree.state.downcast_mut::<Hover>();
         hover.update(event, wanted, shell);
     }
 
@@ -394,6 +435,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
             cursor,
             viewport,
         );
+        if tree.state.downcast_ref::<State>().focus == Focus::Shown {
+            renderer.with_layer(*viewport, |renderer| {
+                paint::ring(renderer, layout.bounds(), &self.kit);
+            });
+        }
     }
 
     fn overlay<'b>(
@@ -404,7 +450,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Tip<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let hover = tree.state.downcast_mut::<Hover>();
+        let hover = &mut tree.state.downcast_mut::<State>().hover;
         let anchor = layout.bounds() + translation;
         let hint = hover.overlay(self.kit, anchor, self.place, &self.hint);
         let inner = self.content.as_widget_mut().overlay(

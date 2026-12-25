@@ -536,13 +536,14 @@ pub enum Walk {
 
 /// Lets the arrow keys walk between the controls inside, once one of them
 /// holds the keyboard. Home and End go to the first and the last. Tab still
-/// visits every control.
+/// visits every control, unless they are [`Arrows::one_stop`].
 pub fn arrows<'a, Message: 'a>(
     walk: Walk,
     content: impl Into<Element<'a, Message>>,
 ) -> Arrows<'a, Message> {
     Arrows {
         walk,
+        one_stop: false,
         content: content.into(),
     }
 }
@@ -550,10 +551,44 @@ pub fn arrows<'a, Message: 'a>(
 /// A group the arrow keys walk through, see [`arrows`].
 pub struct Arrows<'a, Message> {
     walk: Walk,
+    one_stop: bool,
     content: Element<'a, Message>,
 }
 
 crate::opaque_debug!(Arrows);
+
+impl<Message> Arrows<'_, Message> {
+    /// Makes all of them one stop for Tab, for a drawing with many values. Tab
+    /// goes to the first one, and from any of them to what comes after them.
+    #[must_use]
+    pub fn one_stop(self) -> Self {
+        Self {
+            one_stop: true,
+            ..self
+        }
+    }
+}
+
+/// Finds the control that holds the keyboard, or else the first one.
+#[derive(Default)]
+struct Entrance(Option<Rectangle>);
+
+impl Operation for Entrance {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        if state.is_focused() || self.0.is_none() {
+            self.0 = Some(bounds);
+        }
+    }
+}
 
 impl<Message> Widget<Message, Theme, Renderer> for Arrows<'_, Message> {
     fn tag(&self) -> tree::Tag {
@@ -597,12 +632,19 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrows<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            operation,
-        );
+        let content = self.content.as_widget_mut();
+        let tree = &mut tree.children[0];
+        if !self.one_stop {
+            content.operate(tree, layout, renderer, operation);
+            return;
+        }
+        let mut entrance = Entrance::default();
+        content.operate(tree, layout, renderer, &mut entrance);
+        // All others count as out of sight.
+        let middle = entrance.0.unwrap_or_default().center();
+        let part = Rectangle::new(middle, Size::UNIT);
+        let mut only = Seen::new(operation, part);
+        content.operate(tree, layout, renderer, &mut only);
     }
 
     fn update(

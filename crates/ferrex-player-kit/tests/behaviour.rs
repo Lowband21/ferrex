@@ -7,6 +7,7 @@ use ferrex_player_kit::field;
 use ferrex_player_kit::paint::Paint;
 use ferrex_player_kit::seam::{Change, Extent, Pane, Panes, Seam};
 use ferrex_player_kit::table::column;
+use ferrex_player_kit::tip::tip;
 use ferrex_player_kit::workbench::{
     Room, inspector_seam, list_seam, workbench,
 };
@@ -386,6 +387,44 @@ fn arrow_keys_walk_through_a_group() {
     stage.key(long_list(), Named::ArrowUp, NONE);
     let said = stage.key(long_list(), Named::Enter, NONE);
     assert_eq!(said, [Said::Number(0)]);
+}
+
+#[test]
+fn the_keyboard_reads_a_drawing_as_one_stop() {
+    const DAYS: [&str; 3] = ["Monday", "Tuesday", "Wednesday"];
+    let mut stage = Stage::new(400.0, 200.0);
+    let view = || -> Element<'static, Said> {
+        let kit = kit();
+        let days = DAYS.map(|day| {
+            let square = Space::new().width(40.0).height(40.0);
+            tip(&kit, square, day).stop().into()
+        });
+        let days = focus::arrows(focus::Walk::Across, row(days)).one_stop();
+        let below = action(&kit, "Below").on_press(Said::Inner);
+        Column::new().push(days).push(below).into()
+    };
+    let read = |stage: &mut Stage| -> Vec<&str> {
+        stage.wait(view(), 16);
+        let open = |day: &&str| stage.find(view(), *day).is_some();
+        DAYS.into_iter().filter(open).collect()
+    };
+    stage.operate(view(), focus::next::<()>());
+    assert_eq!(read(&mut stage), ["Monday"]);
+    for (key, day) in [
+        (Named::ArrowRight, "Tuesday"),
+        (Named::End, "Wednesday"),
+        (Named::ArrowRight, "Wednesday"),
+        (Named::ArrowLeft, "Tuesday"),
+    ] {
+        stage.key(view(), key, NONE);
+        assert_eq!(read(&mut stage), [day], "{key:?}");
+    }
+    // Tab goes on from wherever the arrow keys led, and comes back as before.
+    stage.operate(view(), focus::next::<()>());
+    assert!(read(&mut stage).is_empty());
+    assert_eq!(stage.key(view(), Named::Enter, NONE), [Said::Inner]);
+    stage.operate(view(), focus::previous::<()>());
+    assert_eq!(read(&mut stage), ["Monday"]);
 }
 
 fn films(chosen: usize) -> Element<'static, Said> {
