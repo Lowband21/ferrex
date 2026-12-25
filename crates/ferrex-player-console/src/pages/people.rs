@@ -1,0 +1,270 @@
+//! Everybody with an account: what they may do and see, and their devices.
+
+use super::{Parts, device, known};
+use crate::window::Window;
+use ferrex_console::{
+    capital,
+    desk::{Message, Subject},
+    people::{Account, Device, Draft, Edit, People},
+    question::Question,
+};
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Seam, Type, action, attention, bar, entry, field, footer,
+    icon, label,
+    paint::{Paint, Side},
+    panel, prose, ruled, scroll, space, statement, surface, switch, tone,
+    workbench::inspector_seam,
+};
+use iced::{
+    Alignment, Element, Length,
+    widget::{Column, Row, column},
+};
+
+const DETAILS: Seam = inspector_seam("people.details");
+const PASSWORD: &str = "account:password";
+
+pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
+    let Some(all) = &desk.console.people else {
+        return Parts::waiting(desk, kit);
+    };
+    let clock = desk.console.clock();
+    let add = action(kit, "Add a person")
+        .icon(Icon::Plus)
+        .on_press(Message::WriteAccount(None));
+    let rows = all.accounts.iter().map(|one| {
+        let subject = Subject::Account(one.id);
+        let seen = one.seen_at.as_ref();
+        let seen =
+            seen.map_or("Never here".into(), |at| capital(&clock.ago(at)));
+        let name = if one.you {
+            format!("{} (you)", one.name)
+        } else {
+            one.name.clone()
+        };
+        let ink = if one.active { Ink::Dim } else { Ink::Attention };
+        entry(kit, name)
+            .icon(Icon::User)
+            .detail(one.detail(all), ink)
+            .aside(all.sees(one), seen)
+            .selected(desk.is_subject(&subject))
+            .on_press(Message::Look(subject))
+            .into()
+    });
+    let rows = scroll(kit, Column::with_children(rows));
+    let head = statement(kit, all.summary(clock)).trail(add);
+    let mut accounts = all.accounts.iter();
+    let chosen =
+        accounts.find(|one| desk.is_subject(&Subject::Account(one.id)));
+    let details = match &desk.account {
+        Some(draft) => Some(form(desk, kit, all, draft)),
+        None => chosen.map(|one| explained(desk, kit, all, one)),
+    };
+    Parts::new(panel(column![head, rows])).inspector(DETAILS, details)
+}
+
+fn explained<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    all: &'a People,
+    one: &'a Account,
+) -> Element<'a, Message> {
+    let clock = desk.console.clock();
+    let title = surface(Paint::none(), label(kit, "Devices").strong())
+        .padding(kit.pad(space::GAP, space::EDGE))
+        .width(Length::Fill)
+        .edge(Side::Top, tone::SEAM);
+    let none = one.devices.is_empty().then(|| {
+        let words = "They have not signed in with an app yet.";
+        surface(Paint::none(), prose(kit, words, Type::Small, Ink::Dim))
+            .padding(kit.pad(0.0, space::EDGE))
+    });
+    let devices = one.devices.iter().map(|used| {
+        let ask = Question::RemoveDevice {
+            account: one.id,
+            id: used.id,
+            name: used.name.clone(),
+        };
+        let busy = desk.console.is_busy(&ask.about());
+        owned(kit, used, &clock.ago(&used.seen_at), busy, ask)
+    });
+    let content = Column::new()
+        .push(
+            surface(Paint::none(), known(kit, all.facts(one, clock)))
+                .padding(kit.pad(space::GAP, space::EDGE))
+                .width(Length::Fill),
+        )
+        .push(title)
+        .push(none)
+        .extend(devices);
+    let (id, name) = (one.id, one.name.clone());
+    let remove = Question::RemoveAccount {
+        id,
+        name: name.clone(),
+    };
+    let leave = Question::SignOut { id, name };
+    let actions = [
+        // Nobody should lock themselves out by a slip.
+        action(kit, "Delete")
+            .danger()
+            .on_press_maybe((!one.you).then(|| Message::Ask(remove.clone()))),
+        action(kit, "Sign out")
+            .busy(desk.console.is_busy(&leave.about()))
+            .on_press(Message::Ask(leave)),
+        action(kit, "Change").on_press(Message::WriteAccount(Some(id))),
+    ];
+    let all = column![
+        bar(kit, one.name.as_str()),
+        scroll(kit, content),
+        footer(kit, actions),
+    ];
+    surface(Paint::fill(tone::RAISED), all).fill().into()
+}
+
+fn owned<'a>(
+    kit: &Kit,
+    used: &'a Device,
+    seen: &str,
+    busy: bool,
+    ask: Question,
+) -> Element<'a, Message> {
+    let sign = device(Some(&used.name), used.platform.as_deref());
+    let version = used.version.as_deref();
+    let detail = match version {
+        Some(version) => format!("Seen {seen}, {version}"),
+        None => format!("Seen {seen}"),
+    };
+    let words = column![
+        label(kit, used.name.as_str()).size(Type::Small).fill(),
+        label(kit, detail).size(Type::Small).ink(Ink::Dim).fill(),
+    ]
+    .width(Length::Fill);
+    let line = Row::new()
+        .push(icon(kit, sign).ink(Ink::Dim))
+        .push(words)
+        .push(
+            action(kit, "Sign out")
+                .quiet()
+                .busy(busy)
+                .on_press(Message::Ask(ask)),
+        )
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+    ruled(kit, line).height(56.0).into()
+}
+
+/// A new account, or one that somebody changes.
+fn form<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    all: &'a People,
+    draft: &'a Draft,
+) -> Element<'a, Message> {
+    let new = draft.id.is_none();
+    let asked = |name: &'static str, control: Element<'a, Message>| {
+        let name = label(kit, name).size(Type::Small).ink(Ink::Dim);
+        column![name, control].spacing(kit.px(space::TINY))
+    };
+    let name = field::text(kit, &draft.name)
+        .id("account:name")
+        .on_input(|text| Message::EditAccount(Edit::Name(text)))
+        .on_submit(Message::SaveAccount);
+    let username = new.then(|| {
+        let field = field::text(kit, &draft.username)
+            .id("account:username")
+            .on_input(|text| Message::EditAccount(Edit::Username(text)))
+            .on_submit(Message::SaveAccount);
+        asked("Signs in as", field.into())
+    });
+    let shown = desk.revealed.as_deref() == Some(PASSWORD);
+    let reveal = Message::Reveal(PASSWORD.into());
+    let password = field::secret(kit, &draft.password, shown, reveal)
+        .placeholder(if new { "" } else { "Stays as it is" })
+        .id(PASSWORD)
+        .on_input(|text| Message::EditAccount(Edit::Password(text)))
+        .on_submit(Message::SaveAccount);
+    let title =
+        |text: &'static str| label(kit, text).size(Type::Small).strong();
+    let choice = |name: String, on, turn: fn(bool, uuid::Uuid) -> Edit, id| {
+        let turn = move |on| Message::EditAccount(turn(on, id));
+        choose(kit, name, on, turn)
+    };
+    let roles = all.roles.iter().map(|role| {
+        let on = draft.roles.contains(&role.id);
+        choice(role.title(), on, |on, id| Edit::Role(id, on), role.id)
+    });
+    let everything = draft.libraries.is_none();
+    let some = draft.libraries.iter().flat_map(|some| {
+        all.libraries.iter().map(move |library| {
+            (library.name.clone(), some.contains(&library.id), library.id)
+        })
+    });
+    let some = some.map(|(name, on, id)| {
+        choice(name, on, |on, id| Edit::Library(id, on), id)
+    });
+    let turn =
+        |edit: fn(bool) -> Edit| move |on| Message::EditAccount(edit(on));
+    let wrong = draft.wrong.as_deref().map(|wrong| {
+        attention(kit, "It is not saved yet", format!("{wrong}."))
+    });
+    let fields = Column::new()
+        .push(asked("Name", name.into()))
+        .push(username)
+        .push(asked("Password", password.into()))
+        .spacing(kit.px(space::GAP));
+    let content = Column::new()
+        .push(fields)
+        .push(title("They are"))
+        .extend(roles)
+        .push(title("They see"))
+        .push(choose(
+            kit,
+            "Everything".into(),
+            everything,
+            turn(Edit::Everything),
+        ))
+        .extend(some)
+        .push(title("They may"))
+        .push(choose(
+            kit,
+            "Sign in".into(),
+            draft.active,
+            turn(Edit::Active),
+        ))
+        .spacing(kit.px(space::SMALL));
+    let content = surface(Paint::none(), content)
+        .padding(kit.px(space::EDGE))
+        .width(Length::Fill);
+    let head = match draft.id {
+        None => "New account".into(),
+        Some(_) => format!("Change {}", draft.name),
+    };
+    let actions = [
+        action(kit, "Cancel").on_press(Message::Close),
+        action(kit, "Save")
+            .lead()
+            .busy(draft.sending)
+            .on_press(Message::SaveAccount),
+    ];
+    let all = Column::new()
+        .push(bar(kit, head))
+        .push(scroll(kit, content))
+        .push(wrong)
+        .push(footer(kit, actions));
+    surface(Paint::fill(tone::RAISED), all).fill().into()
+}
+
+/// A name with a switch at its end.
+fn choose<'a>(
+    kit: &Kit,
+    name: String,
+    on: bool,
+    turn: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    let id = format!("account:{name}");
+    Row::new()
+        .push(label(kit, name).fill())
+        .push(switch(kit, on, turn).id(id))
+        .align_y(Alignment::Center)
+        .height(kit.px(36.0))
+        .into()
+}

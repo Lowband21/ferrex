@@ -128,6 +128,9 @@ pub enum DomainMessage {
     /// Settings domain
     Settings(settings::messages::SettingsMessage),
 
+    /// The server console
+    Console(crate::domains::console::Message),
+
     /// User management domain
     UserManagement(user_management::messages::UserManagementMessage),
 
@@ -267,6 +270,7 @@ impl DomainMessage {
             Self::Metadata(msg) => msg.name(),
             Self::Settings(msg) => msg.name(),
             Self::UserManagement(msg) => msg.name(),
+            Self::Console(_) => "Console",
             Self::Search(msg) => msg.as_str(),
             Self::Focus(msg) => msg.name(),
             Self::ContentScoped { message, .. } => message.name(),
@@ -327,6 +331,8 @@ impl std::fmt::Debug for DomainMessage {
             Self::UserManagement(msg) => {
                 write!(f, "DomainMessage::UserManagement({:?})", msg)
             }
+            // Settings can be keys, and answers name people.
+            Self::Console(_) => f.write_str("Console"),
             Self::Search(msg) => write!(f, "DomainMessage::Search({:?})", msg),
             Self::Focus(msg) => write!(f, "DomainMessage::Focus({:?})", msg),
             Self::ContentScoped { authority, message } => f

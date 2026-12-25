@@ -66,6 +66,10 @@ pub fn update_settings_ui(
             }
         }
 
+        SettingsUiMessage::OpenConsole => {
+            let open = crate::domains::console::Message::Open(None);
+            DomainUpdateResult::task(Task::done(DomainMessage::Console(open)))
+        }
         SettingsUiMessage::ShowAdminDashboard => {
             let opened = crate::domains::ui::shell_ui::navigation::open_settings(state);
             if crate::domains::settings::workspace::allowed(state,"users:create") || crate::domains::settings::workspace::allowed(state,"users:update") || crate::domains::settings::workspace::allowed(state,"users:manage_roles") || crate::domains::settings::workspace::allowed(state,"users:delete") {

@@ -1801,6 +1801,49 @@ impl ApiClient {
         Ok(reply)
     }
 
+    /// Fetch something into a file. Until all of it is there, the file has
+    /// another name, so that nobody takes a part for the whole.
+    pub(crate) async fn download(
+        &self,
+        path: &str,
+        to: &std::path::Path,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let builder = self.client.get(self.build_url(path));
+        // A backup of a large library takes more than the usual 30 seconds.
+        let builder = builder.timeout(Duration::from_secs(12 * 3_600));
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let builder = self.build_request(builder).await;
+        let mut response = self.send_authenticated(builder).await?;
+        anyhow::ensure!(
+            response.status().is_success(),
+            "The server answered with error {}",
+            response.status().as_u16()
+        );
+        let mut name = to.file_name().unwrap_or_default().to_owned();
+        name.push(".part");
+        let part = to.with_file_name(name);
+        let written = async {
+            let mut file = tokio::fs::File::create(&part).await?;
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(reqwest::Error::without_url)?
+            {
+                file.write_all(&chunk).await?;
+            }
+            file.sync_all().await?;
+            self.ensure_session_generation(generation)?;
+            tokio::fs::rename(&part, to).await?;
+            anyhow::Ok(())
+        };
+        let written = written.await;
+        if written.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        written
+    }
+
     /// Fetch as little as possible from an address that carries its own
     /// credentials.
     pub(crate) async fn look_at(

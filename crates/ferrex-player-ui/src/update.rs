@@ -271,6 +271,10 @@ pub fn update(
             update_user_management(state, user_mgmt_msg)
         }
 
+        DomainMessage::Console(message) => DomainUpdateResult::task(
+            crate::domains::console::update(state, message),
+        ),
+
         // Route search messages to the search domain handler
         DomainMessage::Search(search_msg) => {
             search_update::update(state, search_msg)
@@ -339,6 +343,11 @@ pub fn update(
                         )
                     {
                         crate::domains::ui::views::browse_controls::traverse_task(state,backwards)
+                    } else if matches!(
+                        state.domains.ui.state.view,
+                        crate::domains::ui::types::ViewState::Console
+                    ) {
+                        crate::domains::console::walk(backwards)
                     } else if !state.focus.allow_traversal() {
                         use crate::domains::ui::{
                             channels, types::ViewState, views::browse_controls,

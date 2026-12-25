@@ -288,6 +288,7 @@ fn view_content(
             ViewState::UserSettings => {
                 view_unified_settings(state).map(DomainMessage::from)
             }
+            ViewState::Console => crate::domains::console::view(state),
         }
     };
 

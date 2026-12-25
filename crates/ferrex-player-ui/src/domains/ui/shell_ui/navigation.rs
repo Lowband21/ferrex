@@ -315,6 +315,7 @@ fn surface_of(state: &State, view: &ViewState) -> Surface {
         }
         ViewState::Search(_) => Surface::Search,
         ViewState::UserSettings
+        | ViewState::Console
         | ViewState::LibraryManagement
         | ViewState::AdminDashboard
         | ViewState::AdminUsers => Surface::Settings,
@@ -1600,6 +1601,13 @@ pub(crate) fn open_settings(state: &mut State) -> Task<DomainMessage> {
         state.domains.ui.state.view = ViewState::UserSettings;
         Task::none()
     })
+}
+
+/// Open the server console, which stands where the settings do.
+pub(crate) fn open_console(state: &mut State) -> Task<DomainMessage> {
+    let opened = open_settings(state);
+    state.domains.ui.state.view = ViewState::Console;
+    opened
 }
 
 /// Draw `views[0]` on the root and open each later view above the one

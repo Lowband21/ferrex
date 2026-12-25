@@ -93,6 +93,24 @@ pub fn build_settings_sidebar(
             };
         c = c.push(entry);
     }
+    if crate::domains::console::may_open(state) {
+        let name = text("Server console").size(sizes.font.body);
+        let open: UiMessage = SettingsUiMessage::OpenConsole.into();
+        let control = button(name)
+            .width(Length::Fill)
+            .padding([sizes.scale(10.), sizes.scale(23.)])
+            .style(
+                ControlStyle::new(sizes)
+                    .quiet_marker(ControlState::default(), accent),
+            )
+            .on_press(open.clone());
+        c = c.push(keyboard_action_with_id(
+            control,
+            open,
+            sizes.scale,
+            "settings-console",
+        ));
+    }
     container(scrollable(c).id("settings-navigation"))
         .width(sizes.scale(208.))
         .height(Length::Fill)

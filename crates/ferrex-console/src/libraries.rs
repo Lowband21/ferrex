@@ -580,8 +580,9 @@ impl Ended {
         }
     }
 
-    /// `2 problems, 12 of 1,204 folders changed`. What went wrong comes
-    /// first, since the end of a long line can be out of sight.
+    /// `12 of 1,204 folders changed`, or `2 problems, 12 folders changed`.
+    /// What went wrong comes first, since the end of a long line can be out
+    /// of sight.
     pub fn detail(&self) -> String {
         let mut said = Vec::new();
         if let (How::Failed, Some(why)) = (self.how, &self.why) {
@@ -590,11 +591,15 @@ impl Ended {
         if self.problems > 0 {
             said.push(many(self.problems, "problem", "problems"));
         }
-        let all = many(self.folders, "folder", "folders");
+        let folders = |some| many(some, "folder", "folders");
+        let all = folders(self.folders);
         let changed = |same: u64| self.folders.saturating_sub(same);
         said.push(match self.unchanged.map(changed) {
             None => all,
             Some(0) => format!("{all}, nothing changed"),
+            Some(some) if self.problems > 0 => {
+                format!("{} changed", folders(some))
+            }
             Some(some) => format!("{} of {all} changed", count(some)),
         });
         said.join(", ")
@@ -875,7 +880,7 @@ mod tests {
         one.ended = vec![ended(How::Done)];
         assert_eq!(one.status(&clock).0, "Scanned 13 minutes ago");
         assert_eq!(one.ended[0].title(&clock), "Asked for, took 4 minutes");
-        let detail = "2 problems, 12 of 1,210 folders changed";
+        let detail = "2 problems, 12 folders changed";
         assert_eq!(one.ended[0].detail(), detail);
 
         one.folders[0].wrong = Some("is missing".into());

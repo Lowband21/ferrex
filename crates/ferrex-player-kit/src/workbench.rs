@@ -62,8 +62,15 @@ pub const fn list_seam(key: &'static str) -> Seam {
         .collapses_to(0.0)
 }
 
-/// The seam of a page's inspector, such as `"libraries.inspector"`.
+/// The seam of a page's inspector, such as `"libraries.inspector"`. Whoever
+/// pushes it shut closes the details.
 pub const fn inspector_seam(key: &'static str) -> Seam {
+    companion_seam(key).closes()
+}
+
+/// The seam of an inspector that always has something to show. It collapses
+/// instead, and opens again at its seam.
+pub const fn companion_seam(key: &'static str) -> Seam {
     Seam::units(key, INSPECTOR)
         .min(INSPECTOR_MIN)
         .max(620.0)

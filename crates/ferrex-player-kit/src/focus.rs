@@ -42,6 +42,16 @@ pub fn on<T: Send + 'static>(target: impl Into<Id>) -> impl Operation<T> {
     }
 }
 
+/// Moves the keyboard to the first control inside a row that takes it itself,
+/// or to the row if there is none, and scrolls it into view.
+pub fn inside<T: Send + 'static>(row: impl Into<Id>) -> impl Operation<T> {
+    Look {
+        target: Some(row.into()),
+        inside: true,
+        ..Look::default()
+    }
+}
+
 /// Scrolls the control that holds the keyboard into view.
 pub fn reveal<T: Send + 'static>() -> impl Operation<T> {
     Find::default()
@@ -53,6 +63,10 @@ struct Look {
     by: isize,
     wrap: bool,
     target: Option<Id>,
+    /// Whether to go on into the target.
+    inside: bool,
+    /// The target, until a control inside it was met.
+    row: Option<Rectangle>,
     seen: usize,
     focused: Option<usize>,
     named: Option<usize>,
@@ -87,7 +101,7 @@ impl<T: Send + 'static> Operation<T> for Look {
     fn focusable(
         &mut self,
         id: Option<&Id>,
-        _bounds: Rectangle,
+        bounds: Rectangle,
         state: &mut dyn Focusable,
     ) {
         if state.is_focused() {
@@ -95,6 +109,10 @@ impl<T: Send + 'static> Operation<T> for Look {
         }
         if id.is_some() && id == self.target.as_ref() {
             self.named = Some(self.seen);
+            self.row = self.inside.then_some(bounds);
+        } else if self.row.is_some_and(|row| row.contains(bounds.center())) {
+            self.named = Some(self.seen);
+            self.row = None;
         }
         self.seen += 1;
     }

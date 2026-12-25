@@ -165,6 +165,7 @@ impl ViewIdentifier for ViewState {
                 ScrollPositionManager::generate_key("user_settings", None, None)
             }
             ViewState::Player
+            | ViewState::Console
             | ViewState::LoadingVideo { .. }
             | ViewState::VideoError { .. } => {
                 // These views don't need scroll persistence

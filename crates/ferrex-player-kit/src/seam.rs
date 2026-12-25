@@ -62,6 +62,7 @@ pub struct Seam {
     max: f32,
     rest: f32,
     collapsed_to: Option<f32>,
+    closes: bool,
 }
 
 /// How far the arrow keys move a seam, in units. With Shift they go further.
@@ -80,6 +81,7 @@ impl Seam {
             max: f32::INFINITY,
             rest: 120.0,
             collapsed_to: None,
+            closes: false,
         }
     }
 
@@ -119,6 +121,17 @@ impl Seam {
     pub const fn collapses_to(self, units: f32) -> Self {
         Self {
             collapsed_to: Some(units),
+            ..self
+        }
+    }
+
+    /// Says that nobody needs what lies in the pane any more once they push it
+    /// shut. [`Change::shut`] then asks to close it, and the pane keeps its
+    /// size for what comes next.
+    #[must_use]
+    pub const fn closes(self) -> Self {
+        Self {
+            closes: true,
             ..self
         }
     }
@@ -309,6 +322,8 @@ pub struct Change {
     pub pane: Option<Pane>,
     /// Whether the move is over. Only then is it worth storing.
     pub settled: bool,
+    /// Whether what lies in the pane should close, see [`Seam::closes`].
+    pub shut: bool,
 }
 
 /// How two panes lie.
@@ -571,10 +586,17 @@ impl<'a, Message> Split<'a, Message> {
         settled: bool,
     ) {
         if let Some(on_change) = &self.on_change {
+            let collapsed = pane.is_some_and(|pane| pane.collapsed);
+            let shut = self.seam.closes && settled && collapsed;
+            let pane = pane.map(|pane| Pane {
+                collapsed: collapsed && !shut,
+                ..pane
+            });
             shell.publish(on_change(Change {
                 key: self.seam.key,
                 pane,
                 settled,
+                shut,
             }));
         }
     }
@@ -1135,6 +1157,7 @@ mod tests {
             key: LIST.key(),
             pane: Some(pane),
             settled: true,
+            shut: false,
         });
         let stored = serde_json::to_string(&panes).unwrap();
         let panes: Panes = serde_json::from_str(&stored).unwrap();
@@ -1182,6 +1205,7 @@ mod tests {
             key: LIST.key(),
             pane: Some(far),
             settled: true,
+            shut: false,
         });
         panes.toggle(&LIST);
         assert_eq!(LIST.fit(panes.get(&LIST), 1000.0, 1.0), (300.0, false));

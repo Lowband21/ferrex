@@ -149,6 +149,7 @@ fn a_double_click_puts_a_seam_back() {
             collapsed: false,
         }),
         settled: true,
+        shut: false,
     });
     stage.point(app.view(), 503.0, 200.0);
     for _ in 0..2 {
@@ -185,6 +186,34 @@ fn a_seam_works_with_the_keyboard_alone() {
     assert_eq!(key(&mut app, Named::Home, NONE), 200.0);
     assert_eq!(key(&mut app, Named::Enter, NONE), 0.0);
     assert_eq!(key(&mut app, Named::Enter, NONE), 200.0);
+}
+
+/// Details on the right, 334 units wide.
+const DETAILS: Seam = inspector_seam("details");
+
+fn with_details(panes: &Panes) -> Element<'static, Change> {
+    split(&kit(), DETAILS, panes, Space::new(), Space::new())
+        .second()
+        .on_change(|change| change)
+        .into()
+}
+
+#[test]
+fn details_that_are_pushed_shut_close_and_keep_their_size() {
+    let mut stage = Stage::new(1000.0, 400.0);
+    let mut panes = Panes::default();
+    stage.point(with_details(&panes), 662.0, 200.0);
+    stage.press(with_details(&panes));
+    let moved = stage.point(with_details(&panes), 980.0, 200.0);
+    let [on_the_way] = moved[..] else { panic!() };
+    assert!(!on_the_way.shut, "they can still be drawn back");
+    panes.apply(on_the_way);
+    assert!(panes.is_collapsed(&DETAILS));
+    let let_go = stage.release(with_details(&panes));
+    let [change] = let_go[..] else { panic!() };
+    assert!(change.shut && change.settled);
+    panes.apply(change);
+    assert_eq!(DETAILS.fit(panes.get(&DETAILS), 993.0, 1.0), (334.0, false));
 }
 
 #[derive(Debug, Clone, PartialEq)]

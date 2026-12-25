@@ -450,6 +450,7 @@ impl State {
         // Create domain registry
         let domains = DomainRegistry {
             auth: crate::domains::auth::AuthDomain::new(auth_state),
+            console: Default::default(),
             library: crate::domains::library::LibraryDomain::new(library_state),
             media: crate::domains::media::MediaDomain::new(media_state),
             metadata: crate::domains::metadata::MetadataDomain::new(

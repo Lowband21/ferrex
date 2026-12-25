@@ -71,7 +71,8 @@ pub fn route(state: &State) -> Option<Route> {
         | ViewState::SeriesDetail { .. }
         | ViewState::SeasonDetail { .. }
         | ViewState::EpisodeDetail { .. } => Route::Detail,
-        ViewState::UserSettings => Route::Settings,
+        // The console needs a keyboard and a pointer, so it never opens here.
+        ViewState::UserSettings | ViewState::Console => Route::Settings,
         ViewState::LibraryManagement => {
             Route::Management(EditorTarget::Libraries)
         }

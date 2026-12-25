@@ -1,0 +1,111 @@
+//! The console in one window: what the shared desk does not know, which is how
+//! large the panes are, and what the artwork looks like.
+
+use ferrex_console::{
+    ask::Ask,
+    desk::{self, Desk, Place},
+    machine::Samples,
+};
+use ferrex_player_kit::{Change, Kit, Panes, workbench::STRIP};
+use iced::{Element, widget::image::Handle};
+use std::{collections::BTreeMap, ops::Deref};
+use uuid::Uuid;
+
+/// A desk that Iced draws.
+#[derive(Debug, Default)]
+pub struct Window {
+    desk: Desk,
+    pub(crate) panes: Panes,
+    /// The machine's measurements, ready to draw.
+    pub(crate) lanes: Vec<Samples>,
+    pictures: BTreeMap<Uuid, Handle>,
+}
+
+/// Something happened in the window.
+#[derive(Debug, Clone)]
+pub enum Message {
+    /// Something happened on the desk.
+    Desk(desk::Message),
+    /// Artwork arrived.
+    Picture(Uuid, Handle),
+    /// A seam was moved.
+    Moved(Change),
+    /// Opens or closes the log below every page.
+    Strip,
+}
+
+/// Something that the app around the window has to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// What the desk asks for.
+    Desk(desk::Effect),
+    /// Remember the sizes of the panes on this device.
+    KeepPanes(Panes),
+}
+
+/// Pages read the desk, and only the frame around them has to know more.
+impl Deref for Window {
+    type Target = Desk;
+
+    fn deref(&self) -> &Desk {
+        &self.desk
+    }
+}
+
+impl Window {
+    /// A window with the panes as this device remembers them.
+    pub fn new(place: Place, panes: Panes) -> Self {
+        Self {
+            desk: Desk::new(place),
+            panes,
+            ..Self::default()
+        }
+    }
+
+    /// Something happened. Returns what to do about it.
+    pub fn update(&mut self, message: Message) -> Vec<Effect> {
+        match message {
+            Message::Desk(message) => {
+                let measured =
+                    matches!(message, desk::Message::Answered(Ask::Machine, _));
+                let open = !self.panes.is_collapsed(&STRIP);
+                self.desk.console.open_log(open);
+                let effects = self.desk.update(message);
+                if measured {
+                    self.lanes = self.desk.console.machine.samples();
+                }
+                effects.into_iter().map(Effect::Desk).collect()
+            }
+            Message::Picture(id, picture) => {
+                self.pictures.insert(id, picture);
+                Vec::new()
+            }
+            Message::Moved(change) => {
+                let Change { settled, shut, .. } = change;
+                self.panes.apply(change);
+                let close = shut.then_some(desk::Message::Shut);
+                let close = close.map(|close| self.desk.update(close));
+                let close = close.into_iter().flatten().map(Effect::Desk);
+                close.chain(settled.then(|| self.keep())).collect()
+            }
+            Message::Strip => {
+                self.panes.toggle(&STRIP);
+                vec![self.keep()]
+            }
+        }
+    }
+
+    fn keep(&self) -> Effect {
+        Effect::KeepPanes(self.panes.clone())
+    }
+
+    /// Draws all of it.
+    pub fn view(&self, kit: &Kit) -> Element<'_, Message> {
+        crate::frame::view(self, kit)
+    }
+
+    /// Artwork by its id, if it is here.
+    pub(crate) fn picture(&self, id: Option<Uuid>) -> Option<Handle> {
+        self.pictures.get(&id?).cloned()
+    }
+}

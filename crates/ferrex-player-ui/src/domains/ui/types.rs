@@ -39,6 +39,8 @@ pub enum ViewState {
         collection_id: CollectionId,
     },
     UserSettings, // User settings and preferences view
+    /// The server console, which has a frame of its own.
+    Console,
 }
 
 #[cfg_attr(
@@ -71,7 +73,12 @@ impl ViewState {
 
     /// Returns true if this view should show the background shader
     pub fn has_background(&self) -> bool {
-        !matches!(self, ViewState::Player | ViewState::LoadingVideo { .. })
+        !matches!(
+            self,
+            ViewState::Player
+                | ViewState::LoadingVideo { .. }
+                | ViewState::Console
+        )
     }
 
     /// Unscaled estimate for legacy shader descriptors. Views and hit

@@ -1742,6 +1742,25 @@ impl ApiService for ApiClientAdapter {
         answer.await.ok()?.ok()
     }
 
+    async fn send_console_request(
+        &self,
+        request: FeatureRequest,
+    ) -> Option<FilmReply> {
+        // The server may ask somebody else first, such as TMDB about a key.
+        let answer = self.client.send_feature(request);
+        let answer = tokio::time::timeout(Duration::from_secs(25), answer);
+        answer.await.ok()?.ok()
+    }
+
+    async fn download(
+        &self,
+        path: &str,
+        to: std::path::PathBuf,
+    ) -> RepositoryResult<()> {
+        let saved = self.client.download(path, &to).await;
+        saved.map_err(|error| RepositoryError::QueryFailed(error.to_string()))
+    }
+
     async fn look_at_film(
         &self,
         url: reqwest::Url,

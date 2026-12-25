@@ -90,6 +90,8 @@ pub struct Desk {
     pub find: String,
     /// The one field with a secret whose text can be read at the moment.
     pub revealed: Option<String>,
+    /// A setting that somebody was led to, until its row is there.
+    wanted: Option<String>,
     /// Something that waits for a yes.
     pub question: Option<Question>,
     /// Artwork that was asked for.
@@ -115,6 +117,8 @@ pub enum Message {
     Look(Subject),
     /// Closes the details on the right.
     Close,
+    /// Somebody pushed the pane with the details shut.
+    Shut,
     /// Something was typed into the field of a setting.
     Type(String, String),
     /// A value was chosen for a setting.
@@ -219,6 +223,9 @@ pub enum Effect {
     Save(Download),
     /// Put this on the clipboard.
     Copy(String),
+    /// Bring the row of this setting into view, and the keyboard to its
+    /// control. The page that has it is open.
+    Show(String),
     /// Show what was open before.
     Leave,
 }
@@ -278,6 +285,13 @@ impl Desk {
                 // Whoever changed something still wants to look at it.
                 let account = self.account.take().is_some();
                 if !(self.library.take().is_some() || account) {
+                    self.subject = None;
+                }
+                Vec::new()
+            }
+            Message::Shut => {
+                // What somebody is writing does not go away with a pane.
+                if self.account.is_none() && self.library.is_none() {
                     self.subject = None;
                 }
                 Vec::new()
@@ -435,6 +449,10 @@ impl Desk {
         let mut effects: Vec<_> =
             requests.into_iter().map(Effect::Ask).collect();
         effects.extend(self.new_pictures().into_iter().map(Effect::Picture));
+        // The first time, the page has no rows before the server answers.
+        if self.console.settings.view().is_some() {
+            effects.extend(self.wanted.take().map(Effect::Show));
+        }
         effects
     }
 
@@ -512,6 +530,7 @@ impl Desk {
         self.subject = None;
         self.account = None;
         self.library = None;
+        self.wanted = None;
         self.tab = page.tabs().first().copied().unwrap_or_default();
         self.console.open(page)
     }
@@ -749,6 +768,7 @@ impl Desk {
             None => self.open(Page::AllSettings),
         };
         self.section = Some(section);
+        self.wanted = Some(key.clone());
         requests.extend(self.update_setting(key));
         requests
     }
@@ -874,6 +894,43 @@ mod tests {
             assert!(desk.is_subject(&Subject::Setting(key)));
         }
         assert_eq!(desk.section.as_deref(), Some("database"));
+    }
+
+    #[test]
+    fn whoever_is_led_to_a_setting_can_change_it_at_once() {
+        let mut desk = desk();
+        let key = "metadata.tmdb_key".to_owned();
+        let show = Effect::Show(key.clone());
+        let help = health::Remedy::OpenSetting { key };
+        let effects = desk.update(Message::Remedy(help.clone()));
+        assert!(!effects.contains(&show), "there is no row yet");
+        let settings = ferrex_settings::Settings::default();
+        let view = ferrex_settings::wire::SettingsView::new(
+            &settings,
+            &settings,
+            1,
+            vec![],
+            "/c".into(),
+        );
+        let body = serde_json::json!({ "status": "success", "data": view });
+        let body = body.to_string();
+        let answer = Message::Answered(Ask::Settings, Ok((200, body)));
+        assert!(desk.update(answer.clone()).contains(&show));
+        assert!(!desk.update(answer).contains(&show), "once is enough");
+        assert!(desk.update(Message::Remedy(help)).contains(&show));
+    }
+
+    #[test]
+    fn details_that_are_pushed_shut_close_unless_somebody_writes_there() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::Libraries));
+        let films = Subject::Library(Uuid::from_u128(1));
+        desk.update(Message::Look(films));
+        desk.update(Message::Shut);
+        assert_eq!(desk.subject, None);
+        desk.update(Message::WriteLibrary(None));
+        desk.update(Message::Shut);
+        assert!(desk.library.is_some());
     }
 
     #[test]

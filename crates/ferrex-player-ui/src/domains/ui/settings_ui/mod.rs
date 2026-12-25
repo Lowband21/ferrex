@@ -97,6 +97,8 @@ pub enum SettingsUiMessage {
     NavigateToSection(SettingsSection),
 
     // Admin views
+    /// Opens the server console.
+    OpenConsole,
     ShowAdminDashboard,
     HideAdminDashboard,
     ShowLibraryManagement,
@@ -250,6 +252,7 @@ impl SettingsUiMessage {
             Self::NavigateToSection(_) => "UI::NavigateToSection",
 
             // Admin views
+            Self::OpenConsole => "UI::OpenConsole",
             Self::ShowAdminDashboard => "UI::ShowAdminDashboard",
             Self::HideAdminDashboard => "UI::HideAdminDashboard",
             Self::ShowLibraryManagement => "UI::ShowLibraryManagement",
@@ -396,6 +399,9 @@ impl std::fmt::Debug for SettingsUiMessage {
             }
             SettingsUiMessage::NavigateToSection(section) => {
                 write!(f, "UI::NavigateToSection({:?})", section)
+            }
+            SettingsUiMessage::OpenConsole => {
+                write!(f, "UI::OpenConsole")
             }
             SettingsUiMessage::ShowAdminDashboard => {
                 write!(f, "UI::ShowAdminDashboard")

@@ -95,6 +95,26 @@ pub trait ApiService: Send + Sync + Debug {
         None
     }
 
+    /// Send what the server console asks for. `None` when no answer came in
+    /// time.
+    async fn send_console_request(
+        &self,
+        _request: FeatureRequest,
+    ) -> Option<FilmReply> {
+        None
+    }
+
+    /// Fetch something that the server makes into a file on this device.
+    async fn download(
+        &self,
+        _path: &str,
+        _to: std::path::PathBuf,
+    ) -> RepositoryResult<()> {
+        Err(RepositoryError::QueryFailed(
+            "This connection cannot save files".into(),
+        ))
+    }
+
     /// Whether a film's own address still works, asked with the headers that
     /// the player sends. `None` when no answer came in time.
     async fn look_at_film(

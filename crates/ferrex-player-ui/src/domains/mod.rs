@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod companion_receiver;
+pub mod console;
 pub mod library;
 pub mod media;
 pub mod metadata;
@@ -41,6 +42,7 @@ pub trait Domain {
 #[derive(Debug)]
 pub struct DomainRegistry {
     pub auth: auth::AuthDomain,
+    pub console: console::Console,
     pub library: library::LibraryDomain,
     pub media: media::MediaDomain,
     pub metadata: metadata::MetadataDomain,
