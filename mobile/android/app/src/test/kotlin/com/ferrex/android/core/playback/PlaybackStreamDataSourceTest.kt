@@ -10,12 +10,14 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.*
@@ -62,6 +64,23 @@ class PlaybackStreamDataSourceTest {
         assertEquals("next", String(source.readAll()))
         source.close()
         assertEquals(listOf("start", "end", "start", "end"), transfers)
+    }
+
+    @Test fun `a read on a silent connection ends when it is told to`() {
+        server.enqueue(MockResponse().setBody("first").setHeader("Content-Length", 1_000_000).setSocketPolicy(SocketPolicy.KEEP_OPEN))
+        val factory = PlaybackStreamDataSource.Factory(client).setUserAgent("test")
+        val source = factory.createDataSource()
+        source.open(spec("/film"))
+        assertEquals(5, source.read(ByteArray(16), 0, 16))
+        val started = System.nanoTime()
+        val ended = CompletableFuture.supplyAsync { runCatching { source.read(ByteArray(16), 0, 16) } }
+        Thread.sleep(200)
+        assertFalse(ended.isDone)
+        factory.cancelReads()
+        assertTrue(ended.get(5, TimeUnit.SECONDS).isFailure)
+        assertTrue("OkHttp by itself waits ten seconds", System.nanoTime() - started < 5_000_000_000)
+        source.close()
+        assertEquals(1, cancelled)
     }
 
     @Test fun `a range read to its end leaves its connection for the next request`() {

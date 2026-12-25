@@ -95,6 +95,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var measuring: okhttp3.Call? = null
     private val baseStreaming = streaming
     private var connection: OkHttpClient? = null
+    private var reads: PlaybackStreamDataSource.Factory? = null
     private fun freshConnection() = baseStreaming.newBuilder().connectionPool(okhttp3.ConnectionPool())
         .dispatcher(okhttp3.Dispatcher()).build()
 
@@ -111,6 +112,18 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 PlaybackDiagnosticLog.warn("Media3Playback", "Stream cleanup failed: ${failure.javaClass.simpleName}")
             }
         }
+    }
+
+    /**
+     * Media3 loads from where a viewer jumps to only once the read under way has returned. On a connection that has
+     * gone silent that takes as long as its timeout, and to jump is what people try when a film hangs.
+     */
+    private fun dropSilentRead(targetMs: Long) {
+        if (!media3.isLoading || media3.bufferedPosition > targetMs) return // It goes on with what it loads.
+        val now = SystemClock.elapsedRealtime()
+        val heardAt = telemetry.sample(now).lastByteAtMs ?: return
+        val silent = reads?.takeIf { now - heardAt >= 500 } ?: return
+        Dispatchers.IO.dispatch(EmptyCoroutineContext) { silent.cancelReads() }
     }
     private val handler = Handler(Looper.getMainLooper())
     private var callbacks: SessionPlayer.Events? = null
@@ -169,7 +182,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            // Also keeps Wi-Fi from saving power between the parts of a film, which costs speed and time to answer.
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setTrackSelector(selector)
             .setBandwidthMeter(bandwidth)
             .setLoadControl(nativeLoadControl)
@@ -252,7 +266,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // Recordings say DTS with a number that American cable gives to something else. Media3 plays it when told to.
         val extractors = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
         // Reaches the progressive extractors and HLS alike; PGS subtitles stay raw for the renderer.
-        val main = DefaultMediaSourceFactory((if (stream == null) network() else parts()).setTransferListener(telemetry), extractors)
+        val main = DefaultMediaSourceFactory((if (stream == null) network() else parts()).setTransferListener(telemetry).also { reads = it }, extractors)
             .setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         val added = playback.film?.addedSubtitles(parts(), ::part).orEmpty()
@@ -319,7 +333,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) readiness.clear()
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    readiness.clear()
+                    dropSilentRead(newPosition.positionMs)
+                }
                 if (!recoveringAudio && reason == Player.DISCONTINUITY_REASON_SEEK &&
                     durationMs > 0 && newPosition.positionMs < durationMs) {
                     events.activity()
@@ -515,6 +532,11 @@ internal class PlaybackReadinessLoadControl(
     allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
 ) : DefaultLoadControl(allocator, minBufferMs, 120_000, startBufferMs, rebufferMs,
     targetBytes, false, 0, false) {
+    /** When there was last next to nothing to play, and how much. */
+    private var low: Pair<Long, Long>? = null
+
+    private fun note(bufferedMs: Long) { if (bufferedMs < 250) low = nowMs() to bufferedMs }
+
     private var full = false
 
     /**
@@ -525,15 +547,29 @@ internal class PlaybackReadinessLoadControl(
      */
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         val buffered = playoutMs(parameters)
+        note(buffered)
         if (full && buffered > 2_000 && allocator.totalBytesAllocated > targetBytes - targetBytes / 8) return false
         return super.shouldContinueLoading(parameters).also { full = !it && allocator.totalBytesAllocated >= targetBytes }
+    }
+
+    /**
+     * Whether the film comes so much faster than it plays that a reserve builds up by itself. To wait for all of it
+     * would only keep the viewer waiting: eight seconds of a large film take a TV on Wi-Fi four.
+     */
+    private fun comesFast(parameters: LoadControl.Parameters): Boolean {
+        val buffered = playoutMs(parameters)
+        note(buffered)
+        val (since, before) = low ?: return false
+        val took = nowMs() - since
+        return buffered >= (if (parameters.rebuffering) 3_000 else 1_500) &&
+            took >= 200 && (buffered - before) * 2 >= took * 3 // Half as fast again, and for more than a burst.
     }
 
     private fun playoutMs(parameters: LoadControl.Parameters) =
         Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed) / 1_000
 
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
-        val ready = super.shouldStartPlayback(parameters)
+        val ready = super.shouldStartPlayback(parameters) || comesFast(parameters)
         readiness.record(parameters, ready, allocator.totalBytesAllocated,
             targetBytes, startBufferMs, rebufferMs, nowMs())
         return ready

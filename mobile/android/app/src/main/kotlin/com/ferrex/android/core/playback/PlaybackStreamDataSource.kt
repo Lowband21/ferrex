@@ -8,6 +8,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
 import okhttp3.Request
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Media3's OkHttpDataSource for playback streams, without two per-read and per-seek costs.
@@ -67,6 +68,7 @@ internal class PlaybackStreamDataSource(
 
     /** One OkHttpDataSource per Media3 data source, so close() cancels exactly the call it opened. */
     class Factory(private val client: Call.Factory) : DataSource.Factory {
+        private val open: MutableSet<Call> = ConcurrentHashMap.newKeySet()
         private var userAgent: String? = null
         private var listener: TransferListener? = null
         private var requestProperties = emptyMap<String, String>()
@@ -74,8 +76,14 @@ internal class PlaybackStreamDataSource(
         fun setTransferListener(value: TransferListener) = apply { listener = value }
         fun setDefaultRequestProperties(value: Map<String, String>) = apply { requestProperties = value }
 
+        /**
+         * Ends what is being read. Media3 only interrupts its loader, which goes unnoticed while no byte comes. OkHttp's
+         * dispatcher no longer knows a call that has been answered.
+         */
+        fun cancelReads() = open.forEach(Call::cancel)
+
         override fun createDataSource(): DataSource {
-            val calls = OpenedCall(client)
+            val calls = OpenedCall(client, open)
             val http = OkHttpDataSource.Factory(calls).setUserAgent(userAgent).setTransferListener(listener)
                 .setDefaultRequestProperties(requestProperties).createDataSource()
             return PlaybackStreamDataSource(http, calls::cancel)
@@ -83,10 +91,10 @@ internal class PlaybackStreamDataSource(
     }
 
     /** Media3 opens, reads and closes one data source on its loader thread. */
-    private class OpenedCall(private val client: Call.Factory) : Call.Factory {
+    private class OpenedCall(private val client: Call.Factory, private val open: MutableSet<Call>) : Call.Factory {
         private var call: Call? = null
-        override fun newCall(request: Request): Call = client.newCall(request).also { call = it }
-        fun cancel() { call?.cancel(); call = null }
+        override fun newCall(request: Request): Call = client.newCall(request).also { call = it; open += it }
+        fun cancel() { call?.let { open -= it; it.cancel() }; call = null }
     }
 
     private companion object {

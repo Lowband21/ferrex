@@ -66,6 +66,21 @@ class PlaybackBufferReadinessTest {
         assertTrue(record(1_000_000, liveOffsetUs = 2_000_000)); assertNull(progress.percent(0))
     }
 
+    @Test fun aFilmThatLoadsMuchFasterThanItPlaysNeedsNoFullReserve() {
+        // A jump, 200 ms until the first of it comes, and then twice as much film as time.
+        assertFalse(record(0, now = 0)); assertFalse(record(200_000, now = 300))
+        assertFalse(record(1_400_000, now = 900)); assertTrue(record(1_500_000, now = 950))
+        // The buffer ran dry. One dip has just shown that there can be another.
+        assertFalse(record(100_000, rebuffer = true, now = 10_000)); assertFalse(record(2_900_000, rebuffer = true, now = 11_400))
+        assertTrue(record(3_000_000, rebuffer = true, now = 11_450))
+        // It hardly keeps up.
+        assertFalse(record(0, now = 20_000)); assertFalse(record(2_400_000, now = 22_000)); assertTrue(record(2_500_000, now = 22_100))
+        assertFalse(record(0, rebuffer = true, now = 30_000)); assertFalse(record(7_900_000, rebuffer = true, now = 36_000))
+        assertTrue(record(8_000_000, rebuffer = true, now = 36_100))
+        // Twice the speed takes twice the film.
+        assertFalse(record(0, speed = 2f, now = 40_000)); assertFalse(record(2_000_000, speed = 2f, now = 40_900))
+    }
+
     @Test fun byteThresholdIsAnAlternateActualReadinessGateRatherThanFakeTimeProgress() {
         val allocations = mutableListOf<androidx.media3.exoplayer.upstream.Allocation>()
         while (allocator.totalBytesAllocated < targetBytes / 2) allocations += allocator.allocate()
