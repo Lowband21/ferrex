@@ -63,11 +63,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.core.admin.AdminIdentity
+import com.ferrex.android.core.admin.AdminPermissions
+import com.ferrex.android.core.admin.AdminRights
 import com.ferrex.android.core.admin.AdminTransport
 import com.ferrex.android.core.admin.ScanOrder
 import com.ferrex.android.core.admin.ServerFailure
 import com.ferrex.android.core.admin.ServerLibrary
 import com.ferrex.android.core.admin.ServerNeed
+import com.ferrex.android.core.admin.ServerPart
 import com.ferrex.android.core.admin.ServerRemedy
 import com.ferrex.android.core.admin.ServerScan
 import com.ferrex.android.core.admin.ServerViewer
@@ -88,6 +91,13 @@ import kotlinx.coroutines.delay
 
 /** What needs somebody is amber, always together with a sign or a number. */
 private val Calls: Color get() = FerrexDesignTokens.Palette.Warning
+
+/** Stops what somebody watches, has the server look again, and tries failed work again. */
+private const val RUN_JOBS = "server:manage_tasks"
+
+/** What this account may not see is not waited for either. The server decides that, [rights] only tell it sooner. */
+private fun ServerPart<*>.isFor(rights: AdminPermissions, needed: List<String>) =
+    denied == null && (known != null || rights.hasAny(needed))
 
 /** One for each sign-in: the Server screen and the signs that lead there get the same. */
 @Composable
@@ -195,11 +205,11 @@ internal fun rememberServerClock(watch: ServerWatch): ServerClock {
 
 /**
  * How the server is, who is watching, and what it does. A part that this account may not see is
- * left out. [address] is where the browser finds the console, and [roomy] tells whether pictures
- * fit beside the words.
+ * left out, and [rights] tell which buttons it gets. [address] is where the browser finds the
+ * console, and [roomy] tells whether pictures fit beside the words.
  */
-internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, address: String?, roomy: Boolean,
-    open: (page: String?) -> Unit) {
+internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, address: String?,
+    roomy: Boolean, open: (page: String?) -> Unit) {
     watch.loss?.let { loss ->
         item("server:loss") {
             Band(Calls, "warning", Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Words(loss.said(clock)) }
@@ -209,27 +219,29 @@ internal fun LazyListScope.serverItems(watch: ServerWatch, clock: ServerClock, a
     if (null !in refused) item("server:denied") {
         Words(refused.firstNotNullOfOrNull { it?.ifBlank { null } } ?: "Your account may not do this")
     }
-    healthItems(watch, clock, address != null && !watch.hasNoConsole, open)
-    viewerItems(watch, roomy)
-    workItems(watch, clock)
+    healthItems(watch, clock, rights, address != null && !watch.hasNoConsole, open)
+    viewerItems(watch, rights, roomy)
+    workItems(watch, clock, rights)
     item("server:console") {
+        val more = if (rights.admin) "Settings, backups, people and logs are" else "What else this account may do is"
         Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (address == null) {
-                Quiet("Settings, backups, people and logs are in the server's console. This app reaches the server " +
-                    "through a direct connection, which no browser can use. Open the console on a computer in its network.")
+                Quiet("$more in the server's console. This app reaches the server through a direct connection, which no " +
+                    "browser can use. Open the console on a computer in its network.")
             } else if (watch.hasNoConsole) {
                 Quiet(noConsole(address))
             } else {
                 Button({ open(null) }, Modifier.fillMaxWidth().testTag("server.console")) { Text("Open the whole console") }
-                Quiet("Settings, backups, people and logs are there. It opens in the browser at $address")
+                Quiet("$more there. It opens in the browser at $address")
             }
         }
     }
 }
 
-private fun LazyListScope.healthItems(watch: ServerWatch, clock: ServerClock, canOpen: Boolean, open: (String?) -> Unit) {
+private fun LazyListScope.healthItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions, canOpen: Boolean,
+    open: (String?) -> Unit) {
     val health = watch.health
-    if (health.denied != null) return
+    if (!health.isFor(rights, AdminRights.WORK)) return
     item("server:health") {
         val known = health.known
         if (known == null) Part("How it is") { Status(health.why()) }
@@ -239,30 +251,31 @@ private fun LazyListScope.healthItems(watch: ServerWatch, clock: ServerClock, ca
         }
     }
     items(health.known?.needs.orEmpty().named { it.key }, { "server:need:${it.first}" }) { (_, need) ->
-        NeedItem(need, clock, watch, canOpen, open)
+        NeedItem(need, clock, watch, rights, canOpen, open)
     }
 }
 
 @Composable
-private fun NeedItem(need: ServerNeed, clock: ServerClock, watch: ServerWatch, canOpen: Boolean, open: (String?) -> Unit) {
+private fun NeedItem(need: ServerNeed, clock: ServerClock, watch: ServerWatch, rights: AdminPermissions, canOpen: Boolean,
+    open: (String?) -> Unit) {
     Band(if (need.calls) Calls else MaterialTheme.colorScheme.onSurfaceVariant, if (need.calls) "warning" else "status") {
         Together {
             Text(need.title, style = MaterialTheme.typography.titleMedium)
             Quiet(need.said(clock))
         }
         when (val remedy = need.remedy?.let { ServerRemedy.of(it) }) {
-            ServerRemedy.LookAgain -> OutlinedButton({ watch.lookAgain(need) }, enabled = !watch.isLooking()) {
+            ServerRemedy.LookAgain -> if (rights.has(RUN_JOBS)) OutlinedButton({ watch.lookAgain(need) }, enabled = !watch.isLooking()) {
                 Text(if (watch.isLooking()) "Checking…" else "Check again")
             }
-            is ServerRemedy.Console -> if (canOpen) OutlinedButton({ open(remedy.page) }) { Text(remedy.word) }
+            is ServerRemedy.Console -> if (canOpen && rights.hasAny(remedy.rights)) OutlinedButton({ open(remedy.page) }) { Text(remedy.word) }
             null -> Unit
         }
     }
 }
 
-private fun LazyListScope.viewerItems(watch: ServerWatch, roomy: Boolean) {
+private fun LazyListScope.viewerItems(watch: ServerWatch, rights: AdminPermissions, roomy: Boolean) {
     val playback = watch.playback
-    if (playback.denied != null) return
+    if (!playback.isFor(rights, AdminRights.VIEWERS)) return
     item("server:watching") {
         Part("Watching now") {
             playback.known?.let { Quiet(it.summary()) }
@@ -273,12 +286,12 @@ private fun LazyListScope.viewerItems(watch: ServerWatch, roomy: Boolean) {
     // Without a single picture, as from an older server, the room for them is better used for words.
     val pictures = roomy && viewers.any { it.backdrop != null }
     items(viewers.named { (it.key ?: listOf(it.user, it.device, it.title)).toString() }, { "server:viewer:${it.first}" }) { (_, viewer) ->
-        ViewerItem(viewer, watch, pictures)
+        ViewerItem(viewer, watch, rights, pictures)
     }
 }
 
 @Composable
-private fun ViewerItem(viewer: ServerViewer, watch: ServerWatch, pictures: Boolean) {
+private fun ViewerItem(viewer: ServerViewer, watch: ServerWatch, rights: AdminPermissions, pictures: Boolean) {
     Row(Modifier.fillMaxWidth().testTag("server.viewer"), Arrangement.spacedBy(14.dp)) {
         if (pictures) Backdrop(viewer.backdrop, Modifier.width(112.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -291,7 +304,7 @@ private fun ViewerItem(viewer: ServerViewer, watch: ServerWatch, pictures: Boole
                 viewer.share()?.let { Progress(it) }
                 viewer.place()?.let { Quiet(it) }
             }
-            if (viewer.key != null) {
+            if (viewer.key != null && rights.has(RUN_JOBS)) {
                 val stopping = watch.isStopping(viewer)
                 val about = "${if (stopping) "Stopping" else "Stop"} ${viewer.title} for ${viewer.user}"
                 StopButton(if (stopping) "Stopping…" else "Stop", !stopping, about) { watch.ask(viewer) }
@@ -300,9 +313,9 @@ private fun ViewerItem(viewer: ServerViewer, watch: ServerWatch, pictures: Boole
     }
 }
 
-private fun LazyListScope.workItems(watch: ServerWatch, clock: ServerClock) {
+private fun LazyListScope.workItems(watch: ServerWatch, clock: ServerClock, rights: AdminPermissions) {
     val (libraries, jobs) = watch.libraries to watch.jobs
-    val parts = listOf(libraries, jobs).filter { it.denied == null }
+    val parts = listOfNotNull(libraries.takeIf { it.isFor(rights, AdminRights.LIBRARIES) }, jobs.takeIf { it.isFor(rights, AdminRights.WORK) })
     if (parts.isEmpty()) return
     val scans = libraries.known?.all.orEmpty().mapNotNull { library -> library.scan?.let { library to it } }
     val others = jobs.known?.others(scans = libraries.known != null).orEmpty()
@@ -316,7 +329,7 @@ private fun LazyListScope.workItems(watch: ServerWatch, clock: ServerClock) {
             if (parts.all { it.known != null } && scans.isEmpty() && others.isEmpty() && tasks.isEmpty()) Quiet("Nothing to do")
         }
     }
-    items(scans.named { it.first.id }, { "server:scan:${it.first}" }) { (_, one) -> ScanItem(one.first, one.second, watch) }
+    items(scans.named { it.first.id }, { "server:scan:${it.first}" }) { (_, one) -> ScanItem(one.first, one.second, watch, rights) }
     items(others.named { it.kind }, { "server:job:${it.first}" }) { (_, work) -> Line(work.title, work.numbers()) }
     items(tasks.named { it.task }, { "server:task:${it.first}" }) { (_, task) -> Line(task.title, "Running now") }
     jobs.known?.failures()?.let { failures ->
@@ -324,14 +337,14 @@ private fun LazyListScope.workItems(watch: ServerWatch, clock: ServerClock) {
             Text(failures, Modifier.padding(top = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         }
         items(jobs.known?.failed.orEmpty().named { it.which.toString() }, { "server:failure:${it.first}" }) { (_, failure) ->
-            FailureItem(failure, clock, watch)
+            FailureItem(failure, clock, watch, rights)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScanItem(library: ServerLibrary, scan: ServerScan, watch: ServerWatch) {
+private fun ScanItem(library: ServerLibrary, scan: ServerScan, watch: ServerWatch, rights: AdminPermissions) {
     Column(Modifier.fillMaxWidth().testTag("server.scan"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Together {
             Text(library.name, style = MaterialTheme.typography.titleMedium)
@@ -340,7 +353,7 @@ private fun ScanItem(library: ServerLibrary, scan: ServerScan, watch: ServerWatc
             library.looksAt()?.let { Quiet(it) }
         }
         val ordered = watch.isOrdered(library)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (rights.has("libraries:scan")) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (order in scan.orders()) {
                 val about = order.about(library)
                 if (order == ScanOrder.Stop) StopButton(order.word, !ordered, about) { watch.order(library, order) }
@@ -355,14 +368,14 @@ private fun ScanItem(library: ServerLibrary, scan: ServerScan, watch: ServerWatc
 }
 
 @Composable
-private fun FailureItem(failure: ServerFailure, clock: ServerClock, watch: ServerWatch) {
+private fun FailureItem(failure: ServerFailure, clock: ServerClock, watch: ServerWatch, rights: AdminPermissions) {
     Band(Calls, "warning") {
         Together {
             Text(failure.reason(), style = MaterialTheme.typography.titleMedium)
             Quiet(failure.about(clock))
         }
         val trying = watch.isTrying(failure)
-        OutlinedButton({ watch.tryAgain(failure) }, enabled = !trying) { Text(if (trying) "Trying again…" else "Try again") }
+        if (rights.has(RUN_JOBS)) OutlinedButton({ watch.tryAgain(failure) }, enabled = !trying) { Text(if (trying) "Trying again…" else "Try again") }
     }
 }
 

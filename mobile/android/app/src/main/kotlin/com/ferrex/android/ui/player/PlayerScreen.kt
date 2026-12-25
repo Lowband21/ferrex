@@ -926,7 +926,7 @@ private fun TvPlaybackActionPanel(
 }
 
 private fun PlaybackFailure.accountRecoveryRelevant() = kind in setOf(
-    PlaybackFailureKind.Unauthorized, PlaybackFailureKind.Forbidden, PlaybackFailureKind.Network,
+    PlaybackFailureKind.Unauthorized, PlaybackFailureKind.Forbidden, PlaybackFailureKind.NotAllowed, PlaybackFailureKind.Network,
     PlaybackFailureKind.Timeout, PlaybackFailureKind.Server, PlaybackFailureKind.LibraryOffline)
 
 private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
@@ -941,6 +941,7 @@ private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
     PlaybackFailureKind.LibraryOffline -> "Playback interrupted"
     PlaybackFailureKind.Unauthorized,
     PlaybackFailureKind.Forbidden -> "Playback authorization required"
+    PlaybackFailureKind.NotAllowed -> "Playback not allowed"
     PlaybackFailureKind.MissingFile, PlaybackFailureKind.InaccessibleFile,
     PlaybackFailureKind.Unavailable -> "Media unavailable"
     PlaybackFailureKind.Unknown -> "Playback unavailable"

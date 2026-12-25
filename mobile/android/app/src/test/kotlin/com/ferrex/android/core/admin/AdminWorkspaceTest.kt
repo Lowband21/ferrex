@@ -147,7 +147,7 @@ class AdminWorkspaceTest {
                 request.path == "/api/v1/users/target/roles" && request.method == "PUT" -> { assertEquals("[\"role\"]", request.body.readUtf8()); assigned.set(true); response("null") }
                 else -> MockResponse().setResponseCode(403)
             } }; server.start()
-            val model = model(server); assertTrue(model.managesUsers); assertFalse(model.canAdmin)
+            val model = model(server); assertTrue(model.allowed("users:manage_roles")); assertFalse(model.canAdmin)
             model.open("user:target"); idle(model); model.select("role"); model.saveRoles(); idle(model)
             assertTrue(assigned.get()); assertEquals("Roles saved and verified.", model.notice); assertFalse(model.error)
         }

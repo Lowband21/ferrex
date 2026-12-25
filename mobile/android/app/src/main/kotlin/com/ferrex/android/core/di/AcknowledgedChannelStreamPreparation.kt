@@ -11,6 +11,7 @@ import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.playback.FilmOpening
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PreparedPlayback
+import com.ferrex.android.core.playback.refusedFor
 import com.ferrex.android.core.playback.toHttp
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -89,7 +90,7 @@ internal class CapturedPlaybackStreamPreparation {
                     val result = response.use { reply ->
                         try {
                             if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")
-                            if (!reply.isSuccessful) return@use ApiResult.HttpError(reply.code, "Playback stream authorization refused")
+                            if (!reply.isSuccessful) return@use ApiResult.HttpError(reply.code, "Playback stream authorization refused", reply.refusedFor())
                             val body = reply.body ?: return@use ApiResult.EmptyBody
                             val bytes = body.byteStream().use { input ->
                                 val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)

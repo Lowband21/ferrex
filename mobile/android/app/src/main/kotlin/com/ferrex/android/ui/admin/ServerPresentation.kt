@@ -1,5 +1,7 @@
 package com.ferrex.android.ui.admin
 
+import com.ferrex.android.core.admin.AdminPermissions
+import com.ferrex.android.core.admin.AdminRights
 import com.ferrex.android.core.admin.ScanOrder
 import com.ferrex.android.core.admin.ServerFailure
 import com.ferrex.android.core.admin.ServerHealth
@@ -83,6 +85,13 @@ private fun number(count: Int): String =
 /** `Two things need you`. */
 internal fun needsYou(count: Int): String =
     if (count == 1) "One thing needs you" else "${number(count)} things need you"
+
+/** What the Server page has for somebody with these rights. */
+internal fun AdminPermissions.serverPage(): String = when {
+    hasAny(AdminRights.VIEWERS) -> "How it is, who is watching and what it does"
+    hasAny(AdminRights.WORK) -> "How it is and what it does"
+    else -> "Which scans are running"
+}
 
 /** The one sentence above everything else. A notice does not call for anybody. */
 internal fun ServerHealth.summary(): String {

@@ -6,12 +6,42 @@ import kotlinx.serialization.json.*
 @Serializable data class AdminIdentity(val origin: String, val userId: String, val sessionKey: String)
 @Serializable data class AdminUser(val id: String, val username: String, val display_name: String = "", val email: String? = null, val avatar_url: String? = null, val is_active: Boolean = true, val roles: List<String> = emptyList(), val session_count: Int = 0)
 @Serializable data class AdminUserPage(val users: List<AdminUser>, val total: Int, val offset: Int = 0, val limit: Int = 1000)
-@Serializable data class AdminRole(val id: String, val name: String, val description: String? = null, val permissions: List<String> = emptyList())
+@Serializable data class AdminRole(val id: String, val name: String, val description: String? = null, val permissions: List<String> = emptyList()) {
+    val admin: Boolean get() = name == "admin"
+}
 @Serializable data class AdminRoles(val roles: List<AdminRole>)
 @Serializable data class AdminPermission(val name: String, val category: String, val description: String? = null)
+/** One permission of a list is enough for that part. */
+internal object AdminRights {
+    val LIBRARIES = listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan")
+    val FOLDERS = listOf("libraries:create", "libraries:update")
+    /** How the server is, and its jobs. */
+    val WORK = listOf("server:read_settings", "server:manage_tasks")
+    val VIEWERS = listOf("server:read_settings")
+    val SERVER = LIBRARIES + WORK
+}
+/** What an account may do. The server goes by the same rules, so these pages offer nothing that it refuses. */
 @Serializable data class AdminPermissions(val user_id: String, val roles: List<AdminRole> = emptyList(), val permissions: Map<String, Boolean> = emptyMap()) {
-    fun has(name: String) = permissions[name] == true
-    val admin: Boolean get() = roles.any { it.name == "admin" } || listOf("users:read", "users:create", "users:update", "users:delete", "users:manage_roles").all(::has)
+    /** Administrators may do everything, whatever is decided for them alone. */
+    val admin: Boolean get() = roles.any { it.admin }
+    fun has(name: String) = admin || permissions[name] == true
+
+    /** One of [names] is enough. Where there is none, only administrators get through. */
+    fun hasAny(names: List<String>) = admin || names.any(::has)
+
+    /** Only administrators change, sign out or delete an administrator. */
+    fun mayTouch(account: AdminPermissions) = admin || !account.admin
+
+    /** Whether they may give [role] to an account, or take it away. There is no [account] before it is created. */
+    fun mayTurn(role: AdminRole, account: AdminPermissions?): Boolean = when {
+        account != null && !mayTouch(account) -> false
+        // Nobody takes a role from themselves.
+        account != null && account.roles.any { it.id == role.id } -> account.user_id != user_id
+        // Whoever may create accounts may create ordinary ones.
+        account == null && role.name == "user" -> true
+        // Nobody gives a right that they do not have.
+        else -> admin || !role.admin && role.permissions.all { has(it) || account?.has(it) == true }
+    }
 }
 @Serializable data class AdminContentAccess(val account_id: String, val all_libraries: Boolean, val library_ids: List<String>, val revision: Long)
 @Serializable data class AdminSession(val id: String, val user_id: String, val device_name: String? = null, val ip_address: String? = null, val last_active: Long = 0)

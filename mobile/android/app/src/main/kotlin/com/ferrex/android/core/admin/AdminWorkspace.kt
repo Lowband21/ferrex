@@ -104,9 +104,36 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         refresh()
     }
     val targetId get() = route.substringAfter(':', identity.userId)
+    /** The account of this page, once it is read. */
+    val target get() = targetPermissions?.takeIf { it.user_id == targetId }
     val canAdmin get() = permissions?.admin == true
-    val managesUsers get() = listOf("users:create", "users:update", "users:delete", "users:manage_roles").any(::allowed)
     fun allowed(permission: String) = permissions?.has(permission) == true
+    /** Whether they may see a part of the server's own page. */
+    val seesServer get() = permissions?.hasAny(AdminRights.SERVER) == true
+    val managesLibraries get() = permissions?.hasAny(AdminRights.LIBRARIES) == true
+    /** The same as [allowed], for the account of this page. */
+    fun allowedHere(permission: String) = canAdmin || allowed(permission) && target?.let { permissions?.mayTouch(it) } == true
+
+    /** Whether they may change what this page shows. */
+    val mayChange get() = when (route.substringBefore(':')) {
+        "user" -> if (targetId == "new") allowed("users:create") else allowedHere("users:update") || allowedHere("users:manage_roles")
+        "content" -> allowedHere("users:manage_roles")
+        // Administrators may do everything, and nobody takes a right from themselves.
+        "permissions" -> allowed("users:manage_roles") && targetId != identity.userId && target?.admin == false
+        "sessions" -> targetId == identity.userId || allowedHere("users:update")
+        "library" -> allowed(if (targetId == "new") "libraries:create" else "libraries:update")
+        "security" -> allowed("server:update_settings")
+        else -> true
+    }
+    /** Why they may not, once that is known. */
+    val readOnly: String? get() = when {
+        mayChange || permissions == null -> null
+        target?.admin == true -> "Only an administrator can change an administrator."
+        target == null && route.substringBefore(':') in setOf("user", "content") -> null
+        else -> "You can see this, but not change it."
+    }
+    /** An administrator has to lose that role first, whoever wants to delete the account. */
+    val mayDelete get() = allowed("users:delete") && targetId != identity.userId && target?.admin == false
     private fun execute(write: Boolean = true, block: suspend () -> Unit) {
         if (busy || !transport.isCurrent(identity)) return
         busy = true; mutating = write; notice = null; error = false
@@ -167,15 +194,15 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         when {
             page == "account" -> Unit
             // What it shows is asked for by ServerWatch, again and again.
-            page == "server" -> checkAdmin()
+            page == "server" -> requireAny(AdminRights.SERVER)
             page == "profile" -> {
                 val me = pageRequest(page, generation, "/users/me").objectValue()
                 profileDisplayName = me.text("display_name")
                 seed(page, AdminDraft(mapOf("display_name" to me.text("display_name"))))
             }
-            page == "users" -> { requireUserManagement(); requirePermission("users:read"); users = pageUsers(page, generation) }
+            page == "users" -> { requirePermission("users:read"); users = pageUsers(page, generation) }
             page.startsWith("user:") -> {
-                requireUserManagement(); users = pageUsers(page, generation)
+                requirePermission("users:read"); users = pageUsers(page, generation)
                 if (allowed("users:manage_roles")) roles = pageRead<AdminRoles>(page, generation, "/roles").roles
                 if (id == "new") seed(page, AdminDraft(mapOf("is_active" to "true")))
                 else {
@@ -185,7 +212,8 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
                 }
             }
             page.startsWith("content:") -> {
-                checkAdmin(); content = pageRead(page, generation, "/admin/users/$id/content-access")
+                requirePermission("users:read"); targetPermissions = pageRead(page, generation, "/users/$id/permissions")
+                content = pageRead(page, generation, "/admin/users/$id/content-access")
                 libraries = pageRead(page, generation, "/libraries")
                 seed(page, AdminDraft(mapOf("all_libraries" to content!!.all_libraries.toString()), content!!.library_ids.toSet(), content!!.revision))
             }
@@ -194,11 +222,14 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
                 permissionCatalogue = pageRead(page, generation, "/permissions")
             }
             page == "roles" -> { requirePermission("users:manage_roles"); roles = pageRead<AdminRoles>(page, generation, "/roles").roles }
-            page.startsWith("sessions:") -> { if (id != identity.userId) checkAdmin(); sessions = pageRead(page, generation, sessionPath(id)) }
+            page.startsWith("sessions:") -> {
+                if (id != identity.userId) { requirePermission("users:read"); targetPermissions = pageRead(page, generation, "/users/$id/permissions") }
+                sessions = pageRead(page, generation, sessionPath(id))
+            }
             page == "devices" -> { devices = pageRead(page, generation, "/auth/device/list"); trusted = pageRead(page, generation, "/auth/device/trusted") }
-            page == "libraries" -> { requirePermission("libraries:read"); libraries = pageRead(page, generation, "/libraries") }
+            page == "libraries" -> { requireAny(AdminRights.LIBRARIES); libraries = pageRead(page, generation, "/libraries") }
             page.startsWith("library:") -> {
-                requirePermission("libraries:read"); libraries = pageRead(page, generation, "/libraries")
+                requireAny(AdminRights.LIBRARIES); libraries = pageRead(page, generation, "/libraries")
                 if (id == "new") seed(page, AdminDraft(mapOf("library_type" to "Movies", "enabled" to "true", "auto_scan" to "true", "watch_for_changes" to "true", "scan_interval_minutes" to "60", "max_retry_attempts" to "3", "movie_ref_batch_size" to "250")))
                 else {
                     val l = libraries.firstOrNull { it.id == id } ?: throw AdminFailure(404, "This library no longer exists.")
@@ -206,13 +237,12 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
                 }
             }
             page.startsWith("scans:") -> { requirePermission("libraries:scan"); readScanPage(page, generation) }
-            page == "security" -> { checkAdmin(); security = pageRequest(page, generation, "/admin/security/password-policy").objectValue(); seed(page, securityDraft(security!!)) }
-            page.startsWith("folders:") -> browser = pageRead(page, generation, "/admin/media/root-browser?path=" + URLEncoder.encode(page.substringAfter(':'), "UTF-8"))
+            page == "security" -> { requirePermission("server:read_settings"); security = pageRequest(page, generation, "/admin/security/password-policy").objectValue(); seed(page, securityDraft(security!!)) }
+            page.startsWith("folders:") -> { requireAny(AdminRights.FOLDERS); browser = pageRead(page, generation, "/admin/media/root-browser?path=" + URLEncoder.encode(page.substringAfter(':'), "UTF-8")) }
         }
     }
-    private fun requireUserManagement() { if (!managesUsers) throw AdminFailure(403, "You don't have permission to manage accounts.") }
-    private fun checkAdmin() { if (!canAdmin) throw AdminFailure(403, "You don't have access to administration.") }
-    private fun requirePermission(name: String) { if (!allowed(name)) throw AdminFailure(403, "You don't have permission for this action.") }
+    private fun requireAny(names: List<String>) { if (permissions?.hasAny(names) != true) throw AdminFailure(403, "You don't have permission for this action.") }
+    private fun requirePermission(name: String) = requireAny(listOf(name))
     private fun sessionPath(id: String) = if (id == identity.userId) "/users/sessions" else "/admin/users/$id/sessions"
     fun signOutAll(onSignedOut: () -> Unit) = execute {
         transport.request(identity, "/auth/logout-everywhere", "POST")
@@ -229,7 +259,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         else { write.getOrThrow(); throw AdminFailure(null, "The saved profile differs from this draft. Your draft is retained.") }
     }
     fun saveUser(password: String) = execute {
-        requireUserManagement(); val page = route; val id = targetId; val d = drafts[page] ?: throw AdminFailure(null, "Reload this form before saving."); val creating = id == "new"
+        val page = route; val id = targetId; val d = drafts[page] ?: throw AdminFailure(null, "Reload this form before saving."); val creating = id == "new"
         requirePermission(if (creating) "users:create" else "users:update")
         val username = d.text("username").trim().lowercase()
         if (creating) {
@@ -246,11 +276,12 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         val actual = users.firstOrNull { if (creating) it.username == username else it.id == id }
         if (actual == null) { write.getOrThrow(); throw AdminFailure(null, "Couldn't confirm the saved account. Your draft is retained.") }
         targetPermissions = transport.read(identity, "/users/${actual.id}/permissions")
-        if (canAdmin) sessions = transport.read(identity, sessionPath(actual.id))
         createMatch = if (creating) actual.id else null
         pendingUser = false; saved["pendingUser"] = false
         val matches = actual.display_name == d.text("display_name") && actual.email.orEmpty() == d.text("email") && actual.avatar_url.orEmpty() == d.text("avatar_url") && actual.is_active == d.flag("is_active") && (!allowed("users:manage_roles") || (creating && d.selected.isEmpty()) || targetPermissions!!.roles.map { it.id }.toSet() == d.selected)
         if (write.isFailure) {
+            // A refusal says why. Anything else leaves open what was saved.
+            (write.exceptionOrNull() as? AdminFailure)?.takeUnless { it.uncertain }?.let { throw it }
             notice = if (password.isNotEmpty()) "Account reloaded. Password result is uncertain; enter a new password only if you want to reset it again." else "Account reloaded. Review the saved details before making another change."
             error = true
         } else if (!matches) throw AdminFailure(null, "The saved account differs from this draft. Review it before saving again.")
@@ -271,7 +302,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         forget("user:$id"); stack = listOf("account", "users"); route = "users"; saved["routes"] = ArrayList(stack); notice = "Account deleted."
     }
     fun saveContent() = execute {
-        checkAdmin(); val page = route; val d = draft(page); val id = targetId
+        requirePermission("users:manage_roles"); val page = route; val d = draft(page); val id = targetId
         val write = runCatching { transport.request(identity, "/admin/users/$id/content-access", "PUT", payload("expected_revision" to d.revision, "all_libraries" to d.flag("all_libraries"), "library_ids" to d.selected)) }
         content = transport.read(identity, "/admin/users/$id/content-access")
         if (write.isSuccess && content!!.all_libraries == d.flag("all_libraries") && (d.flag("all_libraries") || content!!.library_ids.toSet() == d.selected)) {
@@ -289,6 +320,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         if (targetPermissions!!.permissions[permission] == granted) notice = "Permission updated." else { write.getOrThrow(); throw AdminFailure(null, "Couldn't confirm this permission. Your selection is retained.") }
     }
     fun revokeSession(id: String) = execute {
+        if (targetId != identity.userId) requirePermission("users:update")
         val path = sessionPath(targetId)
         val write = runCatching { transport.request(identity, "$path/$id", "DELETE") }
         sessions = transport.read(identity, path)
@@ -361,7 +393,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
         val actual = if (creating) libraries.filter { it.name == d.text("name") && it.paths == paths && it.library_type == d.text("library_type") }.singleOrNull() else libraries.firstOrNull { it.id == id }
         if (actual == null) { write.getOrThrow(); throw AdminFailure(null, "Couldn't confirm the saved library. Your draft is retained.") }
         createMatch = actual.id.takeIf { creating }
-        if (actual.name != d.text("name") || actual.paths != paths || actual.enabled != d.flag("enabled") || actual.auto_scan != d.flag("auto_scan") || actual.watch_for_changes != d.flag("watch_for_changes") || actual.analyze_on_scan != d.flag("analyze_on_scan") || actual.scan_interval_minutes != number("scan_interval_minutes") || actual.max_retry_attempts != number("max_retry_attempts") || actual.movie_ref_batch_size != number("movie_ref_batch_size")) throw AdminFailure(null, "The saved configuration differs from this draft. Your draft is retained.")
+        if (actual.name != d.text("name") || actual.paths != paths || actual.enabled != d.flag("enabled") || actual.auto_scan != d.flag("auto_scan") || actual.watch_for_changes != d.flag("watch_for_changes") || actual.analyze_on_scan != d.flag("analyze_on_scan") || actual.scan_interval_minutes != number("scan_interval_minutes") || actual.max_retry_attempts != number("max_retry_attempts") || actual.movie_ref_batch_size != number("movie_ref_batch_size")) { write.getOrThrow(); throw AdminFailure(null, "The saved configuration differs from this draft. Your draft is retained.") }
         pendingLibrary = false; saved["pendingLibrary"] = false
         if (creating) putDraft(page, d.with("saved_id", actual.id))
         notice = if (write.isSuccess) "Library configuration saved. Start a scan when ready." else "Configuration is saved, but the library service reported a problem. Save again to retry applying it."
@@ -503,7 +535,7 @@ class AdminWorkspace internal constructor(private val saved: SavedStateHandle, v
     }
     private fun securityDraft(source: JsonObject): AdminDraft = AdminDraft(source.flatMap { (group, value) -> (value as? JsonObject).orEmpty().mapNotNull { (key, v) -> (v as? JsonPrimitive)?.let { "$group.$key" to it.content } } }.toMap())
     fun saveSecurity() = execute {
-        checkAdmin(); val original = security ?: throw AdminFailure(null, "Reload security settings first."); val d = draft("security")
+        requirePermission("server:update_settings"); val original = security ?: throw AdminFailure(null, "Reload security settings first."); val d = draft("security")
         val groups = setOf("admin_password_policy", "user_password_policy", "pin_policy", "device_trust_policy")
         val body = buildJsonObject { groups.forEach { group ->
             put(group, buildJsonObject { original[group]!!.jsonObject.forEach { (key, v) ->

@@ -36,19 +36,20 @@ internal data class ServerNeed(
 internal sealed interface ServerRemedy {
     data object LookAgain : ServerRemedy
 
-    /** It is done on this page of the console, in the browser. */
-    data class Console(val page: String, val word: String) : ServerRemedy
+    /** It is done on this page of the console, in the browser. One of [rights] opens it there. */
+    data class Console(val page: String, val word: String, val rights: List<String>) : ServerRemedy
 
     companion object {
         /** Nothing, for a remedy that this app does not know. */
         fun of(remedy: JsonObject): ServerRemedy? = when (remedy.text("do")) {
             "look_again" -> LookAgain
-            "open_setting" -> Console("settings", "Open setting")
-            "open_library" -> Console("libraries", if (remedy.text("id").isEmpty()) "Add a library" else "Open library")
-            "open_playback" -> Console("playback", "Open playback")
-            "open_jobs" -> Console("jobs", "Open jobs")
-            "open_review" -> Console("review", "Look at them")
-            "open_connections" -> Console("connections", "Open connections")
+            "open_setting" -> Console("settings", "Open setting", listOf("server:read_settings"))
+            "open_library" -> if (remedy.text("id").isEmpty()) Console("libraries", "Add a library", listOf("libraries:create"))
+                else Console("libraries", "Open library", AdminRights.LIBRARIES)
+            "open_playback" -> Console("playback", "Open playback", listOf("server:read_settings"))
+            "open_jobs" -> Console("jobs", "Open jobs", AdminRights.WORK)
+            "open_review" -> Console("review", "Look at them", listOf("libraries:scan", "libraries:update"))
+            "open_connections" -> Console("connections", "Open connections", emptyList())
             else -> null
         }
     }

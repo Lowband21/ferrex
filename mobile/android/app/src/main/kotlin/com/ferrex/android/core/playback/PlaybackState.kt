@@ -93,6 +93,8 @@ data class PlaybackFailure(
 enum class PlaybackFailureKind {
     Unauthorized,
     Forbidden,
+    /** The sign-in is fine, but the account may not play. */
+    NotAllowed,
     MissingFile,
     InaccessibleFile,
     Unavailable,
@@ -113,7 +115,7 @@ enum class PlaybackFailureKind {
 
 object PlaybackFailureMapper {
     fun fromApiResult(result: ApiResult<*>): PlaybackFailure = when (result) {
-        is ApiResult.HttpError -> fromHttpStatus(result.code, result.message)
+        is ApiResult.HttpError -> fromHttpStatus(result.code, result.message, result.mediaError)
         is ApiResult.NetworkError -> PlaybackFailure(
             kind = PlaybackFailureKind.Network,
             message = result.message.ifBlank { "Network unavailable while preparing playback." },
@@ -146,6 +148,9 @@ object PlaybackFailureMapper {
 
     private fun fromRefusal(statusCode: Int, message: String?, mediaError: String?): PlaybackFailure {
         when (mediaError) {
+            "playback-not-allowed" -> return PlaybackFailure(
+                PlaybackFailureKind.NotAllowed, "This account may not play films. An administrator of this server can allow it.",
+                httpStatusCode = statusCode, autoRetryable = false)
             "file-inaccessible" -> return PlaybackFailure(
                 PlaybackFailureKind.InaccessibleFile, "The server cannot access this media file. Check the library storage and try again.",
                 httpStatusCode = statusCode, autoRetryable = false)

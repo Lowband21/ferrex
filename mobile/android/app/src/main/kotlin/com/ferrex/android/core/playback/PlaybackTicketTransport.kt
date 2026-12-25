@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 
 private const val PLAYBACK_TAG = "PlaybackTicket"
@@ -29,6 +30,9 @@ data class PlaybackTicket(
 interface PlaybackTicketTransport {
     suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket>
 }
+
+/** Why there is no ticket for somebody whose sign-in is fine. Without it, a 403 is taken for one that has ended. */
+internal fun Response.refusedFor(): String? = header("X-Media-Error")?.lowercase().takeIf { code == 403 }
 
 class OkHttpPlaybackTicketTransport(
     private val httpClient: OkHttpClient,
@@ -52,7 +56,7 @@ class OkHttpPlaybackTicketTransport(
         try {
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext ApiResult.HttpError(response.code, response.message.ifBlank { "HTTP ${response.code}" })
+                    return@withContext ApiResult.HttpError(response.code, response.message.ifBlank { "HTTP ${response.code}" }, response.refusedFor())
                 }
 
                 val body = response.body?.string() ?: return@withContext ApiResult.EmptyBody

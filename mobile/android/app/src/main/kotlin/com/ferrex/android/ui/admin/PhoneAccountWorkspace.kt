@@ -91,8 +91,7 @@ internal fun PhoneAccountWorkspace(
     val screen = personal?.screen
     val privateDraft = remember(personal, model.route) { PersonalLibraryDraft() }
     val creating = model.route == "library:new" && privateDraft.selected
-    val canManage = !model.error && model.allowed("libraries:read") &&
-        listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan").any(model::allowed)
+    val canManage = !model.error && model.managesLibraries
     val managing = model.route == "libraries" && canManage &&
         screen?.selected?.let { it in screen.managed } == true
     val libraryBusy = (creating || managing) && screen?.busy == true
@@ -138,7 +137,7 @@ internal fun PhoneAccountWorkspace(
                     Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     TextButton(enabled = !model.busy && !libraryBusy, onClick = model::overview) { Text("Overview") }
-                    if (model.canAdmin) TextButton(enabled = !model.busy && !libraryBusy,
+                    if (model.seesServer) TextButton(enabled = !model.busy && !libraryBusy,
                         onClick = { if (model.route != "server") model.open("server") }) {
                         Text("Server")
                         ServerSign(server.calls, Modifier.padding(start = 8.dp))
@@ -156,6 +155,7 @@ internal fun PhoneAccountWorkspace(
                         managing && screen.visit.route is CatalogRoute.Sharing -> "Manage access"
                         managing -> "Library settings"
                         model.route == "account" -> model.profileDisplayName ?: state.user.displayName ?: state.user.username
+                        model.route.startsWith("user:") && model.readOnly != null -> "Account"
                         else -> accountTitle(model.route)
                     }
                     // Drafts remain model-owned; native values and selection
@@ -178,7 +178,8 @@ internal fun PhoneAccountWorkspace(
                     LaunchedEffect(model.notice, model.createMatch) {
                         if (model.notice != null || model.createMatch != null) scroll.animateScrollToItem(0)
                     }
-                    val serverPage = model.route == "server" && model.canAdmin
+                    val rights = model.permissions
+                    val serverPage = model.route == "server" && model.seesServer
                     val serverClock = if (serverPage) rememberServerClock(server) else null
                     val openConsole = rememberConsoleOpener(state.serverUrl, server)
                     val roomy = (if (expanded) policy.width - 264.dp else policy.width) >= (340 * policy.fontScale).dp
@@ -224,20 +225,24 @@ internal fun PhoneAccountWorkspace(
                                 item { AccountLink("Sessions", "Review active sign-ins") { model.open("sessions:${state.user.id}") } }
                                 if (onOpenTvAuthorization != null) item { AccountLink("Sign in to a TV", "Approve a TV on this account", onOpenTvAuthorization) }
                                 item { AccountLink("App & connection", "Display, connection and downloaded library data") { model.open("settings") } }
-                                if (model.managesUsers || model.canAdmin) {
+                                val seesUsers = model.allowed("users:read")
+                                val seesRoles = model.allowed("users:manage_roles")
+                                val seesSecurity = model.allowed("server:read_settings")
+                                if (seesUsers || seesRoles || model.seesServer) {
                                     item { SectionLabel("Administration") }
-                                    if (model.canAdmin) item("account:server") {
-                                        AccountLink("Server", if (server.calls > 0) needsYou(server.calls) else "How it is, who is watching and what it does",
+                                    if (model.seesServer) item("account:server") {
+                                        AccountLink("Server", if (server.calls > 0) needsYou(server.calls) else rights?.serverPage().orEmpty(),
                                             sign = { ServerSign(server.calls, said = false) }) { model.open("server") }
                                     }
-                                    item { AccountLink("Users", "Accounts, roles and library access") { model.open("users") } }
-                                    if (model.allowed("users:manage_roles")) item { AccountLink("Roles & permissions", "Review the permissions in each role") { model.open("roles") } }
-                                    if (model.canAdmin) item { AccountLink("Security", "Passwords, PINs and device trust") { model.open("security") } }
+                                    if (seesUsers) item { AccountLink("Users", "Accounts, roles and library access") { model.open("users") } }
+                                    if (seesRoles) item { AccountLink("Roles & permissions", "Review the permissions in each role") { model.open("roles") } }
+                                    if (seesSecurity) item { AccountLink("Security", "Passwords, PINs and device trust") { model.open("security") } }
                                 }
-                                if (listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan").any(model::allowed)) item { AccountLink("Libraries & scans", "Manage folders and scanning") { model.open("libraries") } }
+                                if (model.managesLibraries) item { AccountLink("Libraries & scans", "Manage folders and scanning") { model.open("libraries") } }
                                 item { OutlinedButton(onClick = { ask("Sign out all sessions?", "This account will be signed out on all devices.") { model.signOutAll(onSignOut) } }, modifier = Modifier.fillMaxWidth()) { Text("Sign out all sessions") } }
                             }
-                            model.route == "server" -> if (serverClock != null) serverItems(server, serverClock, consoleAddress(state.serverUrl), roomy, openConsole)
+                            model.route == "server" -> if (serverClock != null && rights != null)
+                                serverItems(server, serverClock, rights, consoleAddress(state.serverUrl), roomy, openConsole)
                             model.route == "profile" -> item {
                                 val d = model.draft()
                                 FormColumn {
@@ -288,25 +293,32 @@ internal fun PhoneAccountWorkspace(
                             model.route.startsWith("user:") -> {
                                 item("account:user-form") { UserForm(model, newPassword, { newPassword = it }, repeatPassword, { repeatPassword = it }) }
                                 if (model.targetId != "new") {
+                                    val decides = model.allowedHere("users:manage_roles")
+                                    val own = model.targetId == state.user.id
+                                    val administrator = model.target?.admin
                                     item("account:user-access") { SectionLabel("Access & sign-ins") }
-                                    if (model.canAdmin) item("account:user-libraries") { AccountLink("Library access", "Choose which libraries this account can use") { model.open("content:${model.targetId}") } }
-                                    if (model.allowed("users:manage_roles")) item("account:user-permissions") { AccountLink("Permission overrides", "Allow or deny individual permissions") { model.open("permissions:${model.targetId}") } }
-                                    if (model.canAdmin) item("account:user-sessions") { AccountLink("Active sessions", "Sign out a device") { model.open("sessions:${model.targetId}") } }
-                                    if (model.allowed("users:delete") && model.targetId != state.user.id) item("account:user-delete") { DangerButton("Delete account", !model.busy) { ask("Delete this account?", "The account and its personal data will be removed. Administrator accounts must have their admin role removed first.", model::deleteUser) } }
+                                    item("account:user-libraries") { AccountLink("Library access", if (decides) "Choose which libraries this account can use" else "Which libraries this account can use") { model.open("content:${model.targetId}") } }
+                                    if (administrator == true) item("account:user-permissions") { Text("An administrator may do everything. There are no permissions to allow or deny.") }
+                                    else if (decides && !own && administrator != null) item("account:user-permissions") { AccountLink("Permission overrides", "Allow or deny individual permissions") { model.open("permissions:${model.targetId}") } }
+                                    item("account:user-sessions") { AccountLink("Active sessions", if (own || model.allowedHere("users:update")) "Sign out a device" else "Where this account is signed in") { model.open("sessions:${model.targetId}") } }
+                                    if (model.mayDelete) item("account:user-delete") { DangerButton("Delete account", !model.busy) { ask("Delete this account?", "The account and its personal data will be removed.", model::deleteUser) } }
+                                    else if (model.canAdmin && administrator == true && !own) item("account:user-delete") { Text("To delete this account, take the administrator role away from it first.") }
                                 }
                             }
                             model.route == "roles" -> items(model.roles, key = { it.id }) { role ->
                                 FormColumn { Text(role.name.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleLarge); role.description?.let { Text(it) }; role.permissions.forEach { Text(permissionLabel(it), style = MaterialTheme.typography.bodyMedium) }; HorizontalDivider() }
                             }
                             model.route.startsWith("content:") -> {
+                                val editable = !model.busy && model.mayChange
                                 item {
                                     val d = model.draft()
-                                    Toggle("All libraries, including future libraries", d.flag("all_libraries"), { model.edit("all_libraries", it.toString()) }, !model.busy)
+                                    ReadOnly(model)
+                                    Toggle("All libraries, including future libraries", d.flag("all_libraries"), { model.edit("all_libraries", it.toString()) }, editable)
                                     if (!d.flag("all_libraries")) Text("Only selected libraries are available to this account. An empty selection allows no libraries.")
                                 }
-                                if (!model.draft().flag("all_libraries")) items(model.libraries, key = { it.id }) { library -> Toggle(library.name, library.id in model.draft().selected, { model.select(library.id) }, !model.busy) }
+                                if (!model.draft().flag("all_libraries")) items(model.libraries, key = { it.id }) { library -> Toggle(library.name, library.id in model.draft().selected, { model.select(library.id) }, editable) }
                                 val missing = model.draft().selected - model.libraries.map { it.id }.toSet()
-                                if (missing.isNotEmpty()) item { Text("${missing.size} previously selected libraries are unavailable. They stay selected until you remove them."); TextButton(onClick = { missing.forEach { model.select(it) } }) { Text("Remove unavailable selections") } }
+                                if (missing.isNotEmpty() && model.mayChange) item { Text("${missing.size} previously selected libraries are unavailable. They stay selected until you remove them."); TextButton(onClick = { missing.forEach { model.select(it) } }) { Text("Remove unavailable selections") } }
                                 if (model.conflict) item {
                                     Text("The server now allows ${if (model.content?.all_libraries == true) "all libraries" else model.libraries.filter { it.id in model.content?.library_ids.orEmpty() }.joinToString { it.name }.ifBlank { "no libraries" }}. Your selection is retained.")
                                     TextButton(onClick = { model.acceptContentRevision(true) }) { Text("Keep my selection with latest version") }
@@ -318,12 +330,13 @@ internal fun PhoneAccountWorkspace(
                                 items(model.permissionCatalogue, key = { it.name }) { permission ->
                                     val draft = permissionRows[permission.name]
                                     FormColumn {
-                                        AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.permissions?.get(permission.name) == true) "Allowed" else "Denied") { permissionRows.toggle(permission.name) }
+                                        AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.has(permission.name) == true) "Allowed" else "Denied") { permissionRows.toggle(permission.name) }
                                         if (draft.expanded) {
                                             permission.description?.let { Text(it) }
-                                            Field("Reason (optional)", draft.reason, { permissionRows.editReason(permission.name, it) }, id = "permission:${permission.name}:reason")
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", overrideExplanation(permission.name, true)) { model.overridePermission(permission.name, true, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Allow") }
+                                            if (model.mayChange) Field("Reason (optional)", draft.reason, { permissionRows.editReason(permission.name, it) }, id = "permission:${permission.name}:reason")
+                                            if (model.mayChange) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                // Nobody gives a permission that they do not have.
+                                                if (model.allowed(permission.name)) OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", overrideExplanation(permission.name, true)) { model.overridePermission(permission.name, true, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Allow") }
                                                 OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", overrideExplanation(permission.name, false)) { model.overridePermission(permission.name, false, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Deny") }
                                             }
                                             HorizontalDivider()
@@ -332,13 +345,14 @@ internal fun PhoneAccountWorkspace(
                                 }
                             }
                             model.route.startsWith("sessions:") -> {
-                                item { Text("Active sign-ins for this account. Signing out the current session returns it to sign-in.") }
+                                item { Text(if (model.mayChange) "Active sign-ins for this account. Signing out the current session returns it to sign-in." else "Active sign-ins for this account.") }
                                 if (!model.busy && !model.error && model.sessions.isEmpty()) item { Text("No active sessions.") }
                                 items(model.sessions, key = { it.id }) { session -> FormColumn {
                                     Text(session.device_name ?: "Unnamed device", style = MaterialTheme.typography.titleMedium)
                                     Text("Last active ${accountDateTime(java.util.Date(if (session.last_active < 100_000_000_000L) session.last_active * 1000 else session.last_active))}")
                                     session.ip_address?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                    OutlinedButton(onClick = { ask("Sign out this session?", "This device will need to sign in again.") { model.revokeSession(session.id) } }, enabled = !model.busy) { Text("Sign out session") }; HorizontalDivider()
+                                    if (model.mayChange) OutlinedButton(onClick = { ask("Sign out this session?", "This device will need to sign in again.") { model.revokeSession(session.id) } }, enabled = !model.busy) { Text("Sign out session") }
+                                    HorizontalDivider()
                                 } }
                             }
                             model.route == "devices" -> {
@@ -445,7 +459,7 @@ internal fun PhoneAccountWorkspace(
 
                         }
                         val page = model.route
-                        if (page == "profile" || page.startsWith("user:") || page.startsWith("library:") || page.startsWith("content:") || page == "security") item("account:save") {
+                        if (model.mayChange && (page == "profile" || page.startsWith("user:") || page.startsWith("library:") || page.startsWith("content:") || page == "security")) item("account:save") {
                             Surface(tonalElevation = 2.dp) {
                                 Box(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                                     when {
@@ -454,19 +468,18 @@ internal fun PhoneAccountWorkspace(
                                         }
                                         page.startsWith("user:") -> {
                                             val creating = model.targetId == "new"
-                                            if (!creating && !model.allowed("users:update") && model.allowed("users:manage_roles")) SaveButton("Save roles", !model.busy, model::saveRoles)
-                                            else SaveButton(if (creating) "Create account" else "Save account", !model.busy && (!creating || model.createMatch == null) && model.allowed(if (creating) "users:create" else "users:update") && model.drafts.containsKey(page) && newPassword == repeatPassword && (!creating || newPassword.isNotEmpty())) {
+                                            if (!creating && !model.allowed("users:update")) SaveButton("Save roles", !model.busy, model::saveRoles)
+                                            else SaveButton(if (creating) "Create account" else "Save account", !model.busy && (!creating || model.createMatch == null) && model.drafts.containsKey(page) && newPassword == repeatPassword && (!creating || newPassword.isNotEmpty())) {
                                                 model.saveUser(newPassword); newPassword = ""; repeatPassword = ""
                                             }
                                         }
                                         page.startsWith("library:") -> {
                                             val adding = model.targetId == "new"
-                                            val allowed = model.allowed(if (adding) "libraries:create" else "libraries:update")
                                             val ready = !creating || (!model.error && screen?.controls?.create == true &&
                                                 screen.visit.route == CatalogRoute.Create && privateDraft.name.isNotBlank() &&
                                                 privateDraft.folders.isNotEmpty())
                                             SaveButton(if (adding) "Add library" else "Save library",
-                                                allowed && ready && !model.busy && !libraryBusy && (!adding || model.createMatch == null)) {
+                                                ready && !model.busy && !libraryBusy && (!adding || model.createMatch == null)) {
                                                 if (!creating) model.saveLibrary()
                                                 else if (personal != null && screen != null && model.route == "library:new") {
                                                     personal.send(screen.visit, CatalogCommand.Create(
@@ -666,10 +679,16 @@ private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFiel
 @Composable private fun SaveButton(label: String, enabled: Boolean, onClick: () -> Unit) { Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("account.save")) { Text(label) } }
 @Composable private fun DangerButton(label: String, enabled: Boolean, onClick: () -> Unit) { OutlinedButton(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(label) } }
 
+@Composable private fun ReadOnly(model: AdminWorkspace) {
+    model.readOnly?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
 @Composable private fun UserForm(model: AdminWorkspace, password: String, onPassword: (String) -> Unit, repeat: String, onRepeat: (String) -> Unit) {
     val d = model.draft(); val creating = model.targetId == "new"
-    val editable = model.allowed(if (creating) "users:create" else "users:update")
+    val editable = if (creating) model.mayChange else model.allowedHere("users:update")
+    val setsPassword = if (creating) editable else model.canAdmin
     FormColumn {
+        ReadOnly(model)
         Field("Username", d.text("username"), { model.edit("username", it) }, enabled = creating && !model.busy)
         Field("Display name", d.text("display_name"), { model.edit("display_name", it) }, enabled = !model.busy && editable)
         Field("Email (optional)", d.text("email"), { model.edit("email", it) }, enabled = !model.busy && editable)
@@ -677,10 +696,14 @@ private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFiel
         Toggle("Account active", d.flag("is_active"), { model.edit("is_active", it.toString()) }, !model.busy && editable && model.targetId != model.identity.userId)
         if (model.allowed("users:manage_roles")) {
             SectionLabel("Roles")
-            model.roles.forEach { role -> Toggle(role.name.replaceFirstChar { it.uppercase() }, role.id in d.selected, { model.select(role.id) }, !model.busy) }
+            model.roles.forEach { role ->
+                val mayTurn = (creating || model.target != null) && model.permissions?.mayTurn(role, model.target) == true
+                // A role that they can neither give nor take away is only shown where the account has it.
+                if (mayTurn || role.id in d.selected) Toggle(role.name.replaceFirstChar { it.uppercase() }, role.id in d.selected, { model.select(role.id) }, !model.busy && mayTurn)
+            }
             if (creating && d.selected.isEmpty()) Text("The standard user role is assigned when no role is selected.")
         }
-        if (editable) {
+        if (setsPassword) {
             SectionLabel(if (creating) "Password" else "Reset password")
             if (!creating) Text("Leave blank to keep the current password. Resetting it signs out this account's sessions.")
             Field(if (creating) "Password" else "New password", password, onPassword, secret = true, enabled = !model.busy)
@@ -700,8 +723,9 @@ private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, dra
         Text(screen?.notice ?: "The server could not confirm access. Reopen Libraries to check the result.")
         return
     }
-    val editable = !model.busy && !(personalType && screen?.busy == true)
+    val editable = !model.busy && model.mayChange && !(personalType && screen?.busy == true)
     FormColumn {
+        ReadOnly(model)
         Field("Library name", if (personalType) draft.name else d.text("name"), {
             if (personalType) draft.name = it else model.edit("name", it)
         }, enabled = editable, transient = personalType)
@@ -735,22 +759,24 @@ private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, dra
             PersonalFolderFields(personal, draft)
             return@FormColumn
         }
-        Field("Folders (one per line)", d.text("paths"), { model.edit("paths", it) }, multiline = true, enabled = !model.busy)
-        if (model.canAdmin) TextButton(onClick = { model.open("folders:") }) { Text("Browse server folders") }
-        Toggle("Library enabled", d.flag("enabled"), { model.edit("enabled", it.toString()) }, !model.busy)
-        Toggle("Scan automatically", d.flag("auto_scan"), { model.edit("auto_scan", it.toString()) }, !model.busy)
-        Toggle("Watch folders for changes", d.flag("watch_for_changes"), { model.edit("watch_for_changes", it.toString()) }, !model.busy)
-        Toggle("Analyze media while scanning", d.flag("analyze_on_scan"), { model.edit("analyze_on_scan", it.toString()) }, !model.busy)
-        Field("Scan interval (minutes)", d.text("scan_interval_minutes"), { model.edit("scan_interval_minutes", it) }, enabled = !model.busy, numeric = true)
-        Field("Retry attempts", d.text("max_retry_attempts"), { model.edit("max_retry_attempts", it) }, enabled = !model.busy, numeric = true)
-        Field("Movies per scan batch", d.text("movie_ref_batch_size"), { model.edit("movie_ref_batch_size", it) }, enabled = !model.busy, numeric = true)
+        Field("Folders (one per line)", d.text("paths"), { model.edit("paths", it) }, multiline = true, enabled = editable)
+        if (model.mayChange) TextButton(onClick = { model.open("folders:") }, enabled = editable) { Text("Browse server folders") }
+        Toggle("Library enabled", d.flag("enabled"), { model.edit("enabled", it.toString()) }, editable)
+        Toggle("Scan automatically", d.flag("auto_scan"), { model.edit("auto_scan", it.toString()) }, editable)
+        Toggle("Watch folders for changes", d.flag("watch_for_changes"), { model.edit("watch_for_changes", it.toString()) }, editable)
+        Toggle("Analyze media while scanning", d.flag("analyze_on_scan"), { model.edit("analyze_on_scan", it.toString()) }, editable)
+        Field("Scan interval (minutes)", d.text("scan_interval_minutes"), { model.edit("scan_interval_minutes", it) }, enabled = editable, numeric = true)
+        Field("Retry attempts", d.text("max_retry_attempts"), { model.edit("max_retry_attempts", it) }, enabled = editable, numeric = true)
+        Field("Movies per scan batch", d.text("movie_ref_batch_size"), { model.edit("movie_ref_batch_size", it) }, enabled = editable, numeric = true)
     }
 }
 
 @Composable private fun SecurityForm(model: AdminWorkspace) {
     val groups = linkedMapOf("admin_password_policy" to "Administrator passwords", "user_password_policy" to "User passwords", "pin_policy" to "PIN security", "device_trust_policy" to "Remembered devices")
     val labels = mapOf("enforce" to "Enforce password rules", "min_length" to "Minimum length", "max_length" to "Maximum length", "require_uppercase" to "Require an uppercase letter", "require_lowercase" to "Require a lowercase letter", "require_number" to "Require a number", "require_special" to "Require a special character", "require_numeric" to "Numbers only", "reject_repeated_digits" to "Reject repeated digits", "max_consecutive_identical" to "Maximum identical digits in a row", "reject_sequential_digits" to "Reject sequential digits", "remember_device_default" to "Remember devices by default", "trust_duration_days" to "Trust duration (days)", "pin_max_attempts" to "PIN attempts before lockout", "pin_lockout_minutes" to "PIN lockout (minutes)", "admin_pin_unlock_enabled" to "Administrator PIN unlock")
+    val editable = !model.busy && model.mayChange
     FormColumn {
+        ReadOnly(model)
         groups.forEach { (group, label) ->
             val settings = model.security?.get(group) as? JsonObject
             if (settings != null) {
@@ -760,8 +786,8 @@ private fun LibraryForm(model: AdminWorkspace, personal: PersonalLibraries?, dra
                     if (primitive != null && (primitive.booleanOrNull != null || primitive.intOrNull != null)) {
                         val field = "$group.$key"
                         if (key == "admin_pin_unlock_enabled") Text("Administrator actions always require a password.")
-                        else if (primitive.booleanOrNull != null) Toggle(labels[key] ?: permissionLabel(key), model.draft().flag(field), { model.edit(field, it.toString()) }, !model.busy && key != "require_numeric")
-                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy, numeric = true, id = field)
+                        else if (primitive.booleanOrNull != null) Toggle(labels[key] ?: permissionLabel(key), model.draft().flag(field), { model.edit(field, it.toString()) }, editable && key != "require_numeric")
+                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = editable, numeric = true, id = field)
                     }
                 }
             }
