@@ -7,6 +7,7 @@
 use crate::{
     ask::{Answer, Ask, Method, Request, Trouble, done, read},
     backup::{self, Backups},
+    changes::ChangesDesk,
     clock::Clock,
     day::{self, Day},
     health::{self, Health},
@@ -65,6 +66,8 @@ pub struct Console {
     pub log: LogDesk,
     /// Everybody with an account.
     pub people: Option<People>,
+    /// What people changed.
+    pub changes: ChangesDesk,
     /// Every library.
     pub libraries: Option<Libraries>,
     /// Files whose match is missing or doubtful.
@@ -338,6 +341,10 @@ impl Console {
                     self.say(told.text, told.wrong);
                 }
                 return requests;
+            }
+            Ask::Changes(number) => {
+                self.changes.turn(*number, read(answer));
+                None
             }
             Ask::Viewing(number) => {
                 self.viewing.turn(*number, read::<History>(answer));

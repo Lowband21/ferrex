@@ -9,6 +9,7 @@ use crate::{
     activity,
     ask::{Answer, Ask, Method, Request, done, read},
     backup,
+    changes::Area,
     clock::Clock,
     console::Console,
     health::{self, Need, Weight},
@@ -57,6 +58,8 @@ pub enum Subject {
     Account(Uuid),
     /// A library, by its id.
     Library(Uuid),
+    /// Something that was changed, by its id.
+    Change(Uuid),
 }
 
 /// What the menu says about a page.
@@ -200,6 +203,12 @@ pub enum Message {
     FindTitle,
     /// Decides about everything that is picked.
     Decide(Verdict),
+    /// Shows what one person changed, by what they sign in as, or everybody.
+    ChangesOf(Option<String>),
+    /// Shows changes of one kind.
+    ChangesOn(Area),
+    /// Goes further back in what was changed.
+    OlderChanges,
     /// Shows when films and series with these words were watched.
     FindWatched(String),
     /// Shows the lines of the log with these words.
@@ -440,6 +449,18 @@ impl Desk {
             Message::TypeTitle(text) => self.console.review.type_find(text),
             Message::FindTitle => self.console.review.search(),
             Message::Decide(verdict) => self.console.review.decide(verdict),
+            Message::ChangesOf(person) => {
+                self.subject = None;
+                let area = self.console.changes.area();
+                self.console.changes.look_for(person, area)
+            }
+            Message::ChangesOn(area) => {
+                self.subject = None;
+                let person = self.console.changes.person();
+                let person = person.map(str::to_owned);
+                self.console.changes.look_for(person, area)
+            }
+            Message::OlderChanges => self.console.changes.go_back(),
             Message::FindWatched(title) => {
                 let mut requests = self.open(Page::Activity);
                 self.tab = Tab::History;
@@ -832,6 +853,11 @@ impl Desk {
                 viewing.look_for(person, title)
             }
             Tab::Statistics => Vec::new(),
+            Tab::Changes => {
+                let changes = &mut self.console.changes;
+                let person = changes.person().map(str::to_owned);
+                return changes.look_for(person, changes.area());
+            }
             _ => return Vec::new(),
         };
         // Both show who watches.

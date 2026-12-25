@@ -11,8 +11,8 @@ use ferrex_console::{
     page::Page,
     people::Edit,
     sample::{
-        answer, coverage, devices, history, jobs, key, libraries, news, people,
-        place, poster, reply, settings, statistics,
+        answer, changes, coverage, devices, history, jobs, key, libraries,
+        news, people, place, poster, reply, settings, statistics,
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
@@ -205,6 +205,11 @@ fn every_page_can_be_drawn() {
     keep("people-new", &desk, &kit, usual);
     act(&mut desk, Do::Tab(Tab::Rules));
     keep("people-rules", &desk, &kit, usual);
+    act(&mut desk, Do::Tab(Tab::Changes));
+    act(&mut desk, Do::Answered(Ask::Changes(1), ok(&changes())));
+    let first = changes().changes.remove(0).id;
+    act(&mut desk, Do::Look(Subject::Change(first)));
+    keep("people-changes", &desk, &kit, usual);
 
     for page in [Page::Metadata, Page::Network] {
         act(&mut desk, Do::Open(page));

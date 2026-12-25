@@ -71,6 +71,8 @@ pub enum Ask {
     LogPage(u64),
     /// Everybody with an account.
     People,
+    /// What people changed. The number tells a new question from an older one.
+    Changes(u64),
     /// To save an account or a library that somebody wrote about. The number
     /// tells the forms apart.
     Form(u64),

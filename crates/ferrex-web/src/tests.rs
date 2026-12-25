@@ -10,8 +10,8 @@ use ferrex_console::{
     page::{MENU, Page},
     question::Question,
     sample::{
-        answer, coverage, devices, history, jobs, key, libraries, news, place,
-        settle,
+        answer, changes, coverage, devices, history, jobs, key, libraries,
+        news, place, settle,
     },
 };
 
@@ -150,6 +150,22 @@ fn a_file_is_compared_with_the_titles_it_could_be() {
     shows(
         &draw(more.to_vec()),
         &["2 files", "Nothing fits well", "Ignore"],
+    );
+}
+
+#[test]
+fn a_change_says_who_made_it_and_what_was_different() {
+    let first = changes().changes.remove(0).id;
+    let drawn = draw(vec![
+        Message::Open(Page::People),
+        Message::Tab(Tab::Changes),
+        Message::Answered(Ask::Changes(1), Ok((200, answer(&changes())))),
+        Message::Look(Subject::Change(first)),
+    ]);
+    shows(&drawn, &["Changed the library Films", "The server itself"]);
+    shows(
+        &drawn,
+        &["/mnt/media/films, /mnt/archive/films", "Show older"],
     );
 }
 

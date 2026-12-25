@@ -26,11 +26,19 @@ use crate::{
 };
 use chrono::DateTime;
 use ferrex_api_types::api::{
-    routes::v1::{admin::playback, images},
-    types::playback::{
-        ConversionLimits, ConverterStatus, CoverageReason, PlaybackActivity,
-        PlaybackCoverage, PlaybackDevice, UnplayableFile, Watching,
-        WatchingKey,
+    routes::v1::{
+        admin::{self, playback},
+        images,
+    },
+    types::{
+        playback::{
+            ConversionLimits, ConverterStatus, CoverageReason,
+            PlaybackActivity, PlaybackCoverage, PlaybackDevice, UnplayableFile,
+            Watching, WatchingKey,
+        },
+        server_changes::{
+            ChangeActor, ChangeTarget, ServerChange, ServerChangesPage,
+        },
     },
 };
 use ferrex_model::playback::plan::ReasonKind;
@@ -865,6 +873,55 @@ pub fn effect() -> Effect {
     }
 }
 
+/// What Anna and the server changed.
+pub fn changes() -> ServerChangesPage {
+    let change = |id: u128, day: u32, action: &str, summary: &str| {
+        let at = format!("2026-12-{day:02}T18:10:00Z");
+        ServerChange {
+            id: Uuid::from_u128(id),
+            changed_at: at.parse().unwrap_or_default(),
+            actor: Some(ChangeActor {
+                id: Some(Uuid::from_u128(1)),
+                name: "anna".into(),
+            }),
+            address: Some("192.168.1.20".into()),
+            device: Some("Desk".into()),
+            action: action.into(),
+            target: ChangeTarget {
+                kind: action.split('.').next().unwrap_or_default().into(),
+                id: None,
+                name: None,
+            },
+            summary: summary.into(),
+            before: None,
+            after: None,
+            withheld: false,
+        }
+    };
+    let folders =
+        |folders: &[&str]| Some(serde_json::json!({ "folders": folders }));
+    let films = "Changed the library Films";
+    let backup = "Made a backup before an update";
+    ServerChangesPage {
+        changes: vec![
+            ServerChange {
+                before: folders(&["/mnt/media/films"]),
+                after: folders(&["/mnt/media/films", "/mnt/archive/films"]),
+                ..change(1, 25, "library.update", films)
+            },
+            change(2, 24, "user.create", "Created the account clara"),
+            change(3, 24, "playback.stop", "Stopped Arrival for Ben"),
+            ServerChange {
+                actor: None,
+                address: None,
+                device: None,
+                ..change(4, 22, "backup.create", backup)
+            },
+        ],
+        next_cursor: Some("older".into()),
+    }
+}
+
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -984,6 +1041,7 @@ pub fn answers() -> Vec<(String, String)> {
         (day::DAY, answer(&day())),
         (backup::BACKUPS, answer(&backups())),
         (jobs::JOBS, answer(&jobs())),
+        (admin::CHANGES, answer(&changes())),
         (viewing::HISTORY, answer(&history())),
         (viewing::STATISTICS, answer(&statistics())),
         (review::REVIEW, answer(&review())),

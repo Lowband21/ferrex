@@ -46,6 +46,8 @@ pub enum Tab {
     Accounts,
     /// How people sign in.
     Rules,
+    /// What people changed on the server.
+    Changes,
     /// Every library.
     Libraries,
     /// How folders are looked after.
@@ -61,6 +63,7 @@ impl Tab {
             Self::Statistics => "Statistics",
             Self::Accounts => "Accounts",
             Self::Rules => "Sign-in rules",
+            Self::Changes => "Changes",
             Self::Libraries => "Libraries",
             Self::Scanning => "Folders and scanning",
         }
@@ -150,7 +153,7 @@ impl Page {
         match self {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
             Self::Libraries => &[Tab::Libraries, Tab::Scanning],
-            Self::People => &[Tab::Accounts, Tab::Rules],
+            Self::People => &[Tab::Accounts, Tab::Rules, Tab::Changes],
             _ => &[],
         }
     }

@@ -3,6 +3,7 @@
 
 mod activity;
 mod backups;
+mod changes;
 mod found;
 mod jobs;
 mod libraries;
@@ -160,6 +161,9 @@ fn of(page: Page, bench: Bench) -> Parts {
         Page::Backups => backups::view(bench),
         Page::People if bench.desk.read().tab == Tab::Accounts => {
             people::view(bench)
+        }
+        Page::People if bench.desk.read().tab == Tab::Changes => {
+            changes::view(bench)
         }
         Page::Libraries if bench.desk.read().tab == Tab::Libraries => {
             libraries::view(bench)
