@@ -6,6 +6,7 @@
 //! responsible for mailbox state, outstanding-job admission, and throttling.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt::{self, Display};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -116,7 +117,42 @@ pub struct ScanWorkPlan {
     pub requests: Vec<EnqueueRequest>,
     pub skipped_entries: usize,
     pub dropped_events: usize,
-    pub errors: Vec<String>,
+    pub errors: Vec<PlanningError>,
+}
+
+/// A place that could not be planned, although it should have been.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlanningError {
+    pub path: String,
+    /// Stable, for everything that does not read the message.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl PlanningError {
+    /// The folder, or an entry in it, could not be read.
+    pub(super) fn unreadable(path: impl Display, error: impl Display) -> Self {
+        Self {
+            path: path.to_string(),
+            code: "folder_unreadable",
+            message: error.to_string(),
+        }
+    }
+
+    /// The scanner does not look at folders in this place.
+    pub(super) fn misplaced(path: impl Display, error: impl Display) -> Self {
+        Self {
+            path: path.to_string(),
+            code: "folder_not_scannable",
+            message: error.to_string(),
+        }
+    }
+}
+
+impl Display for PlanningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
 }
 
 impl ScanWorkPlan {
@@ -168,7 +204,7 @@ struct RootFolderEnumeration {
     folders: Vec<RootFolderPlanEntry>,
     readable_roots: Vec<String>,
     skipped_entries: usize,
-    errors: Vec<String>,
+    errors: Vec<PlanningError>,
 }
 
 /// Plan folder scans for a library start command.
@@ -324,9 +360,8 @@ pub async fn plan_fs_event_burst(
         ) {
             Ok(context) => context,
             Err(err) => {
-                plan.errors.push(format!(
-                    "skipping watcher target {folder_path_norm}: {err}"
-                ));
+                plan.errors
+                    .push(PlanningError::misplaced(folder_path_norm, err));
                 continue;
             }
         };
@@ -468,10 +503,6 @@ async fn enumerate_first_level_folders(
             Ok(rd) => rd,
             Err(err) => {
                 enumeration.skipped_entries += 1;
-                let message = format!(
-                    "failed to enumerate root {}: {err}",
-                    root.path_norm
-                );
                 warn!(
                     target: "scan::planning",
                     root_id = root.root_id,
@@ -479,7 +510,9 @@ async fn enumerate_first_level_folders(
                     error = %err,
                     "skipping directory due to read_dir error"
                 );
-                enumeration.errors.push(message);
+                enumeration
+                    .errors
+                    .push(PlanningError::unreadable(&root.path_norm, err));
                 continue;
             }
         };
@@ -495,10 +528,6 @@ async fn enumerate_first_level_folders(
                 Ok(None) => break,
                 Err(err) => {
                     enumeration.skipped_entries += 1;
-                    let message = format!(
-                        "failed to read entry under {}: {err}",
-                        root.path_norm
-                    );
                     warn!(
                         target: "scan::planning",
                         root_id = root.root_id,
@@ -506,7 +535,9 @@ async fn enumerate_first_level_folders(
                         error = %err,
                         "skipping entry due to read_dir error"
                     );
-                    enumeration.errors.push(message);
+                    enumeration
+                        .errors
+                        .push(PlanningError::unreadable(&root.path_norm, err));
                     continue;
                 }
             };
@@ -530,10 +561,6 @@ async fn enumerate_first_level_folders(
                 Ok(_) => {}
                 Err(err) => {
                     enumeration.skipped_entries += 1;
-                    let message = format!(
-                        "failed to read metadata for {}: {err}",
-                        entry.path().display()
-                    );
                     warn!(
                         target: "scan::planning",
                         root_id = root.root_id,
@@ -541,7 +568,10 @@ async fn enumerate_first_level_folders(
                         error = %err,
                         "skipping entry due to metadata error"
                     );
-                    enumeration.errors.push(message);
+                    enumeration.errors.push(PlanningError::unreadable(
+                        entry.path().display(),
+                        err,
+                    ));
                 }
             }
         }

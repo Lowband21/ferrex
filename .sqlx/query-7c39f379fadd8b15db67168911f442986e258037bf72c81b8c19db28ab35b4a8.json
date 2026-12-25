@@ -1,0 +1,130 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                scan_id,\n                library_id,\n                mode as \"mode!\",\n                correlation_id,\n                status as \"status!\",\n                completed_items,\n                total_items,\n                validated_items,\n                known_unchanged_items,\n                skipped_items,\n                dead_lettered_items,\n                retrying_items,\n                current_path,\n                last_error,\n                reason_details,\n                repeats,\n                sequence,\n                started_at,\n                terminal_at as \"terminal_at!\"\n            FROM library_scan_runs\n            WHERE scan_id = $1 AND terminal_at IS NOT NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scan_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "mode!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "correlation_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "status!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "completed_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "total_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "validated_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "known_unchanged_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "skipped_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "dead_lettered_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "retrying_items",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "current_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "last_error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "reason_details",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 15,
+        "name": "repeats",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 16,
+        "name": "sequence",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 17,
+        "name": "started_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 18,
+        "name": "terminal_at!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7c39f379fadd8b15db67168911f442986e258037bf72c81b8c19db28ab35b4a8"
+}

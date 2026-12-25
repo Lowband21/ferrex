@@ -21,7 +21,9 @@ use crate::domain::scan::orchestration::job::{
 use crate::domain::scan::orchestration::scan_cursor::{
     ScanCursor, ScanCursorRepository, normalize_path,
 };
-use crate::domain::scan::orchestration::work_planning::folder_scan_enqueue_request;
+use crate::domain::scan::orchestration::work_planning::{
+    PlanningError, folder_scan_enqueue_request,
+};
 use crate::error::{MediaError, Result};
 use crate::types::{ids::LibraryId, library::LibraryType};
 
@@ -117,7 +119,7 @@ pub struct MaintenancePlan {
     pub root_discovery_truncated: bool,
     /// Number of eligible root folders deferred to a later planning pass.
     pub deferred_root_entries: usize,
-    pub errors: Vec<String>,
+    pub errors: Vec<PlanningError>,
 }
 
 impl MaintenancePlan {
@@ -225,12 +227,18 @@ pub async fn plan_maintenance_sweep_from_summaries(
         if !planned_paths.insert(folder_path_norm.clone()) {
             continue;
         }
-        match maintenance_request(input.library, folder_path_norm, input.now) {
+        match maintenance_request(
+            input.library,
+            folder_path_norm.clone(),
+            input.now,
+        ) {
             Ok(request) => {
                 plan.new_root_folder_count += 1;
                 plan.requests.push(request);
             }
-            Err(err) => plan.errors.push(err.to_string()),
+            Err(err) => plan
+                .errors
+                .push(PlanningError::misplaced(folder_path_norm, err)),
         }
     }
 
@@ -258,9 +266,9 @@ pub async fn plan_maintenance_sweep_from_summaries(
                 input.now,
             ) {
                 Ok(request) => plan.requests.push(request),
-                Err(err) => plan.errors.push(format!(
-                    "skipping stale cursor {}: {err}",
-                    cursor.folder_path_norm
+                Err(err) => plan.errors.push(PlanningError::misplaced(
+                    cursor.folder_path_norm,
+                    err,
                 )),
             }
         }
@@ -403,7 +411,7 @@ struct RootDiscovery {
     skipped_entries: usize,
     truncated: bool,
     deferred_entries: usize,
-    errors: Vec<String>,
+    errors: Vec<PlanningError>,
 }
 
 async fn discover_new_root_folders(
@@ -418,10 +426,9 @@ async fn discover_new_root_folders(
         let root_norm = match normalize_path(root) {
             Ok(path) => path,
             Err(err) => {
-                discovery.errors.push(format!(
-                    "failed to normalize root {}: {err}",
-                    root.display()
-                ));
+                discovery
+                    .errors
+                    .push(PlanningError::unreadable(root.display(), err));
                 continue;
             }
         };
@@ -429,9 +436,9 @@ async fn discover_new_root_folders(
         let mut rd = match fs::read_dir(&root_norm).await {
             Ok(rd) => rd,
             Err(err) => {
-                discovery.errors.push(format!(
-                    "failed to enumerate root {root_norm}: {err}"
-                ));
+                discovery
+                    .errors
+                    .push(PlanningError::unreadable(&root_norm, err));
                 continue;
             }
         };
@@ -442,9 +449,9 @@ async fn discover_new_root_folders(
                 Ok(None) => break,
                 Err(err) => {
                     discovery.skipped_entries += 1;
-                    discovery.errors.push(format!(
-                        "failed to read entry under {root_norm}: {err}"
-                    ));
+                    discovery
+                        .errors
+                        .push(PlanningError::unreadable(&root_norm, err));
                     continue;
                 }
             };
@@ -459,9 +466,9 @@ async fn discover_new_root_folders(
                 Ok(file_type) => file_type,
                 Err(err) => {
                     discovery.skipped_entries += 1;
-                    discovery.errors.push(format!(
-                        "failed to read file type for {}: {err}",
-                        entry.path().display()
+                    discovery.errors.push(PlanningError::unreadable(
+                        entry.path().display(),
+                        err,
                     ));
                     continue;
                 }
@@ -487,9 +494,9 @@ async fn discover_new_root_folders(
                 Ok(path) => path,
                 Err(err) => {
                     discovery.skipped_entries += 1;
-                    discovery.errors.push(format!(
-                        "failed to normalize root child {}: {err}",
-                        entry.path().display()
+                    discovery.errors.push(PlanningError::unreadable(
+                        entry.path().display(),
+                        err,
                     ));
                     continue;
                 }

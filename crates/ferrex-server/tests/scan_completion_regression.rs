@@ -375,8 +375,9 @@ async fn wait_for_history(
     let started = Instant::now();
     loop {
         if let Some(entry) = scan_control
-            .history(25)
-            .await
+            .history(25, None)
+            .await?
+            .history
             .into_iter()
             .find(|entry| entry.scan_id == scan_id)
         {

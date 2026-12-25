@@ -22,7 +22,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -32,7 +31,7 @@ use super::{
     lease::JobLease,
     persistence::{PostgresQueueService, lock_job_lineage},
     scan_cursor::ScanCursorId,
-    scan_run::LibraryScanRunProgressUpdate,
+    scan_run::{ScanRunOutcome, store_outcome},
 };
 use crate::{
     database::repositories::transaction_retry::{
@@ -41,15 +40,6 @@ use crate::{
     error::Result,
     types::LibraryId,
 };
-
-/// A run to cancel, with what it had counted so far.
-#[derive(Clone, Debug)]
-pub struct RunCancellation {
-    pub library_id: LibraryId,
-    pub progress: LibraryScanRunProgressUpdate,
-    pub cancelled_at: DateTime<Utc>,
-    pub reason: String,
-}
 
 /// A job that left the queue because its last run was cancelled.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,19 +53,20 @@ pub struct RemovedJob {
 }
 
 impl PostgresQueueService {
-    /// Cancel a run and empty its queue in one transaction. `None` means that
-    /// the run had already ended.
+    /// Cancel a run and empty its queue in one transaction. `outcome` holds
+    /// what the run came to until then. `None` means that it had already ended.
     pub async fn cancel_run(
         &self,
-        cancellation: RunCancellation,
+        library_id: LibraryId,
+        outcome: ScanRunOutcome,
     ) -> Result<Option<Vec<RemovedJob>>> {
         retry_transaction(
             self.pool(),
             TransactionIsolation::ReadCommitted,
             "scan_cancel_retry",
             |tx| {
-                let cancellation = cancellation.clone();
-                Box::pin(async move { cancel(tx, &cancellation).await })
+                let outcome = outcome.clone();
+                Box::pin(async move { cancel(tx, library_id, outcome).await })
             },
         )
         .await
@@ -84,10 +75,10 @@ impl PostgresQueueService {
 
 async fn cancel(
     connection: &mut PgConnection,
-    cancellation: &RunCancellation,
+    library: LibraryId,
+    outcome: ScanRunOutcome,
 ) -> Result<Option<Vec<RemovedJob>>> {
-    let library_id = cancellation.library_id.to_uuid();
-    let progress = &cancellation.progress;
+    let library_id = library.to_uuid();
 
     // Seeding a very large library can keep the lineage lock for longer than
     // the usual limit for one statement.
@@ -96,40 +87,10 @@ async fn cancel(
         .await?;
     lock_job_lineage(connection, library_id).await?;
 
-    let Some(correlation_id) = sqlx::query_scalar!(
-        r#"
-        UPDATE library_scan_runs
-        SET status = 'canceled',
-            terminal_at = $3,
-            last_error = $4,
-            completed_items = $5,
-            total_items = $6,
-            retrying_items = $7,
-            dead_lettered_items = $8,
-            current_path = $9,
-            sequence = GREATEST(sequence, $10),
-            updated_at = NOW()
-        WHERE scan_id = $1
-          AND library_id = $2
-          AND status::text IN ('pending','running','paused')
-        RETURNING correlation_id
-        "#,
-        progress.scan_id,
-        library_id,
-        cancellation.cancelled_at,
-        cancellation.reason,
-        count(progress.completed_items),
-        count(progress.total_items),
-        count(progress.retrying_items),
-        count(progress.dead_lettered_items),
-        progress.current_path,
-        count(progress.sequence),
-    )
-    .fetch_optional(&mut *connection)
-    .await?
-    else {
+    let Some(run) = store_outcome(connection, outcome).await? else {
         return Ok(None);
     };
+    let correlation_id = run.correlation_id;
 
     // An owner without a run row is background work: a scheduled sweep or a
     // file change. Only a run that has ended no longer needs its jobs.
@@ -213,7 +174,7 @@ async fn cancel(
         .iter()
         .map(|job| (job.kind, job.dedupe_key.as_str()))
         .collect();
-    reopen_unfinished(connection, cancellation.library_id, &subjects).await?;
+    reopen_unfinished(connection, library, &subjects).await?;
     mark_transcripts_cancelled(connection, library_id, &subjects).await?;
 
     Ok(Some(removed))
@@ -412,8 +373,4 @@ async fn mark_transcripts_cancelled(
     .execute(connection)
     .await?;
     Ok(())
-}
-
-fn count(value: u64) -> i64 {
-    i64::try_from(value).unwrap_or(i64::MAX)
 }

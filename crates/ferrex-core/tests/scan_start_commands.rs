@@ -4,7 +4,7 @@ use ferrex_core::{
     api::types::{ScanLifecycleStatus, ScanRunMode, ScanStartDisposition},
     domain::scan::orchestration::{
         NewLibraryScanRun, NewScanStartCommand, PostgresScanRunRepository,
-        ScanRunRepository,
+        ScanRunOutcome, ScanRunRepository,
     },
     error::MediaError,
     types::LibraryId,
@@ -74,12 +74,11 @@ async fn lost_ack_of_reused_start_reconciles_original_admission_after_terminal_a
     assert_eq!(ack.disposition, ScanStartDisposition::Reused);
     assert_ne!(intent.command_id, ack.scan_id);
     drop(admitted); // No client acknowledgement is retained.
-    repo.mark_terminal(
+    repo.mark_terminal(ScanRunOutcome::new(
         original.scan_id,
         ScanLifecycleStatus::Completed,
         chrono::Utc::now(),
-        None,
-    )
+    ))
     .await
     .unwrap()
     .unwrap();
@@ -293,12 +292,14 @@ async fn active_reads_are_library_scoped_and_disabled_libraries_still_reconcile(
     let rows = repo.list_active_for_library(a).await.unwrap();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.library_id == a && r.is_active()));
-    repo.mark_terminal(
-        admitted.record.run.scan_id,
-        ScanLifecycleStatus::Failed,
-        chrono::Utc::now(),
-        Some("controlled seed failure".into()),
-    )
+    repo.mark_terminal(ScanRunOutcome {
+        last_error: Some("controlled seed failure".into()),
+        ..ScanRunOutcome::new(
+            admitted.record.run.scan_id,
+            ScanLifecycleStatus::Failed,
+            chrono::Utc::now(),
+        )
+    })
     .await
     .unwrap()
     .unwrap();

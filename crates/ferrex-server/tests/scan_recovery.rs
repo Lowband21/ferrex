@@ -6,7 +6,9 @@ use axum_test::TestServer;
 use ferrex_core::{
     api::routes::v1,
     api::types::{ScanLifecycleStatus, ScanRunMode},
-    domain::scan::orchestration::{NewScanStartCommand, ScanRunRepository},
+    domain::scan::orchestration::{
+        NewScanStartCommand, ScanRunOutcome, ScanRunRepository,
+    },
     types::LibraryId,
 };
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
@@ -113,15 +115,21 @@ async fn durable_lookup_and_receipt_replay_work_without_any_runtime_history_or_d
     state
         .unit_of_work()
         .scan_runs
-        .mark_terminal(
+        .mark_terminal(ScanRunOutcome::new(
             scan_id,
             ScanLifecycleStatus::Completed,
             chrono::Utc::now(),
-            None,
-        )
+        ))
         .await?
         .unwrap();
-    assert!(state.scan_control().history(256).await.is_empty());
+    let history = server
+        .get(v1::scan::HISTORY)
+        .add_header("authorization", auth.as_str())
+        .await;
+    history.assert_status_ok();
+    let history = history.json::<Value>();
+    assert_eq!(history["data"]["count"], 1);
+    assert_eq!(history["data"]["history"][0]["scan_id"], json!(scan_id));
     let point = server
         .get(&format!("{}/scans/{scan_id}", base(lib)))
         .add_header("authorization", auth.as_str())

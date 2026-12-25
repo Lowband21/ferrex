@@ -20,7 +20,8 @@
 //!   scan-unit shapes, dispatch pipeline, media delta reconciliation, and series
 //!   dependency gates.
 //! - `events`, `correlation`, and `scan_run` carry domain events, correlation
-//!   continuity, and durable scan-run progress read models.
+//!   continuity, and durable scan-run progress and history read models.
+//!   `scan_sweep` puts scheduled sweeps into that history.
 //!
 //! # Facade invariants
 //!
@@ -52,6 +53,7 @@ pub mod run_cancellation;
 pub mod runtime;
 pub mod scan_cursor;
 pub mod scan_run;
+pub mod scan_sweep;
 pub mod scheduler;
 pub mod series;
 pub mod series_state;
@@ -116,7 +118,7 @@ pub use queue::{
     QueueInstrumentation, QueueService, QueueSnapshot, QueueSnapshotEntry,
     QueueTransitionOutcome, ReadyQueueCount,
 };
-pub use run_cancellation::{RemovedJob, RunCancellation};
+pub use run_cancellation::RemovedJob;
 pub use runtime::{
     InProcJobEventBus, JobEventStream, LibraryActorHandle,
     LibraryCommandExecutor, OrchestratorCommand, OrchestratorRuntime,
@@ -127,11 +129,13 @@ pub use scan_cursor::{
     compute_listing_hash, diff_cursor, normalize_path,
 };
 pub use scan_run::{
-    LibraryScanRun, LibraryScanRunGetOrCreate, LibraryScanRunProgressUpdate,
-    NewLibraryScanRun, NewScanStartCommand, PostgresScanRunRepository,
-    ScanRunRepository, ScanStartCommandAdmission, ScanStartCommandReceipt,
-    ScanStartCommandRecord,
+    FinishedScanRun, FinishedScanRunPage, LibraryScanRun,
+    LibraryScanRunGetOrCreate, LibraryScanRunProgressUpdate, NewLibraryScanRun,
+    NewScanStartCommand, PostgresScanRunRepository, ScanRunCounts,
+    ScanRunOutcome, ScanRunRepository, ScanStartCommandAdmission,
+    ScanStartCommandReceipt, ScanStartCommandRecord,
 };
+pub use scan_sweep::{ActiveSweep, ScanSweepLog};
 pub use scheduler::{
     ReadyCountEntry, SchedulingReservation, WeightedFairScheduler,
 };
@@ -147,8 +151,9 @@ pub use series_state::{
     SeriesScanState, SeriesScanStateRepository, SeriesScanStatus,
 };
 pub use work_planning::{
-    FsEventPlanningInput, LibraryStartPlanningInput, ScanFilesystemEvent,
-    ScanFilesystemEventKind, ScanPlanningLimits, ScanPlanningRoot,
-    ScanStartPlanningMode, ScanWorkPlan, build_root_scan_context,
-    folder_scan_enqueue_request, plan_fs_event_burst, plan_library_start,
+    FsEventPlanningInput, LibraryStartPlanningInput, PlanningError,
+    ScanFilesystemEvent, ScanFilesystemEventKind, ScanPlanningLimits,
+    ScanPlanningRoot, ScanStartPlanningMode, ScanWorkPlan,
+    build_root_scan_context, folder_scan_enqueue_request, plan_fs_event_burst,
+    plan_library_start,
 };

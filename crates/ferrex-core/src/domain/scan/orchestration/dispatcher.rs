@@ -20,7 +20,7 @@ use crate::domain::scan::actors::metadata::{
 use crate::domain::scan::actors::{
     analyze::{AnalysisContext, MediaAnalyzeActor, MediaAnalyzed},
     folder::FolderScanActor,
-    messages::FolderScanOutcome,
+    messages::{FolderScanOutcome, FolderScanSummary},
 };
 use crate::domain::scan::orchestration::{
     context::FolderScanContext,
@@ -1096,8 +1096,29 @@ where
         Ok(delta.media_requiring_pipeline())
     }
 
+    /// Report what a folder scan came to, first where it lasts.
+    async fn publish_summary(
+        &self,
+        lease: &JobLease,
+        summary: &FolderScanSummary,
+    ) -> Result<()> {
+        debug!(
+            outcome = summary.outcome.as_str(),
+            path = %summary.context.folder_path_norm(),
+            "emitting folder scan completion"
+        );
+        self.follow_ups
+            .queue
+            .record_folder_result(lease, &summary.into())
+            .await?;
+        self.events
+            .publish_scan_event(ScanEvent::FolderScanCompleted(summary.clone()))
+            .await
+    }
+
     async fn handle_missing_folder(
         &self,
+        lease: &JobLease,
         context: &FolderScanContext,
         plan: &crate::domain::scan::actors::folder::FolderListingPlan,
     ) -> DispatchStatus {
@@ -1107,16 +1128,7 @@ where
             Err(err) => return classify_media_error(err),
         };
 
-        debug!(
-            outcome = summary.outcome.as_str(),
-            path = %context.folder_path_norm(),
-            "emitting folder scan completion"
-        );
-        if let Err(err) = self
-            .events
-            .publish_scan_event(ScanEvent::FolderScanCompleted(summary))
-            .await
-        {
+        if let Err(err) = self.publish_summary(lease, &summary).await {
             return classify_media_error(err);
         }
 
@@ -1151,7 +1163,9 @@ where
             };
 
             if plan.folder_missing {
-                return self.handle_missing_folder(&context, &plan).await;
+                return self
+                    .handle_missing_folder(lease, &context, &plan)
+                    .await;
             }
 
             // Check cursor to short-circuit unchanged listings
@@ -1214,18 +1228,7 @@ where
                 };
                 summary.outcome = FolderScanOutcome::UnchangedCursor;
 
-                debug!(
-                    outcome = summary.outcome.as_str(),
-                    path = %context.folder_path_norm(),
-                    "emitting folder scan completion"
-                );
-                if let Err(err) = self
-                    .events
-                    .publish_scan_event(ScanEvent::FolderScanCompleted(
-                        summary.clone(),
-                    ))
-                    .await
-                {
+                if let Err(err) = self.publish_summary(lease, &summary).await {
                     return classify_media_error(err);
                 }
 
@@ -1389,18 +1392,7 @@ where
                 }
             }
 
-            debug!(
-                outcome = summary.outcome.as_str(),
-                path = %context.folder_path_norm(),
-                "emitting folder scan completion"
-            );
-            if let Err(err) = self
-                .events
-                .publish_scan_event(ScanEvent::FolderScanCompleted(
-                    summary.clone(),
-                ))
-                .await
-            {
+            if let Err(err) = self.publish_summary(lease, &summary).await {
                 return classify_media_error(err);
             }
 

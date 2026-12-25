@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT run.scan_id, run.library_id, run.started_at,\n                   run.last_error, run.reason_details,\n                   EXISTS (\n                       SELECT 1\n                       FROM orchestrator_job_enrollments owner\n                       JOIN orchestrator_jobs job ON job.id = owner.job_id\n                       WHERE owner.correlation_id = run.correlation_id\n                         AND job.state IN ('ready','deferred','leased')\n                   ) AS \"working!\"\n            FROM library_scan_runs run\n            WHERE run.mode = 'scheduled'\n              AND run.status::text IN ('pending','running','paused')\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "scan_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "started_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "reason_details",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "working!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "3ccd14e020867dca075df8600a977b17d017ee22af00936889d1fe6e7e085a19"
+}

@@ -163,6 +163,23 @@ impl ScanExclusion {
     }
 }
 
+/// The part of a folder scan's summary that its queue job keeps.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FolderScanResult {
+    pub outcome: FolderScanOutcome,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_paths: Vec<(String, ScanExclusion)>,
+}
+
+impl From<&FolderScanSummary> for FolderScanResult {
+    fn from(summary: &FolderScanSummary) -> Self {
+        Self {
+            outcome: summary.outcome,
+            excluded_paths: summary.excluded_paths.clone(),
+        }
+    }
+}
+
 /// Outcome summary produced by `FolderScanActor` for diagnostics.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FolderScanSummary {

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM library_scan_runs\n            WHERE scan_id = $1\n              AND mode = 'scheduled'\n              AND status::text IN ('pending','running','paused')\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a658fc3f11bb81a77d0df53786e360e52fb18d6e0d9908bde07e30492512908f"
+}

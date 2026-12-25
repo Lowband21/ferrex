@@ -9,7 +9,7 @@ use ferrex_core::{
         DispatchStatus, InProcJobEventBus, JobDispatcher,
         LibraryScanRunProgressUpdate, NewLibraryScanRun,
         OrchestratorRuntimeBuilder, PostgresScanRunRepository, RemovedJob,
-        RunCancellation, ScanRunRepository,
+        ScanRunCounts, ScanRunOutcome, ScanRunRepository,
         budget::{InMemoryBudget, WorkloadBudget, WorkloadType},
         build_root_scan_context,
         config::OrchestratorConfig,
@@ -91,23 +91,23 @@ async fn cancel(
     scan_id: Uuid,
 ) -> Option<Vec<RemovedJob>> {
     queue
-        .cancel_run(RunCancellation {
-            library_id: lib.id,
-            progress: LibraryScanRunProgressUpdate {
-                scan_id,
-                status: None,
-                completed_items: 3,
-                total_items: 9,
-                retrying_items: 0,
-                dead_lettered_items: 1,
-                current_path: Some("/synthetic/last".into()),
-                tracked_job_ids: Vec::new(),
-                seed_completed: true,
-                sequence: 12,
+        .cancel_run(
+            lib.id,
+            ScanRunOutcome {
+                last_error: Some("scan_cancelled".into()),
+                counts: ScanRunCounts {
+                    total: 9,
+                    validated: 3,
+                    failed: 1,
+                    ..ScanRunCounts::default()
+                },
+                ..ScanRunOutcome::new(
+                    scan_id,
+                    ScanLifecycleStatus::Canceled,
+                    Utc::now(),
+                )
             },
-            cancelled_at: Utc::now(),
-            reason: "scan_cancelled".into(),
-        })
+        )
         .await
         .unwrap()
 }

@@ -1046,6 +1046,7 @@ mod tests {
             dedupe_key: format!("durable:{kind:?}:{path}"),
             correlation_id: Some(Uuid::now_v7()),
             path_key: ferrex_model::SubjectKey::path(path).ok(),
+            folder_result: None,
             last_error: None,
             created_at: now,
             updated_at: now,

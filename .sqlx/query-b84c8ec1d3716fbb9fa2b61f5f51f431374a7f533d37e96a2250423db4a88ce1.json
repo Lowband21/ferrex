@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO library_scan_runs (\n                scan_id, library_id, mode, correlation_id, status,\n                last_error, reason_details\n            )\n            VALUES ($1, $2, 'scheduled', $1, 'running', $3, $4)\n            ON CONFLICT (run_key)\n                WHERE status::text IN ('pending','running','paused')\n                DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b84c8ec1d3716fbb9fa2b61f5f51f431374a7f533d37e96a2250423db4a88ce1"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH mine AS (\n                SELECT * FROM library_scan_runs WHERE scan_id = $1\n            ),\n            last AS (\n                SELECT run.*\n                FROM library_scan_runs run\n                JOIN mine ON mine.library_id = run.library_id\n                WHERE run.terminal_at IS NOT NULL\n                  AND run.scan_id <> mine.scan_id\n                ORDER BY run.terminal_at DESC, run.scan_id DESC\n                LIMIT 1\n            ),\n            same AS (\n                SELECT last.scan_id, last.started_at, last.repeats\n                FROM last, mine\n                WHERE last.mode = 'scheduled'\n                  AND last.status = mine.status\n                  AND last.last_error IS NOT DISTINCT FROM mine.last_error\n                  AND last.reason_details = mine.reason_details\n                  AND last.validated_items = 0\n                  AND mine.validated_items = 0\n            ),\n            replaced AS (\n                DELETE FROM library_scan_runs run\n                USING same\n                WHERE run.scan_id = same.scan_id\n            )\n            UPDATE library_scan_runs run\n            SET started_at = same.started_at,\n                repeats = same.repeats + 1\n            FROM same\n            WHERE run.scan_id = $1\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0af6a23bf19a9dcadafba6038da0c7ad5413f51b3484c54ff5267b009577b25a"
+}

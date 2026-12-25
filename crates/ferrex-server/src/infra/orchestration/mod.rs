@@ -51,11 +51,11 @@ use ferrex_core::domain::scan::orchestration::{
     lease::{DequeueRequest, JobLease},
     missing::{MissingMediaRepository, MissingMediaSettler},
     queue::{DurableJobState, QueueService},
-    run_cancellation::RunCancellation,
     runtime::{
         InProcJobEventBus, LibraryActorHandle, LibraryCommandExecutor,
         OrchestratorRuntime, OrchestratorRuntimeBuilder,
     },
+    scan_run::ScanRunOutcome,
     series::{
         DefaultSeriesResolver, SeriesMetadataProvider, SeriesResolverPort,
     },
@@ -357,12 +357,12 @@ impl ScanOrchestrator {
     /// that the run had already ended.
     pub(crate) async fn cancel_run(
         &self,
+        library_id: LibraryId,
         correlation_id: Uuid,
-        cancellation: RunCancellation,
+        outcome: ScanRunOutcome,
     ) -> Result<bool> {
-        let library_id = cancellation.library_id;
         let Some(removed) =
-            self.runtime.queue().cancel_run(cancellation).await?
+            self.runtime.queue().cancel_run(library_id, outcome).await?
         else {
             return Ok(false);
         };

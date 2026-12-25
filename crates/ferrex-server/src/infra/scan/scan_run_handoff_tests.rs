@@ -10,6 +10,7 @@ use ferrex_core::{
             config::OrchestratorConfig,
             dispatcher::DispatchStatus,
             events::stable_path_key,
+            job::JobPriority,
             lease::{DequeueRequest, JobLease},
             persistence::{PostgresCursorRepository, PostgresQueueService},
             queue::{QueueService, QueueTransitionOutcome},
@@ -40,6 +41,16 @@ async fn orchestrator(
 ) -> Arc<ScanOrchestrator> {
     let mut config = OrchestratorConfig::default();
     config.maintenance.enabled = false;
+    orchestrator_with(config, pool, uow, library_id, root).await
+}
+
+async fn orchestrator_with(
+    config: OrchestratorConfig,
+    pool: &PgPool,
+    uow: &Arc<AppUnitOfWork>,
+    library_id: LibraryId,
+    root: &std::path::Path,
+) -> Arc<ScanOrchestrator> {
     let orchestrator = Arc::new(
         ScanOrchestrator::new(
             config.clone(),
@@ -154,12 +165,11 @@ async fn terminal_predecessor_cannot_alias_or_finalize_new_admission(
 
     // Precisely hold the gap: A is durable-terminal but remains registered.
     uow.scan_runs
-        .mark_terminal(
+        .mark_terminal(ScanRunOutcome::new(
             original.scan_id(),
             ApiScanLifecycleStatus::Completed,
             Utc::now(),
-            None,
-        )
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -231,7 +241,8 @@ async fn terminal_predecessor_cannot_alias_or_finalize_new_admission(
             .await,
         HashSet::from([accepted.scan_id])
     );
-    assert_eq!(progress.history(8).await[0].scan_id, original.scan_id());
+    let history = control.history(8, None).await.unwrap().history;
+    assert_eq!(history[0].scan_id, original.scan_id());
 
     // A stale pre-terminal snapshot cannot reclaim B's slot or restart A.
     let stale_a = control
@@ -540,8 +551,11 @@ async fn restarted(
     let orchestrator =
         orchestrator(pool, &fixture.uow, fixture.library_id, &fixture.root)
             .await;
-    let control =
-        ScanControlPlane::new(fixture.uow.clone(), orchestrator.clone());
+    let control = ScanControlPlane::with_quiescence_window(
+        fixture.uow.clone(),
+        orchestrator.clone(),
+        Duration::from_millis(100),
+    );
     control.rehydrate_active_runs().await.unwrap();
     (orchestrator, control)
 }
@@ -599,20 +613,14 @@ async fn a_start_that_loses_to_its_cancel_is_not_an_error(pool: PgPool) {
     let progress = &fixture.control.inner.progress;
     let run = progress.register_durable_run(durable).await.unwrap();
     // The queue has let go of the run before its folders arrive there.
-    let artifacts = run
+    let outcome = run
         .state
         .lock()
         .await
-        .terminal_artifacts(ScanLifecycleStatus::Canceled);
-    let cancellation = RunCancellation {
-        library_id,
-        progress: artifacts.progress,
-        cancelled_at: Utc::now(),
-        reason: SCAN_CANCELLED.to_string(),
-    };
+        .outcome(ScanLifecycleStatus::Canceled);
     let cancelled = fixture
         .orchestrator
-        .cancel_run(run.correlation_id(), cancellation)
+        .cancel_run(library_id, run.correlation_id(), outcome)
         .await;
     assert!(cancelled.unwrap());
 
@@ -839,5 +847,224 @@ async fn pause_does_not_wait_for_folders_that_are_still_being_queued(
     assert_eq!(resumed.status, ScanLifecycleStatus::Running);
     scan_ready_folders(&fixture.orchestrator).await;
     assert!(active_jobs(&pool, library_id).await.is_empty());
+    fixture.orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_scan_that_ends_after_a_restart_has_true_numbers(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    let folder = fixture.root.join("Synthetic Movie");
+    std::fs::write(folder.join("clip-sample.mkv"), b"synthetic").unwrap();
+    let mut numbers = Vec::new();
+    for _ in 0..2 {
+        let (orchestrator, control) = restarted(&pool, &fixture).await;
+        let scan = control
+            .start_library_scan(library_id, None, ScanRunMode::Manual)
+            .await
+            .unwrap()
+            .scan_id;
+        scan_ready_folders(&orchestrator).await;
+        orchestrator.shutdown().await.unwrap();
+        drop(control);
+
+        let (orchestrator, control) = restarted(&pool, &fixture).await;
+        assert_eq!(ended(&pool, scan).await, "completed");
+        let entry = control.history(1, None).await.unwrap().history.remove(0);
+        assert_eq!((entry.scan_id, entry.mode), (scan, ScanRunMode::Manual));
+        numbers.push((
+            entry.validated_items,
+            entry.known_unchanged_items,
+            entry.skipped_items,
+        ));
+        orchestrator.shutdown().await.unwrap();
+
+        // Whoever asks later gets the last frame, with the same numbers.
+        let (orchestrator, control) = restarted(&pool, &fixture).await;
+        let frames = control.events(&scan).await.unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(frames[0].event, ScanEventKind::Completed));
+        let last = &frames[0].payload;
+        assert_eq!(last.status, "completed");
+        assert_eq!(Some(last.known_unchanged_items), numbers.last().unwrap().1);
+        assert_eq!(Some(last.skipped_items), numbers.last().unwrap().2);
+        orchestrator.shutdown().await.unwrap();
+    }
+    // At first the library folder and the film's folder hold no film, and the
+    // sample is left out. Later both folders are as they were.
+    assert_eq!(
+        numbers,
+        vec![(Some(0), Some(0), Some(3)), (Some(0), Some(2), Some(1))]
+    );
+}
+
+async fn eventually<T>(
+    what: &str,
+    mut check: impl AsyncFnMut() -> Option<T>,
+) -> T {
+    for _ in 0..400 {
+        if let Some(found) = check().await {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out: {what}");
+}
+
+/// Waits until the last sweep is over and the library is up to date.
+async fn swept(pool: &PgPool, library_id: LibraryId) {
+    eventually("the sweep ends", async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT last_scan IS NOT NULL AND NOT EXISTS (SELECT 1 FROM library_scan_runs WHERE library_id=$1 AND terminal_at IS NULL) FROM libraries WHERE id=$1",
+        )
+        .bind(library_id.to_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .then_some(())
+    })
+    .await;
+}
+
+/// Makes the library due for a sweep that looks at every folder again.
+async fn make_due(pool: &PgPool, library_id: LibraryId) {
+    for statement in [
+        "UPDATE scan_cursors SET last_scan_at = NOW() - INTERVAL '1 day' WHERE library_id=$1",
+        "UPDATE libraries SET last_scan = NULL WHERE id=$1",
+    ] {
+        sqlx::query(statement)
+            .bind(library_id.to_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn sweeps_that_found_something_or_failed_are_in_the_history(
+    pool: PgPool,
+) {
+    let fixture = scan_fixture(&pool).await;
+    fixture.orchestrator.shutdown().await.unwrap();
+    let library_id = fixture.library_id;
+    let mut config = OrchestratorConfig::default();
+    config.maintenance.tick_interval_ms = 50;
+    config.maintenance.error_backoff_ms = 1;
+
+    // The first sweep finds the folder, and the server stops before a worker
+    // gets to it.
+    let mut idle = config.clone();
+    idle.queue.max_parallel_scans = 0;
+    let stopped =
+        orchestrator_with(idle, &pool, &fixture.uow, library_id, &fixture.root)
+            .await;
+    stopped.start().await.unwrap();
+    eventually("the sweep is queued", async || {
+        (active_jobs(&pool, library_id).await.len() == 1).then_some(())
+    })
+    .await;
+    stopped.shutdown().await.unwrap();
+
+    let orchestrator = orchestrator_with(
+        config,
+        &pool,
+        &fixture.uow,
+        library_id,
+        &fixture.root,
+    )
+    .await;
+    let control =
+        ScanControlPlane::new(fixture.uow.clone(), orchestrator.clone());
+    orchestrator.start().await.unwrap();
+    let latest_of = async |count: usize| {
+        eventually("the sweep is in the history", async || {
+            let mut history = control.history(10, None).await.unwrap().history;
+            (history.len() == count).then(|| history.remove(0))
+        })
+        .await
+    };
+    let found = latest_of(1).await;
+    assert_eq!(found.mode, ScanRunMode::Maintenance);
+    assert_eq!(found.status, ScanLifecycleStatus::Completed);
+    assert_eq!((found.total_items, found.skipped_items), (1, Some(1)));
+
+    // Nothing has changed since, which is not worth an entry.
+    swept(&pool, library_id).await;
+    make_due(&pool, library_id).await;
+    swept(&pool, library_id).await;
+    assert_eq!(latest_of(1).await.scan_id, found.scan_id);
+
+    std::fs::remove_dir(fixture.root.join("Synthetic Movie")).unwrap();
+    make_due(&pool, library_id).await;
+    let gone = latest_of(2).await;
+    assert_eq!(gone.status, ScanLifecycleStatus::Completed);
+    assert_eq!(gone.reason_details[0].reason_code, "path_missing");
+
+    // A sweep that cannot read the library is tried again and again.
+    swept(&pool, library_id).await;
+    std::fs::remove_dir(&fixture.root).unwrap();
+    make_due(&pool, library_id).await;
+    let failed = eventually("the sweep fails twice", async || {
+        let failed = latest_of(3).await;
+        (failed.repeats > 1).then_some(failed)
+    })
+    .await;
+    assert_eq!(failed.status, ScanLifecycleStatus::Failed);
+    assert_eq!(failed.failed_items, 1);
+    assert_eq!(failed.last_error.as_deref(), Some("folder_unreadable"));
+    assert_eq!(
+        failed.reason_details[0].path.as_deref(),
+        fixture.root.to_str()
+    );
+    orchestrator.shutdown().await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_scan_does_not_count_the_work_of_others(pool: PgPool) {
+    let fixture = scan_fixture(&pool).await;
+    let library_id = fixture.library_id;
+    let scan = fixture
+        .control
+        .start_library_scan(library_id, None, ScanRunMode::Manual)
+        .await
+        .unwrap()
+        .scan_id;
+    let progress = &fixture.control.inner.progress;
+    let aggregator = &progress.inner.aggregator.inner;
+    let run = progress.lookup(&scan).await.unwrap();
+    aggregator
+        .reconcile_run(&run, "synthetic_seed")
+        .await
+        .unwrap();
+    let own = run.snapshot().await.unwrap();
+    assert_eq!((own.total_items, own.completed_items), (2, 0));
+
+    // A file change elsewhere in the library, once done and once given up.
+    let path = "/synthetic/elsewhere";
+    let (kind, priority) = (JobKind::FolderScan, JobPriority::P0);
+    for payload in [
+        JobEventPayload::Completed {
+            job_id: JobId::new(),
+            kind,
+            priority,
+        },
+        JobEventPayload::DeadLettered {
+            job_id: JobId::new(),
+            kind,
+            priority,
+        },
+    ] {
+        aggregator
+            .handle_job_event(JobEvent::from_job(
+                Some(Uuid::now_v7()),
+                library_id,
+                format!("scan:{library_id}:{path}"),
+                SubjectKey::path(path).ok(),
+                payload,
+            ))
+            .await;
+    }
+    let after = run.snapshot().await.unwrap();
+    assert_eq!((after.total_items, after.completed_items), (2, 0));
     fixture.orchestrator.shutdown().await.unwrap();
 }

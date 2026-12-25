@@ -4,9 +4,9 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ferrex_core::api::types::{ScanLifecycleStatus, ScanRunMode};
 use ferrex_core::domain::scan::orchestration::{
-    DurableJobState, JobEvent, JobEventPayload, JobId, JobKind,
-    MaintenanceLibrary, MaintenancePlanningLimits, config::MaintenanceConfig,
-    plan_maintenance_sweep,
+    ActiveSweep, DurableJobState, JobEvent, JobEventPayload, JobId, JobKind,
+    MaintenanceLibrary, MaintenancePlanningLimits, PlanningError, ScanSweepLog,
+    config::MaintenanceConfig, plan_maintenance_sweep,
 };
 use ferrex_core::types::LibraryId;
 use tokio::sync::Mutex;
@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use super::ScanOrchestrator;
+use crate::infra::scan::scan_manager::{planning_detail, sweep_outcome};
 
 #[derive(Debug)]
 pub(super) struct MaintenanceSchedulerHandle {
@@ -42,8 +43,11 @@ pub(super) fn spawn_maintenance_scheduler(
     config: MaintenanceConfig,
 ) -> MaintenanceSchedulerHandle {
     let token = CancellationToken::new();
+    let sweeps =
+        ScanSweepLog::new(orchestrator.runtime().queue().pool().clone());
     let scheduler = Arc::new(MaintenanceScheduler {
         orchestrator,
+        sweeps,
         config,
         token: token.clone(),
         in_flight: Mutex::new(HashMap::new()),
@@ -56,6 +60,7 @@ pub(super) fn spawn_maintenance_scheduler(
 #[derive(Debug)]
 struct MaintenanceScheduler {
     orchestrator: Arc<ScanOrchestrator>,
+    sweeps: ScanSweepLog,
     config: MaintenanceConfig,
     token: CancellationToken,
     in_flight: Mutex<HashMap<LibraryId, InFlightRun>>,
@@ -185,6 +190,7 @@ impl MaintenanceScheduler {
                     self.reconcile_required_runs("scheduled_retry").await;
                     self.expire_stalled_runs().await;
                     self.schedule_due_libraries().await;
+                    self.settle_sweeps().await;
                 }
                 event = events.recv() => {
                     match event {
@@ -221,6 +227,18 @@ impl MaintenanceScheduler {
             }
         };
 
+        // The files a sweep found can keep the queue busy long after its last
+        // folder was read. The next sweep waits for that.
+        let unsettled: HashSet<LibraryId> = match self.sweeps.active().await {
+            Ok(sweeps) => {
+                sweeps.into_iter().map(|sweep| sweep.library_id).collect()
+            }
+            Err(err) => {
+                warn!(error = %err, "failed to list active maintenance sweeps");
+                return;
+            }
+        };
+
         let now = Utc::now();
         let limits = MaintenancePlanningLimits::new(
             self.config.max_jobs_per_library,
@@ -234,7 +252,8 @@ impl MaintenanceScheduler {
 
             let maintenance_library =
                 MaintenanceLibrary::from_library(&library);
-            if self.is_in_flight(maintenance_library.id).await
+            if unsettled.contains(&maintenance_library.id)
+                || self.is_in_flight(maintenance_library.id).await
                 || self.is_backing_off(maintenance_library.id, now).await
                 || self.manual_scan_active(maintenance_library.id).await
                 || self.is_paused(maintenance_library.id).await
@@ -280,6 +299,12 @@ impl MaintenanceScheduler {
                         errors = ?plan.errors,
                         "maintenance sweep found no jobs but root discovery had errors"
                     );
+                    self.begin_sweep(
+                        maintenance_library.id,
+                        Uuid::now_v7(),
+                        &plan.errors,
+                    )
+                    .await;
                     self.backoff(maintenance_library.id, now).await;
                 } else if let Err(err) =
                     self.mark_library_scanned(maintenance_library.id).await
@@ -309,6 +334,13 @@ impl MaintenanceScheduler {
         let mut accepted = 0usize;
         let mut merged = 0usize;
 
+        // Without its row the sweep would leave no trace, so it waits.
+        if !self
+            .begin_sweep(library_id, correlation_id, &plan.errors)
+            .await
+        {
+            return;
+        }
         {
             let mut guard = self.in_flight.lock().await;
             if guard.contains_key(&library_id) {
@@ -393,6 +425,70 @@ impl MaintenanceScheduler {
                 error = %err,
                 "failed to reconcile maintenance jobs after enqueue"
             );
+        }
+    }
+
+    async fn begin_sweep(
+        &self,
+        library_id: LibraryId,
+        correlation_id: Uuid,
+        errors: &[PlanningError],
+    ) -> bool {
+        let details: Vec<_> = errors.iter().map(planning_detail).collect();
+        let last_error = errors.first().map(|error| error.code);
+        match self
+            .sweeps
+            .begin(correlation_id, library_id, last_error, &details)
+            .await
+        {
+            Ok(started) => started,
+            Err(err) => {
+                warn!(
+                    library = %library_id,
+                    error = %err,
+                    "failed to record a maintenance sweep; trying again later"
+                );
+                false
+            }
+        }
+    }
+
+    /// Put the sweeps whose last job has ended into the history of scans. This
+    /// also covers sweeps that a restart interrupted.
+    async fn settle_sweeps(&self) {
+        let sweeps = match self.sweeps.active().await {
+            Ok(sweeps) => sweeps,
+            Err(err) => {
+                warn!(error = %err, "failed to list active maintenance sweeps");
+                return;
+            }
+        };
+        for sweep in sweeps {
+            if sweep.working || self.is_in_flight(sweep.library_id).await {
+                continue;
+            }
+            if let Err(err) = self.settle_sweep(&sweep).await {
+                warn!(
+                    library = %sweep.library_id,
+                    correlation = %sweep.sweep_id,
+                    error = %err,
+                    "failed to settle a maintenance sweep; trying again later"
+                );
+            }
+        }
+    }
+
+    async fn settle_sweep(
+        &self,
+        sweep: &ActiveSweep,
+    ) -> ferrex_core::error::Result<()> {
+        let jobs = self
+            .orchestrator
+            .durable_job_states(sweep.sweep_id, &[])
+            .await?;
+        match sweep_outcome(sweep, &jobs) {
+            Some(outcome) => self.sweeps.finish(outcome).await,
+            None => self.sweeps.discard(sweep.sweep_id).await,
         }
     }
 
@@ -787,6 +883,7 @@ mod tests {
             dedupe_key: format!("scan:test:{job_id}"),
             correlation_id: Some(correlation_id),
             path_key: None,
+            folder_result: None,
             last_error: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

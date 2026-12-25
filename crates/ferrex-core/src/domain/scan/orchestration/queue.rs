@@ -13,7 +13,7 @@ use super::{
     job::{EnqueueRequest, JobHandle, JobId, JobKind, JobPriority, JobState},
     lease::{DequeueRequest, JobLease, LeaseRenewal},
 };
-use crate::domain::scan::actors::index::IndexingChange;
+use crate::domain::scan::actors::{FolderScanResult, index::IndexingChange};
 use crate::types::{LibraryId, MediaID, SeriesID};
 
 /// Aggregated schedulable state grouped by queue dimensions.
@@ -56,6 +56,8 @@ pub struct DurableJobState {
     pub dedupe_key: String,
     pub correlation_id: Option<Uuid>,
     pub path_key: Option<SubjectKey>,
+    /// What a folder scan came to, if it got that far.
+    pub folder_result: Option<FolderScanResult>,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -201,6 +203,16 @@ pub trait QueueService: Send + Sync {
     /// does it again. Call it only after the job has stopped running.
     async fn reopen_if_removed(&self, _lease: &JobLease) -> Result<bool> {
         Ok(false)
+    }
+
+    /// Keep what a folder scan came to with its job, so that the folder can
+    /// still be counted after a restart.
+    async fn record_folder_result(
+        &self,
+        _lease: &JobLease,
+        _result: &FolderScanResult,
+    ) -> Result<()> {
+        Ok(())
     }
 
     async fn queue_depth(&self, kind: JobKind) -> Result<usize>;

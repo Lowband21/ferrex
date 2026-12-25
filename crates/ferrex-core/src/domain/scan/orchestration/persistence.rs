@@ -29,7 +29,9 @@ use crate::domain::scan::orchestration::{
     run_cancellation,
     scan_cursor::{ScanCursor, ScanCursorId, ScanCursorRepository},
 };
-use crate::{error::MediaError, types::LibraryId};
+use crate::{
+    domain::scan::actors::FolderScanResult, error::MediaError, types::LibraryId,
+};
 
 /// Durable queue backed by Postgres. All methods are stubs for now.
 #[derive(Clone)]
@@ -2366,6 +2368,29 @@ impl QueueService for PostgresQueueService {
         run_cancellation::reopen_if_removed(&self.pool, lease).await
     }
 
+    async fn record_folder_result(
+        &self,
+        lease: &JobLease,
+        result: &FolderScanResult,
+    ) -> Result<()> {
+        let result = serde_json::to_value(result).map_err(|e| {
+            MediaError::Internal(format!("folder result encode failed: {e}"))
+        })?;
+        sqlx::query!(
+            r#"
+            UPDATE orchestrator_jobs
+            SET folder_result = $3
+            WHERE id = $1 AND lease_id = $2
+            "#,
+            lease.job.id.0,
+            lease.lease_id.0,
+            result,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn queue_depth(&self, kind: JobKind) -> Result<usize> {
         let kind = kind as i16;
         let row = sqlx::query!(
@@ -2394,8 +2419,8 @@ impl QueueService for PostgresQueueService {
         let rows = sqlx::query!(
             r#"
             SELECT job.id, job.kind, job.state, job.attempts, job.payload,
-                   job.dedupe_key, job.correlation_id, job.last_error,
-                   job.created_at, job.updated_at
+                   job.dedupe_key, job.correlation_id, job.folder_result,
+                   job.last_error, job.created_at, job.updated_at
             FROM orchestrator_jobs job
             WHERE job.id = ANY($2::uuid[])
                OR EXISTS (
@@ -2444,6 +2469,15 @@ impl QueueService for PostgresQueueService {
                 dedupe_key: row.dedupe_key,
                 correlation_id: row.correlation_id,
                 path_key: stable_path_key(&payload),
+                folder_result: row
+                    .folder_result
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|err| {
+                        MediaError::Internal(format!(
+                            "durable folder result decode failed: {err}"
+                        ))
+                    })?,
                 last_error: row.last_error,
                 created_at: row.created_at,
                 updated_at: row.updated_at,

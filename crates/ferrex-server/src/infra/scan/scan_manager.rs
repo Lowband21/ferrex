@@ -9,11 +9,12 @@ use ferrex_core::{
     domain::scan::{
         actors::{
             FileSystemEvent, FileSystemEventKind, FolderScanOutcome,
-            LibraryRootsId, index::IndexingOutcome,
+            LibraryRootsId, ScanExclusion, index::IndexingOutcome,
         },
         orchestration::{
-            DurableJobState, JobEvent, LibraryActorCommand, LibraryScanRun,
-            LibraryScanRunProgressUpdate, NewLibraryScanRun, RunCancellation,
+            ActiveSweep, DurableJobState, FinishedScanRun, JobEvent,
+            LibraryActorCommand, LibraryScanRun, LibraryScanRunProgressUpdate,
+            NewLibraryScanRun, PlanningError, ScanRunCounts, ScanRunOutcome,
             StartMode,
             context::SeriesRootPath,
             events::{JobEventPayload, ScanEvent, ScanSeedSummary},
@@ -59,7 +60,6 @@ use uuid::Uuid;
 
 const EVENT_VERSION: &str = "2";
 const SCAN_CANCELLED: &str = "scan_cancelled";
-const HISTORY_CAPACITY: usize = 256;
 const EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_BROADCAST_CAPACITY: usize = 512;
@@ -180,10 +180,106 @@ fn reason_message(reason_code: &str) -> &'static str {
         "scan_episode_in_movie_library" => {
             "This file has a numbered episode name in a movie library"
         }
+        "folder_unreadable" => {
+            "This folder could not be read. Check that it is there and that the server may open it."
+        }
+        "folder_not_scannable" => {
+            "The library does not cover this folder any more, or it is in a place the scanner does not look at"
+        }
         "temporary_scan_issue" => "A temporary scan issue is being retried",
         "scan_cancelled" | "scan_canceled" => "The scan was canceled",
         _ => "Review this path and rescan when it is ready",
     }
+}
+
+/// A folder that a sweep should have looked at and could not even plan.
+pub(crate) fn planning_detail(error: &PlanningError) -> ScanPathReasonDetail {
+    ScanPathReasonDetail {
+        category: ScanPathReasonCategory::NeedsAttention,
+        reason_code: error.code.to_string(),
+        message: Some(reason_message(error.code).to_string()),
+        path_key: SubjectKey::path(error.path.clone()).ok(),
+        path: Some(error.path.clone()),
+        retryable: true,
+        action_hint: None,
+    }
+}
+
+/// What a scheduled sweep came to, counted by the same rules as a scan. `None`
+/// if it found everything as it was before.
+pub(crate) fn sweep_outcome(
+    sweep: &ActiveSweep,
+    jobs: &[DurableJobState],
+) -> Option<ScanRunOutcome> {
+    let unchanged = |job: &DurableJobState| {
+        job.state == JobState::Completed
+            && job.folder_result.as_ref().is_some_and(|result| {
+                result.outcome == FolderScanOutcome::UnchangedCursor
+            })
+    };
+    if sweep.last_error.is_none() && jobs.iter().all(unchanged) {
+        return None;
+    }
+
+    let mut state = ScanRunState::new(
+        sweep.sweep_id,
+        sweep.library_id,
+        sweep.sweep_id,
+        sweep.started_at,
+    );
+    state.reconcile_durable_job_states(jobs);
+    state.terminal_at = jobs.iter().map(|job| job.updated_at).max();
+    let mut outcome = state.outcome(ScanLifecycleStatus::Completed);
+    let unplanned = sweep.reason_details.len() as u64;
+    outcome.counts.total += unplanned;
+    outcome.counts.failed += unplanned;
+    outcome
+        .reason_details
+        .extend(sweep.reason_details.iter().cloned());
+    if jobs.is_empty() {
+        outcome.status = ApiScanLifecycleStatus::Failed;
+        outcome.last_error = sweep.last_error.clone();
+    }
+    Some(outcome)
+}
+
+/// The last frame of a run that has ended. `None` if the run is from before
+/// the server kept what a run came to.
+fn final_frame(run: FinishedScanRun) -> Option<ScanBroadcastFrame> {
+    let event = if run.status == ApiScanLifecycleStatus::Completed {
+        ScanEventKind::Completed
+    } else {
+        ScanEventKind::Failed
+    };
+    Some(ScanBroadcastFrame {
+        event,
+        payload: ScanProgressEvent {
+            version: EVENT_VERSION.to_string(),
+            scan_id: run.scan_id,
+            library_id: run.library_id,
+            status: run.status.as_str().to_string(),
+            completed_items: run.completed_items,
+            total_items: run.total_items,
+            validated_items: run.validated_items?,
+            known_unchanged_items: run.known_unchanged_items?,
+            skipped_items: run.skipped_items?,
+            failed_items: run.failed_items,
+            needs_attention_items: run.failed_items,
+            retrying_items: run.retrying_items,
+            sequence: run.sequence,
+            path_key: run
+                .current_path
+                .clone()
+                .and_then(|path| SubjectKey::path(path).ok()),
+            current_path: run.current_path,
+            p95_stage_latencies_ms: DEFAULT_LATENCIES,
+            correlation_id: run.correlation_id,
+            idempotency_key: format!("scan:{}:{}", run.scan_id, run.sequence),
+            emitted_at: run.terminal_at,
+            terminal_at: Some(run.terminal_at),
+            reason_details: run.reason_details,
+        },
+    })
 }
 
 /// Command dispatcher + read model for scan orchestration state.
@@ -195,14 +291,12 @@ pub struct ScanControlPlane {
 impl fmt::Debug for ScanControlPlane {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let active = self.inner.progress.active_count();
-        let history = self.inner.progress.history_count();
         let receiver_count = self.inner.media_bus.receiver_count();
         let uow_ptr = Arc::as_ptr(&self.inner.unit_of_work);
         let orchestrator_ptr = Arc::as_ptr(&self.inner.orchestrator);
 
         f.debug_struct("ScanControlPlane")
             .field("active_scans", &active)
-            .field("history_len", &history)
             .field("subscriber_count", &receiver_count)
             .field("unit_of_work_ptr", &uow_ptr)
             .field("orchestrator_ptr", &orchestrator_ptr)
@@ -621,8 +715,29 @@ impl ScanControlPlane {
         self.inner.progress.active_scans().await
     }
 
-    pub async fn history(&self, limit: usize) -> Vec<ScanHistoryEntry> {
-        self.inner.progress.history(limit).await
+    /// The scans that have ended and the sweeps that found something or
+    /// failed, latest first.
+    pub async fn history(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<ScanHistoryPage, ScanControlError> {
+        let page = self
+            .inner
+            .unit_of_work
+            .scan_runs
+            .list_finished(limit, cursor)
+            .await
+            .map_err(|err| match err {
+                MediaError::InvalidMedia(reason) => {
+                    ScanControlError::InvalidCommand(reason)
+                }
+                err => ScanControlError::internal(err.to_string()),
+            })?;
+        Ok(ScanHistoryPage {
+            history: page.runs.into_iter().map(Into::into).collect(),
+            next_cursor: page.next_cursor,
+        })
     }
 
     pub async fn snapshot(&self, scan_id: &Uuid) -> Option<ScanSnapshot> {
@@ -649,91 +764,9 @@ struct ScanRunProgressTrackerInner {
     active_by_run_key: RwLock<HashMap<String, Arc<ScanRun>>>,
     // Register, hand off, finalize and forget a library as one transition.
     lifecycle_locks: Mutex<HashMap<LibraryId, Arc<Mutex<()>>>>,
-    archive: ScanRunProgressArchive,
     catalog_events: CatalogEventProjection,
     aggregator: ScanRunAggregator,
     movie_batch_notifiers: MovieBatchFinalizationNotifiers,
-}
-
-struct ScanRunProgressArchive {
-    history: RwLock<VecDeque<ScanHistoryEntry>>,
-    final_events: RwLock<HashMap<Uuid, VecDeque<ScanBroadcastFrame>>>,
-}
-
-impl ScanRunProgressArchive {
-    fn new() -> Self {
-        Self {
-            history: RwLock::new(VecDeque::with_capacity(HISTORY_CAPACITY)),
-            final_events: RwLock::new(HashMap::new()),
-        }
-    }
-
-    fn history_count(&self) -> Option<usize> {
-        self.history.try_read().ok().map(|guard| guard.len())
-    }
-
-    async fn history(&self, limit: usize) -> Vec<ScanHistoryEntry> {
-        let guard = self.history.read().await;
-        guard.iter().rev().take(limit).cloned().collect()
-    }
-
-    async fn replay_events(
-        &self,
-        scan_id: &Uuid,
-    ) -> Option<Vec<ScanBroadcastFrame>> {
-        let final_events = self.final_events.read().await;
-        final_events
-            .get(scan_id)
-            .map(|events| events.iter().cloned().collect())
-    }
-
-    async fn record_terminal(
-        &self,
-        snapshot: ScanHistoryEntry,
-        final_events: Vec<ScanBroadcastFrame>,
-    ) {
-        let scan_id = snapshot.scan_id;
-        {
-            let mut events = self.final_events.write().await;
-            events.insert(scan_id, final_events.into_iter().collect());
-        }
-
-        let evicted_scan_id = {
-            let mut history = self.history.write().await;
-            let evicted = if history.len() == HISTORY_CAPACITY {
-                history.pop_front().map(|entry| entry.scan_id)
-            } else {
-                None
-            };
-            history.push_back(snapshot);
-            evicted
-        };
-
-        if let Some(evicted_scan_id) = evicted_scan_id {
-            let mut events = self.final_events.write().await;
-            events.remove(&evicted_scan_id);
-        }
-    }
-
-    async fn forget_library(&self, library_id: LibraryId) {
-        let forgotten_scan_ids: HashSet<Uuid> = {
-            let mut history = self.history.write().await;
-            let scan_ids = history
-                .iter()
-                .filter(|entry| entry.library_id == library_id)
-                .map(|entry| entry.scan_id)
-                .collect();
-            history.retain(|entry| entry.library_id != library_id);
-            scan_ids
-        };
-
-        if !forgotten_scan_ids.is_empty() {
-            self.final_events
-                .write()
-                .await
-                .retain(|scan_id, _| !forgotten_scan_ids.contains(scan_id));
-        }
-    }
 }
 
 async fn forget_active_library_runs(
@@ -780,7 +813,6 @@ impl ScanRunProgressTracker {
                 active_by_scan_id: RwLock::new(HashMap::new()),
                 active_by_run_key: RwLock::new(HashMap::new()),
                 lifecycle_locks: Mutex::new(HashMap::new()),
-                archive: ScanRunProgressArchive::new(),
                 catalog_events,
                 aggregator,
                 movie_batch_notifiers: MovieBatchFinalizationNotifiers::new(),
@@ -794,10 +826,6 @@ impl ScanRunProgressTracker {
             .try_read()
             .ok()
             .map(|guard| guard.len())
-    }
-
-    fn history_count(&self) -> Option<usize> {
-        self.inner.archive.history_count()
     }
 
     async fn subscribe_scan(
@@ -914,17 +942,12 @@ impl ScanRunProgressTracker {
             .movie_batch_notifiers
             .forget_library(library_id)
             .await;
-        self.inner.archive.forget_library(library_id).await;
 
         info!(
             library = %library_id,
             active_runs_removed = removed_correlations.len(),
             "forgot deleted library scan progress"
         );
-    }
-
-    async fn history(&self, limit: usize) -> Vec<ScanHistoryEntry> {
-        self.inner.archive.history(limit).await
     }
 
     async fn snapshot(&self, scan_id: &Uuid) -> Option<ScanSnapshot> {
@@ -951,9 +974,13 @@ impl ScanRunProgressTracker {
         }
 
         self.inner
-            .archive
-            .replay_events(scan_id)
+            .unit_of_work
+            .scan_runs
+            .load_finished(*scan_id)
             .await
+            .map_err(|err| ScanControlError::internal(err.to_string()))?
+            .and_then(final_frame)
+            .map(|frame| vec![frame])
             .ok_or(ScanControlError::ScanNotFound)
     }
 
@@ -1054,22 +1081,14 @@ impl ScanRunProgressTrackerInner {
         Ok(run)
     }
 
-    async fn finalize_run(
-        &self,
-        scan_id: Uuid,
-        run_key: String,
-        correlation_id: Uuid,
-        snapshot: ScanHistoryEntry,
-        final_events: Vec<ScanBroadcastFrame>,
-    ) {
-        let lifecycle = self.lifecycle_lock(snapshot.library_id).await;
+    async fn finalize_run(&self, run: &ScanRun, status: ScanLifecycleStatus) {
+        let (scan_id, library_id) = (run.scan_id(), run.library_id());
+        let lifecycle = self.lifecycle_lock(library_id).await;
         let _transition = lifecycle.lock().await;
-        self.archive
-            .record_terminal(snapshot.clone(), final_events)
-            .await;
         {
             let mut by_scan_id = self.active_by_scan_id.write().await;
             by_scan_id.remove(&scan_id);
+            let run_key = run.run_key();
             let mut by_run_key = self.active_by_run_key.write().await;
             if by_run_key
                 .get(&run_key)
@@ -1079,13 +1098,12 @@ impl ScanRunProgressTrackerInner {
             }
         }
         self.movie_batch_notifiers
-            .on_run_finished(snapshot.library_id, scan_id)
+            .on_run_finished(library_id, scan_id)
             .await;
-        self.aggregator.drop(&correlation_id, scan_id).await;
+        self.aggregator.drop(&run.correlation_id(), scan_id).await;
 
         // Rebuild precomputed sort positions for the completed library scan
-        if snapshot.status == ScanLifecycleStatus::Completed {
-            let library_id = snapshot.library_id;
+        if status == ScanLifecycleStatus::Completed {
             if let Err(err) = self
                 .unit_of_work
                 .indices
@@ -1263,14 +1281,6 @@ struct ScanCounterSnapshot {
     reason_details: Vec<ScanPathReasonDetail>,
 }
 
-#[derive(Debug, Clone)]
-struct ScanTerminalArtifacts {
-    snapshot: ScanHistoryEntry,
-    progress: LibraryScanRunProgressUpdate,
-    terminal_at: DateTime<Utc>,
-    last_error: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScanPhase {
     Initializing,
@@ -1398,8 +1408,6 @@ impl ScanRun {
             library_id: durable.library_id,
             correlation_id: durable.correlation_id,
             state: Mutex::new(ScanRunState {
-                scan_id: durable.scan_id,
-                library_id: durable.library_id,
                 phase,
                 status,
                 completed_items: durable.completed_items,
@@ -1408,21 +1416,20 @@ impl ScanRun {
                 retrying_items: durable.retrying_items,
                 current_path: durable.current_path,
                 path_key,
-                correlation_id: durable.correlation_id,
-                idempotency_prefix: format!("scan:{}:", durable.scan_id),
                 event_sequence: durable.sequence,
                 last_idempotency_key,
-                started_at: durable.started_at,
                 terminal_at: durable.terminal_at,
                 last_activity_at: Some(durable.updated_at),
-                quiescence_started_at: None,
                 last_error: durable.last_error,
                 tracked_job_ids: durable.tracked_job_ids.into_iter().collect(),
-                item_states: HashMap::new(),
-                folder_outcomes_by_path: HashMap::new(),
-                historical_cursor_count: 0,
                 seed_completed: durable.seed_completed,
                 durable_rebuild_pending: true,
+                ..ScanRunState::new(
+                    durable.scan_id,
+                    durable.library_id,
+                    durable.correlation_id,
+                    durable.started_at,
+                )
             }),
             tx,
             inner: Arc::downgrade(&inner),
@@ -1747,27 +1754,24 @@ impl ScanRun {
     async fn cancel(&self) -> Result<bool, ScanControlError> {
         // Completion, failure and cancellation end a run only once.
         let mut finalized = self.finalization.lock().await;
-        let artifacts = {
+        let outcome = {
             let state = self.state.lock().await;
             if state.is_terminal() {
                 return Err(ScanControlError::ScanTerminal);
             }
-            state.terminal_artifacts(ScanLifecycleStatus::Canceled)
+            ScanRunOutcome {
+                last_error: Some(SCAN_CANCELLED.to_string()),
+                // The frame that announces the end is still to come.
+                sequence: state.event_sequence + 1,
+                ..state.outcome(ScanLifecycleStatus::Canceled)
+            }
         };
-        let cancelled_at = artifacts.terminal_at;
+        let cancelled_at = outcome.terminal_at;
         let inner = self.inner.upgrade();
         if let Some(inner) = &inner {
             let cancelled = inner
                 .orchestrator
-                .cancel_run(
-                    self.correlation_id,
-                    RunCancellation {
-                        library_id: self.library_id,
-                        progress: artifacts.progress,
-                        cancelled_at,
-                        reason: SCAN_CANCELLED.to_string(),
-                    },
-                )
+                .cancel_run(self.library_id, self.correlation_id, outcome)
                 .await
                 .map_err(|err| {
                     ScanControlError::internal(format!(
@@ -1779,26 +1783,13 @@ impl ScanRun {
             }
         }
 
-        let (payload, snapshot) = {
-            let mut state = self.state.lock().await;
-            let payload = state.mark_canceled(cancelled_at);
-            let artifacts =
-                state.terminal_artifacts(ScanLifecycleStatus::Canceled);
-            (payload, artifacts.snapshot)
-        };
+        let payload = self.state.lock().await.mark_canceled(cancelled_at);
         self.publish_frame(ScanEventKind::Failed, payload).await;
         let Some(inner) = inner else {
             return Ok(false);
         };
-        let final_events = self.event_log().await;
         inner
-            .finalize_run(
-                self.scan_id,
-                self.run_key(),
-                self.correlation_id,
-                snapshot,
-                final_events,
-            )
+            .finalize_run(self, ScanLifecycleStatus::Canceled)
             .await;
         *finalized = true;
         info!(scan = %self.scan_id, library = %self.library_id, "canceled scan run");
@@ -2025,15 +2016,10 @@ impl ScanRun {
                     summary.outcome,
                     event_time,
                 );
-                for (excluded_path, reason) in &summary.excluded_paths {
-                    changed |= state.update_item_status(
-                        &format!("scan_exclusion:{excluded_path}"),
-                        None,
-                        ScanItemStatus::Skipped,
-                        event_time,
-                        SubjectKey::path(excluded_path.clone()).ok(),
-                        Some(reason.reason_code().to_owned()),
-                    );
+                // The folder can belong to a file change or another scan.
+                if state.has_item_at(&path) {
+                    changed |= state
+                        .count_exclusions(&summary.excluded_paths, event_time);
                 }
                 if changed {
                     state.current_path = Some(path.clone());
@@ -2678,79 +2664,31 @@ impl ScanRun {
         if *finalized {
             return false;
         }
-        let repository_terminal: ApiScanLifecycleStatus =
-            terminal.clone().into();
-
-        let artifacts = {
-            let state = self.state.lock().await;
-            state.terminal_artifacts(terminal.clone())
-        };
-        let final_events = self.event_log().await;
-
         let Some(inner) = self.inner.upgrade() else {
             return false;
         };
-
-        let progress_updated = match inner
-            .unit_of_work
-            .scan_runs
-            .update_progress(artifacts.progress)
-            .await
-        {
-            Ok(Some(_)) => true,
-            Ok(None) => false,
+        let runs = &inner.unit_of_work.scan_runs;
+        let outcome = self.state.lock().await.outcome(terminal.clone());
+        let repository_terminal = outcome.status.clone();
+        let ended = match runs.mark_terminal(outcome).await {
+            Ok(ended) => ended.is_some(),
             Err(err) => {
                 warn!(
                     scan = %self.scan_id,
                     status = ?terminal,
                     error = %err,
-                    "failed to persist final scan progress; keeping run active"
+                    "failed to persist terminal scan state; keeping run active"
                 );
                 return false;
             }
-        };
-
-        let authoritative = if progress_updated {
-            match inner
-                .unit_of_work
-                .scan_runs
-                .mark_terminal(
-                    self.scan_id,
-                    repository_terminal.clone(),
-                    artifacts.terminal_at,
-                    artifacts.last_error,
-                )
-                .await
-            {
-                Ok(Some(run)) => run.status == repository_terminal,
-                Ok(None) => false,
-                Err(err) => {
-                    warn!(
-                        scan = %self.scan_id,
-                        status = ?terminal,
-                        error = %err,
-                        "failed to persist terminal scan state; keeping run active"
-                    );
-                    return false;
-                }
-            }
-        } else {
-            false
         };
 
         // `None` is an expected idempotency result when another finalizer won
         // the compare-and-set. It is success only if PostgreSQL confirms this
         // exact terminal state; a missing row or competing status remains
         // authoritative and must not be replaced by local history.
-        let authoritative = if authoritative {
-            true
-        } else {
-            match inner
-                .unit_of_work
-                .scan_runs
-                .load_by_scan_id(self.scan_id)
-                .await
-            {
+        let authoritative = ended
+            || match runs.load_by_scan_id(self.scan_id).await {
                 Ok(Some(run)) if run.status == repository_terminal => true,
                 Ok(Some(run)) => {
                     warn!(
@@ -2778,22 +2716,13 @@ impl ScanRun {
                     );
                     false
                 }
-            }
-        };
+            };
 
         if !authoritative {
             return false;
         }
 
-        inner
-            .finalize_run(
-                self.scan_id,
-                self.run_key(),
-                self.correlation_id,
-                artifacts.snapshot,
-                final_events,
-            )
-            .await;
+        inner.finalize_run(self, terminal.clone()).await;
         *finalized = true;
         warn!(scan = %self.scan_id, status = ?terminal, "finalized scan run");
         true
@@ -2889,6 +2818,41 @@ impl Default for ScanLogWatermark {
 }
 
 impl ScanRunState {
+    fn new(
+        scan_id: Uuid,
+        library_id: LibraryId,
+        correlation_id: Uuid,
+        started_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            scan_id,
+            library_id,
+            phase: ScanPhase::Initializing,
+            status: ScanLifecycleStatus::Pending,
+            completed_items: 0,
+            total_items: 0,
+            dead_lettered_items: 0,
+            retrying_items: 0,
+            current_path: None,
+            path_key: None,
+            correlation_id,
+            idempotency_prefix: format!("scan:{scan_id}:"),
+            event_sequence: 0,
+            last_idempotency_key: String::new(),
+            started_at,
+            terminal_at: None,
+            last_activity_at: None,
+            quiescence_started_at: None,
+            last_error: None,
+            tracked_job_ids: HashSet::new(),
+            item_states: HashMap::new(),
+            folder_outcomes_by_path: HashMap::new(),
+            historical_cursor_count: 0,
+            seed_completed: false,
+            durable_rebuild_pending: false,
+        }
+    }
+
     fn is_terminal(&self) -> bool {
         self.phase.is_terminal()
             || matches!(
@@ -2956,6 +2920,17 @@ impl ScanRunState {
         for job in latest_jobs {
             let target_status = match job.state {
                 JobState::Completed => {
+                    if let Some(result) = &job.folder_result
+                        && let Some(path) =
+                            job.path_key.as_ref().and_then(subject_key_path)
+                    {
+                        self.folder_outcomes_by_path
+                            .insert(path.to_string(), result.outcome);
+                        changed |= self.count_exclusions(
+                            &result.excluded_paths,
+                            job.updated_at,
+                        );
+                    }
                     if job.kind == JobKind::FolderScan {
                         job.path_key
                             .as_ref()
@@ -3048,47 +3023,24 @@ impl ScanRunState {
         frames
     }
 
-    fn terminal_artifacts(
-        &self,
-        terminal: ScanLifecycleStatus,
-    ) -> ScanTerminalArtifacts {
+    fn outcome(&self, status: ScanLifecycleStatus) -> ScanRunOutcome {
         let counters = self.counter_snapshot();
-        let completed_items = counters.completed_items;
-        let retrying_items = counters.retrying_items;
-        let failed_items = counters.failed_items;
-        let terminal_at = self.terminal_at.unwrap_or_else(Utc::now);
-
-        ScanTerminalArtifacts {
-            snapshot: ScanHistoryEntry {
-                scan_id: self.scan_id,
-                library_id: self.library_id,
-                status: terminal,
-                completed_items,
-                total_items: self.total_items,
-                validated_items: counters.validated_items,
-                known_unchanged_items: counters.known_unchanged_items,
-                skipped_items: counters.skipped_items,
-                failed_items,
-                needs_attention_items: counters.needs_attention_items,
-                retrying_items,
-                started_at: self.started_at,
-                terminal_at,
-                reason_details: counters.reason_details,
-            },
-            progress: LibraryScanRunProgressUpdate {
-                scan_id: self.scan_id,
-                status: None,
-                completed_items,
-                total_items: self.total_items,
-                retrying_items,
-                dead_lettered_items: failed_items,
-                current_path: self.current_path.clone(),
-                tracked_job_ids: self.sorted_tracked_job_ids(),
-                seed_completed: self.seed_completed,
-                sequence: self.event_sequence,
-            },
-            terminal_at,
+        ScanRunOutcome {
+            scan_id: self.scan_id,
+            status: status.into(),
+            terminal_at: self.terminal_at.unwrap_or_else(Utc::now),
             last_error: self.last_error.clone(),
+            counts: ScanRunCounts {
+                total: self.total_items,
+                validated: counters.validated_items,
+                known_unchanged: counters.known_unchanged_items,
+                skipped: counters.skipped_items,
+                retrying: counters.retrying_items,
+                failed: counters.failed_items,
+            },
+            current_path: self.current_path.clone(),
+            sequence: self.event_sequence,
+            reason_details: counters.reason_details,
         }
     }
 
@@ -3365,6 +3317,32 @@ impl ScanRunState {
         } else {
             None
         }
+    }
+
+    fn has_item_at(&self, path: &str) -> bool {
+        self.item_states.values().any(|item| {
+            item.path_key.as_ref().and_then(subject_key_path) == Some(path)
+        })
+    }
+
+    /// Paths that a folder scan left out on purpose count as skipped items.
+    fn count_exclusions(
+        &mut self,
+        excluded: &[(String, ScanExclusion)],
+        now: DateTime<Utc>,
+    ) -> bool {
+        let mut changed = false;
+        for (path, reason) in excluded {
+            changed |= self.update_item_status(
+                &format!("scan_exclusion:{path}"),
+                None,
+                ScanItemStatus::Skipped,
+                now,
+                SubjectKey::path(path.clone()).ok(),
+                Some(reason.reason_code().to_owned()),
+            );
+        }
+        changed
     }
 
     fn status_for_folder_outcome(outcome: FolderScanOutcome) -> ScanItemStatus {
@@ -3710,34 +3688,7 @@ mod tests {
 
     fn test_state() -> ScanRunState {
         let scan_id = Uuid::now_v7();
-        let library_id = LibraryId::new();
-        ScanRunState {
-            scan_id,
-            library_id,
-            phase: ScanPhase::Initializing,
-            status: ScanLifecycleStatus::Pending,
-            completed_items: 0,
-            total_items: 0,
-            dead_lettered_items: 0,
-            retrying_items: 0,
-            current_path: None,
-            path_key: None,
-            correlation_id: scan_id,
-            idempotency_prefix: format!("scan:{}:", scan_id),
-            event_sequence: 0,
-            last_idempotency_key: String::new(),
-            started_at: Utc::now(),
-            terminal_at: None,
-            last_activity_at: None,
-            quiescence_started_at: None,
-            last_error: None,
-            tracked_job_ids: HashSet::new(),
-            item_states: HashMap::new(),
-            folder_outcomes_by_path: HashMap::new(),
-            historical_cursor_count: 0,
-            seed_completed: false,
-            durable_rebuild_pending: false,
-        }
+        ScanRunState::new(scan_id, LibraryId::new(), scan_id, Utc::now())
     }
 
     #[test]
@@ -3770,6 +3721,7 @@ mod tests {
             dedupe_key: dedupe_key.into(),
             correlation_id: Some(correlation_id),
             path_key: SubjectKey::path(path.into()).ok(),
+            folder_result: None,
             last_error: None,
             created_at: updated_at,
             updated_at,
@@ -5185,7 +5137,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_artifacts_keep_final_progress_non_terminal() {
+    fn the_outcome_of_a_run_keeps_its_final_numbers() {
         let mut state = test_state();
         let now = Utc::now();
         state.event_sequence = 7;
@@ -5218,154 +5170,23 @@ mod tests {
             Some("permission denied".to_string()),
         );
 
-        let artifacts = state.terminal_artifacts(ScanLifecycleStatus::Failed);
+        let outcome = state.outcome(ScanLifecycleStatus::Failed);
 
-        assert_eq!(artifacts.progress.status, None);
-        assert_eq!(artifacts.progress.completed_items, 2);
-        assert_eq!(artifacts.progress.total_items, 3);
-        assert_eq!(artifacts.progress.dead_lettered_items, 1);
-        assert_eq!(artifacts.progress.sequence, 7);
-        assert_eq!(artifacts.terminal_at, now);
-        assert_eq!(artifacts.last_error.as_deref(), Some("scan_failed"));
-
-        assert_eq!(artifacts.snapshot.status, ScanLifecycleStatus::Failed);
-        assert_eq!(artifacts.snapshot.completed_items, 2);
-        assert_eq!(artifacts.snapshot.failed_items, 1);
-        assert_eq!(artifacts.snapshot.needs_attention_items, 1);
-        assert_eq!(artifacts.snapshot.terminal_at, now);
+        assert_eq!(outcome.status, ApiScanLifecycleStatus::Failed);
+        assert_eq!(outcome.counts.completed(), 2);
+        assert_eq!(outcome.counts.total, 3);
+        assert_eq!(outcome.counts.validated, 1);
+        assert_eq!(outcome.counts.known_unchanged, 1);
+        assert_eq!(outcome.counts.failed, 1);
+        assert_eq!(outcome.sequence, 7);
+        assert_eq!(outcome.terminal_at, now);
+        assert_eq!(outcome.last_error.as_deref(), Some("scan_failed"));
         assert!(
-            artifacts
-                .snapshot
+            outcome
                 .reason_details
                 .iter()
                 .any(|detail| detail.reason_code == "permission_denied")
         );
-    }
-
-    fn history_entry(
-        scan_id: Uuid,
-        library_id: LibraryId,
-        completed_items: u64,
-    ) -> ScanHistoryEntry {
-        ScanHistoryEntry {
-            scan_id,
-            library_id,
-            status: ScanLifecycleStatus::Completed,
-            completed_items,
-            total_items: completed_items,
-            validated_items: completed_items,
-            known_unchanged_items: 0,
-            skipped_items: 0,
-            failed_items: 0,
-            needs_attention_items: 0,
-            retrying_items: 0,
-            started_at: Utc::now(),
-            terminal_at: Utc::now(),
-            reason_details: Vec::new(),
-        }
-    }
-
-    fn replay_frame(
-        scan_id: Uuid,
-        library_id: LibraryId,
-        sequence: u64,
-    ) -> ScanBroadcastFrame {
-        let mut state = test_state();
-        state.scan_id = scan_id;
-        state.library_id = library_id;
-        state.status = ScanLifecycleStatus::Completed;
-        state.phase = ScanPhase::Completed;
-        state.event_sequence = sequence;
-        state.idempotency_prefix = format!("scan:{}:", scan_id);
-        ScanBroadcastFrame {
-            event: ScanEventKind::Completed,
-            payload: state.build_current_payload(),
-        }
-    }
-
-    #[tokio::test]
-    async fn progress_archive_replays_terminal_frames_and_evicts() {
-        let archive = ScanRunProgressArchive::new();
-        let library_id = LibraryId::new();
-        let first_scan_id = Uuid::now_v7();
-
-        archive
-            .record_terminal(
-                history_entry(first_scan_id, library_id, 1),
-                vec![replay_frame(first_scan_id, library_id, 1)],
-            )
-            .await;
-
-        let replay = archive
-            .replay_events(&first_scan_id)
-            .await
-            .expect("terminal frames should be replayable");
-        assert_eq!(replay.len(), 1);
-        assert!(matches!(replay[0].event, ScanEventKind::Completed));
-        assert_eq!(replay[0].payload.sequence, 1);
-
-        for sequence in 2..=HISTORY_CAPACITY as u64 {
-            let scan_id = Uuid::now_v7();
-            archive
-                .record_terminal(
-                    history_entry(scan_id, library_id, sequence),
-                    vec![replay_frame(scan_id, library_id, sequence)],
-                )
-                .await;
-        }
-        assert!(archive.replay_events(&first_scan_id).await.is_some());
-
-        let evicting_scan_id = Uuid::now_v7();
-        archive
-            .record_terminal(
-                history_entry(
-                    evicting_scan_id,
-                    library_id,
-                    HISTORY_CAPACITY as u64 + 1,
-                ),
-                vec![replay_frame(
-                    evicting_scan_id,
-                    library_id,
-                    HISTORY_CAPACITY as u64 + 1,
-                )],
-            )
-            .await;
-
-        assert!(archive.replay_events(&first_scan_id).await.is_none());
-        let latest = archive.history(1).await;
-        assert_eq!(latest[0].scan_id, evicting_scan_id);
-        assert_eq!(latest[0].completed_items, HISTORY_CAPACITY as u64 + 1);
-    }
-
-    #[tokio::test]
-    async fn progress_archive_forgets_only_deleted_library_entries() {
-        let archive = ScanRunProgressArchive::new();
-        let deleted_library = LibraryId::new();
-        let retained_library = LibraryId::new();
-        let deleted_scan_id = Uuid::now_v7();
-        let retained_scan_id = Uuid::now_v7();
-
-        archive
-            .record_terminal(
-                history_entry(deleted_scan_id, deleted_library, 1),
-                vec![replay_frame(deleted_scan_id, deleted_library, 1)],
-            )
-            .await;
-        archive
-            .record_terminal(
-                history_entry(retained_scan_id, retained_library, 2),
-                vec![replay_frame(retained_scan_id, retained_library, 2)],
-            )
-            .await;
-
-        archive.forget_library(deleted_library).await;
-        archive.forget_library(deleted_library).await;
-
-        assert!(archive.replay_events(&deleted_scan_id).await.is_none());
-        assert!(archive.replay_events(&retained_scan_id).await.is_some());
-        let history = archive.history(HISTORY_CAPACITY).await;
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].library_id, retained_library);
     }
 
     fn ready_series_bundle_entry(
@@ -6378,11 +6199,6 @@ impl ScanRunAggregatorInner {
 
         self.observe_series_bundle_job_event(&event).await;
 
-        if runs.is_empty() {
-            self.handle_orphan_event(&event).await;
-            return;
-        }
-
         for run in runs {
             let terminal_job_id = match &event.payload {
                 JobEventPayload::Completed { job_id, .. }
@@ -6784,74 +6600,12 @@ impl ScanRunAggregatorInner {
             );
         }
     }
+}
 
-    async fn handle_orphan_event(&self, event: &JobEvent) {
-        use ferrex_core::domain::scan::orchestration::job::JobKind::FolderScan;
-
-        let Some(path_norm) =
-            event.meta.path_key.as_ref().and_then(subject_key_path)
-        else {
-            return;
-        };
-
-        let should_persist = match event.payload {
-            JobEventPayload::Completed {
-                kind: FolderScan, ..
-            } => true,
-            JobEventPayload::DeadLettered {
-                kind: FolderScan, ..
-            } => true,
-            JobEventPayload::Failed {
-                kind, retryable, ..
-            } if matches!(kind, FolderScan) && !retryable => true,
-            _ => false,
-        };
-
-        if !should_persist {
-            return;
-        }
-
-        // Avoid persisting a cursor without an accurate listing hash here.
-        // The dispatcher is responsible for writing cursors with the
-        // true listing_hash derived from the folder listing plan. Persisting
-        // a placeholder from this orphan path risks overwriting correct data
-        // and breaking incremental diff detection.
-
-        let targets: Vec<Arc<ScanRun>> = {
-            let guard = self.runs.read().await;
-            guard
-                .values()
-                .filter(|run| run.library_id() == event.meta.library_id)
-                .cloned()
-                .collect()
-        };
-
-        if targets.is_empty() {
-            return;
-        }
-
-        let path_owned = path_norm.to_string();
-        let job_id = match &event.payload {
-            JobEventPayload::Completed { job_id, .. } => Some(*job_id),
-            JobEventPayload::DeadLettered { job_id, .. } => Some(*job_id),
-            JobEventPayload::Failed {
-                job_id, retryable, ..
-            } if !retryable => Some(*job_id),
-            _ => None,
-        };
-
-        for run in targets {
-            if let Some(job_id) = job_id {
-                run.record_job_completed(
-                    &event.meta.idempotency_key,
-                    job_id,
-                    JobKind::FolderScan,
-                    SubjectKey::path(path_owned.clone()).ok(),
-                )
-                .await;
-            }
-        }
-    }
+#[derive(Debug, Clone)]
+pub struct ScanHistoryPage {
+    pub history: Vec<ScanHistoryEntry>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -6859,18 +6613,53 @@ pub struct ScanHistoryEntry {
     pub scan_id: Uuid,
     pub library_id: LibraryId,
     pub status: ScanLifecycleStatus,
+    /// `maintenance` stands for a sweep that the server started on schedule.
+    pub mode: ScanRunMode,
     pub completed_items: u64,
     pub total_items: u64,
-    pub validated_items: u64,
-    pub known_unchanged_items: u64,
-    pub skipped_items: u64,
+    // Absent for a run that ended before the server kept these three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validated_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_unchanged_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_items: Option<u64>,
     pub failed_items: u64,
     pub needs_attention_items: u64,
     pub retrying_items: u64,
     pub started_at: DateTime<Utc>,
     pub terminal_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// How many sweeps in a row came to exactly this. `started_at` is then
+    /// when the first of them began.
+    pub repeats: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reason_details: Vec<ScanPathReasonDetail>,
+}
+
+impl From<FinishedScanRun> for ScanHistoryEntry {
+    fn from(run: FinishedScanRun) -> Self {
+        Self {
+            scan_id: run.scan_id,
+            library_id: run.library_id,
+            status: run.status.into(),
+            mode: run.mode,
+            completed_items: run.completed_items,
+            total_items: run.total_items,
+            validated_items: run.validated_items,
+            known_unchanged_items: run.known_unchanged_items,
+            skipped_items: run.skipped_items,
+            failed_items: run.failed_items,
+            needs_attention_items: run.failed_items,
+            retrying_items: run.retrying_items,
+            started_at: run.started_at,
+            terminal_at: run.terminal_at,
+            last_error: run.last_error,
+            repeats: run.repeats,
+            reason_details: run.reason_details,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

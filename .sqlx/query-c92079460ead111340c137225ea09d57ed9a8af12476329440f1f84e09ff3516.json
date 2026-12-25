@@ -1,16 +1,16 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            UPDATE library_scan_runs\n            SET status = $2,\n                terminal_at = $3,\n                last_error = $4,\n                updated_at = NOW()\n            WHERE scan_id = $1\n              AND status::text IN ('pending','running','paused')\n            RETURNING\n                scan_id,\n                library_id,\n                mode as \"mode!\",\n                run_key as \"run_key!\",\n                correlation_id,\n                status as \"status!\",\n                completed_items as \"completed_items!\",\n                total_items as \"total_items!\",\n                retrying_items as \"retrying_items!\",\n                dead_lettered_items as \"dead_lettered_items!\",\n                current_path,\n                last_error,\n                sequence as \"sequence!\",\n                started_at,\n                terminal_at,\n                created_at,\n                updated_at\n            ",
+  "query": "\n            SELECT\n                scan_id as \"scan_id!\",\n                library_id as \"library_id!\",\n                mode as \"mode!\",\n                run_key as \"run_key!\",\n                correlation_id,\n                status as \"status!\",\n                completed_items as \"completed_items!\",\n                total_items as \"total_items!\",\n                retrying_items as \"retrying_items!\",\n                dead_lettered_items as \"dead_lettered_items!\",\n                current_path,\n                last_error,\n                sequence as \"sequence!\",\n                started_at,\n                terminal_at,\n                created_at,\n                updated_at\n            FROM library_scan_runs\n            WHERE library_id = $1 AND status::text IN ('pending','running','paused')\n              AND mode <> 'scheduled'\n            ORDER BY started_at ASC\n            ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "scan_id",
+        "name": "scan_id!",
         "type_info": "Uuid"
       },
       {
         "ordinal": 1,
-        "name": "library_id",
+        "name": "library_id!",
         "type_info": "Uuid"
       },
       {
@@ -91,10 +91,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Varchar",
-        "Timestamptz",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -117,5 +114,5 @@
       false
     ]
   },
-  "hash": "85e3e1529d4f7f6def5017bcedaf9aae51aa522f530124871810083d3d22d909"
+  "hash": "c92079460ead111340c137225ea09d57ed9a8af12476329440f1f84e09ff3516"
 }

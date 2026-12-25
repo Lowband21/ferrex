@@ -44,6 +44,8 @@ use ferrex_core::api::scan::{
 };
 
 const LAST_EVENT_ID_HEADER: &str = "last-event-id";
+const DEFAULT_HISTORY_PAGE: u32 = 25;
+const MAX_HISTORY_PAGE: u32 = 256;
 const MEDIA_EVENT_REPLAY_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug)]
@@ -98,7 +100,9 @@ impl IntoResponse for ScanHttpError {
 
 #[derive(Debug, Deserialize)]
 pub struct HistoryQuery {
-    pub limit: Option<usize>,
+    pub limit: Option<u32>,
+    /// `next_cursor` of the page before.
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +119,8 @@ pub struct MediaEventsQuery {
 pub struct ScanHistoryResponse {
     pub history: Vec<ScanHistoryEntry>,
     pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -321,14 +327,18 @@ pub async fn scan_history_handler(
     State(state): State<AppState>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<ApiResponse<ScanHistoryResponse>>, ScanHttpError> {
-    let history = state
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_HISTORY_PAGE)
+        .clamp(1, MAX_HISTORY_PAGE);
+    let page = state
         .scan_control()
-        .history(query.limit.unwrap_or(25))
-        .await;
-    let count = history.len();
+        .history(limit, query.cursor.as_deref())
+        .await?;
     Ok(Json(ApiResponse::success(ScanHistoryResponse {
-        history,
-        count,
+        count: page.history.len(),
+        history: page.history,
+        next_cursor: page.next_cursor,
     })))
 }
 

@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -13,7 +14,7 @@ use crate::{
         ScanRunStatusDto, ScanStartCommandStatus, ScanStartDisposition,
     },
     error::{MediaError, Result},
-    types::LibraryId,
+    types::{LibraryId, ScanPathReasonCategory, ScanPathReasonDetail},
 };
 
 use super::job::JobId;
@@ -23,6 +24,13 @@ const SEED_COMPLETED_METADATA_KEY: &str = "seed_completed";
 
 /// Active durable scan statuses for partial-index conflict handling.
 const ACTIVE_STATUS_SQL: &str = "'pending','running','paused'";
+
+/// Mode of the sweeps that the maintenance scheduler starts. Everybody else
+/// sees them as [`ScanRunMode::Maintenance`].
+pub(super) const SCHEDULED_MODE: &str = "scheduled";
+
+/// One row of the history stays readable, however many files a scan left out.
+const MAX_STORED_DETAILS: usize = 100;
 
 /// Durable row representing one public library scan run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +208,97 @@ pub struct LibraryScanRunProgressUpdate {
     pub sequence: u64,
 }
 
+/// Items of a run by what became of them. An item is a queue job, or a path
+/// that was left out on purpose.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScanRunCounts {
+    pub total: u64,
+    pub validated: u64,
+    pub known_unchanged: u64,
+    pub skipped: u64,
+    pub retrying: u64,
+    pub failed: u64,
+}
+
+impl ScanRunCounts {
+    pub fn completed(&self) -> u64 {
+        self.validated
+            .saturating_add(self.known_unchanged)
+            .saturating_add(self.skipped)
+    }
+}
+
+/// How a run ended and what it came to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScanRunOutcome {
+    pub scan_id: Uuid,
+    pub status: ScanLifecycleStatus,
+    pub terminal_at: DateTime<Utc>,
+    pub last_error: Option<String>,
+    pub counts: ScanRunCounts,
+    pub current_path: Option<String>,
+    pub sequence: u64,
+    /// Only the first of these are stored, those that need attention before
+    /// the others.
+    pub reason_details: Vec<ScanPathReasonDetail>,
+}
+
+impl ScanRunOutcome {
+    /// An end about which nothing else is known.
+    pub fn new(
+        scan_id: Uuid,
+        status: ScanLifecycleStatus,
+        terminal_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            scan_id,
+            status,
+            terminal_at,
+            last_error: None,
+            counts: ScanRunCounts::default(),
+            current_path: None,
+            sequence: 0,
+            reason_details: Vec::new(),
+        }
+    }
+}
+
+/// A run that has ended, as the history shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinishedScanRun {
+    pub scan_id: Uuid,
+    pub library_id: LibraryId,
+    /// A scheduled sweep counts as maintenance.
+    pub mode: ScanRunMode,
+    pub correlation_id: Uuid,
+    pub status: ScanLifecycleStatus,
+    pub completed_items: u64,
+    pub total_items: u64,
+    /// The next three are unknown for a run that ended before the server
+    /// stored them.
+    pub validated_items: Option<u64>,
+    pub known_unchanged_items: Option<u64>,
+    pub skipped_items: Option<u64>,
+    pub failed_items: u64,
+    pub retrying_items: u64,
+    pub current_path: Option<String>,
+    pub last_error: Option<String>,
+    pub reason_details: Vec<ScanPathReasonDetail>,
+    /// How many sweeps in a row ended exactly like this. `started_at` is that
+    /// of the first one.
+    pub repeats: u32,
+    pub sequence: u64,
+    pub started_at: DateTime<Utc>,
+    pub terminal_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinishedScanRunPage {
+    pub runs: Vec<FinishedScanRun>,
+    /// Asks for the runs after these. Absent on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// Repository contract for durable library scan runs.
 #[async_trait]
 pub trait ScanRunRepository: Send + Sync {
@@ -259,13 +358,23 @@ pub trait ScanRunRepository: Send + Sync {
         update: LibraryScanRunProgressUpdate,
     ) -> Result<Option<LibraryScanRun>>;
 
+    /// End a run with its final numbers. `None` if it had already ended.
     async fn mark_terminal(
         &self,
-        scan_id: Uuid,
-        status: ScanLifecycleStatus,
-        terminal_at: DateTime<Utc>,
-        last_error: Option<String>,
+        outcome: ScanRunOutcome,
     ) -> Result<Option<LibraryScanRun>>;
+
+    /// The runs that have ended, scheduled sweeps included, latest first.
+    async fn list_finished(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<FinishedScanRunPage>;
+
+    async fn load_finished(
+        &self,
+        scan_id: Uuid,
+    ) -> Result<Option<FinishedScanRun>>;
 }
 
 #[derive(Clone)]
@@ -361,12 +470,12 @@ fn seed_completed_from_metadata(metadata: &Value) -> Result<bool> {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct LibraryScanRunRow {
+pub(super) struct LibraryScanRunRow {
     scan_id: Uuid,
     library_id: Uuid,
     mode: String,
     run_key: String,
-    correlation_id: Uuid,
+    pub(super) correlation_id: Uuid,
     status: String,
     completed_items: i64,
     total_items: i64,
@@ -385,19 +494,8 @@ impl TryFrom<LibraryScanRunRow> for LibraryScanRun {
     type Error = MediaError;
 
     fn try_from(row: LibraryScanRunRow) -> Result<Self> {
-        let mode = ScanRunMode::from_db(&row.mode).ok_or_else(|| {
-            MediaError::Internal(format!(
-                "invalid library_scan_runs.mode '{}'",
-                row.mode
-            ))
-        })?;
-        let status =
-            ScanLifecycleStatus::from_db(&row.status).ok_or_else(|| {
-                MediaError::Internal(format!(
-                    "invalid library_scan_runs.status '{}'",
-                    row.status
-                ))
-            })?;
+        let mode = parse_mode(&row.mode)?;
+        let status = parse_status(&row.status)?;
 
         Ok(Self {
             scan_id: row.scan_id,
@@ -427,6 +525,23 @@ impl TryFrom<LibraryScanRunRow> for LibraryScanRun {
             updated_at: row.updated_at,
         })
     }
+}
+
+fn parse_mode(mode: &str) -> Result<ScanRunMode> {
+    if mode == SCHEDULED_MODE {
+        return Ok(ScanRunMode::Maintenance);
+    }
+    ScanRunMode::from_db(mode).ok_or_else(|| {
+        MediaError::Internal(format!("invalid library_scan_runs.mode '{mode}'"))
+    })
+}
+
+fn parse_status(status: &str) -> Result<ScanLifecycleStatus> {
+    ScanLifecycleStatus::from_db(status).ok_or_else(|| {
+        MediaError::Internal(format!(
+            "invalid library_scan_runs.status '{status}'"
+        ))
+    })
 }
 
 fn i64_to_u64(field: &str, value: i64) -> Result<u64> {
@@ -694,6 +809,7 @@ impl ScanRunRepository for PostgresScanRunRepository {
                 updated_at
             FROM library_scan_runs
             WHERE status::text IN ('pending','running','paused')
+              AND mode <> 'scheduled'
             ORDER BY started_at ASC
             "#
         )
@@ -739,6 +855,7 @@ impl ScanRunRepository for PostgresScanRunRepository {
                 updated_at
             FROM library_scan_runs
             WHERE library_id = $1 AND status::text IN ('pending','running','paused')
+              AND mode <> 'scheduled'
             ORDER BY started_at ASC
             "#,
             library_id.to_uuid()
@@ -1000,65 +1117,292 @@ impl ScanRunRepository for PostgresScanRunRepository {
 
     async fn mark_terminal(
         &self,
-        scan_id: Uuid,
-        status: ScanLifecycleStatus,
-        terminal_at: DateTime<Utc>,
-        last_error: Option<String>,
+        outcome: ScanRunOutcome,
     ) -> Result<Option<LibraryScanRun>> {
-        if !status.is_terminal() {
-            return Err(MediaError::InvalidMedia(format!(
-                "mark_terminal requires a terminal status, got {}",
-                status.as_str()
-            )));
-        }
+        let mut connection = self.pool.acquire().await?;
+        let Some(row) = store_outcome(&mut connection, outcome).await? else {
+            return Ok(None);
+        };
+        drop(connection);
+        Ok(Some(self.hydrate_metadata(row_to_run(row)?).await?))
+    }
 
-        let row = sqlx::query_as!(
-            LibraryScanRunRow,
+    async fn list_finished(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<FinishedScanRunPage> {
+        let (before, before_id) = match cursor {
+            Some(cursor) => {
+                let (before, before_id) = parse_history_cursor(cursor)?;
+                (Some(before), Some(before_id))
+            }
+            None => (None, None),
+        };
+        let rows = sqlx::query_as!(
+            FinishedScanRunRow,
             r#"
-            UPDATE library_scan_runs
-            SET status = $2,
-                terminal_at = $3,
-                last_error = $4,
-                updated_at = NOW()
-            WHERE scan_id = $1
-              AND status::text IN ('pending','running','paused')
-            RETURNING
+            SELECT
                 scan_id,
                 library_id,
                 mode as "mode!",
-                run_key as "run_key!",
                 correlation_id,
                 status as "status!",
-                completed_items as "completed_items!",
-                total_items as "total_items!",
-                retrying_items as "retrying_items!",
-                dead_lettered_items as "dead_lettered_items!",
+                completed_items,
+                total_items,
+                validated_items,
+                known_unchanged_items,
+                skipped_items,
+                dead_lettered_items,
+                retrying_items,
                 current_path,
                 last_error,
-                sequence as "sequence!",
+                reason_details,
+                repeats,
+                sequence,
                 started_at,
-                terminal_at,
-                created_at,
-                updated_at
+                terminal_at as "terminal_at!"
+            FROM library_scan_runs
+            WHERE terminal_at IS NOT NULL
+              AND (terminal_at, scan_id) < (
+                  COALESCE($1, 'infinity'::timestamptz),
+                  COALESCE($2, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+              )
+            ORDER BY terminal_at DESC, scan_id DESC
+            LIMIT $3
+            "#,
+            before,
+            before_id,
+            i64::from(limit) + 1,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let more = rows.len() > limit as usize;
+        let runs = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(FinishedScanRun::try_from)
+            .collect::<Result<Vec<_>>>()?;
+        let next_cursor = match runs.last() {
+            Some(last) if more => Some(history_cursor(last)?),
+            _ => None,
+        };
+        Ok(FinishedScanRunPage { runs, next_cursor })
+    }
+
+    async fn load_finished(
+        &self,
+        scan_id: Uuid,
+    ) -> Result<Option<FinishedScanRun>> {
+        sqlx::query_as!(
+            FinishedScanRunRow,
+            r#"
+            SELECT
+                scan_id,
+                library_id,
+                mode as "mode!",
+                correlation_id,
+                status as "status!",
+                completed_items,
+                total_items,
+                validated_items,
+                known_unchanged_items,
+                skipped_items,
+                dead_lettered_items,
+                retrying_items,
+                current_path,
+                last_error,
+                reason_details,
+                repeats,
+                sequence,
+                started_at,
+                terminal_at as "terminal_at!"
+            FROM library_scan_runs
+            WHERE scan_id = $1 AND terminal_at IS NOT NULL
             "#,
             scan_id,
-            status.as_str(),
-            terminal_at,
-            last_error
         )
         .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "mark library scan run terminal failed: {e}"
-            ))
-        })?;
-
-        match row.map(row_to_run).transpose()? {
-            Some(run) => Ok(Some(self.hydrate_metadata(run).await?)),
-            None => Ok(None),
-        }
+        .await?
+        .map(FinishedScanRun::try_from)
+        .transpose()
     }
+}
+
+struct FinishedScanRunRow {
+    scan_id: Uuid,
+    library_id: Uuid,
+    mode: String,
+    correlation_id: Uuid,
+    status: String,
+    completed_items: i64,
+    total_items: i64,
+    validated_items: Option<i64>,
+    known_unchanged_items: Option<i64>,
+    skipped_items: Option<i64>,
+    dead_lettered_items: i64,
+    retrying_items: i64,
+    current_path: Option<String>,
+    last_error: Option<String>,
+    reason_details: Value,
+    repeats: i32,
+    sequence: i64,
+    started_at: DateTime<Utc>,
+    terminal_at: DateTime<Utc>,
+}
+
+impl TryFrom<FinishedScanRunRow> for FinishedScanRun {
+    type Error = MediaError;
+
+    fn try_from(row: FinishedScanRunRow) -> Result<Self> {
+        let known = |field: &str, value: Option<i64>| {
+            value.map(|value| i64_to_u64(field, value)).transpose()
+        };
+        Ok(Self {
+            scan_id: row.scan_id,
+            library_id: LibraryId(row.library_id),
+            mode: parse_mode(&row.mode)?,
+            correlation_id: row.correlation_id,
+            status: parse_status(&row.status)?,
+            completed_items: i64_to_u64(
+                "completed_items",
+                row.completed_items,
+            )?,
+            total_items: i64_to_u64("total_items", row.total_items)?,
+            validated_items: known("validated_items", row.validated_items)?,
+            known_unchanged_items: known(
+                "known_unchanged_items",
+                row.known_unchanged_items,
+            )?,
+            skipped_items: known("skipped_items", row.skipped_items)?,
+            failed_items: i64_to_u64(
+                "dead_lettered_items",
+                row.dead_lettered_items,
+            )?,
+            retrying_items: i64_to_u64("retrying_items", row.retrying_items)?,
+            current_path: row.current_path,
+            last_error: row.last_error,
+            reason_details: serde_json::from_value(row.reason_details)
+                .map_err(|err| {
+                    MediaError::Internal(format!(
+                        "invalid library_scan_runs.reason_details: {err}"
+                    ))
+                })?,
+            repeats: u32::try_from(row.repeats).unwrap_or(1),
+            sequence: i64_to_u64("sequence", row.sequence)?,
+            started_at: row.started_at,
+            terminal_at: row.terminal_at,
+        })
+    }
+}
+
+fn history_cursor(run: &FinishedScanRun) -> Result<String> {
+    let position = serde_json::to_vec(&(run.terminal_at, run.scan_id))
+        .map_err(|err| {
+            MediaError::Internal(format!("history cursor failed: {err}"))
+        })?;
+    Ok(URL_SAFE_NO_PAD.encode(position))
+}
+
+fn parse_history_cursor(cursor: &str) -> Result<(DateTime<Utc>, Uuid)> {
+    URL_SAFE_NO_PAD
+        .decode(cursor)
+        .ok()
+        .and_then(|position| serde_json::from_slice(&position).ok())
+        .ok_or_else(|| {
+            MediaError::InvalidMedia("invalid_history_cursor".into())
+        })
+}
+
+/// End a run that is still active, inside the caller's transaction if there is
+/// one. The list of its jobs served only to continue after a restart.
+pub(super) async fn store_outcome(
+    connection: &mut PgConnection,
+    outcome: ScanRunOutcome,
+) -> Result<Option<LibraryScanRunRow>> {
+    if !outcome.status.is_terminal() {
+        return Err(MediaError::InvalidMedia(format!(
+            "a run cannot end with the status {}",
+            outcome.status.as_str()
+        )));
+    }
+    let counts = outcome.counts;
+    let row = sqlx::query_as!(
+        LibraryScanRunRow,
+        r#"
+        UPDATE library_scan_runs
+        SET status = $2,
+            terminal_at = $3,
+            last_error = $4,
+            completed_items = $5,
+            total_items = $6,
+            validated_items = $7,
+            known_unchanged_items = $8,
+            skipped_items = $9,
+            retrying_items = $10,
+            dead_lettered_items = $11,
+            current_path = $12,
+            sequence = GREATEST(sequence, $13),
+            reason_details = $14,
+            metadata = metadata - 'tracked_job_ids',
+            updated_at = NOW()
+        WHERE scan_id = $1
+          AND status::text IN ('pending','running','paused')
+        RETURNING
+            scan_id as "scan_id!",
+            library_id as "library_id!",
+            mode as "mode!",
+            run_key as "run_key!",
+            correlation_id,
+            status as "status!",
+            completed_items as "completed_items!",
+            total_items as "total_items!",
+            retrying_items as "retrying_items!",
+            dead_lettered_items as "dead_lettered_items!",
+            current_path,
+            last_error,
+            sequence as "sequence!",
+            started_at,
+            terminal_at,
+            created_at,
+            updated_at
+        "#,
+        outcome.scan_id,
+        outcome.status.as_str(),
+        outcome.terminal_at,
+        outcome.last_error,
+        u64_to_i64("completed_items", counts.completed())?,
+        u64_to_i64("total_items", counts.total)?,
+        u64_to_i64("validated_items", counts.validated)?,
+        u64_to_i64("known_unchanged_items", counts.known_unchanged)?,
+        u64_to_i64("skipped_items", counts.skipped)?,
+        u64_to_i64("retrying_items", counts.retrying)?,
+        u64_to_i64("dead_lettered_items", counts.failed)?,
+        outcome.current_path,
+        u64_to_i64("sequence", outcome.sequence)?,
+        stored_details(outcome.reason_details)?,
+    )
+    .fetch_optional(connection)
+    .await?;
+    Ok(row)
+}
+
+/// The details in a fixed order, so that two runs can be compared.
+fn stored_details(mut details: Vec<ScanPathReasonDetail>) -> Result<Value> {
+    details.sort_by(|left, right| {
+        let order = |detail: &ScanPathReasonDetail| {
+            detail.category != ScanPathReasonCategory::NeedsAttention
+        };
+        order(left)
+            .cmp(&order(right))
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.reason_code.cmp(&right.reason_code))
+    });
+    details.truncate(MAX_STORED_DETAILS);
+    serde_json::to_value(details).map_err(|err| {
+        MediaError::Internal(format!("scan reason details failed: {err}"))
+    })
 }
 
 #[cfg(test)]
@@ -1316,30 +1660,42 @@ mod tests {
 
         async fn mark_terminal(
             &self,
-            scan_id: Uuid,
-            status: ScanLifecycleStatus,
-            terminal_at: DateTime<Utc>,
-            last_error: Option<String>,
+            outcome: ScanRunOutcome,
         ) -> Result<Option<LibraryScanRun>> {
-            if !status.is_terminal() {
+            if !outcome.status.is_terminal() {
                 return Err(MediaError::InvalidMedia(format!(
-                    "mark_terminal requires a terminal status, got {}",
-                    status.as_str()
+                    "a run cannot end with the status {}",
+                    outcome.status.as_str()
                 )));
             }
 
             let mut guard = self.runs.lock().await;
-            let Some(run) = guard.get_mut(&scan_id) else {
+            let Some(run) = guard.get_mut(&outcome.scan_id) else {
                 return Ok(None);
             };
             if !run.is_active() {
                 return Ok(None);
             }
-            run.status = status;
-            run.terminal_at = Some(terminal_at);
-            run.last_error = last_error;
+            run.status = outcome.status;
+            run.terminal_at = Some(outcome.terminal_at);
+            run.last_error = outcome.last_error;
             run.updated_at = Utc::now();
             Ok(Some(run.clone()))
+        }
+
+        async fn list_finished(
+            &self,
+            _limit: u32,
+            _cursor: Option<&str>,
+        ) -> Result<FinishedScanRunPage> {
+            unimplemented!("the history is tested against PostgreSQL")
+        }
+
+        async fn load_finished(
+            &self,
+            _scan_id: Uuid,
+        ) -> Result<Option<FinishedScanRun>> {
+            unimplemented!("the history is tested against PostgreSQL")
         }
     }
 
@@ -1831,16 +2187,15 @@ mod tests {
             .expect("active get_or_create succeeds");
 
         let err = repo
-            .mark_terminal(
+            .mark_terminal(ScanRunOutcome::new(
                 active.run.scan_id,
                 ScanLifecycleStatus::Running,
                 Utc::now(),
-                None,
-            )
+            ))
             .await
             .expect_err("non-terminal terminal mark is rejected");
 
-        assert!(err.to_string().contains("mark_terminal requires"));
+        assert!(err.to_string().contains("cannot end with the status"));
         assert_eq!(
             repo.load_active(library_id, ScanRunMode::Manual)
                 .await
@@ -1871,12 +2226,11 @@ mod tests {
             ))
             .await
             .expect("terminal get_or_create succeeds");
-        repo.mark_terminal(
+        repo.mark_terminal(ScanRunOutcome::new(
             terminal.run.scan_id,
             ScanLifecycleStatus::Completed,
             Utc::now(),
-            None,
-        )
+        ))
         .await
         .expect("terminal mark succeeds");
 
@@ -1907,12 +2261,11 @@ mod tests {
             ))
             .await
             .expect("first get_or_create succeeds");
-        repo.mark_terminal(
+        repo.mark_terminal(ScanRunOutcome::new(
             first.run.scan_id,
             ScanLifecycleStatus::Completed,
             Utc::now(),
-            None,
-        )
+        ))
         .await
         .expect("mark terminal succeeds")
         .expect("active run marked terminal");
