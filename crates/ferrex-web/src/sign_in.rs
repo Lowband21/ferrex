@@ -95,19 +95,47 @@ pub async fn nobody() -> State {
 
 async fn enter(name: &str, password: &str) -> Result<Person, Trouble> {
     let login = Login {
-        username: name.into(),
+        username: name.trim().into(),
         password: password.into(),
     };
-    send("POST", LOGIN, serde_json::to_value(login).ok()).await
+    let login = serde_json::to_value(login).ok();
+    let person = send("POST", LOGIN, login).await?;
+    // A browser that throws the cookies away says nothing about it. Then the
+    // next request comes from nobody.
+    let next = web::fetch("GET", SESSION, None).await;
+    if !matches!(next, Some((401, _))) {
+        return Ok(person);
+    }
+    Err(Trouble {
+        status: Some(401),
+        message: not_kept(web::allows_cookies(), web::is_https()).into(),
+        body: String::new(),
+    })
+}
+
+/// Why the server does not know somebody who has just signed in.
+fn not_kept(allows_cookies: bool, over_https: bool) -> &'static str {
+    match (allows_cookies, over_https) {
+        (false, _) => {
+            "Your browser did not keep the sign-in. Allow cookies for this \
+             address"
+        }
+        // Over plain HTTP it refuses those that are meant for HTTPS.
+        (true, false) => {
+            "Your browser did not keep the sign-in, because the server takes \
+             this address for https. Open it with https, or correct the \
+             proxy in front of the server"
+        }
+        (true, true) => {
+            "Your browser did not keep the sign-in. An add-on or a proxy may \
+             have taken it away"
+        }
+    }
 }
 
 /// Creates the first account. Whoever does it has to be near the server and
 /// know the code from its log.
-async fn create(
-    code: &str,
-    name: &str,
-    password: &str,
-) -> Result<Person, Trouble> {
+async fn create(code: &str, name: &str, password: &str) -> Result<(), Trouble> {
     // Every attempt has a claim of its own, because one ends after ten minutes.
     let device = Some(json!({"device_name": "Browser"}));
     let claim: Claim = send("POST", setup::CLAIM_START, device).await?;
@@ -122,7 +150,51 @@ async fn create(
     });
     let path = setup::CREATE_ADMIN;
     let _: serde_json::Value = send("POST", path, Some(account)).await?;
-    enter(&name.trim().to_lowercase(), password).await
+    Ok(())
+}
+
+/// Signs in, and creates the account first if the server is `new`. If that
+/// does not work, the form that is needed now comes back with the reason.
+async fn come_in(
+    new: bool,
+    code: &str,
+    name: &str,
+    password: &str,
+) -> Result<Person, (State, Trouble)> {
+    if new && let Err(trouble) = create(code, name, password).await {
+        return Err(fitting(new, trouble).await);
+    }
+    match enter(name, password).await {
+        Ok(person) => Ok(person),
+        Err(mut trouble) if new => {
+            trouble.message =
+                format!("Your account is there. {}", trouble.message);
+            Err((State::Out, trouble))
+        }
+        Err(trouble) => Err(fitting(new, trouble).await),
+    }
+}
+
+/// The form that fits after a refusal. Somebody else may have created the
+/// first account since this page was opened, or deleted all of them.
+async fn fitting(new: bool, mut trouble: Trouble) -> (State, Trouble) {
+    let fits = if new { State::New } else { State::Out };
+    // Nobody knows more about a server that does not answer.
+    if trouble.status.is_none() {
+        return (fits, trouble);
+    }
+    let now = nobody().await;
+    trouble.message = match (&fits, &now) {
+        (State::New, State::Out) => {
+            "This server has been set up meanwhile. Sign in with your account"
+        }
+        (State::Out, State::New) => {
+            "This server has no account any more. Create the first one"
+        }
+        _ => return (fits, trouble),
+    }
+    .into();
+    (now, trouble)
 }
 
 /// What stands there while nobody is signed in who may look after the server.
@@ -135,17 +207,22 @@ pub fn SignIn(away: State) -> Element {
     let mut wrong = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
     let new = away == State::New;
+    // The keyboard goes to the first field of the form that came.
+    use_effect(move || {
+        let field = match &*bench.state.read() {
+            State::New => "setup-code",
+            State::Out => "person",
+            _ => return,
+        };
+        web::offer(field);
+    });
     let submit = move |event: FormEvent| async move {
         event.prevent_default();
         busy.set(true);
         wrong.set(None);
         let (name, given) = (name.peek().clone(), password.peek().clone());
         let code = code.peek().clone();
-        let answer = if new {
-            create(&code, &name, &given).await
-        } else {
-            enter(&name, &given).await
-        };
+        let answer = come_in(new, &code, &name, &given).await;
         busy.set(false);
         match answer {
             Ok(person) => {
@@ -156,11 +233,13 @@ pub fn SignIn(away: State) -> Element {
                 }
                 bench.welcome(State::In(person));
             }
-            Err(trouble) => {
-                // The keyboard goes back to what was probably wrong.
-                let code = new && trouble.is_denied();
-                web::focus(if code { "setup-code" } else { "password" });
+            Err((fits, trouble)) => {
+                // The keyboard goes to what is probably missing.
+                let code = fits == State::New && trouble.is_denied();
+                let field = if code { "setup-code" } else { "password" };
                 wrong.set(Some(trouble.message));
+                bench.welcome(fits);
+                web::focus_soon(field).await;
             }
         }
     };
@@ -213,7 +292,6 @@ pub fn SignIn(away: State) -> Element {
                         input {
                             id: "setup-code",
                             class: "code-field", required: true,
-                            autofocus: true,
                             autocomplete: "one-time-code",
                             spellcheck: "false", value: "{code}",
                             oninput: move |event| code.set(event.value()),
@@ -225,7 +303,7 @@ pub fn SignIn(away: State) -> Element {
                 label {
                     "Name"
                     input {
-                        required: true, autofocus: !new,
+                        id: "person", required: true,
                         autocomplete: "username",
                         autocapitalize: "none", spellcheck: "false",
                         value: "{name}",
@@ -258,5 +336,20 @@ pub fn SignIn(away: State) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_kept;
+
+    #[test]
+    fn a_sign_in_that_is_not_kept_names_only_a_reason_that_can_be() {
+        for https in [false, true] {
+            assert!(not_kept(false, https).contains("Allow cookies"));
+            assert!(!not_kept(true, https).contains("Allow cookies"));
+        }
+        assert!(not_kept(true, false).contains("Open it with https"));
+        assert!(!not_kept(true, true).contains("https"));
     }
 }

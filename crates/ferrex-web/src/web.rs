@@ -67,6 +67,22 @@ pub fn host() -> String {
     host.and_then(Result::ok).unwrap_or_default()
 }
 
+/// Whether this page came over HTTPS.
+pub fn is_https() -> bool {
+    let protocol = web_sys::window().map(|window| window.location().protocol());
+    protocol.and_then(Result::ok).as_deref() == Some("https:")
+}
+
+/// Whether this browser keeps cookies of this address at all.
+pub fn allows_cookies() -> bool {
+    let allows = || -> Option<bool> {
+        let navigator = web_sys::window()?.navigator();
+        let allows = js_sys::Reflect::get(&navigator, &"cookieEnabled".into());
+        allows.ok()?.as_bool()
+    };
+    allows().unwrap_or(false)
+}
+
 /// The part of the address after `#`, which names a page.
 pub fn place() -> String {
     let hash = web_sys::window().map(|window| window.location().hash());
@@ -264,6 +280,22 @@ pub fn focus(id: &str) {
     }
 }
 
+/// Sends it to a control that has just been drawn, unless somebody is in
+/// another one already.
+pub fn offer(id: &str) {
+    let document = web_sys::window().and_then(|window| window.document());
+    let holder = document.and_then(|document| document.active_element());
+    if holder.is_none_or(|holder| holder.tag_name() == "BODY") {
+        focus(id);
+    }
+}
+
+/// Sends it to a control that may not be drawn yet.
+pub async fn focus_soon(id: &str) {
+    until(|| find(id).is_some()).await;
+    focus(id);
+}
+
 fn hold(control: &HtmlElement) {
     let _ = control.focus();
     if let Some(field) = control.dyn_ref::<web_sys::HtmlInputElement>() {
@@ -296,10 +328,7 @@ pub fn lend(id: &'static str) -> impl Future<Output = ()> {
     let document = web_sys::window().and_then(|window| window.document());
     let holder = document.and_then(|document| document.active_element());
     HOLDER.set(holder.and_then(|holder| holder.dyn_into().ok()));
-    async move {
-        until(|| find(id).is_some()).await;
-        focus(id);
-    }
+    focus_soon(id)
 }
 
 /// Gives it back once that control is gone.

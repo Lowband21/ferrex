@@ -62,7 +62,7 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 
 Every network address may only fail a few times to sign in before it has to wait: ten wrong passwords or twenty wrong PINs within five minutes, and then one more try as each of them grows five minutes old. Signing in successfully never counts. The limits need no setup and no other service, and they start anew with the server.
 
-Behind a reverse proxy every visitor would seem to come from the proxy. Set `TRUST_PROXY_HEADERS=true` there, and only there: Ferrex then uses the last address in `X-Forwarded-For`, which is the one the proxy itself added.
+Behind a reverse proxy every visitor would seem to come from the proxy. Set `TRUST_PROXY_HEADERS=true` there, and only there: Ferrex then uses the last address in `X-Forwarded-For`, which is the one the proxy itself added. It believes `X-Forwarded-Proto` as well, so the proxy may only say `https` there if the browser came over HTTPS. Otherwise the browser throws the sign-in to the console away.
 
 ## Lockout, revoke, and recovery
 
