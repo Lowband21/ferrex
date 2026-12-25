@@ -1,6 +1,6 @@
 #![cfg(all(feature = "database", feature = "scan-runtime"))]
-//! Cancelling a run against the real queue: what leaves it, what stays, and
-//! that nothing of the run comes back.
+//! Cancelling and pausing a run against the real queue: what leaves it, what
+//! stays, what waits, and that nothing comes back or goes on by itself.
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ferrex_core::{
@@ -23,7 +23,7 @@ use ferrex_core::{
             JobId, JobKind, JobPayload, JobPriority, MediaFingerprint,
             ScanReason, SeriesResolveJob,
         },
-        lease::{DequeueRequest, JobLease},
+        lease::{DequeueRequest, JobLease, QueueSelector},
         persistence::PostgresQueueService,
         queue::{
             FailOutcome, LeaseExpiryScanner, QueueService,
@@ -222,17 +222,43 @@ async fn enqueue(
     queue.enqueue(request).await.unwrap().job_id
 }
 
-async fn lease(queue: &PostgresQueueService, kind: JobKind) -> JobLease {
+async fn try_lease(
+    queue: &PostgresQueueService,
+    kind: JobKind,
+    selector: Option<QueueSelector>,
+) -> Option<JobLease> {
     queue
         .dequeue(DequeueRequest {
             kind,
             worker_id: "synthetic-worker".into(),
             lease_ttl: ChronoDuration::seconds(60),
-            selector: None,
+            selector,
         })
         .await
         .unwrap()
-        .expect("a job is ready")
+}
+
+async fn lease(queue: &PostgresQueueService, kind: JobKind) -> JobLease {
+    try_lease(queue, kind, None).await.expect("a job is ready")
+}
+
+fn progress(
+    scan_id: Uuid,
+    status: ScanLifecycleStatus,
+    sequence: u64,
+) -> LibraryScanRunProgressUpdate {
+    LibraryScanRunProgressUpdate {
+        scan_id,
+        status: Some(status),
+        completed_items: sequence,
+        total_items: 100,
+        retrying_items: 0,
+        dead_lettered_items: 0,
+        current_path: None,
+        tracked_job_ids: Vec::new(),
+        seed_completed: false,
+        sequence,
+    }
 }
 
 /// Active jobs of a library with everybody who owns them.
@@ -572,4 +598,106 @@ async fn a_worker_busy_with_a_cancelled_job_is_free_again(pool: PgPool) {
         }
     }
     assert_eq!(cancelled, HashSet::from([stuck, waiting]));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_paused_library_hands_out_no_work(pool: PgPool) {
+    let lib = library(&pool, LibraryType::Movies).await;
+    let other = library(&pool, LibraryType::Movies).await;
+    let queue = PostgresQueueService::new(pool.clone()).await.unwrap();
+    let runs = PostgresScanRunRepository::new(pool.clone());
+    let scan = start(&pool, &lib, ScanRunMode::Manual).await;
+    enqueue(&queue, seed(&lib, "busy", scan)).await;
+    let busy = lease(&queue, JobKind::FolderScan).await;
+    enqueue(&queue, seed(&lib, "abandoned", scan)).await;
+    let abandoned = lease(&queue, JobKind::FolderScan).await;
+    let waiting = enqueue(&queue, seed(&lib, "waiting", scan)).await;
+
+    runs.update_progress(progress(scan, ScanLifecycleStatus::Paused, 1))
+        .await
+        .unwrap();
+
+    // Work that had started may end. What it leads to waits, and so do a file
+    // change and the job of a worker that disappeared.
+    let child = enqueue(&queue, follow_up(&lib, "child", &busy)).await;
+    assert_eq!(
+        queue.complete_with_outcome(busy.lease_id).await.unwrap(),
+        QueueTransitionOutcome::Applied
+    );
+    let changed =
+        enqueue(&queue, folder(&lib, "changed", ScanReason::HotChange, None))
+            .await;
+    sqlx::query("UPDATE orchestrator_jobs SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE state='leased'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(queue.scan_expired_leases().await.unwrap(), 1);
+    // Leave out the delay before the second attempt.
+    sqlx::query("UPDATE orchestrator_jobs SET available_at = NOW()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let elsewhere = enqueue(
+        &queue,
+        folder(&other, "elsewhere", ScanReason::HotChange, None),
+    )
+    .await;
+
+    // A restarted server knows only what the database says.
+    let queue = PostgresQueueService::new(pool.clone()).await.unwrap();
+    let ready: Vec<_> = queue
+        .ready_counts_grouped()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|count| (count.library_id, count.ready))
+        .collect();
+    assert_eq!(ready, vec![(other.id, 1)]);
+    for priority in [JobPriority::P0, JobPriority::P1] {
+        let selector = QueueSelector {
+            library_id: lib.id,
+            priority,
+        };
+        assert!(
+            try_lease(&queue, JobKind::FolderScan, Some(selector))
+                .await
+                .is_none()
+        );
+    }
+    assert_eq!(lease(&queue, JobKind::FolderScan).await.job.id, elsewhere);
+    assert!(try_lease(&queue, JobKind::FolderScan, None).await.is_none());
+
+    runs.update_progress(progress(scan, ScanLifecycleStatus::Running, 2))
+        .await
+        .unwrap();
+    let mut resumed = HashSet::new();
+    while let Some(next) = try_lease(&queue, JobKind::FolderScan, None).await {
+        resumed.insert(next.job.id);
+    }
+    assert_eq!(
+        resumed,
+        HashSet::from([abandoned.job.id, waiting, child, changed])
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn progress_that_arrives_late_does_not_undo_a_pause(pool: PgPool) {
+    let lib = library(&pool, LibraryType::Movies).await;
+    let runs = PostgresScanRunRepository::new(pool.clone());
+    let scan = start(&pool, &lib, ScanRunMode::Manual).await;
+    runs.update_progress(progress(scan, ScanLifecycleStatus::Paused, 5))
+        .await
+        .unwrap();
+
+    let job = JobId::new();
+    let mut late = progress(scan, ScanLifecycleStatus::Running, 4);
+    late.tracked_job_ids = vec![job];
+    late.seed_completed = true;
+    let run = runs.update_progress(late).await.unwrap().unwrap();
+
+    assert_eq!(run.status, ScanLifecycleStatus::Paused);
+    assert_eq!((run.completed_items, run.sequence), (5, 5));
+    // These only ever grow, so they count whenever they arrive.
+    assert_eq!(run.tracked_job_ids, vec![job]);
+    assert!(run.seed_completed);
 }

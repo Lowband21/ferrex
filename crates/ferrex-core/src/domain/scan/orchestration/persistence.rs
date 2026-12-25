@@ -1022,7 +1022,8 @@ impl PostgresQueueService {
     }
 
     /// Fetch grouped schedulable counts directly from persistence. Used to
-    /// prime and repair the in-memory scheduler.
+    /// prime and repair the in-memory scheduler. The work of a library whose
+    /// scan is paused is not schedulable.
     pub async fn ready_counts_grouped(&self) -> Result<Vec<ReadyQueueCount>> {
         let rows = sqlx::query!(
             r#"
@@ -1037,7 +1038,12 @@ impl PostgresQueueService {
                     WHERE state = 'leased' AND lease_expires_at > NOW()
                 )::bigint AS "leased!"
             FROM orchestrator_jobs
-            WHERE (state = 'ready' AND available_at <= NOW())
+            WHERE (state = 'ready' AND available_at <= NOW()
+                   AND library_id NOT IN (
+                       SELECT run.library_id
+                       FROM library_scan_runs run
+                       WHERE run.status = 'paused'
+                   ))
                OR (state = 'leased' AND lease_expires_at > NOW())
             GROUP BY kind, library_id, priority
             "#
@@ -1450,6 +1456,11 @@ impl QueueService for PostgresQueueService {
                       AND available_at <= NOW()
                       AND library_id = $2
                       AND priority = $3
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM library_scan_runs run
+                          WHERE run.library_id = $2 AND run.status = 'paused'
+                      )
                     ORDER BY available_at, attempts, created_at
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -1485,10 +1496,16 @@ impl QueueService for PostgresQueueService {
                 r#"
                 SELECT id, payload, priority, attempts, available_at,
                        dedupe_key, dependency_key, correlation_id, created_at
-                FROM orchestrator_jobs
+                FROM orchestrator_jobs job
                 WHERE kind = $1
                   AND state = 'ready'
                   AND available_at <= NOW()
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM library_scan_runs run
+                      WHERE run.library_id = job.library_id
+                        AND run.status = 'paused'
+                  )
                 ORDER BY priority ASC, available_at ASC, attempts ASC, created_at ASC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED

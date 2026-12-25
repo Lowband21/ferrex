@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                WITH next AS (\n                    SELECT id\n                    FROM orchestrator_jobs\n                    WHERE state = 'ready'\n                      AND kind = $1\n                      AND available_at <= NOW()\n                      AND library_id = $2\n                      AND priority = $3\n                    ORDER BY available_at, attempts, created_at\n                    FOR UPDATE SKIP LOCKED\n                    LIMIT 1\n                )\n                SELECT j.id, j.payload, j.priority, j.attempts,\n                       j.available_at, j.dedupe_key, j.dependency_key,\n                       j.correlation_id, j.created_at\n                FROM orchestrator_jobs j\n                JOIN next ON next.id = j.id\n                ",
+  "query": "\n                WITH next AS (\n                    SELECT id\n                    FROM orchestrator_jobs\n                    WHERE state = 'ready'\n                      AND kind = $1\n                      AND available_at <= NOW()\n                      AND library_id = $2\n                      AND priority = $3\n                      AND NOT EXISTS (\n                          SELECT 1\n                          FROM library_scan_runs run\n                          WHERE run.library_id = $2 AND run.status = 'paused'\n                      )\n                    ORDER BY available_at, attempts, created_at\n                    FOR UPDATE SKIP LOCKED\n                    LIMIT 1\n                )\n                SELECT j.id, j.payload, j.priority, j.attempts,\n                       j.available_at, j.dedupe_key, j.dependency_key,\n                       j.correlation_id, j.created_at\n                FROM orchestrator_jobs j\n                JOIN next ON next.id = j.id\n                ",
   "describe": {
     "columns": [
       {
@@ -68,5 +68,5 @@
       false
     ]
   },
-  "hash": "ba7c8fdb4ff7463758dd671e38b6dd1003bcd6eec6e8eebb5bad2daf30f93287"
+  "hash": "dac858c4caf77d3aa94cbb40e845f12793984c72296db0ff2a86d29898728e91"
 }

@@ -73,7 +73,7 @@ use ferrex_core::infra::media::{
 };
 use ferrex_core::types::{LibraryId, MediaID, VideoMediaType};
 use tokio::sync::Mutex;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 use uuid::Uuid;
 
 mod maintenance;
@@ -377,6 +377,14 @@ impl ScanOrchestrator {
             .forget_removed_jobs(library_id, correlation_id, &removed)
             .await;
         Ok(true)
+    }
+
+    /// Count the ready work again after a library was paused or goes on.
+    /// Otherwise the workers would notice at the next housekeeping.
+    pub(crate) async fn refresh_scheduler(&self) {
+        if let Err(err) = self.runtime.refresh_scheduler().await {
+            warn!(error = %err, "failed to count the ready scan work");
+        }
     }
 
     pub fn cursor_repository(&self) -> Arc<PostgresCursorRepository> {

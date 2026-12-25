@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n                SELECT id, payload, priority, attempts, available_at,\n                       dedupe_key, dependency_key, correlation_id, created_at\n                FROM orchestrator_jobs\n                WHERE kind = $1\n                  AND state = 'ready'\n                  AND available_at <= NOW()\n                ORDER BY priority ASC, available_at ASC, attempts ASC, created_at ASC\n                LIMIT 1\n                FOR UPDATE SKIP LOCKED\n                ",
+  "query": "\n                SELECT id, payload, priority, attempts, available_at,\n                       dedupe_key, dependency_key, correlation_id, created_at\n                FROM orchestrator_jobs job\n                WHERE kind = $1\n                  AND state = 'ready'\n                  AND available_at <= NOW()\n                  AND NOT EXISTS (\n                      SELECT 1\n                      FROM library_scan_runs run\n                      WHERE run.library_id = job.library_id\n                        AND run.status = 'paused'\n                  )\n                ORDER BY priority ASC, available_at ASC, attempts ASC, created_at ASC\n                LIMIT 1\n                FOR UPDATE SKIP LOCKED\n                ",
   "describe": {
     "columns": [
       {
@@ -66,5 +66,5 @@
       false
     ]
   },
-  "hash": "8152f2cdec5a123f97caf3f5a47fe53d7d796a269b7e676108e6a0475d44e89d"
+  "hash": "aab9c689836947076e9ea756a755a2cf613b341809b52551b696ca73fd78fc84"
 }

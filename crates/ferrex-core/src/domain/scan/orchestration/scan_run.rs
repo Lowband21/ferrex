@@ -252,6 +252,8 @@ pub trait ScanRunRepository: Send + Sync {
         since: DateTime<Utc>,
     ) -> Result<bool>;
 
+    /// Store progress. Writes can arrive out of order: one that is older than
+    /// what is stored only adds its jobs, so it cannot undo a pause.
     async fn update_progress(
         &self,
         update: LibraryScanRunProgressUpdate,
@@ -903,12 +905,18 @@ impl ScanRunRepository for PostgresScanRunRepository {
             LibraryScanRunRow,
             r#"
             UPDATE library_scan_runs
-            SET status = COALESCE($2::varchar, status),
-                completed_items = $3,
-                total_items = $4,
-                retrying_items = $5,
-                dead_lettered_items = $6,
-                current_path = $7,
+            SET status = CASE WHEN $8 >= sequence
+                    THEN COALESCE($2::varchar, status) ELSE status END,
+                completed_items = CASE WHEN $8 >= sequence
+                    THEN $3 ELSE completed_items END,
+                total_items = CASE WHEN $8 >= sequence
+                    THEN $4 ELSE total_items END,
+                retrying_items = CASE WHEN $8 >= sequence
+                    THEN $5 ELSE retrying_items END,
+                dead_lettered_items = CASE WHEN $8 >= sequence
+                    THEN $6 ELSE dead_lettered_items END,
+                current_path = CASE WHEN $8 >= sequence
+                    THEN $7 ELSE current_path END,
                 sequence = GREATEST(sequence, $8),
                 metadata = jsonb_set(
                     jsonb_set(
@@ -1287,14 +1295,16 @@ mod tests {
             if !run.is_active() {
                 return Ok(None);
             }
-            if let Some(status) = update.status {
-                run.status = status;
+            if update.sequence >= run.sequence {
+                if let Some(status) = update.status {
+                    run.status = status;
+                }
+                run.completed_items = update.completed_items;
+                run.total_items = update.total_items;
+                run.retrying_items = update.retrying_items;
+                run.dead_lettered_items = update.dead_lettered_items;
+                run.current_path = update.current_path;
             }
-            run.completed_items = update.completed_items;
-            run.total_items = update.total_items;
-            run.retrying_items = update.retrying_items;
-            run.dead_lettered_items = update.dead_lettered_items;
-            run.current_path = update.current_path;
             run.tracked_job_ids.extend(update.tracked_job_ids);
             run.tracked_job_ids.sort_unstable_by_key(|job_id| job_id.0);
             run.tracked_job_ids.dedup();

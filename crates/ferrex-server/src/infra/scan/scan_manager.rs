@@ -546,33 +546,11 @@ impl ScanControlPlane {
             .progress
             .lookup_for_library(scan_id, library_id)
             .await?;
-        let _transition = run.seed_transition.lock().await;
-        run.validate_pause().await?;
-        self.inner
-            .orchestrator
-            .command_library(library_id, LibraryActorCommand::Pause)
-            .await
-            .map_err(|err| ScanControlError::internal(err.to_string()))?;
-        if let Err(err) = run.pause().await {
-            let _ = self
-                .inner
-                .orchestrator
-                .command_library(library_id, LibraryActorCommand::Resume)
-                .await;
-            return Err(err);
-        }
-        let snapshot = run.snapshot().await?;
-        let mode = scan_run_mode_from_start_mode(run.start_mode());
-        let run_key = mode.run_key(run.library_id());
-        Ok(ScanCommandAccepted {
-            scan_id: *scan_id,
-            correlation_id: snapshot.correlation_id,
-            status: snapshot.status,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
+        // A run that is still listing its folders is not waited for. What it
+        // queues afterwards waits as well.
+        run.pause().await?;
+        self.announce(library_id, LibraryActorCommand::Pause).await;
+        run.command_accepted().await
     }
 
     pub async fn resume_scan(
@@ -585,55 +563,40 @@ impl ScanControlPlane {
             .progress
             .lookup_for_library(scan_id, library_id)
             .await?;
-        let _transition = run.seed_transition.lock().await;
-        run.validate_resume().await?;
-        self.inner
-            .orchestrator
-            .command_library(library_id, LibraryActorCommand::Resume)
-            .await
-            .map_err(|err| ScanControlError::internal(err.to_string()))?;
-        if let Err(err) = run.resume().await {
-            // A run that ended meanwhile leaves nothing to stay paused for.
-            if !matches!(err, ScanControlError::ScanTerminal) {
-                let _ = self
-                    .inner
-                    .orchestrator
-                    .command_library(library_id, LibraryActorCommand::Pause)
-                    .await;
-            }
-            return Err(err);
-        }
-        if let Err(err) = seed_run_locked(&run, &self.inner.orchestrator).await
+        run.resume().await?;
+        self.announce(library_id, LibraryActorCommand::Resume).await;
+        // A run that was paused before its folders were queued starts there.
+        if let Err(err) =
+            ensure_run_seeded(&run, &self.inner.orchestrator).await
         {
-            let finalized =
-                run.fail_with_reason("resume_seed_command_failed").await;
-            if finalized && run.start_mode() == StartMode::Bulk {
-                let _ = self
-                    .inner
-                    .orchestrator
-                    .command_library(
-                        library_id,
-                        LibraryActorCommand::Start {
-                            mode: StartMode::Maintenance,
-                            correlation_id: Some(run.correlation_id()),
-                        },
-                    )
-                    .await;
+            if run.fail_with_reason("resume_seed_command_failed").await {
+                return_to_maintenance(&self.inner.orchestrator, &run).await;
             }
             return Err(ScanControlError::internal(err.to_string()));
         }
-        let snapshot = run.snapshot().await?;
-        let mode = scan_run_mode_from_start_mode(run.start_mode());
-        let run_key = mode.run_key(run.library_id());
-        Ok(ScanCommandAccepted {
-            scan_id: *scan_id,
-            correlation_id: snapshot.correlation_id,
-            status: snapshot.status,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
+        run.command_accepted().await
+    }
+
+    /// A pause and its end take effect in the queue. This tells the workers,
+    /// which would notice a little later, and the library, which holds back
+    /// file changes while it is paused.
+    async fn announce(
+        &self,
+        library_id: LibraryId,
+        command: LibraryActorCommand,
+    ) {
+        let orchestrator = &self.inner.orchestrator;
+        orchestrator.refresh_scheduler().await;
+        if let Err(err) = orchestrator
+            .submit_library_command(library_id, command)
+            .await
+        {
+            warn!(
+                library = %library_id,
+                error = %err,
+                "library was not told that its scan was paused or resumed"
+            );
+        }
     }
 
     pub async fn cancel_scan(
@@ -651,18 +614,7 @@ impl ScanControlPlane {
         if run.cancel().await? {
             return_to_maintenance(&self.inner.orchestrator, &run).await;
         }
-        let snapshot = run.snapshot().await?;
-        let mode = scan_run_mode_from_start_mode(run.start_mode());
-        let run_key = mode.run_key(run.library_id());
-        Ok(ScanCommandAccepted {
-            scan_id: *scan_id,
-            correlation_id: snapshot.correlation_id,
-            status: snapshot.status,
-            mode,
-            idempotency_key: run_key.clone(),
-            run_key,
-            disposition: ScanStartDisposition::Reused,
-        })
+        run.command_accepted().await
     }
 
     pub async fn active_scans(&self) -> Vec<ScanSnapshot> {
@@ -1502,38 +1454,6 @@ impl ScanRun {
         self.state.lock().await.status.clone()
     }
 
-    async fn validate_pause(&self) -> Result<(), ScanControlError> {
-        match self.lifecycle_status().await {
-            ScanLifecycleStatus::Running | ScanLifecycleStatus::Paused => {
-                Ok(())
-            }
-            ScanLifecycleStatus::Completed
-            | ScanLifecycleStatus::Failed
-            | ScanLifecycleStatus::Canceled => {
-                Err(ScanControlError::ScanTerminal)
-            }
-            ScanLifecycleStatus::Pending => {
-                Err(ScanControlError::ScanNotRunning)
-            }
-        }
-    }
-
-    async fn validate_resume(&self) -> Result<(), ScanControlError> {
-        match self.lifecycle_status().await {
-            ScanLifecycleStatus::Paused | ScanLifecycleStatus::Running => {
-                Ok(())
-            }
-            ScanLifecycleStatus::Completed
-            | ScanLifecycleStatus::Failed
-            | ScanLifecycleStatus::Canceled => {
-                Err(ScanControlError::ScanTerminal)
-            }
-            ScanLifecycleStatus::Pending => {
-                Err(ScanControlError::ScanNotRunning)
-            }
-        }
-    }
-
     fn run_key(&self) -> String {
         scan_run_mode_from_start_mode(self.start_mode).run_key(self.library_id)
     }
@@ -1549,7 +1469,10 @@ impl ScanRun {
             if state.is_terminal() {
                 return;
             }
-            state.status = ScanLifecycleStatus::Running;
+            // Somebody can press Pause before the run has got this far.
+            if state.status == ScanLifecycleStatus::Pending {
+                state.status = ScanLifecycleStatus::Running;
+            }
             state.handle_state_event(ScanStateEvent::RunStarted, Utc::now());
             state.build_payload()
         };
@@ -1810,6 +1733,10 @@ impl ScanRun {
             }
         }
 
+        if target == ScanLifecycleStatus::Running {
+            // The time spent paused was not time without progress.
+            state.last_activity_at = Some(Utc::now());
+        }
         state.status = target;
         Ok(Some(state.build_payload()))
     }
@@ -1876,6 +1803,21 @@ impl ScanRun {
         *finalized = true;
         info!(scan = %self.scan_id, library = %self.library_id, "canceled scan run");
         Ok(true)
+    }
+
+    async fn command_accepted(
+        &self,
+    ) -> Result<ScanCommandAccepted, ScanControlError> {
+        let snapshot = self.snapshot().await?;
+        Ok(ScanCommandAccepted {
+            scan_id: snapshot.scan_id,
+            correlation_id: snapshot.correlation_id,
+            status: snapshot.status,
+            mode: snapshot.mode,
+            idempotency_key: snapshot.run_key.clone(),
+            run_key: snapshot.run_key,
+            disposition: ScanStartDisposition::Reused,
+        })
     }
 
     async fn snapshot(&self) -> Result<ScanSnapshot, ScanControlError> {
@@ -2885,13 +2827,6 @@ async fn ensure_run_seeded(
     orchestrator: &ScanOrchestrator,
 ) -> Result<bool, ScanControlError> {
     let _seed_guard = run.seed_transition.lock().await;
-    seed_run_locked(run, orchestrator).await
-}
-
-async fn seed_run_locked(
-    run: &Arc<ScanRun>,
-    orchestrator: &ScanOrchestrator,
-) -> Result<bool, ScanControlError> {
     let status = run.lifecycle_status().await;
     if run.seed_completed().await || !lifecycle_allows_seed(&status) {
         return Ok(false);
@@ -2911,6 +2846,13 @@ async fn seed_run_locked(
         // The run was cancelled while its folders were being listed, and
         // nothing of it was queued.
         Err(MediaError::Cancelled(_)) => return Ok(false),
+        // The library was paused before it got to this. Resume starts here
+        // again.
+        Err(_)
+            if run.lifecycle_status().await == ScanLifecycleStatus::Paused =>
+        {
+            return Ok(false);
+        }
         Err(err) => return Err(ScanControlError::internal(err.to_string())),
     }
 
@@ -3725,7 +3667,8 @@ impl ScanRunState {
         stall_timeout: ChronoDuration,
         now: DateTime<Utc>,
     ) -> bool {
-        if self.retrying_items > 0 {
+        if self.status == ScanLifecycleStatus::Paused || self.retrying_items > 0
+        {
             return false;
         }
 

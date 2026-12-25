@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ferrex_core::api::types::ScanRunMode;
+use ferrex_core::api::types::{ScanLifecycleStatus, ScanRunMode};
 use ferrex_core::domain::scan::orchestration::{
     DurableJobState, JobEvent, JobEventPayload, JobId, JobKind,
     MaintenanceLibrary, MaintenancePlanningLimits, config::MaintenanceConfig,
@@ -237,6 +237,7 @@ impl MaintenanceScheduler {
             if self.is_in_flight(maintenance_library.id).await
                 || self.is_backing_off(maintenance_library.id, now).await
                 || self.manual_scan_active(maintenance_library.id).await
+                || self.is_paused(maintenance_library.id).await
                 || self.recently_canceled(&maintenance_library, now).await
             {
                 continue;
@@ -480,6 +481,17 @@ impl MaintenanceScheduler {
                 Ok(ReconcileStatus::Missing | ReconcileStatus::Finished) => {
                     continue;
                 }
+                // A paused library works on nothing, so its sweep is not
+                // late. The clock starts again when the library goes on.
+                Ok(ReconcileStatus::Active)
+                    if self.is_paused(library_id).await =>
+                {
+                    let mut guard = self.in_flight.lock().await;
+                    if let Some(run) = guard.get_mut(&library_id) {
+                        run.started_at = now;
+                    }
+                    continue;
+                }
                 Ok(ReconcileStatus::Active) => {}
                 Err(err) => {
                     warn!(
@@ -662,6 +674,29 @@ impl MaintenanceScheduler {
                     library = %library_id,
                     error = %err,
                     "failed to inspect active manual scan before maintenance scheduling"
+                );
+                true
+            }
+        }
+    }
+
+    /// Nothing of a library is worked on while one of its scans is paused.
+    async fn is_paused(&self, library_id: LibraryId) -> bool {
+        match self
+            .orchestrator
+            .unit_of_work
+            .scan_runs
+            .list_active_for_library(library_id)
+            .await
+        {
+            Ok(runs) => runs
+                .iter()
+                .any(|run| run.status == ScanLifecycleStatus::Paused),
+            Err(err) => {
+                warn!(
+                    library = %library_id,
+                    error = %err,
+                    "failed to inspect paused scans before maintenance scheduling"
                 );
                 true
             }
