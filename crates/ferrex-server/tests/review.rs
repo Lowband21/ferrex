@@ -14,7 +14,7 @@ use ferrex_core::database::repositories::reviews::Reviews;
 use scanned::{Scanned, film};
 use serde_json::json;
 use sqlx::PgPool;
-use std::{slice, time::Duration};
+use std::{fs, slice, time::Duration};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -336,6 +336,38 @@ async fn a_series_gets_its_title_with_all_episodes(pool: PgPool) -> Result<()> {
     assert!(desk.numbers().await?.is_empty());
     let again = desk.wait(Group::Unmatched, 1).await?;
     assert_eq!(again[0].id, items[0].id);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn another_look_lets_go_of_what_was_moved(pool: PgPool) -> Result<()> {
+    let files = [
+        "Season 2/Nobody Knows S02E01.mkv",
+        "Nobody Knows/Season 1/Nobody Knows S01E01.mkv",
+    ];
+    let desk = Scanned::open(&pool, &[(Kind::Series, &files)]).await?;
+    let season = desk.wait(Group::Unreadable, 1).await?;
+    let series = desk.wait(Group::Unmatched, 1).await?;
+    assert_eq!(season[0].why, "The folder is in the wrong place");
+
+    // It is where it was.
+    let again = Decision {
+        ids: vec![season[0].id.clone()],
+        verdict: Verdict::LookAgain,
+    };
+    let decided: Decided = desk.post(DECIDE, json!(again)).await?;
+    assert_eq!(decided.refused[0].why, season[0].why);
+    desk.wait(Group::Unreadable, 1).await?;
+
+    let folder = desk.folder.join("Series");
+    let known = folder.join("Nobody Knows");
+    fs::rename(folder.join("Season 2"), known.join("Season 2"))?;
+    desk.decide(&season, Verdict::LookAgain).await?;
+    desk.wait(Group::Unreadable, 0).await?;
+
+    fs::rename(known, folder.join("Everybody Knows"))?;
+    desk.decide(&series, Verdict::LookAgain).await?;
+    desk.wait(Group::Unmatched, 0).await?;
     Ok(())
 }
 

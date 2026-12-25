@@ -9,8 +9,11 @@ use crate::infra::{app_state::AppState, orchestration::ScanOrchestrator};
 use chrono::Utc;
 use ferrex_core::{
     database::{
-        repositories::match_verdicts::{
-            ChosenTitle, KeptVerdict, MatchVerdicts, Place, Verdict,
+        repositories::{
+            match_verdicts::{
+                ChosenTitle, KeptVerdict, MatchVerdicts, Place, Verdict,
+            },
+            media_problems::MediaProblems,
         },
         repository_ports::{
             intelligence::IntelligenceRepository, library::LibraryRepository,
@@ -21,9 +24,12 @@ use ferrex_core::{
             TmdbMetadataActor, choice::Catalog, evidence::Subject,
         },
         orchestration::{
-            context::SeriesRootPath, dispatcher::work_after,
-            job::EnqueueRequest, problem::FileStamp,
-            series::DefaultSeriesResolver, work_planning::plan_another_look,
+            context::SeriesRootPath,
+            dispatcher::work_after,
+            job::EnqueueRequest,
+            problem::{FileStamp, MediaProblemLog, ProblemCode},
+            series::DefaultSeriesResolver,
+            work_planning::{find_unplanned, plan_another_look},
         },
     },
     error::MediaError,
@@ -76,6 +82,9 @@ pub enum Refusal {
     Unreadable,
     #[error("No title fits it well enough")]
     NoBest,
+    /// No scan can look at it, as before.
+    #[error("{}", .0.brief())]
+    Still(ProblemCode),
     #[error("This server does not know that decision")]
     Unknown,
     #[error("The server could not do it, and its log has the details")]
@@ -111,6 +120,7 @@ impl Turn {
 
 pub struct Corrections {
     verdicts: MatchVerdicts,
+    problems: MediaProblems,
     libraries: Arc<dyn LibraryRepository>,
     intelligence: Arc<dyn IntelligenceRepository>,
     titles: Arc<TmdbMetadataActor>,
@@ -130,6 +140,7 @@ impl Corrections {
         let scans = state.scan_control().orchestrator();
         Self {
             verdicts: MatchVerdicts::new(state.postgres().pool().clone()),
+            problems: MediaProblems::new(state.postgres().pool().clone()),
             libraries: unit_of_work.libraries.clone(),
             intelligence: unit_of_work.intelligence.clone(),
             titles: scans.actors().titles(),
@@ -327,7 +338,25 @@ impl Corrections {
     /// Has a scan look at it once more.
     pub async fn look_again(&self, place: &Place) -> Result<(), Refusal> {
         self.verdicts.look_again(place).await?;
-        self.scan(place).await?;
+        match self.scan(place).await {
+            Err(MediaError::InvalidMedia(_) | MediaError::NotFound(_)) => {
+                self.look_without_a_scan(place).await
+            }
+            looked => Ok(looked?),
+        }
+    }
+
+    /// No scan looks at some places, such as a season beside the series. All
+    /// there is to find out then is whether somebody has moved it.
+    async fn look_without_a_scan(&self, place: &Place) -> Result<(), Refusal> {
+        let id = place.library_id;
+        let library = self.libraries.get_library_reference(id.to_uuid());
+        let unplanned = find_unplanned(&library.await?).await?;
+        let path = &place.path;
+        if let Some(still) = unplanned.iter().find(|one| one.path == *path) {
+            return Err(Refusal::Still(still.code));
+        }
+        self.problems.forget_paths(id, vec![path.clone()]).await?;
         Ok(())
     }
 

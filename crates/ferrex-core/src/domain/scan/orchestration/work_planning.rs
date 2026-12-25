@@ -237,6 +237,25 @@ pub async fn plan_library_start(
     }
 }
 
+/// The places in a library that a scan could not look at if it began now.
+pub async fn find_unplanned(
+    library: &LibraryReference,
+) -> Result<Vec<PlanningError>> {
+    let roots = library.paths.iter().zip(0..);
+    let roots: Vec<_> = roots
+        .map(|(path, id)| ScanPlanningRoot::new(id, path.clone()))
+        .collect();
+    let plan = plan_library_start(LibraryStartPlanningInput {
+        library,
+        roots: &roots,
+        mode: ScanStartPlanningMode::Bulk,
+        correlation_id: None,
+        limits: ScanPlanningLimits::unbounded(),
+        now: Utc::now(),
+    });
+    Ok(plan.await?.errors)
+}
+
 /// Plan folder scans for one debounced filesystem event burst.
 pub async fn plan_fs_event_burst(
     input: FsEventPlanningInput<'_>,
@@ -531,9 +550,14 @@ pub fn folder_around(
     library: &LibraryReference,
     path: &Path,
 ) -> Result<FolderScanContext> {
+    let holds_series =
+        library.library_type == crate::types::library::LibraryType::Series;
     for root in &library.paths {
         let root = normalize_path(root)?;
-        let is_dir = path.is_dir();
+        // What lies directly in the library is the folder of a series, even
+        // after it is gone. The scan finds that out.
+        let is_series = holds_series && path.parent() == Some(Path::new(&root));
+        let is_dir = is_series || path.is_dir();
         let inside = scan_target_under_root(Path::new(&root), path, is_dir);
         if let Some(folder) = inside {
             return build_root_scan_context(library, &root, folder);
@@ -863,6 +887,46 @@ mod tests {
         let jobs = folder_jobs(&plan);
         assert_eq!(jobs.len(), 1);
         assert_eq!(Path::new(jobs[0].context.folder_path_norm()), show);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn what_no_scan_looks_at_is_found_without_one() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        for folder in ["Season 1", "Show A"] {
+            std::fs::create_dir(root.join(folder))?;
+        }
+        let away = root.join("away");
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            paths: vec![root.clone(), away.clone()],
+            ..test_library(root.clone())
+        };
+        let found = find_unplanned(&library).await?.into_iter();
+        let found: Vec<_> = found
+            .map(|error| (PathBuf::from(error.path), error.code))
+            .collect();
+        let expected = [
+            (away, ProblemCode::FolderUnreadable),
+            (root.join("Season 1"), ProblemCode::FolderNotScannable),
+        ];
+        assert_eq!(found, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_series_that_is_gone_is_looked_for_where_it_was() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = PathBuf::from(normalize_path(temp.path())?);
+        let gone = root.join("Show A");
+        let mut library = test_library(root.clone());
+        // A film can have been a file beside the others.
+        let films = folder_around(&library, &gone)?;
+        assert_eq!(Path::new(films.folder_path_norm()), root);
+        library.library_type = LibraryType::Series;
+        let series = folder_around(&library, &gone)?;
+        assert_eq!(Path::new(series.folder_path_norm()), gone);
         Ok(())
     }
 
