@@ -1196,7 +1196,7 @@ private fun filmView(session: PlaybackSessionViewModel, watched: Boolean): FilmV
 }
 
 @Composable
-private fun TvPlayerOverlay(
+internal fun TvPlayerOverlay(
     session: PlaybackSessionViewModel,
     attached: () -> Boolean,
     player: Player,
@@ -1344,8 +1344,8 @@ private fun TvPlayerOverlay(
             .fillMaxSize()
             .focusRequester(rootFocusRequester)
             .onPreviewKeyEvent { event ->
-                if (event.key == Key.Back && (overlayState.picker != null || backIsDown[0])) {
-                    // Compose would spend the first press on taking the focus out of what is open.
+                if (event.key == Key.Back && (overlayState.controlsVisible || backIsDown[0])) {
+                    // Compose would spend the first press on taking the focus out of the controls, or of a list over them.
                     val pressed = event.type == KeyEventType.KeyDown
                     if (!pressed && backIsDown[0]) dispatch(TvPlaybackOverlayEvent.Back)
                     backIsDown[0] = pressed
