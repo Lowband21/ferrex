@@ -1,11 +1,13 @@
 //! TMDB stops accepting the key, and somebody enters another one later.
 
 use anyhow::{Result, ensure};
+use fake::Fake;
 use ferrex_console::{
+    connections::{By, WantedTarget, Wish},
     health::{HEALTH, Health},
     libraries::Kind,
 };
-use ferrex_server::infra::needs;
+use ferrex_server::infra::{connections::notify::watch, needs};
 use ferrex_settings::{catalog::metadata::TMDB_KEY, wire};
 use scanned::Scanned;
 use serde_json::json;
@@ -17,6 +19,9 @@ use tokio_util::sync::CancellationToken;
 mod common;
 #[path = "fixtures/console.rs"]
 mod console;
+#[path = "fixtures/fake.rs"]
+#[allow(dead_code)]
+mod fake;
 #[path = "fixtures/scanned.rs"]
 mod scanned;
 #[path = "fixtures/tmdb.rs"]
@@ -124,13 +129,27 @@ async fn everything_goes_on_by_itself_once_the_key_is_right(
     assert_eq!(of_files.len(), 1, "one file asks for all: {of_files:?}");
 
     let stop = CancellationToken::new();
-    tokio::spawn(needs::watch(
-        scanned.console.state.clone(),
-        stop.child_token(),
-    ));
+    let state = &scanned.console.state;
+    tokio::spawn(needs::watch(state.clone(), stop.child_token()));
     until!(
         scanned.needs().await.contains(&"metadata:refused".into()),
         "nobody is told"
+    );
+    let phone = Fake::saying(204, "").await;
+    state.connections().add_target(WantedTarget {
+        name: "Phone".into(),
+        by: By::Webhook,
+        address: phone.address.clone(),
+        wants: vec![Wish::Needs],
+        ..WantedTarget::default()
+    })?;
+    tokio::spawn(watch::watch(state.clone(), stop.child_token()));
+    until!(
+        phone
+            .asked()
+            .iter()
+            .any(|one| one.body["about"] == "metadata:refused"),
+        "nobody hears of it who is not looking"
     );
 
     // Nobody starts a scan after this.
