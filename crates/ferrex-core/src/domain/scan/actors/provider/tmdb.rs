@@ -13,15 +13,11 @@ use ferrex_model::{
     BackdropSize, ImageMediaType, ImageSize, MediaID, PosterSize,
     VideoMediaType,
 };
-use once_cell::sync::Lazy;
-use regex::Regex;
 use tracing::{error, warn};
 
-use super::identity_evidence::{IdentityEvidence, ProviderId};
-use super::tmdb_match::{
-    YearRank, rank_movie_candidates, rank_series_candidates, select_match,
-    select_movie_alias_match,
-};
+use super::choice::choose;
+use super::decision::{Decision, MatchLog};
+use super::evidence::{About, Said, Subject};
 
 use crate::{
     database::repository_ports::{
@@ -69,7 +65,7 @@ use crate::domain::scan::{
         job::{ImageFetchJob, ImageFetchPriority, ScanReason},
         series::{
             SeriesFolderClues, SeriesLocator, SeriesMetadataProvider,
-            SeriesResolution, clean_series_title, collapse_whitespace,
+            SeriesResolution, collapse_whitespace,
         },
     },
 };
@@ -90,18 +86,6 @@ use tmdb_api::{
 };
 use uuid::Uuid;
 
-static MOVIE_FOLDER_YEAR_PATTERN: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(.+?)\s*\((\d{4})\)(?:\s.+)?\s*$")
-        .expect("movie folder year regex should compile")
-});
-static MOVIE_FILENAME_YEAR_PARENS_PATTERN: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(.+?)\s*\((\d{4})\)")
-        .expect("movie filename paren regex should compile")
-});
-static MOVIE_FILENAME_YEAR_DOT_PATTERN: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(.+?)[\.\s]+(\d{4})[\.\s]")
-        .expect("movie filename dot regex should compile")
-});
 const SEASON_NOT_FOUND_PREFIX: &str = "season_not_found";
 const EPISODE_NOT_FOUND_PREFIX: &str = "episode_not_found";
 
@@ -110,6 +94,7 @@ pub struct TmdbMetadataActor {
     media_files_write: Arc<dyn MediaFilesWritePort>,
     tmdb: Arc<TmdbApiProvider>,
     image_service: Arc<ImageService>,
+    matches: Arc<dyn MatchLog>,
 }
 
 impl fmt::Debug for TmdbMetadataActor {
@@ -150,12 +135,22 @@ impl TmdbMetadataActor {
         media_files_write: Arc<dyn MediaFilesWritePort>,
         tmdb: Arc<TmdbApiProvider>,
         image_service: Arc<ImageService>,
+        matches: Arc<dyn MatchLog>,
     ) -> Self {
         Self {
             media_refs,
             media_files_write,
             tmdb,
             image_service,
+            matches,
+        }
+    }
+
+    /// Keeps why something has its title. The title counts without that too,
+    /// and the server grades what has no decision later.
+    async fn keep(&self, decision: &Decision) {
+        if let Err(error) = self.matches.keep(decision).await {
+            warn!(path = %decision.path, %error, "a decision was not kept");
         }
     }
 
@@ -387,82 +382,24 @@ impl TmdbMetadataActor {
         Ok(variants)
     }
 
-    async fn resolve_explicit_ids(
-        &self,
-        evidence: &IdentityEvidence,
-        is_series: bool,
-    ) -> Result<Option<u64>> {
-        let mut resolved = None;
-        for id in &evidence.ids {
-            let found = match id {
-                ProviderId::Tmdb(id) => Some(*id),
-                ProviderId::Imdb(id) => {
-                    self.lookup_external_id(id, "imdb_id", is_series).await?
-                }
-                ProviderId::Tvdb(id) => {
-                    self.lookup_external_id(
-                        &id.to_string(),
-                        "tvdb_id",
-                        is_series,
-                    )
-                    .await?
-                }
-            }
-            .ok_or_else(|| {
-                MediaError::NotFound(
-                    "explicit provider ID has no matching TMDB item".into(),
-                )
-            })?;
-            if resolved.is_some_and(|existing| existing != found) {
-                return Err(MediaError::Conflict(
-                    "media_identity_conflict".into(),
-                ));
-            }
-            resolved = Some(found);
-        }
-        Ok(resolved)
-    }
-
-    async fn lookup_external_id(
-        &self,
-        id: &str,
-        source: &str,
-        is_series: bool,
-    ) -> Result<Option<u64>> {
-        match self.tmdb.find_external_id(id, source, is_series).await {
-            Ok(value) => Ok(value),
-            Err(ProviderError::NotFound) => Ok(None),
-            Err(ProviderError::ParseError(reason)) => {
-                Err(MediaError::Conflict(reason))
-            }
-            Err(error) => Err(MediaError::Internal(format!(
-                "TMDB external ID lookup failed: {error}"
-            ))),
-        }
-    }
-
     async fn resolve_series_from_hint(
         &self,
         library_id: LibraryId,
         root: &SeriesRootPath,
         hint: &SeriesHint,
     ) -> Result<Series> {
-        let evidence =
-            IdentityEvidence::for_series(Path::new(root.as_str())).await?;
-        let title = evidence.title.as_deref().unwrap_or(&hint.title);
-        let year = evidence.year.or(hint.year);
-        let tmdb_id = if let Some(id) =
-            self.resolve_explicit_ids(&evidence, true).await?
-        {
-            id
-        } else {
-            if Self::is_invalid_series_title(title) {
-                return Err(MediaError::NotFound(
-                    "series title required without an explicit ID".into(),
-                ));
+        let subject = Subject::Series;
+        let said = Said::of_series(Path::new(root.as_str()), hint).await?;
+        let region = hint.region.as_deref();
+        let choice = choose(&*self.tmdb, subject, &said, None, region).await?;
+        let mut decision =
+            Decision::new(library_id, subject, root.as_str(), said, &choice);
+        let tmdb_id = match choice.outcome {
+            Ok((tmdb_id, _)) => tmdb_id,
+            Err(refusal) => {
+                self.keep(&decision).await;
+                return Err(refusal.into());
             }
-            self.search_series_identity(title, year, hint.region.as_deref())
-                .await?
         };
         let mut series_ref =
             self.build_series_reference(library_id, tmdb_id).await?;
@@ -481,54 +418,10 @@ impl TmdbMetadataActor {
                 series_ref.theme_color = stored.theme_color;
             }
         }
+        let about = About::from(&series_ref.details);
+        decision.settle(series_ref.id.to_uuid(), &about);
+        self.keep(&decision).await;
         Ok(series_ref)
-    }
-
-    async fn search_series_identity(
-        &self,
-        title: &str,
-        year: Option<u16>,
-        region: Option<&str>,
-    ) -> Result<u64> {
-        let search_results = self
-            .tmdb
-            .search_series(
-                title, year, None, // TODO: Pass through library language
-                region,
-            )
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!("TMDB series search failed: {e}"))
-            })?;
-
-        let ranked =
-            rank_series_candidates(title, year, &search_results.results);
-        tracing::debug!(
-            query_title = %title,
-            query_year = ?year,
-            candidates = ranked.len(),
-            "TMDB series candidates ranked"
-        );
-        for entry in ranked.iter().take(3) {
-            let title = entry.candidate.inner.name.as_str();
-            tracing::debug!(
-                tmdb_id = entry.candidate.inner.id,
-                title = %title,
-                has_poster = entry.rank.has_poster,
-                title_exact = entry.rank.title.exact_normalized,
-                title_overlap_bp = entry.rank.title.overlap_bp,
-                title_jaccard_bp = entry.rank.title.jaccard_bp,
-                year_rank = ?entry.rank.year,
-                vote_count = entry.rank.vote_count,
-                popularity = %entry.rank.popularity,
-                "TMDB series candidate"
-            );
-        }
-
-        select_match(&ranked)
-            .map_err(|_| MediaError::Conflict("media_match_ambiguous".into()))?
-            .map(|candidate| candidate.inner.id)
-            .ok_or_else(|| MediaError::NotFound("media_match_not_found".into()))
     }
 
     fn extract_technical_metadata(
@@ -580,92 +473,6 @@ impl TmdbMetadataActor {
             prepared_at: Utc::now(),
             image_jobs: vec![],
         })
-    }
-
-    fn derive_movie_info(
-        metadata: Option<&MediaFileMetadata>,
-        path: &Path,
-        dedicated_folder: bool,
-    ) -> (String, Option<u16>) {
-        if !dedicated_folder {
-            let stem = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default();
-            if let Some(ParsedMediaInfo::Movie(info)) =
-                crate::infra::media::metadata::FilenameParser::new()
-                    .parse_movie_basename(stem)
-            {
-                return (info.title, info.year);
-            }
-        }
-
-        if let Some(meta) = metadata
-            && let Some(ParsedMediaInfo::Movie(info)) = &meta.parsed_info
-        {
-            return (info.title.clone(), info.year);
-        }
-
-        if let Some(folder_name) = path
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-        {
-            let (title, year) = Self::parse_movie_folder_name(folder_name);
-            if !title.is_empty() {
-                return (title, year);
-            }
-        }
-
-        let filename = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        Self::parse_movie_filename(filename)
-    }
-
-    fn parse_movie_folder_name(name: &str) -> (String, Option<u16>) {
-        if let Some(captures) = MOVIE_FOLDER_YEAR_PATTERN.captures(name) {
-            let title =
-                captures.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            let year =
-                captures.get(2).and_then(|m| m.as_str().parse::<u16>().ok());
-            return (title.to_string(), year);
-        }
-        (name.trim().to_string(), None)
-    }
-
-    fn parse_movie_filename(name: &str) -> (String, Option<u16>) {
-        if let Some(captures) =
-            MOVIE_FILENAME_YEAR_PARENS_PATTERN.captures(name)
-        {
-            let title = captures
-                .get(1)
-                .map(|m| m.as_str().replace(['.', '_'], " ").trim().to_string())
-                .unwrap_or_else(String::new);
-            let year =
-                captures.get(2).and_then(|m| m.as_str().parse::<u16>().ok());
-            return (title, year);
-        }
-
-        if let Some(captures) = MOVIE_FILENAME_YEAR_DOT_PATTERN.captures(name) {
-            let title = captures
-                .get(1)
-                .map(|m| m.as_str().replace(['.', '_'], " ").trim().to_string())
-                .unwrap_or_else(String::new);
-            let year =
-                captures.get(2).and_then(|m| m.as_str().parse::<u16>().ok());
-            return (title, year);
-        }
-
-        let cleaned = name
-            .split(['[', '(', '{'])
-            .next()
-            .unwrap_or(name)
-            .replace(['.', '_', '-'], " ")
-            .trim()
-            .to_string();
-        (cleaned, None)
     }
 
     fn derive_episode_info(
@@ -1148,30 +955,6 @@ impl TmdbMetadataActor {
             }
         }
         slug.trim_matches('-').to_string()
-    }
-
-    fn is_invalid_series_title(title: &str) -> bool {
-        let trimmed = clean_series_title(title);
-        if trimmed.is_empty() {
-            return true;
-        }
-        let lowered = trimmed.to_ascii_lowercase();
-        if lowered == "unknown series"
-            || lowered == "extras"
-            || lowered == "special"
-            || lowered == "specials"
-        {
-            return true;
-        }
-        // Treat season-like tokens as invalid standalone series titles
-        if crate::domain::media::tv_parser::TvParser::parse_season_folder(
-            &trimmed,
-        )
-        .is_some()
-        {
-            return true;
-        }
-        false
     }
 
     fn handle_movie_release_dates(
@@ -2237,47 +2020,30 @@ impl TmdbMetadataActor {
             Self::extract_technical_metadata(&command.analyzed.analysis);
         let path = PathBuf::from(&command.analyzed.path_norm);
         let dedicated_folder = command.analyzed.node != ScanNodeKind::MovieFile;
-        let evidence =
-            IdentityEvidence::for_movie(&path, dedicated_folder).await?;
-        let tmdb_id = match self.resolve_explicit_ids(&evidence, false).await? {
-            Some(id) => id,
-            None => match self
-                .known_movie_tmdb_id(
-                    command.analyzed.library_id,
-                    command.analyzed.media_id,
-                )
-                .await?
-            {
-                // A file that already belongs to a movie (rewritten in place,
-                // or a replacement in the movie's folder) keeps that movie
-                // unless its own sidecar or name says otherwise.
-                Some(id) => {
-                    tracing::info!(
-                        path = %command.analyzed.path_norm,
-                        tmdb_id = id,
-                        "keeping the existing movie identity for this file"
-                    );
-                    id
-                }
-                None => {
-                    let (title, year) = Self::derive_movie_info(
-                        metadata.as_ref(),
-                        &path,
-                        dedicated_folder,
-                    );
-                    let title = evidence.title.as_deref().unwrap_or(&title);
-                    self.search_movie_identity(
-                        &clean_series_title(title),
-                        evidence.year.or(year),
-                    )
-                    .await?
-                }
-            },
+        let library_id = command.analyzed.library_id;
+        let subject = Subject::Film;
+        let said = Said::of_film(&path, dedicated_folder).await?;
+        // A file that already belongs to a movie (rewritten in place, or a
+        // replacement in the movie's folder) keeps that movie unless its own
+        // sidecar or name says otherwise.
+        let known = self
+            .known_movie_tmdb_id(library_id, command.analyzed.media_id)
+            .await?;
+        let choice = choose(&*self.tmdb, subject, &said, known, None).await?;
+        let path_norm = command.analyzed.path_norm.as_str();
+        let mut decision =
+            Decision::new(library_id, subject, path_norm, said, &choice);
+        let tmdb_id = match choice.outcome {
+            Ok((tmdb_id, _)) => tmdb_id,
+            Err(refusal) => {
+                self.keep(&decision).await;
+                return Err(refusal.into());
+            }
         };
         let movie_ref = self
             .build_movie_reference(
-                command.analyzed.library_id,
-                &command.analyzed.path_norm,
+                library_id,
+                path_norm,
                 metadata.as_ref(),
                 tmdb_id,
             )
@@ -2293,10 +2059,10 @@ impl TmdbMetadataActor {
                 )));
             }
         };
+        decision.settle(movie_id.to_uuid(), &(&movie_ref.details).into());
+        self.keep(&decision).await;
         let stored_movie =
             self.media_refs.get_movie_reference(&movie_id).await?;
-
-        let library_id = command.job.library_id;
 
         let mut image_jobs = Self::movie_primary_image_jobs(
             library_id,
@@ -2356,158 +2122,6 @@ impl TmdbMetadataActor {
             }
             _ => Ok(None),
         }
-    }
-
-    async fn search_movie_identity(
-        &self,
-        clean_title: &str,
-        year_hint: Option<u16>,
-    ) -> Result<u64> {
-        // Search strategy:
-        // - Prefer passing year_hint through to TMDB (reduces noise for common titles)
-        // - If no acceptable candidates found and we *did* pass a year, retry without year
-        //   to tolerate bad filename years (e.g., "Dune Part Two (2023)" vs TMDB 2024).
-        #[derive(Debug, Clone, Copy)]
-        enum MovieSearchMode {
-            WithYear,
-            WithoutYearFallback,
-        }
-
-        let search_plan: &[MovieSearchMode] = if year_hint.is_some() {
-            &[
-                MovieSearchMode::WithYear,
-                MovieSearchMode::WithoutYearFallback,
-            ]
-        } else {
-            &[MovieSearchMode::WithYear]
-        };
-
-        let mut tried_without_year = false;
-        const MAX_ALIAS_CANDIDATES: usize = 6;
-        let mut alias_candidates = Some(HashMap::new());
-
-        for mode in search_plan {
-            let (search_year, label) = match mode {
-                MovieSearchMode::WithYear => (year_hint, "with_year"),
-                MovieSearchMode::WithoutYearFallback => {
-                    tried_without_year = true;
-                    (None, "without_year_fallback")
-                }
-            };
-
-            // TODO: Thread language and region through
-            let search_results = self
-                .tmdb
-                .search_movies(clean_title, search_year, None, None)
-                .await
-                .map_err(|e| {
-                    MediaError::Internal(format!("TMDB search failed: {e}"))
-                })?;
-
-            let ranked = rank_movie_candidates(
-                clean_title,
-                year_hint,
-                &search_results.results,
-            );
-
-            tracing::debug!(
-                query_title = %clean_title,
-                query_year = ?year_hint,
-                tmdb_year_param = ?search_year,
-                search_mode = %label,
-                candidates = ranked.len(),
-                "TMDB movie candidates ranked"
-            );
-
-            for entry in ranked.iter().take(3) {
-                let title = entry.candidate.inner.title.as_str();
-                tracing::debug!(
-                    tmdb_id = entry.candidate.inner.id,
-                    title = %title,
-                    has_poster = entry.rank.has_poster,
-                    title_exact = entry.rank.title.exact_normalized,
-                    title_overlap_bp = entry.rank.title.overlap_bp,
-                    title_jaccard_bp = entry.rank.title.jaccard_bp,
-                    year_rank = ?entry.rank.year,
-                    vote_count = entry.rank.vote_count,
-                    popularity = %entry.rank.popularity,
-                    "TMDB movie candidate"
-                );
-            }
-
-            // A less constrained query must not turn an observed tie into a
-            // match by dropping one of the candidates from its result page.
-            if let Some(candidate) = select_match(&ranked).map_err(|_| {
-                MediaError::Conflict("media_match_ambiguous".into())
-            })? {
-                return Ok(candidate.inner.id);
-            }
-
-            // Review a bounded pool of plausible results from both searches.
-            if search_results.total_pages > 1 {
-                alias_candidates = None;
-            }
-            if let Some(candidates) = alias_candidates.as_mut() {
-                for entry in &ranked {
-                    if matches!(
-                        entry.rank.year,
-                        YearRank::NotApplicable | YearRank::Diff(0 | 1)
-                    ) {
-                        candidates
-                            .entry(entry.candidate.inner.id)
-                            .or_insert_with(|| (*entry.candidate).clone());
-                    }
-                }
-                if candidates.len() > MAX_ALIAS_CANDIDATES {
-                    alias_candidates = None;
-                }
-            }
-        }
-
-        if let Some(candidates) = alias_candidates {
-            let mut movies: Vec<_> = candidates.into_values().collect();
-            movies.sort_by_key(|movie| movie.inner.id);
-            let ranked = rank_movie_candidates(clean_title, year_hint, &movies);
-            let mut aliases = HashMap::new();
-            for movie in &movies {
-                let id = movie.inner.id;
-                let response = self
-                    .tmdb
-                    .get_movie_alternative_titles(id, None)
-                    .await
-                    .map_err(|error| {
-                        MediaError::Internal(format!(
-                            "TMDB alternative title lookup failed: {error}"
-                        ))
-                    })?;
-                aliases.insert(
-                    id,
-                    response
-                        .titles
-                        .into_iter()
-                        .map(|item| item.title)
-                        .collect(),
-                );
-            }
-            if let Some(movie) =
-                select_movie_alias_match(clean_title, &ranked, &aliases)
-                    .map_err(|_| {
-                        MediaError::Conflict("media_match_ambiguous".into())
-                    })?
-            {
-                return Ok(movie.inner.id);
-            }
-        }
-
-        if tried_without_year && year_hint.is_some() {
-            tracing::info!(
-                query_title = %clean_title,
-                query_year = ?year_hint,
-                "No acceptable TMDB candidates found with year filter; also tried without year"
-            );
-        }
-
-        Err(MediaError::NotFound("media_match_not_found".into()))
     }
 
     fn movie_primary_image_jobs(
@@ -4205,21 +3819,6 @@ mod tests {
         assert_eq!(jobs[0].library_id, library_id);
         assert_eq!(jobs[0].iid, poster_iid);
         assert_eq!(jobs[0].imz, ImageSize::poster());
-    }
-
-    #[test]
-    fn parse_movie_folder_name_extracts_title_and_year() {
-        let (title, year) =
-            TmdbMetadataActor::parse_movie_folder_name("Alien (1979)");
-        assert_eq!(title, "Alien");
-        assert_eq!(year, Some(1979));
-    }
-
-    #[test]
-    fn parse_movie_folder_name_passes_through_when_year_missing() {
-        let (title, year) = TmdbMetadataActor::parse_movie_folder_name("Alien");
-        assert_eq!(title, "Alien");
-        assert_eq!(year, None);
     }
 
     #[test]

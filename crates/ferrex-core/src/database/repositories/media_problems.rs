@@ -14,6 +14,7 @@ use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use tracing::warn;
 use uuid::Uuid;
 
+use super::match_decisions;
 use crate::{
     api::types::{MediaProblem, MediaProblemKind, MediaProblemsResponse},
     domain::scan::orchestration::{
@@ -251,7 +252,7 @@ impl MediaProblemLog for MediaProblems {
         )
         .execute(&self.pool)
         .await?;
-        Ok(())
+        match_decisions::forget(&self.pool, library_id, &paths).await
     }
 }
 

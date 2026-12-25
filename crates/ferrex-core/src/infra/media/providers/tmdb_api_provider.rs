@@ -890,6 +890,26 @@ impl TmdbApiProvider {
             .await
     }
 
+    /// The details of a title, and in the same answer what other endpoints
+    /// say about it.
+    #[cfg(feature = "scan-runtime")]
+    pub(crate) async fn title_with<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        also: &str,
+    ) -> Result<T, ProviderError> {
+        let access = self.access();
+        let mut params = vec![
+            ("api_key", access.api_key.as_str()),
+            ("append_to_response", also),
+        ];
+        if let Some(language) = access.language.as_deref() {
+            params.push(("language", language));
+        }
+        self.get_tmdb_json(&format!("{TMDB_V3_BASE}{path}"), &params)
+            .await
+    }
+
     /// Get full TV series details - returns TMDB type directly
     pub async fn get_series(
         &self,

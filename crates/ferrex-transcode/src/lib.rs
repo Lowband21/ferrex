@@ -15,7 +15,7 @@ pub mod engine;
 pub mod hardware;
 pub mod inspect;
 pub mod keyframes;
-mod language;
+pub mod language;
 pub mod matroska;
 pub mod mp4;
 pub mod plan;

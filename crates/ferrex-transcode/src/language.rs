@@ -98,6 +98,14 @@ pub(crate) fn code(name: &str) -> Option<&'static str> {
     find(name).map(|(_, long, _)| long[0])
 }
 
+/// A language without its region, in as few letters as it has: `en` for `eng`,
+/// `English` and `en-US`.
+pub fn short(language: &str) -> Option<&str> {
+    let (main, _) = main_part(language);
+    let known = find(main).map_or(main, |(short, ..)| short);
+    (!main.is_empty()).then_some(known)
+}
+
 /// A tag as players expect it: `en` for `eng`, and `pt-BR` as it is.
 pub(crate) fn tag(language: &str) -> Option<String> {
     let (main, region) = main_part(language);
@@ -115,6 +123,9 @@ mod tests {
     fn one_language_has_many_names() {
         for name in ["fre", "fra", "French", "FR"] {
             assert_eq!(code(name), Some("fre"), "{name}");
+        }
+        for name in ["eng", "English", "en-US"] {
+            assert_eq!(short(name), Some("en"), "{name}");
         }
         assert_eq!(code("de"), Some("ger"));
         assert_eq!(tag("chi").as_deref(), Some("zh"));

@@ -16,6 +16,7 @@ pub mod known_titles;
 pub mod lab;
 pub mod library;
 pub mod library_facts;
+pub mod match_decisions;
 pub mod media;
 pub mod media_inspections;
 pub mod media_problems;

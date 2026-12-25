@@ -143,6 +143,7 @@ pub async fn start_over(
               cursors AS (DELETE FROM scan_cursors WHERE library_id = $1),
               folders AS (DELETE FROM folder_inventory WHERE library_id = $1),
               problems AS (DELETE FROM media_problems WHERE library_id = $1),
+              decisions AS (DELETE FROM match_decisions WHERE library_id = $1),
               events AS (DELETE FROM file_watch_events WHERE library_id = $1),
               readers AS (
                   DELETE FROM file_watch_consumer_offsets WHERE library_id = $1

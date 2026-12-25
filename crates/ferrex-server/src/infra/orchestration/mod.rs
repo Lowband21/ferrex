@@ -21,12 +21,15 @@ use ferrex_core::api::{
 use ferrex_core::application::unit_of_work::AppUnitOfWork;
 use ferrex_core::database::PostgresDatabase;
 use ferrex_core::database::repositories::{
-    media::PostgresMediaRepository, media_problems::MediaProblems,
+    match_decisions::MatchDecisions, media::PostgresMediaRepository,
+    media_problems::MediaProblems,
 };
 use ferrex_core::database::repository_ports::transcripts::{
     TranscriptProcessingState, TranscriptStatusFilter,
 };
-use ferrex_core::domain::scan::actors::provider::TmdbMetadataActor;
+use ferrex_core::domain::scan::actors::provider::{
+    TmdbMetadataActor, decision::MatchLog,
+};
 use ferrex_core::domain::scan::actors::{
     DefaultFolderScanActor, DefaultLibraryActor, LibraryActorCommand,
     LibraryActorConfig, LibraryRootsId, NoopActorObserver,
@@ -186,6 +189,7 @@ impl ScanOrchestrator {
             Arc::clone(&tmdb),
             Arc::clone(&image_service),
             Arc::clone(&unit_of_work),
+            Arc::new(MatchDecisions::new(queue.pool().clone())),
             Arc::clone(&events),
             correlations.clone(),
             file_filters.clone(),
@@ -886,6 +890,7 @@ impl ActorSystem {
         tmdb: Arc<TmdbApiProvider>,
         image_service: Arc<ImageService>,
         unit_of_work: Arc<AppUnitOfWork>,
+        matches: Arc<dyn MatchLog>,
         events: Arc<InProcJobEventBus>,
         correlations: CorrelationCache,
         file_filters: ScannerFileFilterPolicy,
@@ -897,6 +902,7 @@ impl ActorSystem {
             unit_of_work.media_files_write.clone(),
             tmdb,
             Arc::clone(&image_service),
+            matches,
         ));
         let metadata_actor: Arc<dyn MetadataActor> = tmdb_actor.clone();
         let series_provider: Arc<dyn SeriesMetadataProvider> =

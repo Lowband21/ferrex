@@ -4,12 +4,12 @@ use roxmltree::Document;
 
 use crate::error::{MediaError, Result};
 
-use super::identity_evidence::IdentityEvidence;
+use super::evidence::{Said, Source, Told};
 
 /// Read only identity fields. XML entity declarations and remote references
 /// do not participate in scanning.
 pub(super) fn add_nfo(
-    evidence: &mut IdentityEvidence,
+    said: &mut Said,
     contents: &str,
     expected_root: &str,
 ) -> Result<()> {
@@ -17,6 +17,7 @@ pub(super) fn add_nfo(
         MediaError::InvalidMedia("invalid local NFO XML".into())
     })?;
     let root = document.root_element();
+    let from = Source::Nfo;
     if !root.tag_name().name().eq_ignore_ascii_case(expected_root) {
         return Err(MediaError::InvalidMedia(
             "local NFO has the wrong item type".into(),
@@ -33,7 +34,7 @@ pub(super) fn add_nfo(
         let field = node.tag_name().name().to_ascii_lowercase();
         match field.as_str() {
             "tmdbid" | "imdbid" | "tvdbid" => {
-                evidence.add_id(field.trim_end_matches("id"), value)?;
+                said.add_id(field.trim_end_matches("id"), value, from)?;
                 typed_id = true;
             }
             "uniqueid" => {
@@ -45,7 +46,7 @@ pub(super) fn add_nfo(
                         provider.as_str()
                     };
                     if matches!(provider, "tmdb" | "imdb" | "tvdb") {
-                        evidence.add_id(provider, value)?;
+                        said.add_id(provider, value, from)?;
                         typed_id = true;
                     }
                 }
@@ -59,19 +60,22 @@ pub(super) fn add_nfo(
                 legacy_id = Some(("tvdb", value));
             }
             "title" => {
-                evidence.title = Some(value.to_owned());
+                let value = value.to_owned();
+                said.title = Some(Told { value, from });
             }
             "year" => {
-                evidence.year = value
-                    .parse()
-                    .ok()
-                    .filter(|year| (1800..=2200).contains(year));
+                let year = value.parse().ok();
+                if let Some(value) =
+                    year.filter(|year| (1800..=2200).contains(year))
+                {
+                    said.year = Some(Told { value, from });
+                }
             }
             _ => {}
         }
     }
     if !typed_id && let Some((provider, value)) = legacy_id {
-        evidence.add_id(provider, value)?;
+        said.add_id(provider, value, from)?;
     }
     Ok(())
 }
@@ -98,28 +102,28 @@ pub(super) async fn single_movie_in_directory(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::scan::actors::provider::identity_evidence::ProviderId;
+    use crate::domain::scan::actors::provider::evidence::ProviderId;
 
     #[test]
     fn scoped_nfo_uses_only_item_identity_fields() {
-        let mut evidence = IdentityEvidence::default();
+        let mut said = Said::default();
         let xml = r#"<movie><title>Alien</title><year>1979</year>
         <id>tt0372784</id><uniqueid type="tmdb">348</uniqueid>
         <imdbid>tt0078748</imdbid>
         <actor><name>Actor</name><uniqueid type="tmdb">99</uniqueid></actor>
         </movie>"#;
-        add_nfo(&mut evidence, xml, "movie").unwrap();
-        assert_eq!(evidence.title.as_deref(), Some("Alien"));
-        assert_eq!(evidence.year, Some(1979));
-        assert!(evidence.ids.contains(&ProviderId::Tmdb(348)));
-        assert_eq!(evidence.ids.len(), 2);
-        let mut legacy = IdentityEvidence::default();
+        add_nfo(&mut said, xml, "movie").unwrap();
+        assert_eq!((said.title(), said.year()), (Some("Alien"), Some(1979)));
+        let ids: Vec<_> = said.ids.iter().map(|id| &id.value).collect();
+        let imdb = ProviderId::Imdb("tt0078748".into());
+        assert_eq!(ids, [&ProviderId::Tmdb(348), &imdb]);
+        let mut legacy = Said::default();
         add_nfo(&mut legacy, "<tvshow><id>110381</id></tvshow>", "tvshow")
             .unwrap();
-        assert!(legacy.ids.contains(&ProviderId::Tvdb(110381)));
-        assert!(add_nfo(&mut evidence, xml, "tvshow").is_err());
+        assert_eq!(legacy.ids[0].value, ProviderId::Tvdb(110381));
+        assert!(add_nfo(&mut said, xml, "tvshow").is_err());
         assert!(add_nfo(
-            &mut evidence,
+            &mut said,
             "<!DOCTYPE movie [<!ENTITY external 'example'>]><movie><title>&external;</title></movie>",
             "movie",
         ).is_err());
