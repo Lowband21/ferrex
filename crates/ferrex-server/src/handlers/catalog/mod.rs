@@ -278,7 +278,19 @@ macro_rules! operation {
 operation!(page, PageRequest, MAX_PAGE_BYTES);
 operation!(changes, ChangesRequest, MAX_PAGE_BYTES);
 operation!(children, ChildrenRequest, MAX_PAGE_BYTES);
-operation!(open, OpenRequest, MAX_MANIFEST_BYTES);
+async fn open(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<UserPermissions>,
+    Json(request): Json<OpenRequest>,
+) -> Result<Response, StatusCode> {
+    require(&permissions, permissions::MEDIA_STREAM)?;
+    let value = repository(&state)
+        .open(&corpus, &request)
+        .await
+        .map_err(status)?;
+    success(&corpus, value, MAX_MANIFEST_BYTES)
+}
 async fn save_position(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,

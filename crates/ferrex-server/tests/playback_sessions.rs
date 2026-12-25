@@ -69,6 +69,7 @@ impl Server {
             self.state.auth_crypto().hash_password("Password#123")?;
         let users = &self.state.unit_of_work().users;
         users.create_user_with_password(&user, &password).await?;
+        common::give_role(&self.state, user.id, "user").await?;
         let login = self
             .http
             .post(v1::auth::device::LOGIN)
@@ -749,5 +750,94 @@ async fn a_film_that_breaks_is_told_until_it_works_again(
     let playback = opened(&server.open(&viewer, media, &request).await);
     heads(playback).await.assert_status_ok();
     assert!(server.state.playbacks().broken().is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_accounts_that_may_play_get_a_film(pool: PgPool) -> Result<()> {
+    let films = tempfile::tempdir()?;
+    let path = films.path().join("film.mkv");
+    std::fs::write(&path, vec![7; 4096])?;
+    let media = add_film(&pool, &path).await;
+    let server = server(&pool).await?;
+    let request = television("aac", true);
+    let id = async |name: &str| -> Result<Uuid> {
+        let id = sqlx::query_scalar("SELECT id FROM users WHERE username = $1");
+        Ok(id.bind(name).fetch_one(&pool).await?)
+    };
+    let ticket = async |token: &str, options: &str| {
+        let path = v1::stream::PLAYBACK_TICKET;
+        let path = replace_param(path, "{id}", media.to_string());
+        server
+            .http
+            .get(&format!("{path}{options}"))
+            .add_header("Authorization", format!("Bearer {token}"))
+            .await
+    };
+    let answers = async |token: &str| {
+        [
+            server.open(token, media, &request).await,
+            ticket(token, "").await,
+            ticket(token, "?transport=cookie_v1").await,
+            server.get(token, media, "?").await,
+        ]
+    };
+    let rbac = &server.state.unit_of_work().rbac;
+    let roles = rbac.get_all_roles().await?;
+    let role = |name: &str| roles.iter().find(|one| one.name == name).unwrap();
+
+    let viewer = server.login("viewer").await?;
+    let given = ticket(&viewer, "").await.json::<Value>();
+    let given = given["data"]["access_token"].as_str().unwrap().to_owned();
+    let viewer_id = id("viewer").await?;
+    rbac.override_user_permission(
+        viewer_id,
+        "media:stream",
+        false,
+        viewer_id,
+        None,
+    )
+    .await?;
+    for refused in answers(&viewer).await {
+        refused.assert_status(StatusCode::FORBIDDEN);
+        assert_eq!(media_error(&refused), "playback-not-allowed");
+    }
+    // They can still look around, and a film that already plays goes on.
+    let libraries = server
+        .http
+        .get(v1::libraries::COLLECTION)
+        .add_header("Authorization", format!("Bearer {viewer}"))
+        .await;
+    libraries.assert_status_ok();
+    server.get(&given, media, "?").await.assert_status_ok();
+
+    // A guest may play, and so may an administrator whatever is denied them.
+    let guest = server.login("guest").await?;
+    let guest_id = id("guest").await?;
+    rbac.assign_user_role(guest_id, role("guest").id, guest_id)
+        .await?;
+    rbac.remove_user_role(guest_id, role("user").id).await?;
+    let owner = server.login("owner").await?;
+    let owner_id = id("owner").await?;
+    rbac.assign_user_role(owner_id, role("admin").id, owner_id)
+        .await?;
+    rbac.override_user_permission(
+        owner_id,
+        "media:stream",
+        false,
+        owner_id,
+        None,
+    )
+    .await?;
+    for token in [&guest, &owner] {
+        for answer in answers(token).await {
+            answer.assert_status_ok();
+        }
+    }
+    // Without any role there is nothing left.
+    rbac.remove_user_role(guest_id, role("guest").id).await?;
+    for refused in answers(&guest).await {
+        refused.assert_status(StatusCode::FORBIDDEN);
+    }
     Ok(())
 }

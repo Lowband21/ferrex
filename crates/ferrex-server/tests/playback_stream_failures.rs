@@ -65,6 +65,7 @@ async fn seed_user_and_login(
         .users
         .create_user_with_password(&user, &password_hash)
         .await?;
+    common::give_role(state, user.id, "user").await?;
     let login = server
         .post(v1::auth::LOGIN)
         .json(&json!({

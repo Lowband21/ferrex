@@ -10,7 +10,10 @@ use ferrex_core::database::repositories::playbacks::Viewer;
 use ferrex_core::database::repository_ports::media_files::PlaybackMediaSource;
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::{
-    users::auth::domain::services::AuthenticationError,
+    users::auth::domain::{
+        services::AuthenticationError, value_objects::SessionScope,
+    },
+    users::rbac::UserPermissions,
     users::user::User,
     watch::{WatchProgressInput, WatchProgressValidation},
 };
@@ -368,6 +371,16 @@ pub async fn stream_with_progress_handler(
     {
         return Err(PlaybackHttpError::invalid_token());
     }
+    // Only somebody who may play gets a ticket. A login has to show it here.
+    if validated.scope == SessionScope::Full || validated.pin_authenticated {
+        let permissions = state
+            .unit_of_work()
+            .rbac
+            .get_user_permissions(validated.user_id)
+            .await
+            .map_err(|_| PlaybackHttpError::internal())?;
+        super::playback::may_play(&permissions)?;
+    }
     let corpus = state
         .unit_of_work()
         .content_access
@@ -644,6 +657,7 @@ pub struct PlaybackTicketResponse {
 /// the login rotates, the response carries a new value.
 pub async fn playback_ticket_handler(
     State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Extension(device_session_id): Extension<Option<Uuid>>,
@@ -654,6 +668,7 @@ pub async fn playback_ticket_handler(
     Query(options): Query<super::playback_cookie::TicketOptions>,
     headers: HeaderMap,
 ) -> Result<Response, PlaybackHttpError> {
+    super::playback::may_play(&permissions)?;
     if !state
         .unit_of_work()
         .content_access

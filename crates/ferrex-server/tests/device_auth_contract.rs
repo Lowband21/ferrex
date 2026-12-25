@@ -75,6 +75,7 @@ async fn create_user(
         .users
         .create_user_with_password(&user, &password_hash)
         .await?;
+    common::give_role(state, user_id, "user").await?;
 
     Ok(user_id)
 }

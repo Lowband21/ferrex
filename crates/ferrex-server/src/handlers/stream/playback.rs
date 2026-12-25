@@ -18,7 +18,13 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
-    domain::{content_access::AuthorizedCorpus, users::user::User},
+    domain::{
+        content_access::AuthorizedCorpus,
+        users::{
+            rbac::{UserPermissions, permissions::MEDIA_STREAM},
+            user::User,
+        },
+    },
 };
 use ferrex_model::playback::{
     device::SubtitleFormat,
@@ -42,14 +48,31 @@ struct Refusal {
     reasons: Vec<Reason>,
 }
 
+/// An account can be left to look through the libraries without playing.
+pub(super) fn may_play(
+    permissions: &UserPermissions,
+) -> Result<(), PlaybackHttpError> {
+    if permissions.allows(MEDIA_STREAM) {
+        return Ok(());
+    }
+    Err(PlaybackHttpError::typed(
+        StatusCode::FORBIDDEN,
+        "playback-not-allowed",
+        "This account may not play films. An administrator of this server \
+         can allow it.",
+    ))
+}
+
 pub async fn open(
     State(state): State<AppState>,
+    Extension(permissions): Extension<UserPermissions>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Extension(device): Extension<Option<Uuid>>,
     Path(media): Path<Uuid>,
     Json(request): Json<PlaybackRequest>,
 ) -> Result<Response, PlaybackHttpError> {
+    may_play(&permissions)?;
     ensure_access(&state, &corpus, media).await?;
     let source = load_playback_source(&state, media).await?;
     ensure_playback_source_available(&state, &source).await?;

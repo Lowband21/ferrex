@@ -466,6 +466,22 @@ async fn build_test_app_internal<H: StartupHooks>(
     })
 }
 
+/// What the administration service does by itself. Fixtures that write an
+/// account directly need it: without a role nobody may play anything.
+#[allow(unused)]
+pub async fn give_role(
+    state: &AppState,
+    user: uuid::Uuid,
+    name: &str,
+) -> Result<()> {
+    let rbac = &state.unit_of_work().rbac;
+    let roles = rbac.get_all_roles().await?;
+    let role = roles.iter().find(|role| role.name == name);
+    let role = role.context("a seeded role")?.id;
+    rbac.assign_user_role(user, role, user).await?;
+    Ok(())
+}
+
 /// Provision a synthetic account through the administration service, then use
 /// the real login route. Public registration is intentionally never exercised
 /// as a successful account-creation path by regression fixtures.

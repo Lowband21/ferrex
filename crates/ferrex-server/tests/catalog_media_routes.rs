@@ -271,6 +271,24 @@ async fn versioned_private_clip_and_revocation(pool: PgPool) -> Result<()> {
             ..Outputs::default()
         },
     };
+    // A library that somebody may see is not yet one they may play.
+    let rbac = state.unit_of_work().rbac.clone();
+    for (allowed, status) in
+        [(false, StatusCode::FORBIDDEN), (true, StatusCode::OK)]
+    {
+        rbac.override_user_permission(
+            other,
+            "media:stream",
+            allowed,
+            owner,
+            None,
+        )
+        .await?;
+        auth(server.post(routes::OPEN), &viewer)
+            .json(&open)
+            .await
+            .assert_status(status);
+    }
     let response = auth(server.post(routes::OPEN), &viewer).json(&open).await;
     response.assert_status_ok();
     let reply = response
