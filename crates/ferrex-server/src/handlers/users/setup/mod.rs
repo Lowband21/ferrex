@@ -616,9 +616,6 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
         SetupClaimError::Expired { .. } => {
             AppError::gone("Claim token has expired")
         }
-        SetupClaimError::ActiveClaimPending { .. } => {
-            AppError::conflict("A claim is still pending; restart the flow")
-        }
         SetupClaimError::Storage(err) => {
             AppError::internal_logged("Claim persistence failure", err)
         }

@@ -65,12 +65,6 @@ pub async fn start_secure_claim(
             expires_at,
             lan_only: true,
         }))),
-        Err(SetupClaimError::ActiveClaimPending { expires_at, .. }) => {
-            Err(AppError::conflict(format!(
-                "A claim is already pending until {}",
-                expires_at.to_rfc3339()
-            )))
-        }
         Err(err) => Err(map_claim_error(err)),
     }
 }
@@ -152,12 +146,6 @@ fn map_claim_error(error: SetupClaimError) -> AppError {
         }
         SetupClaimError::Expired { .. } => {
             AppError::gone("Claim secret has expired")
-        }
-        SetupClaimError::ActiveClaimPending { expires_at, .. } => {
-            AppError::conflict(format!(
-                "Another claim is already pending until {}",
-                expires_at.to_rfc3339()
-            ))
         }
         SetupClaimError::Storage(err) => {
             AppError::internal_logged("Setup claim persistence failed", err)

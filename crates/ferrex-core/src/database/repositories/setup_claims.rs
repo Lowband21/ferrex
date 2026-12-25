@@ -92,46 +92,6 @@ impl SetupClaimsRepository for PostgresSetupClaimsRepository {
         Self::map_row(row)
     }
 
-    async fn get_active(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<Option<SetupClaimRecord>> {
-        let row = sqlx::query_as!(
-            SetupClaimRow,
-            r#"
-            SELECT
-                id,
-                code_hash,
-                claim_token_hash,
-                created_at,
-                expires_at,
-                confirmed_at,
-                client_name,
-                client_ip,
-                attempts,
-                last_attempt_at,
-                revoked_at,
-                revoked_reason
-            FROM setup_claims
-            WHERE confirmed_at IS NULL
-              AND revoked_at IS NULL
-              AND expires_at > $1
-            ORDER BY created_at DESC
-            LIMIT 1
-            "#,
-            now
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "Failed to load active setup claim: {e}"
-            ))
-        })?;
-
-        Ok(row.map(Self::map_row).transpose()?)
-    }
-
     async fn find_active_by_code_hash(
         &self,
         code_hash: &str,
@@ -320,6 +280,33 @@ impl SetupClaimsRepository for PostgresSetupClaimsRepository {
         })?;
 
         Self::map_row(row)
+    }
+
+    async fn revoke_unconfirmed(
+        &self,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        sqlx::query!(
+            r#"
+            UPDATE setup_claims
+            SET revoked_at = $1,
+                revoked_reason = $2
+            WHERE confirmed_at IS NULL
+              AND revoked_at IS NULL
+            "#,
+            now,
+            reason
+        )
+        .execute(self.pool())
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "Failed to revoke unconfirmed setup claims: {e}"
+            ))
+        })?;
+
+        Ok(())
     }
 
     async fn revoke_all(

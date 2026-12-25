@@ -59,6 +59,8 @@ where
         self
     }
 
+    /// Starts a claim. It replaces one that nobody has confirmed: that one
+    /// has given nobody anything, and its code may never have arrived.
     pub async fn start_claim(
         &self,
         client_name: Option<String>,
@@ -66,17 +68,10 @@ where
     ) -> Result<StartedClaim, SetupClaimError> {
         let now = Utc::now();
 
-        if let Some(active) = self
-            .repository
-            .get_active(now)
+        self.repository
+            .revoke_unconfirmed("replaced by a new claim", now)
             .await
-            .map_err(SetupClaimError::from)?
-        {
-            return Err(SetupClaimError::ActiveClaimPending {
-                claim_id: active.id,
-                expires_at: active.expires_at,
-            });
-        }
+            .map_err(SetupClaimError::from)?;
 
         let claim_code = generate_claim_code();
         let code_hash = self.crypto.hash_token(&claim_code);
@@ -216,11 +211,6 @@ where
 
 #[derive(Debug, Error)]
 pub enum SetupClaimError {
-    #[error("a claim is already pending until {expires_at}")]
-    ActiveClaimPending {
-        claim_id: Uuid,
-        expires_at: DateTime<Utc>,
-    },
     #[error("claim code is invalid or expired")]
     InvalidCode,
     #[error("claim token is invalid or expired")]
@@ -326,21 +316,6 @@ mod tests {
             Ok(record)
         }
 
-        async fn get_active(
-            &self,
-            now: DateTime<Utc>,
-        ) -> Result<Option<SetupClaimRecord>, MediaError> {
-            let claims = self.claims.lock().await;
-            Ok(claims
-                .values()
-                .find(|record| {
-                    record.confirmed_at.is_none()
-                        && record.revoked_at.is_none()
-                        && record.expires_at > now
-                })
-                .cloned())
-        }
-
         async fn find_active_by_code_hash(
             &self,
             code_hash: &str,
@@ -412,6 +387,21 @@ mod tests {
             Ok(record.clone())
         }
 
+        async fn revoke_unconfirmed(
+            &self,
+            reason: &str,
+            now: DateTime<Utc>,
+        ) -> Result<(), MediaError> {
+            for record in self.claims.lock().await.values_mut() {
+                if record.confirmed_at.is_none() && record.revoked_at.is_none()
+                {
+                    record.revoked_at = Some(now);
+                    record.revoked_reason = Some(reason.to_owned());
+                }
+            }
+            Ok(())
+        }
+
         async fn revoke_all(
             &self,
             reason: Option<&str>,
@@ -463,19 +453,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cannot_start_two_claims_simultaneously() {
+    async fn a_new_claim_replaces_only_one_that_nobody_confirmed() {
         let repo = Arc::new(InMemoryRepo::new());
-        let service = SetupClaimService::new(repo.clone(), build_crypto());
+        let service = SetupClaimService::new(repo, build_crypto());
+        let start = || service.start_claim(None, None);
 
-        let first = service
-            .start_claim(Some("Player".into()), None)
-            .await
-            .expect("first claim");
-
-        let second = service.start_claim(None, None).await;
+        let lost = start().await.expect("first claim");
+        let next = start().await.expect("second claim");
         assert!(matches!(
-            second,
-            Err(SetupClaimError::ActiveClaimPending { claim_id, .. }) if claim_id == first.claim_id
+            service.confirm_claim(&lost.claim_code).await,
+            Err(SetupClaimError::InvalidCode)
         ));
+        let confirmed = service
+            .confirm_claim(&next.claim_code)
+            .await
+            .expect("the newest code counts");
+
+        start().await.expect("third claim");
+        service
+            .validate_claim_token(&confirmed.claim_token)
+            .await
+            .expect("whoever confirmed goes on undisturbed");
     }
 }

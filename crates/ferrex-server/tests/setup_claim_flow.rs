@@ -3,21 +3,21 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum_test::TestServer;
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::net::SocketAddr;
+use tempfile::TempDir;
 use uuid::Uuid;
 
 use ferrex_core::api::routes::v1;
 use ferrex_server::handlers::users::setup::claim::reset_claim_rate_limiter_for_tests;
-use ferrex_server::infra::startup::NoopStartupHooks;
+use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
 
 mod common;
 use common::build_test_app_with_hooks;
 
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
-    reset_claim_rate_limiter_for_tests().await;
+/// A server that has no account yet.
+async fn new_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
     let (router, state, tempdir) = app.into_parts();
     assert!(
@@ -31,6 +31,13 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
         .http_transport()
         .build(make_service)
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    Ok((server, state, tempdir))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
+    reset_claim_rate_limiter_for_tests().await;
+    let (server, state, _tempdir) = new_server(pool).await?;
 
     let start = server
         .post(v1::setup::CLAIM_START)
@@ -168,19 +175,7 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
     reset_claim_rate_limiter_for_tests().await;
-    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
-    let (router, state, tempdir) = app.into_parts();
-    assert!(
-        tempdir.path().join("cache").exists(),
-        "test app should create cache directory structure"
-    );
-    let router: Router<()> = router.with_state(state.clone());
-    let make_service =
-        router.into_make_service_with_connect_info::<SocketAddr>();
-    let server = TestServer::builder()
-        .http_transport()
-        .build(make_service)
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    let (server, state, _tempdir) = new_server(pool).await?;
 
     let start = server
         .post(v1::setup::CLAIM_START)
@@ -277,5 +272,30 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
     let current_body: serde_json::Value = current.json();
     assert_eq!(current_body["data"]["username"], "recoveredadmin");
 
+    Ok(())
+}
+
+/// Whoever never got the answer to a start does not have to wait until that
+/// claim has expired.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_new_claim_replaces_one_that_nobody_confirmed(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, _state, _tempdir) = new_server(pool).await?;
+    let start = || {
+        let device = json!({"device_name": "Browser"});
+        server.post(v1::setup::CLAIM_START).json(&device)
+    };
+    let confirm = |claim: &Value| {
+        let code = json!({"claim_code": claim["data"]["claim_code"]});
+        server.post(v1::setup::CLAIM_CONFIRM).json(&code)
+    };
+    let lost = start().await;
+    lost.assert_status_ok();
+    let next = start().await;
+    next.assert_status_ok();
+    let old = confirm(&lost.json()).await;
+    assert_eq!(old.status_code(), StatusCode::BAD_REQUEST);
+    confirm(&next.json()).await.assert_status_ok();
     Ok(())
 }

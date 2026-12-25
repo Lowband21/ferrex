@@ -34,13 +34,6 @@ pub struct SetupClaimRecord {
 pub trait SetupClaimsRepository: Send + Sync {
     async fn create(&self, claim: NewSetupClaim) -> Result<SetupClaimRecord>;
 
-    /// Return the most recent claim that is neither confirmed nor revoked and has
-    /// not expired.
-    async fn get_active(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<Option<SetupClaimRecord>>;
-
     /// Lookup a claim by matching the stored code hash. Expired or revoked
     /// claims should be ignored.
     async fn find_active_by_code_hash(
@@ -82,6 +75,13 @@ pub trait SetupClaimsRepository: Send + Sync {
         reason: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<SetupClaimRecord>;
+
+    /// Revoke every claim that nobody has confirmed.
+    async fn revoke_unconfirmed(
+        &self,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()>;
 
     /// Revoke every claim (used by the CLI) returning the number of rows affected.
     async fn revoke_all(

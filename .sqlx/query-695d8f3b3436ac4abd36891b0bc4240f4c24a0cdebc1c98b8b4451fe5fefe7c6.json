@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE setup_claims\n            SET revoked_at = $1,\n                revoked_reason = $2\n            WHERE confirmed_at IS NULL\n              AND revoked_at IS NULL\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "695d8f3b3436ac4abd36891b0bc4240f4c24a0cdebc1c98b8b4451fe5fefe7c6"
+}
