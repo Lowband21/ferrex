@@ -50,6 +50,11 @@ pub trait RbacRepository: Send + Sync {
         role_name: &str,
     ) -> Result<bool>;
     async fn get_users_with_role(&self, role_name: &str) -> Result<Vec<Uuid>>;
+    /// Whether an administrator is left who can sign in, besides this one.
+    async fn another_administrator_can_sign_in(
+        &self,
+        besides: Uuid,
+    ) -> Result<bool>;
 
     async fn upsert_role(
         &self,

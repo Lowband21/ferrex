@@ -1,4 +1,7 @@
-use crate::infra::{app_state::AppState, errors::AppResult};
+use crate::{
+    handlers::users::UserService,
+    infra::{app_state::AppState, errors::AppResult},
+};
 use axum::{
     Extension, Json,
     extract::{Path, State},
@@ -155,6 +158,9 @@ pub async fn update_policy(
     Path(account_id): Path<Uuid>,
     Json(request): Json<UpdateContentAccessRequest>,
 ) -> AppResult<Json<ApiResponse<AccountContentPolicy>>> {
+    UserService::new(&state)
+        .protect_administrators(account_id, admin.id)
+        .await?;
     let pool = state.postgres().pool().clone();
     let policy = PostgresContentAccessRepository::new(pool)
         .by(author)

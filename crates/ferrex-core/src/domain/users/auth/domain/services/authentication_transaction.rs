@@ -19,6 +19,26 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// Records what an administrator does to somebody's sign-ins, together with
+/// it. `change` gets the account by the name it has.
+pub(super) async fn record(
+    transaction: &AuthTransaction,
+    author: &Author,
+    user_id: Uuid,
+    change: impl FnOnce(Target) -> Change,
+) -> Result<(), AuthenticationError> {
+    let mut guard = transaction.lock().await;
+    let connection = &mut **guard.as_mut().expect("active auth transaction");
+    let user = Target::find_user(&mut *connection, user_id)
+        .await
+        .map_err(anyhow::Error::from)?;
+    author
+        .record(connection, change(user))
+        .await
+        .map_err(anyhow::Error::from)?;
+    Ok(())
+}
+
 impl AuthenticationService {
     /// Enable atomic PostgreSQL auth operations. Production constructors must use
     /// this with the same pool as their repositories.
@@ -82,17 +102,11 @@ impl AuthenticationService {
                 None => None,
             };
             let device = device.map(|device| device.device_name().to_owned());
-            let mut guard = transaction.lock().await;
-            let connection =
-                &mut **guard.as_mut().expect("active auth transaction");
-            let user = Target::find_user(&mut *connection, user_id)
-                .await
-                .map_err(anyhow::Error::from)?;
-            let mut summary = format!("Ended a session of {}", user.name());
-            if let Some(device) = &device {
-                summary.push_str(&format!(" on {device}"));
-            }
-            let change =
+            record(&transaction, author, user_id, |user| {
+                let mut summary = format!("Ended a session of {}", user.name());
+                if let Some(device) = &device {
+                    summary.push_str(&format!(" on {device}"));
+                }
                 Change::new("user.end_session", user, summary).before(json!({
                     "session_id": session_id,
                     "device": device,
@@ -100,11 +114,9 @@ impl AuthenticationService {
                     "address": session.ip_address,
                     "started_at": session.created_at,
                     "last_active_at": session.last_activity,
-                }));
-            author
-                .record(connection, change)
-                .await
-                .map_err(anyhow::Error::from)?;
+                }))
+            })
+            .await?;
         }
         transaction
             .lock()

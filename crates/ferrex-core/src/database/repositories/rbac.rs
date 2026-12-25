@@ -482,6 +482,27 @@ impl RbacRepository for PostgresRbacRepository {
         Ok(user_ids)
     }
 
+    async fn another_administrator_can_sign_in(
+        &self,
+        besides: Uuid,
+    ) -> Result<bool> {
+        let one = sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM users u
+                JOIN user_credentials c ON c.user_id = u.id
+                JOIN user_roles ur ON ur.user_id = u.id
+                JOIN roles r ON r.id = ur.role_id
+                WHERE r.name = 'admin' AND u.is_active AND u.id <> $1
+            ) AS "one!"
+            "#,
+            besides
+        )
+        .fetch_one(&mut *self.acquire().await?)
+        .await?;
+        Ok(one)
+    }
+
     async fn upsert_role(
         &self,
         role_id: Uuid,

@@ -313,6 +313,15 @@ async fn each_administrative_route_asks_for_its_own_permission(
         (M::GET, log::LOG.into(), LOGS),
         (M::GET, log::REPORT.into(), LOGS),
         (M::GET, people::PEOPLE.into(), &["users:read"]),
+        (M::POST, people::PEOPLE.into(), &["users:create"]),
+        (
+            M::PUT,
+            of(people::PERSON),
+            &["users:update", "users:manage_roles"],
+        ),
+        (M::DELETE, of(people::PERSON), &["users:delete"]),
+        (M::POST, of(people::SIGN_OUT), &["users:update"]),
+        (M::DELETE, of(people::DEVICE), &["users:update"]),
         (M::GET, libraries::LIBRARIES.into(), LIBRARIES),
         (M::POST, libraries::LIBRARIES.into(), &["libraries:create"]),
         (M::PUT, of(libraries::LIBRARY), &["libraries:update"]),
@@ -405,6 +414,7 @@ async fn managing_accounts_is_no_way_to_become_an_administrator(
         (M::PUT, account(&manager), json!({"role_ids": [all]})),
         (M::POST, v1::admin::USERS.into(), newcomer.clone()),
         (M::POST, v1::users::COLLECTION.into(), newcomer),
+        (M::PUT, account(&admin), json!({"display_name": "The boss"})),
         overriding(&manager, "server:update_settings", true),
         overriding(&anna, "libraries:delete", true),
     ] {
@@ -416,10 +426,9 @@ async fn managing_accounts_is_no_way_to_become_an_administrator(
 
     // What an account manager is there for. Apps send the roles along even
     // where they stay the same.
-    let renamed = json!({"display_name": "The boss",
-        "role_ids": [usual, all]});
+    let renamed = json!({"display_name": "Anna", "role_ids": [usual]});
     for (method, path, body) in [
-        (M::PUT, account(&admin), renamed),
+        (M::PUT, account(&anna), renamed),
         (M::PUT, roles(&anna), json!([])),
         (M::PUT, roles(&anna), json!([usual])),
         overriding(&anna, "users:read", true),

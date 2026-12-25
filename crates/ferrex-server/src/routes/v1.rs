@@ -836,7 +836,19 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(machine::MACHINE, get(admin_machine::read))
         .route(log::LOG, get(admin_log::read))
         .route(log::REPORT, get(admin_log::report))
-        .route(people::PEOPLE, get(admin_people::everybody))
+        .route(
+            people::PEOPLE,
+            get(admin_people::everybody).post(admin_people::add),
+        )
+        .route(
+            people::PERSON,
+            put(admin_people::change).delete(admin_people::remove),
+        )
+        .route(people::SIGN_OUT, post(admin_people::sign_out))
+        .route(
+            people::DEVICE,
+            axum::routing::delete(admin_people::remove_device),
+        )
         .route(
             libraries::LIBRARIES,
             get(admin_libraries::read).post(admin_libraries::add),

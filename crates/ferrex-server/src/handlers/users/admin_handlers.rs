@@ -14,7 +14,7 @@ use ferrex_core::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::handlers::users::role_handlers;
+use crate::handlers::users::{UserService, role_handlers};
 use crate::{
     application::auth::AuthFacadeError,
     infra::{
@@ -231,6 +231,9 @@ pub async fn revoke_user_session_admin(
     Extension(author): Extension<Author>,
     Path((user_id, session_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
+    UserService::new(&state)
+        .protect_administrators(user_id, admin.id)
+        .await?;
     state
         .auth_facade()
         .end_user_session(&author, user_id, session_id)

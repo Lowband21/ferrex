@@ -4,7 +4,9 @@ use crate::{
         BlobAuthorization, ContentAccessRepository,
     },
     domain::{
-        content_access::{AccountContentPolicy, AuthorizedCorpus},
+        content_access::{
+            AccountContentPolicy, AuthorizedCorpus, LibraryAccess,
+        },
         server_changes::{Author, Change, Target},
     },
     error::{MediaError, Result},
@@ -13,7 +15,7 @@ use crate::{
 use async_trait::async_trait;
 use ferrex_model::{EpisodeID, MediaID, MovieID, SeasonID, SeriesID};
 use serde_json::json;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -78,6 +80,72 @@ impl PostgresContentAccessRepository {
         self.author = author;
         self
     }
+    /// Lets an account see other libraries, for a transaction that records the
+    /// change as well. `seen` is the revision that somebody looked at.
+    pub(crate) async fn set_access(
+        connection: &mut PgConnection,
+        account_id: Uuid,
+        updated_by: Uuid,
+        seen: Option<i64>,
+        access: &LibraryAccess,
+    ) -> Result<(AccountContentPolicy, Option<Change>)> {
+        let all = *access == LibraryAccess::Everything;
+        let mut ids: Vec<Uuid> = match access {
+            LibraryAccess::Everything => Vec::new(),
+            LibraryAccess::Only(some) => some.iter().map(|id| id.0).collect(),
+        };
+        ids.sort();
+        ids.dedup();
+        let revision = sqlx::query_scalar!("SELECT revision FROM account_content_policies WHERE account_id = $1 AND ferrex.content_can_review_policy($2,account_id) FOR UPDATE", account_id,updated_by).fetch_optional(&mut *connection).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
+        if seen.is_some_and(|seen| seen != revision) {
+            return Err(MediaError::Conflict(
+                "Content policy has changed; reload it before saving".into(),
+            ));
+        }
+        // Nobody else can change it now, so this is what the change replaces.
+        let before =
+            Self::policy(&mut *connection, account_id, updated_by).await?;
+        let granted = sqlx::query!("SELECT l.id, l.name FROM account_library_grants g JOIN libraries l ON l.id = g.library_id WHERE g.account_id = $1 ORDER BY l.id", account_id).fetch_all(&mut *connection).await?;
+        let existing = sqlx::query!("SELECT id, name FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE", &ids,updated_by).fetch_all(&mut *connection).await?;
+        if existing.len() != ids.len() {
+            return Err(MediaError::InvalidMedia(
+                "One or more libraries do not exist".into(),
+            ));
+        }
+        sqlx::query!(
+            "DELETE FROM account_library_grants WHERE account_id = $1",
+            account_id
+        )
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query!("INSERT INTO account_library_grants (account_id, library_id) SELECT $1, unnest($2::uuid[])", account_id, &ids).execute(&mut *connection).await?;
+        let row = sqlx::query!("UPDATE account_content_policies SET all_libraries = $2, revision = revision + 1, updated_at = now(), updated_by = $3 WHERE account_id = $1 RETURNING revision, updated_at, updated_by", account_id, all, updated_by).fetch_one(&mut *connection).await?;
+        let policy = AccountContentPolicy {
+            account_id,
+            all_libraries: all,
+            library_ids: ids.into_iter().map(LibraryId).collect(),
+            revision: row.revision,
+            updated_at: row.updated_at,
+            updated_by: row.updated_by,
+        };
+        let named = granted.iter().map(|library| library.id);
+        let named = named.chain(existing.iter().map(|library| library.id));
+        let named = named.map(LibraryId).collect::<Vec<_>>();
+        let was = granted.iter().map(|library| library.name.as_str());
+        let is = existing.iter().map(|library| library.name.as_str());
+        let user = Target::find_user(&mut *connection, account_id).await?;
+        let summary =
+            format!("Changed which libraries {} may see", user.name());
+        let change = Change::edit(
+            "user.library_access",
+            user,
+            json!({"all_libraries": before.all_libraries, "libraries": was.collect::<Vec<_>>()}),
+            json!({"all_libraries": all, "libraries": is.collect::<Vec<_>>()}),
+            |_| summary,
+        );
+        Ok((policy, change.map(|change| change.naming(named))))
+    }
+
     /// What an account may see, for somebody who may know it.
     async fn policy<'e>(
         store: impl PgExecutor<'e>,
@@ -207,60 +275,23 @@ impl ContentAccessRepository for PostgresContentAccessRepository {
         {
             return Err(MediaError::InvalidMedia("Use all_libraries or an explicit library list, with the current policy revision".into()));
         }
-        let mut ids: Vec<Uuid> =
-            request.library_ids.iter().map(|id| id.0).collect();
-        ids.sort();
-        ids.dedup();
-        let mut tx = self.pool.begin().await?;
-        let revision = sqlx::query_scalar!("SELECT revision FROM account_content_policies WHERE account_id = $1 AND ferrex.content_can_review_policy($2,account_id) FOR UPDATE", account_id,updated_by).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Account not found".into()))?;
-        if revision != request.expected_revision {
-            return Err(MediaError::Conflict(
-                "Content policy has changed; reload it before saving".into(),
-            ));
-        }
-        // Nobody else can change it now, so this is what the change replaces.
-        let before = Self::policy(&mut *tx, account_id, updated_by).await?;
-        let granted = sqlx::query!("SELECT l.id, l.name FROM account_library_grants g JOIN libraries l ON l.id = g.library_id WHERE g.account_id = $1 ORDER BY l.id", account_id).fetch_all(&mut *tx).await?;
-        let existing = sqlx::query!("SELECT id, name FROM libraries WHERE id = ANY($1) AND (private_owner_id IS NULL OR ferrex.content_account_can_read_library($2,id)) ORDER BY id FOR KEY SHARE", &ids,updated_by).fetch_all(&mut *tx).await?;
-        if existing.len() != ids.len() {
-            return Err(MediaError::InvalidMedia(
-                "One or more libraries do not exist".into(),
-            ));
-        }
-        sqlx::query!(
-            "DELETE FROM account_library_grants WHERE account_id = $1",
-            account_id
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!("INSERT INTO account_library_grants (account_id, library_id) SELECT $1, unnest($2::uuid[])", account_id, &ids).execute(&mut *tx).await?;
-        let row = sqlx::query!("UPDATE account_content_policies SET all_libraries = $2, revision = revision + 1, updated_at = now(), updated_by = $3 WHERE account_id = $1 RETURNING revision, updated_at, updated_by", account_id, request.all_libraries, updated_by).fetch_one(&mut *tx).await?;
-        let policy = AccountContentPolicy {
-            account_id,
-            all_libraries: request.all_libraries,
-            library_ids: ids.into_iter().map(LibraryId).collect(),
-            revision: row.revision,
-            updated_at: row.updated_at,
-            updated_by: row.updated_by,
+        let access = if request.all_libraries {
+            LibraryAccess::Everything
+        } else {
+            LibraryAccess::Only(request.library_ids)
         };
-        let named = granted.iter().map(|library| library.id);
-        let named = named.chain(existing.iter().map(|library| library.id));
-        let named = named.map(LibraryId).collect::<Vec<_>>();
-        let was = granted.iter().map(|library| library.name.as_str());
-        let is = existing.iter().map(|library| library.name.as_str());
-        let user = Target::find_user(&mut *tx, account_id).await?;
-        let summary =
-            format!("Changed which libraries {} may see", user.name());
-        let change = Change::edit(
-            "user.library_access",
-            user,
-            json!({"all_libraries": before.all_libraries, "libraries": was.collect::<Vec<_>>()}),
-            json!({"all_libraries": request.all_libraries, "libraries": is.collect::<Vec<_>>()}),
-            |_| summary,
-        );
+        let mut tx = self.pool.begin().await?;
+        let (policy, change) = Self::set_access(
+            &mut tx,
+            account_id,
+            updated_by,
+            Some(request.expected_revision),
+            &access,
+        )
+        .await?;
         self.author
             .with_account(Some(updated_by))
-            .record(&mut *tx, change.map(|change| change.naming(named)))
+            .record(&mut *tx, change)
             .await?;
         tx.commit().await?;
         Ok(policy)

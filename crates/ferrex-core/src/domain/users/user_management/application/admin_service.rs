@@ -1,11 +1,15 @@
 #![cfg(feature = "database")]
 
 use crate::database::repositories::{
+    channels::PostgresChannelRepository,
+    content_access::PostgresContentAccessRepository,
     rbac::PostgresRbacRepository, users::PostgresUsersRepository,
 };
+use crate::domain::content_access::LibraryAccess;
 use crate::domain::users::auth::domain::services::{
     PasswordChangeActor, PasswordChangeRequest,
 };
+use crate::domain::users::auth::domain::value_objects::RevocationReason;
 use crate::domain::users::auth::infrastructure::repositories::connection::{
     AuthConnection, AuthTransaction,
 };
@@ -32,6 +36,7 @@ use crate::domain::users::auth::{
 use crate::domain::users::rbac::Role;
 use crate::domain::users::user::User;
 use crate::error::{MediaError, Result as CoreResult};
+use crate::types::LibraryId;
 
 #[derive(Clone)]
 pub struct UserAdministrationService {
@@ -130,15 +135,43 @@ impl UserAdministrationService {
         &self,
         command: CreateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        let author = self.author.with_account(command.created_by);
+        self.create_account(command, LibraryAccess::Everything)
+            .await
+    }
+
+    /// Creates an account that may see only some libraries from the start.
+    pub async fn create_account(
+        &self,
+        command: CreateUserCommand,
+        access: LibraryAccess,
+    ) -> Result<UserAdminRecord, UserAdminError> {
+        let creator = command.created_by;
+        let author = self.author.with_account(creator);
         let (service, tx) = self.begin_operation(None).await?;
         let record = service.create_user_inner(command).await?;
+        let (user, mut after) =
+            (&record.user, account(&record.user, &record.roles));
+        let mut named = Vec::new();
+        if access != LibraryAccess::Everything {
+            let creator = creator.unwrap_or(user.id);
+            let seen = Self::see(&tx, user.id, creator, &access).await?;
+            if let Some(Change {
+                after: Some(seen),
+                libraries,
+                ..
+            }) = seen
+            {
+                after["library_access"] = seen;
+                named = libraries;
+            }
+        }
         let change = Change::new(
             "user.create",
-            Target::user(record.user.id, &record.user.username),
-            format!("Created the account {}", record.user.username),
+            Target::user(user.id, &user.username),
+            format!("Created the account {}", user.username),
         )
-        .after(account(&record.user, &record.roles));
+        .after(after)
+        .naming(named.into_iter().map(LibraryId));
         Self::record(&tx, &author, change).await?;
         Self::commit(tx).await?;
         Ok(record)
@@ -172,19 +205,126 @@ impl UserAdministrationService {
         user_id: Uuid,
         command: UpdateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        let author = self.author.with_account(Some(command.updated_by));
+        self.update_account(user_id, command, None).await
+    }
+
+    /// Changes an account and the libraries it may see, or nothing at all.
+    pub async fn update_account(
+        &self,
+        user_id: Uuid,
+        command: UpdateUserCommand,
+        access: Option<LibraryAccess>,
+    ) -> Result<UserAdminRecord, UserAdminError> {
+        let editor = command.updated_by;
+        let author = self.author.with_account(Some(editor));
         let deactivating = command.is_active == Some(false);
         let (service, tx) = self.begin_operation(Some(user_id)).await?;
+        service.protect_administrators(user_id, editor).await?;
         let (record, change) =
             service.update_user_inner(user_id, command).await?;
         if deactivating {
-            let mut guard = tx.lock().await;
-            crate::database::repositories::channels::PostgresChannelRepository::new(self.pool.clone())
-                .release_user_in_transaction(guard.as_mut().expect("active account transaction").transaction_mut(), user_id).await?;
+            self.leave_channels(&tx, user_id).await?;
         }
         Self::record(&tx, &author, change).await?;
+        if let Some(access) = &access {
+            let change = Self::see(&tx, user_id, editor, access).await?;
+            Self::record(&tx, &author, change).await?;
+        }
         Self::commit(tx).await?;
         Ok(record)
+    }
+
+    /// Signs somebody out on all of their devices.
+    pub async fn sign_out(
+        &self,
+        user_id: Uuid,
+        by: Uuid,
+    ) -> Result<(), UserAdminError> {
+        let author = self.author.with_account(Some(by));
+        let (service, tx) = self.begin_operation(Some(user_id)).await?;
+        service.protect_administrators(user_id, by).await?;
+        let user = service
+            .users
+            .get_user_by_id(user_id)
+            .await?
+            .ok_or(UserAdminError::UserNotFound)?;
+        let sessions = service.auth.list_sessions_for_user(user_id).await?;
+        service
+            .auth
+            .revoke_all_sessions_for_user(user_id, RevocationReason::UserLogout)
+            .await?;
+        self.leave_channels(&tx, user_id).await?;
+        let change = Change::new(
+            "user.sign_out",
+            Target::user(user.id, &user.username),
+            format!("Signed {} out everywhere", user.username),
+        )
+        .before(json!({"sessions": sessions.len()}));
+        Self::record(&tx, &author, change).await?;
+        Self::commit(tx).await
+    }
+
+    /// Signs one device of somebody out and forgets it.
+    pub async fn remove_device(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+        by: Uuid,
+    ) -> Result<(), UserAdminError> {
+        self.protect_administrators(user_id, by).await?;
+        let author = self.author.with_account(Some(by));
+        self.auth.remove_device(&author, user_id, device_id).await?;
+        Ok(())
+    }
+
+    /// Without this, whoever may change accounts could lock the
+    /// administrators out.
+    pub async fn protect_administrators(
+        &self,
+        user_id: Uuid,
+        by: Uuid,
+    ) -> Result<(), UserAdminError> {
+        if self.rbac.user_has_role(user_id, "admin").await?
+            && !self.rbac.user_has_role(by, "admin").await?
+        {
+            return Err(UserAdminError::PermissionDenied(
+                "Only an administrator can change an administrator, sign \
+                 them out or remove their devices"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whoever has no session any more does not hold a channel either.
+    async fn leave_channels(
+        &self,
+        tx: &AuthTransaction,
+        user_id: Uuid,
+    ) -> Result<(), UserAdminError> {
+        let mut guard = tx.lock().await;
+        let tx = guard.as_mut().expect("active account transaction");
+        PostgresChannelRepository::new(self.pool.clone())
+            .release_user_in_transaction(tx.transaction_mut(), user_id)
+            .await?;
+        Ok(())
+    }
+
+    /// Lets an account see other libraries. Returns that for the record.
+    async fn see(
+        tx: &AuthTransaction,
+        user_id: Uuid,
+        by: Uuid,
+        access: &LibraryAccess,
+    ) -> Result<Option<Change>, UserAdminError> {
+        let mut guard = tx.lock().await;
+        let connection =
+            &mut **guard.as_mut().expect("active account transaction");
+        let (_, change) = PostgresContentAccessRepository::set_access(
+            connection, user_id, by, None, access,
+        )
+        .await?;
+        Ok(change)
     }
 
     /// Set only the auto-login preference. The row is re-read under the
@@ -427,30 +567,31 @@ impl UserAdministrationService {
         if remains_admin != current_permissions.has_role("admin") {
             self.require_administrator(command.updated_by).await?;
         }
-        if current_permissions.has_role("admin")
-            && (!remains_admin || command.is_active == Some(false))
-        {
-            if command.updated_by == user_id {
-                return Err(UserAdminError::Validation("Cannot remove your own admin role or deactivate your own administrator account".into()));
-            }
-            let count = self.rbac.get_users_with_role("admin").await?;
-            let mut other_active = false;
-            for id in count.into_iter().filter(|id| *id != user_id) {
-                if self
-                    .users
-                    .get_user_by_id(id)
-                    .await?
-                    .is_some_and(|u| u.is_active)
-                {
-                    other_active = true;
-                    break;
-                }
-            }
-            if !other_active {
-                return Err(UserAdminError::Conflict(
-                    "Cannot remove the last active administrator".into(),
+        if command.updated_by == user_id {
+            if command.is_active == Some(false) {
+                return Err(UserAdminError::Validation(
+                    "You cannot switch your own account off".into(),
                 ));
             }
+            let loses = |role: &Role| {
+                let kept = desired_roles.as_ref();
+                kept.is_some_and(|kept| !kept.contains_key(&role.id))
+            };
+            if current_permissions.roles.iter().any(loses) {
+                return Err(UserAdminError::Validation(
+                    "You cannot take a role away from yourself".into(),
+                ));
+            }
+        }
+        if current_permissions.has_role("admin")
+            && (!remains_admin || command.is_active == Some(false))
+            && !self.rbac.another_administrator_can_sign_in(user_id).await?
+        {
+            return Err(UserAdminError::Conflict(
+                "This is the last administrator who can sign in. Make \
+                 somebody else an administrator first"
+                    .into(),
+            ));
         }
         if let Some(change) = &command.password_change {
             if change.user_id != user_id {
@@ -537,8 +678,12 @@ impl UserAdministrationService {
             self.auth.change_password(change).await?;
         }
         if command.is_active == Some(false) {
-            self.auth.revoke_all_sessions_for_user(user_id,
-                crate::domain::users::auth::domain::value_objects::RevocationReason::AccountDeactivated).await?;
+            self.auth
+                .revoke_all_sessions_for_user(
+                    user_id,
+                    RevocationReason::AccountDeactivated,
+                )
+                .await?;
         }
         // Return the stored timestamp and fields rather than the pre-write draft.
         let user = self
@@ -620,6 +765,13 @@ impl UserAdministrationService {
                     .into(),
             ));
         }
+        if Self::has_private_library(&tx, user.id).await? {
+            return Err(UserAdminError::Conflict(
+                "This account owns a private library and cannot be deleted. \
+                 Switch it off instead"
+                    .into(),
+            ));
+        }
         service
             .users
             .delete_user_atomic(command.user_id, false)
@@ -633,6 +785,23 @@ impl UserAdministrationService {
         Self::record(&tx, &author, change).await?;
         Self::commit(tx).await?;
         Ok(())
+    }
+
+    async fn has_private_library(
+        tx: &AuthTransaction,
+        user_id: Uuid,
+    ) -> Result<bool, UserAdminError> {
+        let mut guard = tx.lock().await;
+        let connection =
+            &mut **guard.as_mut().expect("active account transaction");
+        let one = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM libraries WHERE private_owner_id = $1
+               ) AS "one!""#,
+            user_id
+        );
+        let one = one.fetch_one(connection).await;
+        Ok(one.map_err(MediaError::from)?)
     }
 
     pub async fn needs_initial_setup(&self) -> Result<bool, UserAdminError> {
@@ -902,6 +1071,8 @@ pub struct DeleteUserCommand {
 pub enum UserAdminError {
     #[error("user not found")]
     UserNotFound,
+    #[error("device not found")]
+    DeviceNotFound,
     #[error("username already exists")]
     UsernameExists,
     #[error("email already in use")]
@@ -929,6 +1100,9 @@ impl From<MediaError> for UserAdminError {
                     UserAdminError::Conflict(message)
                 }
             }
+            MediaError::InvalidMedia(message) => {
+                UserAdminError::Validation(message)
+            }
             other => UserAdminError::Internal(other.to_string()),
         }
     }
@@ -939,13 +1113,15 @@ impl From<AuthenticationError> for UserAdminError {
         match err {
             AuthenticationError::InvalidCredentials
             | AuthenticationError::InvalidPin
-            | AuthenticationError::DeviceNotFound
             | AuthenticationError::DeviceNotTrusted
             | AuthenticationError::TooManyFailedAttempts
             | AuthenticationError::SessionExpired => {
                 UserAdminError::PermissionDenied(err.to_string())
             }
             AuthenticationError::UserNotFound => UserAdminError::UserNotFound,
+            AuthenticationError::DeviceNotFound => {
+                UserAdminError::DeviceNotFound
+            }
             AuthenticationError::DatabaseError(inner) => {
                 UserAdminError::Internal(inner.to_string())
             }

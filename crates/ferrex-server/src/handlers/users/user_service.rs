@@ -2,7 +2,6 @@
 
 use ferrex_core::{
     application::rbac_bootstrap::RbacBootstrapService,
-    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::PasswordChangeRequest,
         user::User,
@@ -12,6 +11,7 @@ use ferrex_core::{
             UserAdministrationService,
         },
     },
+    domain::{content_access::LibraryAccess, server_changes::Author},
 };
 use std::fmt;
 use tracing::info;
@@ -118,10 +118,19 @@ impl<'a> UserService<'a> {
         &self,
         params: CreateUserParams,
     ) -> AppResult<User> {
+        self.create_account(params, LibraryAccess::Everything).await
+    }
+
+    /// Creates an account that may see only some libraries from the start.
+    pub async fn create_account(
+        &self,
+        params: CreateUserParams,
+        access: LibraryAccess,
+    ) -> AppResult<User> {
         let command = Self::creation(params)?;
         let record = self
             .admin()
-            .create_user(command)
+            .create_account(command, access)
             .await
             .map_err(map_admin_error)?;
 
@@ -165,6 +174,16 @@ impl<'a> UserService<'a> {
         user_id: Uuid,
         params: UpdateUserParams,
     ) -> AppResult<User> {
+        self.update_account(user_id, params, None).await
+    }
+
+    /// Changes an account and the libraries it may see, or nothing at all.
+    pub async fn update_account(
+        &self,
+        user_id: Uuid,
+        params: UpdateUserParams,
+        access: Option<LibraryAccess>,
+    ) -> AppResult<User> {
         let revokes_remote =
             params.password_change.is_some() || params.is_active == Some(false);
         let command = UpdateUserCommand {
@@ -179,7 +198,7 @@ impl<'a> UserService<'a> {
 
         let record = self
             .admin()
-            .update_user(user_id, command)
+            .update_account(user_id, command, access)
             .await
             .map_err(map_admin_error)?;
 
@@ -234,6 +253,42 @@ impl<'a> UserService<'a> {
         Ok(())
     }
 
+    /// Signs somebody out on all of their devices.
+    pub async fn sign_out(&self, user_id: Uuid, by: Uuid) -> AppResult<()> {
+        self.admin()
+            .sign_out(user_id, by)
+            .await
+            .map_err(map_admin_error)?;
+        self.state.context().remote().revoke_account(user_id).await;
+        Ok(())
+    }
+
+    /// Signs one device of somebody out and forgets it.
+    pub async fn remove_device(
+        &self,
+        user_id: Uuid,
+        device_id: Uuid,
+        by: Uuid,
+    ) -> AppResult<()> {
+        self.admin()
+            .remove_device(user_id, device_id, by)
+            .await
+            .map_err(map_admin_error)
+    }
+
+    /// Refuses to go on where somebody who is no administrator is about to
+    /// change one.
+    pub async fn protect_administrators(
+        &self,
+        user_id: Uuid,
+        by: Uuid,
+    ) -> AppResult<()> {
+        self.admin()
+            .protect_administrators(user_id, by)
+            .await
+            .map_err(map_admin_error)
+    }
+
     pub async fn needs_setup(&self) -> AppResult<bool> {
         self.admin()
             .needs_initial_setup()
@@ -254,6 +309,9 @@ impl<'a> UserService<'a> {
 fn map_admin_error(err: UserAdminError) -> AppError {
     match err {
         UserAdminError::UserNotFound => AppError::not_found("User not found"),
+        UserAdminError::DeviceNotFound => {
+            AppError::not_found("This device is not there any more")
+        }
         UserAdminError::UsernameExists => {
             AppError::conflict("Username already exists")
         }

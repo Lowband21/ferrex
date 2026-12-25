@@ -2,22 +2,27 @@
 //! account's name lock. A failed sign-in rolls back any displaced registration.
 use super::{
     AuthEvent, AuthEventContext, AuthenticationError, AuthenticationService,
+    transaction::record,
 };
 use crate::{
     database::repositories::channels::PostgresChannelRepository,
-    domain::users::auth::{
-        domain::{
-            aggregates::{DeviceSession, DeviceSessionClientMetadata},
-            services::{
-                AuthDeviceRevocation, PinManagementError, PinManagementService,
+    domain::{
+        server_changes::{Author, Change},
+        users::auth::{
+            domain::{
+                aggregates::{DeviceSession, DeviceSessionClientMetadata},
+                services::{
+                    AuthDeviceRevocation, PinManagementError,
+                    PinManagementService,
+                },
+                value_objects::{DeviceFingerprint, SessionScope},
             },
-            value_objects::{DeviceFingerprint, SessionScope},
-        },
-        infrastructure::repositories::{
-            connection::AuthTransaction,
-            device_session_repository::{
-                delete_registration, lock_device_names, matching_name,
-                rename_registration,
+            infrastructure::repositories::{
+                connection::AuthTransaction,
+                device_session_repository::{
+                    delete_registration, lock_device_names, matching_name,
+                    rename_registration,
+                },
             },
         },
     },
@@ -142,6 +147,50 @@ impl AuthenticationService {
                     .await?
             }
         }
+        transaction
+            .lock()
+            .await
+            .take()
+            .expect("active auth transaction")
+            .commit()
+            .await
+            .map_err(anyhow::Error::from)?;
+        Ok(())
+    }
+
+    /// Signs a device out for an administrator and forgets it. Whoever used it
+    /// can sign in on it again with their password.
+    pub async fn remove_device(
+        &self,
+        author: &Author,
+        user: Uuid,
+        device_id: Uuid,
+    ) -> Result<(), AuthenticationError> {
+        let pool = self.transaction_pool.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("device management requires an auth transaction")
+        })?;
+        let (service, transaction) = self.begin_user_transaction(user).await?;
+        let registry = DeviceRegistry::new(pool, &transaction, &service);
+        registry.lock_names(user).await?;
+        let device = service.session_repo.find_by_id(device_id).await?;
+        let device = device
+            .filter(|device| device.user_id() == user)
+            .ok_or(AuthenticationError::DeviceNotFound)?;
+        let context = AuthEventContext::default();
+        registry
+            .remove(&device, "removed_by_administrator", context)
+            .await?;
+        record(&transaction, author, user, |user| {
+            let name = device.device_name();
+            let summary =
+                format!("Signed {} out on {name} and forgot it", user.name());
+            Change::new("user.remove_device", user, summary).before(json!({
+                "device": name,
+                "platform": device.platform(),
+                "last_seen_at": device.last_seen_at(),
+            }))
+        })
+        .await?;
         transaction
             .lock()
             .await

@@ -8,6 +8,14 @@ pub use ferrex_api_types::domain::content_access::{
 
 use crate::types::LibraryId;
 
+/// Which ordinary libraries an account may see. Somebody's private library is
+/// shared by its owner instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryAccess {
+    Everything,
+    Only(Vec<LibraryId>),
+}
+
 /// An in-process capability resolved from the authenticated account and database.
 /// It is deliberately not Deserialize: request bodies cannot manufacture access.
 #[derive(Debug, Clone)]

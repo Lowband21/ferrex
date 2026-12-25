@@ -1,0 +1,711 @@
+//! An administrator looks after accounts in the console.
+
+use anyhow::Result;
+use axum::http::{Method, StatusCode};
+use console::Console;
+use ferrex_console::people::{
+    Account, DEVICE, PEOPLE, PERSON, People, SIGN_OUT, Wanted,
+};
+use ferrex_core::api::routes::v1;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+mod common;
+#[path = "fixtures/console.rs"]
+mod console;
+
+const PASSWORD: &str = "Password#123";
+const PROTECTED: &str = "Only an administrator can change an administrator, \
+                         sign them out or remove their devices";
+
+impl Console {
+    /// What an answer says: that it worked, or why not.
+    async fn send(
+        &self,
+        bearer: &str,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> (u16, String) {
+        let request = self.server.method(method, path).json(&body);
+        let answer = request.add_header("authorization", bearer).await;
+        let said = answer.json::<Value>()["error"].clone();
+        let said = said["message"].as_str().or(said.as_str());
+        let said = said.unwrap_or_default().to_owned();
+        (answer.status_code().as_u16(), said)
+    }
+
+    /// The same as Anna.
+    async fn ask(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> (u16, String) {
+        self.send(&self.bearer, method, path, body).await
+    }
+
+    async fn people(&self) -> People {
+        self.get(PEOPLE).await
+    }
+
+    async fn account(&self, username: &str) -> Account {
+        let all = self.people().await.accounts.into_iter();
+        let one = all.filter(|one| one.username == username).next_back();
+        one.unwrap_or_else(|| panic!("{username} has no account"))
+    }
+
+    /// Signs in with a new device and returns what its requests have as
+    /// `authorization`.
+    async fn sign_in(&self, username: &str, password: &str) -> Option<String> {
+        let device = json!({
+            "device_id": Uuid::new_v4(),
+            "device_name": format!("{username}'s television"),
+            "platform": "android",
+            "app_version": "1.0.0",
+        });
+        let login = json!({"username": username, "password": password,
+            "device_info": device});
+        let answer =
+            self.server.post(v1::auth::device::LOGIN).json(&login).await;
+        let token = answer.json::<Value>()["data"]["session_token"].clone();
+        token.as_str().map(|token| format!("Bearer {token}"))
+    }
+
+    /// Somebody who looks after accounts and is no administrator.
+    async fn helper(&self) -> Result<String> {
+        let new = Wanted {
+            username: Some("helper".into()),
+            ..ben(&self.people().await)
+        };
+        self.ask(Method::POST, PEOPLE, json!(new)).await;
+        let id = self.account("helper").await.id;
+        let rbac = &self.state.unit_of_work().rbac;
+        for right in ["users:read", "users:update", "users:manage_roles"] {
+            rbac.override_user_permission(id, right, true, id, None)
+                .await?;
+        }
+        Ok(self.sign_in("helper", PASSWORD).await.unwrap())
+    }
+
+    async fn is_in(&self, bearer: &str) -> bool {
+        let request = self.server.get(v1::users::CURRENT);
+        let answer = request.add_header("authorization", bearer).await;
+        answer.status_code() == StatusCode::OK
+    }
+}
+
+async fn library(pool: &PgPool, name: &str) -> Result<Uuid> {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO libraries (id, name, library_type, paths) \
+         VALUES ($1, $2, 'movies', ARRAY['/media/' || $2])",
+    )
+    .bind(id)
+    .bind(name)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+fn role(all: &People, name: &str) -> Uuid {
+    all.roles.iter().find(|role| role.name == name).unwrap().id
+}
+
+fn ben(all: &People) -> Wanted {
+    Wanted {
+        username: Some("Ben".into()),
+        name: " Ben Müller ".into(),
+        password: Some(PASSWORD.into()),
+        roles: vec![role(all, "user")],
+        libraries: None,
+        active: true,
+    }
+}
+
+fn person(id: Uuid) -> String {
+    PERSON.replace("{id}", &id.to_string())
+}
+
+async fn recorded(pool: &PgPool) -> Result<Vec<(String, String)>> {
+    let rows = sqlx::query_as(
+        "SELECT action, summary FROM server_changes ORDER BY changed_at, id",
+    );
+    Ok(rows.fetch_all(pool).await?)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_account_is_added_changed_and_deleted(pool: PgPool) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let [films, series] = [
+        library(&pool, "Films").await?,
+        library(&pool, "Series").await?,
+    ];
+    let all = console.people().await;
+    let start = recorded(&pool).await?.len();
+    let new = Wanted {
+        libraries: Some(vec![films]),
+        ..ben(&all)
+    };
+    let added = console.ask(M::POST, PEOPLE, json!(new)).await;
+    assert_eq!(added, (200, String::new()));
+    let account = console.account("ben").await;
+    assert_eq!(
+        (account.name.as_str(), account.active),
+        ("Ben Müller", true)
+    );
+    assert_eq!(account.libraries, Some(vec![films]));
+    assert_eq!(account.roles, new.roles);
+    assert!(console.sign_in("ben", PASSWORD).await.is_some());
+
+    let missing = |change: fn(&mut Wanted)| {
+        let mut wanted = Wanted {
+            username: Some("eve".into()),
+            ..ben(&all)
+        };
+        change(&mut wanted);
+        json!(wanted)
+    };
+    for (body, status, words) in [
+        (json!(new), 409, "Username already exists"),
+        (
+            missing(|one| one.username = None),
+            400,
+            "Choose what they type to sign in",
+        ),
+        (missing(|one| one.password = None), 400, "Choose a password"),
+        (
+            missing(|one| one.roles.clear()),
+            400,
+            "Choose at least one role",
+        ),
+        (
+            missing(|one| one.libraries = Some(vec![Uuid::nil()])),
+            400,
+            "One or more libraries do not exist",
+        ),
+    ] {
+        let refused = console.ask(M::POST, PEOPLE, body).await;
+        assert_eq!(refused, (status, words.into()));
+    }
+    let names = console.people().await.accounts.into_iter();
+    assert_eq!(names.count(), 2, "nothing is left of what was refused");
+
+    // Everything at once, with a new password that signs the old one out.
+    let path = person(account.id);
+    let changed = Wanted {
+        username: None,
+        name: "Benjamin".into(),
+        password: Some("Another#456".into()),
+        roles: vec![role(&all, "guest")],
+        libraries: Some(vec![series]),
+        active: true,
+    };
+    let done = console.ask(M::PUT, &path, json!(changed)).await;
+    assert_eq!(done, (200, String::new()));
+    let account = console.account("ben").await;
+    assert_eq!(account.name, "Benjamin");
+    assert_eq!(account.roles, changed.roles);
+    assert_eq!(account.libraries, Some(vec![series]));
+    assert_eq!(console.sign_in("ben", PASSWORD).await, None);
+    assert!(console.sign_in("ben", "Another#456").await.is_some());
+
+    // What is the same is no change, and of a refused one nothing is made.
+    let same = Wanted {
+        password: None,
+        ..changed.clone()
+    };
+    let done = console.ask(M::PUT, &path, json!(same)).await;
+    assert_eq!(done, (200, String::new()));
+    let half = Wanted {
+        name: "Nobody".into(),
+        libraries: Some(vec![Uuid::nil()]),
+        ..same.clone()
+    };
+    let refused = console.ask(M::PUT, &path, json!(half)).await;
+    assert_eq!(refused, (400, "One or more libraries do not exist".into()));
+    assert_eq!(console.account("ben").await.name, "Benjamin");
+
+    let off = Wanted {
+        active: false,
+        libraries: None,
+        ..same
+    };
+    let done = console.ask(M::PUT, &path, json!(off)).await;
+    assert_eq!(done, (200, String::new()));
+    let account = console.account("ben").await;
+    assert_eq!((account.active, account.libraries), (false, None));
+    assert_eq!(console.sign_in("ben", "Another#456").await, None);
+
+    let gone = console.ask(M::DELETE, &path, json!(null)).await;
+    assert_eq!(gone, (200, String::new()));
+    let again = console.ask(M::DELETE, &path, json!(null)).await;
+    assert_eq!(again.0, 404);
+    let again = console.ask(M::PUT, &path, json!(off)).await;
+    assert_eq!(again, (404, "There is no such account".into()));
+
+    let rows = recorded(&pool).await?.split_off(start);
+    let told = rows.iter().map(|(action, words)| (&**action, &**words));
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [
+            ("user.create", "Created the account ben"),
+            (
+                "user.update",
+                "Changed the account ben: display name, new password, roles"
+            ),
+            ("user.library_access", "Changed which libraries ben may see"),
+            ("user.update", "Deactivated the account ben"),
+            ("user.library_access", "Changed which libraries ben may see"),
+            ("user.delete", "Deleted the account ben"),
+        ]
+    );
+    let first: Value = sqlx::query_scalar(
+        "SELECT after->'library_access' FROM server_changes \
+         WHERE action = 'user.create' AND target_name = 'ben'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        first,
+        json!({"all_libraries": false, "libraries": ["Films"]})
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_account_that_owns_a_library_cannot_be_deleted(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let new = json!(ben(&console.people().await));
+    console.ask(Method::POST, PEOPLE, new).await;
+    let ben = console.account("ben").await.id;
+    sqlx::query(
+        "INSERT INTO libraries (id, name, library_type, paths, private_owner_id) \
+         VALUES ($1, 'Holidays', 'personal_videos', ARRAY['/media/own'], $2)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(ben)
+    .execute(&pool)
+    .await?;
+    let refused = console.ask(Method::DELETE, &person(ben), json!(null)).await;
+    let words = "This account owns a private library and cannot be deleted. \
+                 Switch it off instead";
+    assert_eq!(refused, (409, words.into()));
+    assert_eq!(console.account("ben").await.id, ben);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn somebody_is_signed_out_everywhere_or_on_one_device(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let new = json!(ben(&console.people().await));
+    console.ask(M::POST, PEOPLE, new).await;
+    let [one, other] = [
+        console.sign_in("ben", PASSWORD).await.unwrap(),
+        console.sign_in("ben", PASSWORD).await.unwrap(),
+    ];
+    let ben = console.account("ben").await;
+    assert_eq!(ben.devices.len(), 2);
+    let start = recorded(&pool).await?.len();
+
+    // The list has the device that was here last first.
+    let of = |device: Uuid| {
+        let path = DEVICE.replace("{id}", &ben.id.to_string());
+        path.replace("{device}", &device.to_string())
+    };
+    let last = of(ben.devices[0].id);
+    let gone = console.ask(M::DELETE, &last, json!(null)).await;
+    assert_eq!(gone, (200, String::new()));
+    assert!(console.is_in(&one).await && !console.is_in(&other).await);
+    let left = console.account("ben").await.devices;
+    let left = left.iter().map(|device| device.id).collect::<Vec<_>>();
+    assert_eq!(left, [ben.devices[1].id]);
+    let again = console.ask(M::DELETE, &last, json!(null)).await;
+    assert_eq!(again, (404, "This device is not there any more".into()));
+    let anna = console.account("anna").await.id;
+    let path =
+        of(ben.devices[1].id).replace(&ben.id.to_string(), &anna.to_string());
+    let wrong = console.ask(M::DELETE, &path, json!(null)).await;
+    assert_eq!(wrong.0, 404, "it is not one of hers");
+
+    let path = SIGN_OUT.replace("{id}", &ben.id.to_string());
+    let out = console.ask(M::POST, &path, json!(null)).await;
+    assert_eq!(out, (200, String::new()));
+    assert!(!console.is_in(&one).await);
+    assert!(console.sign_in("ben", PASSWORD).await.is_some());
+
+    let rows = recorded(&pool).await?.split_off(start);
+    let told = rows.iter().map(|(action, words)| (&**action, &**words));
+    let name = &ben.devices[0].name;
+    let forgot = format!("Signed ben out on {name} and forgot it");
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [
+            ("user.remove_device", &*forgot),
+            ("user.sign_out", "Signed ben out everywhere"),
+        ]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nobody_locks_themselves_or_everybody_out(pool: PgPool) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let all = console.people().await;
+    let (admin, user) = (role(&all, "admin"), role(&all, "user"));
+    let anna = console.account("anna").await;
+    let herself = Wanted {
+        username: None,
+        name: anna.name.clone(),
+        password: None,
+        roles: anna.roles.clone(),
+        libraries: None,
+        active: true,
+    };
+    let path = person(anna.id);
+    let role_less = "You cannot take a role away from yourself";
+    for (method, body, words) in [
+        (
+            M::PUT,
+            json!(Wanted {
+                active: false,
+                ..herself.clone()
+            }),
+            "You cannot switch your own account off",
+        ),
+        (
+            M::PUT,
+            json!(Wanted {
+                roles: vec![user],
+                ..herself.clone()
+            }),
+            role_less,
+        ),
+        (M::DELETE, json!(null), "Cannot delete your own account"),
+    ] {
+        let refused = console.ask(method, &path, body).await;
+        assert_eq!(refused, (400, words.into()));
+    }
+    let more = Wanted {
+        roles: vec![admin, user],
+        ..herself.clone()
+    };
+    let done = console.ask(M::PUT, &path, json!(more)).await;
+    assert_eq!(done, (200, String::new()), "another role is no loss");
+
+    // Ben is an administrator as well, but nobody can sign in as Eve.
+    for name in ["ben", "eve"] {
+        let new = Wanted {
+            username: Some(name.into()),
+            roles: vec![admin, user],
+            ..ben(&all)
+        };
+        let added = console.ask(M::POST, PEOPLE, json!(new)).await;
+        assert_eq!(added, (200, String::new()));
+    }
+    let eve = console.account("eve").await.id;
+    sqlx::query("DELETE FROM user_credentials WHERE user_id = $1")
+        .bind(eve)
+        .execute(&pool)
+        .await?;
+    let bearer = console.sign_in("ben", PASSWORD).await.unwrap();
+    let demoted = Wanted {
+        roles: vec![user],
+        ..herself.clone()
+    };
+    let done = console.send(&bearer, M::PUT, &path, json!(demoted)).await;
+    assert_eq!(done, (200, String::new()), "Ben is still there");
+    let promoted = json!(Wanted {
+        roles: vec![admin],
+        ..herself
+    });
+    let done = console.send(&bearer, M::PUT, &path, promoted).await;
+    assert_eq!(done, (200, String::new()));
+
+    // Anna cannot sign in any more either, so Ben is the last one.
+    sqlx::query("DELETE FROM user_credentials WHERE user_id = $1")
+        .bind(anna.id)
+        .execute(&pool)
+        .await?;
+    let ben = console.account("ben").await;
+    let last = "This is the last administrator who can sign in. Make somebody \
+                else an administrator first";
+    let as_he_is = Wanted {
+        username: None,
+        name: ben.name.clone(),
+        password: None,
+        roles: ben.roles.clone(),
+        libraries: None,
+        active: true,
+    };
+    for wanted in [
+        Wanted {
+            active: false,
+            ..as_he_is.clone()
+        },
+        Wanted {
+            roles: vec![user],
+            ..as_he_is
+        },
+    ] {
+        let path = person(ben.id);
+        let refused = console.ask(M::PUT, &path, json!(wanted)).await;
+        assert_eq!(refused, (409, last.into()));
+    }
+    let still = console.account("ben").await;
+    assert_eq!((still.active, still.roles), (true, ben.roles));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_an_administrator_changes_an_administrator(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let helper = console.helper().await?;
+    let anna = console.account("anna").await;
+    let as_she_is = Wanted {
+        username: None,
+        name: anna.name.clone(),
+        password: None,
+        roles: anna.roles.clone(),
+        libraries: None,
+        active: true,
+    };
+    let renamed = Wanted {
+        name: "Boss".into(),
+        ..as_she_is.clone()
+    };
+    let off = Wanted {
+        active: false,
+        ..as_she_is.clone()
+    };
+    let blind = Wanted {
+        libraries: Some(vec![]),
+        ..as_she_is
+    };
+    let (path, id) = (person(anna.id), anna.id.to_string());
+    let older = |route: &str| route.replace("{id}", &id);
+    for (method, path, body) in [
+        (M::PUT, path.clone(), json!(renamed)),
+        (M::PUT, path.clone(), json!(off)),
+        (M::PUT, path.clone(), json!(blind)),
+        (
+            M::PUT,
+            older(v1::admin::USER_ITEM),
+            json!({"display_name": "Boss"}),
+        ),
+        (
+            M::PUT,
+            older(v1::admin::USER_CONTENT_ACCESS),
+            json!({"all_libraries": false, "library_ids": [],
+                "expected_revision": 1}),
+        ),
+        (
+            M::POST,
+            older(v1::roles::OVERRIDE_PERMISSION),
+            json!({"user_id": id, "permission": "media:stream",
+                "granted": false, "reason": null}),
+        ),
+    ] {
+        let refused = console.send(&helper, method, &path, body).await;
+        assert_eq!(refused, (403, PROTECTED.into()), "{path}");
+    }
+    let still = console.account("anna").await;
+    assert_eq!((still.name.as_str(), still.active), ("Anna", true));
+    assert_eq!(still.libraries, None);
+    let done = console.ask(M::PUT, &path, json!(renamed)).await;
+    assert_eq!(done, (200, String::new()), "she is one herself");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_an_administrator_signs_an_administrator_out(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let helper = console.helper().await?;
+    let television = console.sign_in("anna", PASSWORD).await.unwrap();
+    let anna = console.account("anna").await.id.to_string();
+    let sessions = v1::admin::USER_SESSIONS.replace("{id}", &anna);
+    let sessions: Value = console.get(&sessions).await;
+    let one = v1::admin::REVOKE_SESSION
+        .replace("{user_id}", &anna)
+        .replace("{session_id}", sessions[0]["id"].as_str().unwrap());
+    let everywhere = SIGN_OUT.replace("{id}", &anna);
+    for (method, path) in [(M::POST, &everywhere), (M::DELETE, &one)] {
+        let refused = console.send(&helper, method, path, json!(null)).await;
+        assert_eq!(refused, (403, PROTECTED.into()), "{path}");
+    }
+    assert!(console.is_in(&television).await);
+    assert!(console.is_in(&console.bearer).await);
+    let done = console.ask(M::POST, &everywhere, json!(null)).await;
+    assert_eq!(done, (200, String::new()));
+    assert!(!console.is_in(&television).await);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_an_administrator_removes_a_device_of_an_administrator(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let helper = console.helper().await?;
+    let television = console.sign_in("anna", PASSWORD).await.unwrap();
+    let anna = console.account("anna").await;
+    let mut devices = anna.devices.iter();
+    let device = devices.find(|one| one.name == "anna's television");
+    let path = DEVICE
+        .replace("{id}", &anna.id.to_string())
+        .replace("{device}", &device.unwrap().id.to_string());
+    let gone = json!(null);
+    let refused = console
+        .send(&helper, Method::DELETE, &path, gone.clone())
+        .await;
+    assert_eq!(refused, (403, PROTECTED.into()));
+    assert!(console.is_in(&television).await);
+    let done = console.ask(Method::DELETE, &path, gone).await;
+    assert_eq!(done, (200, String::new()));
+    assert!(!console.is_in(&television).await);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_part_of_an_account_needs_its_own_permission(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let films = library(&pool, "Films").await?;
+    let all = console.people().await;
+    let (admin, user, guest) =
+        (role(&all, "admin"), role(&all, "user"), role(&all, "guest"));
+    let helpers = [
+        ("names", "users:update"),
+        ("rights", "users:manage_roles"),
+        ("adder", "users:create"),
+    ];
+    let mut bearers = Vec::new();
+    for (name, permission) in helpers {
+        let new = Wanted {
+            username: Some(name.into()),
+            ..ben(&all)
+        };
+        console.ask(M::POST, PEOPLE, json!(new)).await;
+        let id = console.account(name).await.id;
+        let rbac = &console.state.unit_of_work().rbac;
+        rbac.override_user_permission(id, permission, true, id, None)
+            .await?;
+        bearers.push(console.sign_in(name, PASSWORD).await.unwrap());
+    }
+    let [names, rights, adder] = &bearers[..] else {
+        panic!()
+    };
+    console.ask(M::POST, PEOPLE, json!(ben(&all))).await;
+    let ben_id = console.account("ben").await.id;
+    let path = person(ben_id);
+    let as_he_is = Wanted {
+        username: None,
+        name: "Ben Müller".into(),
+        password: None,
+        ..ben(&all)
+    };
+    let renamed = Wanted {
+        name: "Benjamin".into(),
+        ..as_he_is.clone()
+    };
+    let some = Wanted {
+        libraries: Some(vec![films]),
+        ..renamed.clone()
+    };
+    let other = Wanted {
+        roles: vec![guest],
+        ..some.clone()
+    };
+    let boss = Wanted {
+        roles: vec![admin],
+        ..other.clone()
+    };
+    let word = Wanted {
+        password: Some("Another#456".into()),
+        ..other.clone()
+    };
+    let need =
+        |permission: &str| format!("This needs the permission {permission}");
+    for (who, wanted, expected) in [
+        (rights, &renamed, Err(need("users:update"))),
+        (names, &renamed, Ok(())),
+        (names, &some, Err(need("users:manage_roles"))),
+        (rights, &some, Ok(())),
+        (names, &other, Err(need("users:manage_roles"))),
+        (rights, &other, Ok(())),
+        (
+            rights,
+            &boss,
+            Err("Only an administrator can give or take the administrator \
+                 role"
+                .into()),
+        ),
+        (
+            names,
+            &word,
+            Err("Administrator role required to reset a password".into()),
+        ),
+    ] {
+        let (status, said) =
+            console.send(who, M::PUT, &path, json!(wanted)).await;
+        let expected =
+            expected.map_or_else(|why| (403, why), |()| (200, String::new()));
+        assert_eq!((status, said), expected, "{wanted:?}");
+    }
+
+    // Whoever may only add accounts adds people who watch.
+    let eve = Wanted {
+        username: Some("eve".into()),
+        ..ben(&all)
+    };
+    for (wanted, expected) in [
+        (
+            Wanted {
+                roles: vec![admin],
+                ..eve.clone()
+            },
+            403,
+        ),
+        (
+            Wanted {
+                libraries: Some(vec![]),
+                ..eve.clone()
+            },
+            403,
+        ),
+        (
+            Wanted {
+                roles: vec![user],
+                ..eve
+            },
+            200,
+        ),
+    ] {
+        let (status, said) =
+            console.send(adder, M::POST, PEOPLE, json!(wanted)).await;
+        assert_eq!(status, expected, "{said}");
+    }
+    Ok(())
+}

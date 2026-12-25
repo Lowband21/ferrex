@@ -24,10 +24,13 @@ pub(super) fn needed(
             | admin::USER_CONTENT_ACCESS
             | people::PEOPLE,
         ) => &[USERS_READ],
-        (&Method::POST, admin::USERS) => &[USERS_CREATE],
+        (&Method::POST, admin::USERS | people::PEOPLE) => &[USERS_CREATE],
         (&Method::PUT, admin::USER_ITEM)
-        | (&Method::DELETE, admin::REVOKE_SESSION) => &[USERS_UPDATE],
-        (&Method::DELETE, admin::USER_ITEM) => &[USERS_DELETE],
+        | (&Method::DELETE, admin::REVOKE_SESSION | people::DEVICE)
+        | (&Method::POST, people::SIGN_OUT) => &[USERS_UPDATE],
+        // It asks again for what is different.
+        (&Method::PUT, people::PERSON) => &[USERS_UPDATE, USERS_MANAGE_ROLES],
+        (&Method::DELETE, admin::USER_ITEM | people::PERSON) => &[USERS_DELETE],
         // Whoever decides what others may see can also widen their own view.
         (&Method::PUT, admin::USER_ROLES | admin::USER_CONTENT_ACCESS) => {
             &[USERS_MANAGE_ROLES]

@@ -23,9 +23,12 @@ use ferrex_core::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::infra::{
-    app_state::AppState,
-    errors::{AppError, AppResult},
+use crate::{
+    handlers::users::UserService,
+    infra::{
+        app_state::AppState,
+        errors::{AppError, AppResult},
+    },
 };
 
 /// Response containing all roles in the system
@@ -151,6 +154,9 @@ pub async fn override_user_permission_handler(
         ));
     }
     require_user(&state, user_id).await?;
+    UserService::new(&state)
+        .protect_administrators(user_id, admin.id)
+        .await?;
     PostgresRbacRepository::new(state.postgres().pool().clone())
         .by(author)
         .override_user_permission(
