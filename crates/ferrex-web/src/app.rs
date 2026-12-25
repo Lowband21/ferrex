@@ -14,31 +14,32 @@ use ferrex_console::desk::Message;
 #[component]
 pub fn App() -> Element {
     let bench = use_context_provider(Bench::new);
+    let is_here = move || matches!(&*bench.state.peek(), State::In(_));
     use_hook(web::listen_for_search);
     use_hook(|| {
         web::ask_before_closing(move || {
-            let is_here = matches!(&*bench.state.peek(), State::In(_));
-            is_here && bench.desk.peek().has_drafts()
+            is_here() && bench.desk.peek().has_drafts()
         });
     });
     use_future(move || bench.look());
     // Time goes on while somebody can see it.
     use_future(move || async move {
         loop {
-            let state = bench.state.peek().clone();
-            let mut pause = 1_000;
-            match state {
-                State::In(_) if web::is_visible() => {
-                    bench.act(Message::Tick(web::now()));
-                }
-                // The server may only just start.
-                State::Lost if web::is_visible() => {
-                    bench.look().await;
-                    pause = 3_000;
-                }
-                _ => {}
+            if is_here() && web::is_visible() {
+                bench.act(Message::Tick(web::now()));
             }
-            web::sleep(pause).await;
+            web::sleep(1_000).await;
+        }
+    });
+    // The server may only just start. Time does not wait for these looks,
+    // because one of them may never get an answer.
+    use_future(move || async move {
+        loop {
+            web::sleep(3_000).await;
+            let is_lost = *bench.state.peek() == State::Lost;
+            if is_lost && web::is_visible() {
+                bench.look().await;
+            }
         }
     });
     // The address names the page, so the way back works as everywhere else.

@@ -131,6 +131,9 @@ pub async fn fetch(
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
+    // A browser that could keep an answer lets everybody else who asks the
+    // same wait for it, and one can hang.
+    let _ = js_sys::Reflect::set(&init, &"cache".into(), &"no-store".into());
     let headers = web_sys::Headers::new().ok()?;
     headers.set(OURS, "1").ok()?;
     headers.set("accept", "application/json").ok()?;

@@ -21,6 +21,8 @@ use ferrex_console::{
 pub struct Bench {
     /// Who is here.
     pub state: Signal<State>,
+    /// Which visit this is. Whoever comes or goes begins the next one.
+    pub visit: Signal<u32>,
     /// What the server told, and what is open.
     pub desk: Signal<Desk>,
     /// How large the panes are in this browser.
@@ -34,6 +36,7 @@ impl Bench {
     pub fn new() -> Self {
         Self {
             state: Signal::new(State::Unknown),
+            visit: Signal::new(0),
             desk: Signal::new(Desk::default()),
             panes: Signal::new(Panes::recall()),
             log: Signal::new(web::recall("log").is_some()),
@@ -42,11 +45,25 @@ impl Bench {
 
     /// Asks who is signed in here.
     pub async fn look(self) {
-        self.welcome(sign_in::look().await);
+        if let Some(state) = self.wait(sign_in::look()).await {
+            self.welcome(state);
+        }
+    }
+
+    /// Waits for an answer. It is worth nothing if somebody came or went
+    /// meanwhile, and an answer can take minutes on a bad connection.
+    async fn wait<T>(self, answer: impl Future<Output = T>) -> Option<T> {
+        let visit = *self.visit.peek();
+        let answer = answer.await;
+        (*self.visit.peek() == visit).then_some(answer)
     }
 
     /// Somebody came or went. Everybody gets a desk of their own.
     pub fn welcome(mut self, state: State) {
+        if *self.state.peek() == state {
+            return;
+        }
+        *self.visit.write() += 1;
         if let State::In(Person { name, .. }) = &state {
             let person = name.clone();
             let mut desk = Desk::new(Place {
@@ -114,26 +131,27 @@ impl Bench {
         }
     }
 
-    async fn ask(mut self, request: Request) {
-        let answer = web::ask(&request).await;
+    async fn ask(self, request: Request) {
+        let Some(answer) = self.wait(web::ask(&request)).await else {
+            return;
+        };
         if !matches!(answer, Ok((401, _))) {
             self.act(Message::Answered(request.ask, answer));
             return;
         }
         // All accounts may be gone. Several requests may notice that at once,
         // and somebody may be back before the last one does.
-        let state = sign_in::nobody().await;
-        let is_here = matches!(&*self.state.peek(), State::In(_));
-        if is_here {
-            self.state.set(state);
+        if let Some(state) = self.wait(sign_in::nobody()).await {
+            self.welcome(state);
         }
     }
 
     /// Signs out of this browser.
     pub async fn leave(mut self) {
-        match sign_in::leave().await {
-            Ok(()) => self.welcome(State::Out),
-            Err(trouble) => {
+        match self.wait(sign_in::leave()).await {
+            None => {}
+            Some(Ok(())) => self.welcome(State::Out),
+            Some(Err(trouble)) => {
                 let why = trouble.message;
                 let text = format!("You are still signed in. {why}.");
                 self.desk.write().console.tell(text, true);

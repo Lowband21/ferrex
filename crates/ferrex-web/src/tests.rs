@@ -42,6 +42,7 @@ fn stage() -> Element {
         }
         Bench {
             state: Signal::new(State::In(person)),
+            visit: Signal::new(0),
             desk: Signal::new(desk),
             panes: Signal::new(Panes::default()),
             log: Signal::new(true),
