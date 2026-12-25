@@ -23,4 +23,4 @@ pub mod repository_ports;
 pub mod traits;
 
 pub use context::DatabaseContext;
-pub use postgres::{PoolStats, PostgresDatabase};
+pub use postgres::{PoolSize, PoolStats, PostgresDatabase};

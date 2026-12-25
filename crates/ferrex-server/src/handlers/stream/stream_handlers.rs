@@ -15,11 +15,11 @@ use ferrex_core::domain::{
     watch::{WatchProgressInput, WatchProgressValidation},
 };
 use ferrex_core::error::MediaError;
-use ferrex_core::infra::media::providers::tmdb_api_provider::configured_locale;
 use ferrex_model::{
     VideoMediaType,
     playback::{defaults::PlaybackDefaults, device::SubtitleFormat},
 };
+use ferrex_settings::{Settings, catalog::metadata};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde::Serialize;
@@ -699,7 +699,7 @@ pub async fn playback_ticket_handler(
         expires_in,
         transport: native.then_some("cookie_v1"),
         cookie_name: native.then_some(super::playback_cookie::COOKIE_NAME),
-        playback_defaults: playback_defaults(&user),
+        playback_defaults: playback_defaults(&user, &state.settings()),
     };
 
     let mut response = axum::Json(ApiResponse::success(body)).into_response();
@@ -710,12 +710,14 @@ pub async fn playback_ticket_handler(
 }
 
 /// What this account hears and reads unless it says otherwise.
-pub(super) fn playback_defaults(user: &User) -> PlaybackDefaults {
-    let (language, region) = configured_locale();
+pub(super) fn playback_defaults(
+    user: &User,
+    settings: &Settings,
+) -> PlaybackDefaults {
     let subtitles = &user.preferences.subtitle_preferences;
     PlaybackDefaults {
-        language,
-        region,
+        language: settings.get(&metadata::LANGUAGE),
+        region: settings.get(&metadata::REGION),
         subtitle_mode: subtitles.effective_mode(),
     }
 }

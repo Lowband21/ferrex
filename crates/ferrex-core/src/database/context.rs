@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::application::unit_of_work::AppUnitOfWork;
-use crate::database::PostgresDatabase;
+use crate::database::{PoolSize, PostgresDatabase};
 use crate::error::{MediaError, Result};
 
 /// Bundles the Postgres infra with the application-facing unit of work.
@@ -30,9 +30,11 @@ impl DatabaseContext {
     pub async fn connect_postgres(
         connection_string: &str,
         tuning_statements: Option<Vec<String>>,
+        size: PoolSize,
     ) -> Result<Self> {
         let postgres = Arc::new(
-            PostgresDatabase::new(connection_string, tuning_statements).await?,
+            PostgresDatabase::new(connection_string, tuning_statements, size)
+                .await?,
         );
         Self::from_postgres(postgres)
     }

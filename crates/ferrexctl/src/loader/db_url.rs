@@ -2,10 +2,7 @@ use std::{fs::read_to_string, path::Path};
 
 use url::Url;
 
-use crate::{
-    Config, ConfigLoadError,
-    models::sources::{EnvConfig, FileDatabaseConfig},
-};
+use crate::{Config, ConfigLoadError, models::sources::EnvConfig};
 
 /// Source of an effective PostgreSQL connection URL.
 #[derive(Debug, Clone, Copy)]
@@ -17,42 +14,11 @@ pub enum DatabaseUrlSource {
     Env,
 }
 
-pub fn resolve_database_url(
+/// The address made of `DATABASE_HOST` and its companions, for container
+/// setups that keep the password in a file of its own.
+pub(crate) fn database_url_from_parts(
     env: &EnvConfig,
-    file_database: &FileDatabaseConfig,
 ) -> Result<Option<String>, ConfigLoadError> {
-    if let Some(url) = env
-        .database_url
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-    {
-        return Ok(Some(url));
-    }
-
-    if let Some(path) = env.database_url_file.as_ref()
-        && let Some(url) = read_secret_file(path)?
-    {
-        return Ok(Some(url));
-    }
-
-    if let Some(ref stored_url) = file_database.url {
-        let trimmed = stored_url.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let mut parsed = Url::parse(trimmed)
-            .map_err(|source| ConfigLoadError::InvalidDatabaseUrl { source })?;
-        if parsed.password().is_none()
-            && let Some(password) =
-                resolve_database_password(env, file_database)?
-        {
-            parsed
-                .set_password(Some(&password))
-                .map_err(|_| ConfigLoadError::InvalidDatabasePassword)?;
-        }
-        return Ok(Some(parsed.to_string()));
-    }
-
     let host = env
         .database_host
         .clone()
@@ -75,7 +41,7 @@ pub fn resolve_database_url(
                 username: user.clone(),
             }
         })?;
-        if let Some(password) = resolve_database_password(env, file_database)? {
+        if let Some(password) = database_password(env)? {
             url.set_password(Some(&password))
                 .map_err(|_| ConfigLoadError::InvalidDatabasePassword)?;
         }
@@ -85,9 +51,8 @@ pub fn resolve_database_url(
     Ok(None)
 }
 
-pub fn resolve_database_password(
+fn database_password(
     env: &EnvConfig,
-    file_database: &FileDatabaseConfig,
 ) -> Result<Option<String>, ConfigLoadError> {
     if let Some(password) = env
         .database_password
@@ -100,7 +65,6 @@ pub fn resolve_database_password(
     for path in [
         env.database_password_file.as_ref(),
         env.ferrex_app_password_file.as_ref(),
-        file_database.password_file.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -123,9 +87,7 @@ pub fn resolve_database_password(
     Ok(None)
 }
 
-pub fn read_secret_file(
-    path: &Path,
-) -> Result<Option<String>, ConfigLoadError> {
+fn read_secret_file(path: &Path) -> Result<Option<String>, ConfigLoadError> {
     let contents = read_to_string(path).map_err(|source| {
         ConfigLoadError::SecretFileIo {
             path: path.to_path_buf(),

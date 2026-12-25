@@ -28,7 +28,7 @@ use ferrex_core::{
         },
         unit_of_work::AppUnitOfWork,
     },
-    database::{PostgresDatabase, context::DatabaseContext},
+    database::{PoolSize, PostgresDatabase, context::DatabaseContext},
     domain::{
         intelligence::IntelligenceModelProvider,
         users::auth::{
@@ -74,6 +74,7 @@ use ferrex_server::{
                 DatabaseUrlSource, redact_database_url,
                 resolve_effective_database_url_with_source,
             },
+            store::Store,
         },
         orchestration::ScanOrchestrator,
         postgres_tuning,
@@ -85,6 +86,11 @@ use ferrex_server::{
 
 #[cfg(feature = "demo")]
 use ferrex_server::{db::derive_demo_database_url, demo::DemoCoordinator};
+
+use ferrex_settings::{
+    Settings,
+    catalog::{database, metadata, network},
+};
 
 use anyhow::Context;
 use axum::Router;
@@ -104,7 +110,6 @@ use std::{
 };
 use tokio::sync::Mutex;
 use tracing::{error, info, warn};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 /// CLI entry point
 #[derive(Parser, Debug)]
@@ -123,28 +128,28 @@ struct Cli {
 #[derive(ClapArgs, Debug, Clone)]
 struct ServeArgs {
     /// Path to TLS certificate file (PEM format)
-    #[arg(long, env = "TLS_CERT_PATH")]
+    #[arg(long)]
     cert: Option<PathBuf>,
 
     /// Path to TLS private key file (PEM format)
-    #[arg(long, env = "TLS_KEY_PATH")]
+    #[arg(long)]
     key: Option<PathBuf>,
 
     /// Server port (overrides config)
-    #[arg(short, long, env = "SERVER_PORT")]
+    #[arg(short, long)]
     port: Option<u16>,
 
     /// Server host (overrides config)
-    #[arg(long, env = "SERVER_HOST")]
+    #[arg(long)]
     host: Option<String>,
 
     /// Minimum TLS version to allow (e.g., 1.3 or 1.2). Defaults to 1.3.
-    #[arg(long, env = "TLS_MIN_VERSION")]
+    #[arg(long)]
     tls_min_version: Option<String>,
 
     /// Comma-separated TLS cipher suites to allow (TLS 1.3 names).
     /// Example: TLS13_AES_256_GCM_SHA384,TLS13_CHACHA20_POLY1305_SHA256
-    #[arg(long, env = "TLS_CIPHER_SUITES")]
+    #[arg(long)]
     tls_cipher_suites: Option<String>,
 
     /// Enable the versioned catalog on an isolated database with matching clients.
@@ -233,9 +238,12 @@ async fn async_main() -> anyhow::Result<()> {
 }
 
 async fn run_db_preflight(args: &ServeArgs) -> anyhow::Result<()> {
-    let ConfigBootstrap { database_url, .. } =
-        load_runtime_config(args).await?;
-    let pg = PostgresDatabase::new(&database_url, None)
+    let ConfigBootstrap {
+        config,
+        database_url,
+        ..
+    } = load_runtime_config(args).await?;
+    let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
         .await
         .context("failed to connect to PostgreSQL for preflight")?;
     pg.preflight_only()
@@ -246,9 +254,12 @@ async fn run_db_preflight(args: &ServeArgs) -> anyhow::Result<()> {
 }
 
 async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
-    let ConfigBootstrap { database_url, .. } =
-        load_runtime_config(args).await?;
-    let pg = PostgresDatabase::new(&database_url, None)
+    let ConfigBootstrap {
+        config,
+        database_url,
+        ..
+    } = load_runtime_config(args).await?;
+    let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
         .await
         .context("failed to connect to PostgreSQL for migration")?;
     pg.initialize_schema()
@@ -258,8 +269,16 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn pool_size(config: &Config) -> PoolSize {
+    PoolSize {
+        most: config.settings.get(&database::MOST_CONNECTIONS),
+        kept: config.settings.get(&database::KEPT_CONNECTIONS),
+    }
+}
+
 struct ConfigBootstrap {
     config: Arc<Config>,
+    settings: Arc<Store>,
     tmdb_provider: Arc<TmdbApiProvider>,
     database_url: String,
     with_cache: bool,
@@ -273,6 +292,7 @@ async fn load_runtime_config(
     let ConfigLoad {
         mut config,
         warnings,
+        store,
     } = ConfigLoader::new()
         .load()
         .context("failed to load configuration")?;
@@ -304,15 +324,8 @@ async fn load_runtime_config(
     #[cfg(feature = "demo")]
     let mut demo_coordinator: Option<Arc<DemoCoordinator>> = None;
 
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                // Quieter defaults with focused scan summaries. Override via RUST_LOG.
-                "info,scan::summary=info,scan::queue=info,scan::seed=info,tower_http=warn".into()
-            }),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    ferrex_server::infra::log::start(&config.settings);
+    info!(folder = %store.home().display(), "settings are kept here");
 
     if config.metadata.env_file_loaded {
         info!("loaded .env file");
@@ -378,7 +391,9 @@ async fn load_runtime_config(
         "cache directories prepared"
     );
 
-    let tmdb_provider = Arc::new(TmdbApiProvider::new());
+    let tmdb_provider = Arc::new(TmdbApiProvider::with(
+        ferrex_server::infra::settings::metadata_choice(&config.settings),
+    ));
 
     #[cfg(feature = "demo")]
     if args.demo {
@@ -430,6 +445,7 @@ async fn load_runtime_config(
 
     Ok(ConfigBootstrap {
         config,
+        settings: store,
         tmdb_provider,
         database_url,
         with_cache,
@@ -446,6 +462,7 @@ struct ResourceBootstrap {
 #[allow(clippy::too_many_arguments)]
 async fn wire_app_resources(
     config: Arc<Config>,
+    settings: Arc<Store>,
     database_url: &str,
     tuning_statements: Option<Vec<String>>,
     tmdb_provider: Arc<TmdbApiProvider>,
@@ -455,6 +472,7 @@ async fn wire_app_resources(
     let db_context = match DatabaseContext::connect_postgres(
         database_url,
         tuning_statements,
+        pool_size(&config),
     )
     .await
     {
@@ -499,12 +517,8 @@ async fn wire_app_resources(
         );
     }
 
-    let tmdb_api_key = std::env::var("TMDB_API_KEY").ok();
-    match &tmdb_api_key {
-        Some(key) => info!("TMDB API key configured (length: {})", key.len()),
-        None => {
-            warn!("TMDB_API_KEY not set - metadata fetching will be limited")
-        }
+    if !tmdb_provider.is_configured() {
+        warn!("There is no TMDB key, so titles get no artwork or details");
     }
 
     let thumbnail_service = Arc::new(
@@ -515,15 +529,16 @@ async fn wire_app_resources(
         .expect("Failed to initialize thumbnail service"),
     );
 
-    let download_concurrency = std::env::var("IMAGE_DOWNLOAD_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(12);
+    let downloads = config.settings.get(&metadata::ARTWORK_AT_ONCE);
+    // Artwork may use a quarter of the database connections, so that
+    // requests and scans always find one.
+    let fills = downloads.min(pool_size(&config).most as usize / 4);
     let image_service = Arc::new(ImageService::new_with_concurrency(
         unit_of_work.media_files_read.clone(),
         unit_of_work.images.clone(),
         config.image_cache_dir().to_path_buf(),
-        download_concurrency,
+        downloads,
+        fills,
     ));
 
     let orchestrator = Arc::new(
@@ -766,13 +781,14 @@ async fn wire_app_resources(
 
     let state = AppState::new(
         Arc::clone(&app_context),
+        settings,
+        tmdb_provider.clone(),
         admin_sessions,
         Arc::new(SeriesBundlesCache::new()),
         Arc::new(MovieBatchesCache::new()),
     )
     .with_discovery_runtime(discovery_runtime)
-    .with_local_discovery_runtime(local_discovery_runtime)
-    .with_discovery_tmdb(tmdb_provider.clone());
+    .with_local_discovery_runtime(local_discovery_runtime);
     ferrex_server::handlers::users::setup::announce_code(&state).await?;
 
     ferrex_server::handlers::live_collections::spawn_live_refresh_worker(
@@ -961,23 +977,24 @@ impl ResolvedTlsPaths {
     }
 }
 
-fn resolve_tls_paths(args: &ServeArgs) -> ResolvedTlsPaths {
-    let cert = args
-        .cert
-        .clone()
-        .or_else(|| std::env::var("TLS_CERT_PATH").ok().map(PathBuf::from));
-    let key = args
-        .key
-        .clone()
-        .or_else(|| std::env::var("TLS_KEY_PATH").ok().map(PathBuf::from));
-
-    ResolvedTlsPaths { cert, key }
+fn resolve_tls_paths(
+    args: &ServeArgs,
+    settings: &Settings,
+) -> ResolvedTlsPaths {
+    let chosen = |given: &Option<PathBuf>, key| {
+        given.clone().or_else(|| settings.get(key))
+    };
+    ResolvedTlsPaths {
+        cert: chosen(&args.cert, &network::CERTIFICATE),
+        key: chosen(&args.key, &network::CERTIFICATE_KEY),
+    }
 }
 
 fn determine_server_mode(
     addr: SocketAddr,
     tls: &ResolvedTlsPaths,
     args: &ServeArgs,
+    settings: &Settings,
 ) -> ServerMode {
     match (&tls.cert, &tls.key) {
         (Some(cert_path), Some(key_path)) => ServerMode::Https {
@@ -985,16 +1002,15 @@ fn determine_server_mode(
             tls: TlsCertConfig {
                 cert_path: cert_path.clone(),
                 key_path: key_path.clone(),
-                // TLS config from CLI/env; default to TLS 1.3 for stronger security
                 min_tls_version: args
                     .tls_min_version
                     .clone()
-                    .unwrap_or_else(|| "1.3".to_string()),
+                    .unwrap_or_else(|| settings.get(&network::OLDEST_TLS)),
                 cipher_suites: args
                     .tls_cipher_suites
                     .clone()
                     .map(parse_cipher_suites)
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| settings.get(&network::TLS_CIPHERS)),
                 ..Default::default()
             },
         },
@@ -1031,9 +1047,9 @@ async fn build_server_setup(
     .context("failed to resolve configured server host")?
     .next()
     .context("configured server host has no socket address")?;
-    let tls = resolve_tls_paths(args);
+    let tls = resolve_tls_paths(args, &config.settings);
     let router = create_app(state, tls.terminates_here());
-    let mode = determine_server_mode(addr, &tls, args);
+    let mode = determine_server_mode(addr, &tls, args, &config.settings);
 
     Ok(ServerSetup { router, mode })
 }
@@ -1218,6 +1234,7 @@ where
 {
     let ConfigBootstrap {
         config,
+        settings,
         tmdb_provider,
         database_url,
         with_cache,
@@ -1230,6 +1247,7 @@ where
 
     let ResourceBootstrap { context, state } = wire_app_resources(
         Arc::clone(&config),
+        settings,
         &database_url,
         tuning_statements,
         tmdb_provider,
@@ -1265,7 +1283,7 @@ where
     // Guard: when HTTPS is enforced in non-dev and TLS terminates at a reverse proxy,
     // TRUST_PROXY_HEADERS must be enabled to correctly detect client protocol.
     // Fail fast with actionable guidance to avoid silent insecure posture.
-    let tls = resolve_tls_paths(&args);
+    let tls = resolve_tls_paths(&args, &config.settings);
     if config.security.enforce_https
         && !config.dev_mode
         && !tls.terminates_here()
@@ -1293,6 +1311,10 @@ where
         shutdown.child_token(),
     );
     state.playbacks().restore_limits().await?;
+    tokio::spawn(ferrex_server::infra::settings::watch(
+        state.clone(),
+        shutdown.child_token(),
+    ));
     let hardware = ferrex_server::infra::playback::service::explore(
         Arc::clone(state.playbacks()),
         shutdown.child_token(),
@@ -1536,44 +1558,8 @@ mod tests {
         ResolvedTlsPaths, ServeArgs, ServerMode, determine_server_mode,
         resolve_tls_paths,
     };
-    use std::{ffi::OsString, path::PathBuf};
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn unset(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: tests run in isolation and restore previous environment state on drop.
-            unsafe {
-                std::env::remove_var(key);
-            }
-            Self { key, previous }
-        }
-
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: tests run in isolation and restore previous environment state on drop.
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            // SAFETY: we reinstate the environment variable to its prior state.
-            unsafe {
-                match &self.previous {
-                    Some(prev) => std::env::set_var(self.key, prev),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
-    }
+    use ferrex_settings::{Declared, Layer, Settings, Value, catalog::network};
+    use std::path::PathBuf;
 
     fn sample_args() -> ServeArgs {
         ServeArgs {
@@ -1591,20 +1577,21 @@ mod tests {
     }
 
     #[test]
-    fn resolve_tls_prefers_args_over_env() {
-        let _cert_clear = EnvVarGuard::unset("TLS_CERT_PATH");
-        let _key_clear = EnvVarGuard::unset("TLS_KEY_PATH");
-
+    fn an_argument_goes_before_the_setting() {
+        let mut layer = Layer::default();
+        for (key, path) in [
+            (&network::CERTIFICATE, "/etc/set-cert.pem"),
+            (&network::CERTIFICATE_KEY, "/etc/set-key.pem"),
+        ] {
+            layer.set(key.setting(), Some(Value::Text(path.into())));
+        }
+        let settings = Settings::new(Declared::default(), layer);
         let mut args = sample_args();
         args.cert = Some(PathBuf::from("cert-from-args.pem"));
-        args.key = Some(PathBuf::from("key-from-args.pem"));
 
-        let _cert_scope = EnvVarGuard::set("TLS_CERT_PATH", "env-cert.pem");
-        let _key_scope = EnvVarGuard::set("TLS_KEY_PATH", "env-key.pem");
-
-        let resolved = resolve_tls_paths(&args);
+        let resolved = resolve_tls_paths(&args, &settings);
         assert_eq!(resolved.cert, Some(PathBuf::from("cert-from-args.pem")));
-        assert_eq!(resolved.key, Some(PathBuf::from("key-from-args.pem")));
+        assert_eq!(resolved.key, Some(PathBuf::from("/etc/set-key.pem")));
     }
 
     #[test]
@@ -1629,6 +1616,7 @@ mod tests {
                 #[cfg(feature = "demo")]
                 demo: false,
             },
+            &Settings::default(),
         ) {
             ServerMode::Https { addr, tls } => {
                 assert_eq!(
@@ -1664,6 +1652,7 @@ mod tests {
                 #[cfg(feature = "demo")]
                 demo: false,
             },
+            &Settings::default(),
         ) {
             ServerMode::Http { addr } => {
                 assert_eq!(

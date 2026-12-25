@@ -16,10 +16,13 @@ pub mod env_writer;
 pub mod loader;
 /// Runtime configuration model types.
 pub mod models;
+mod older;
 /// Packaging/release metadata loaded from `packaging.toml`.
 pub mod packaging_config;
 /// Host/Docker runner selection and command execution helpers.
 pub mod runner;
+/// The server's settings on disk.
+pub mod store;
 /// Miscellaneous utility helpers used by config loading.
 pub mod util;
 /// Configuration guard rails and warning generation.

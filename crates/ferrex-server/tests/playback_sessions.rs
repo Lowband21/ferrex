@@ -467,7 +467,11 @@ async fn what_cannot_be_played_is_explained(pool: PgPool) -> Result<()> {
         .assert_status_ok();
     let devices = server.state.playbacks().devices().await?;
     assert_eq!(devices.len(), 1);
-    let coverage = server.state.playbacks().coverage(devices[0].id).await?;
+    let coverage = server
+        .state
+        .playbacks()
+        .coverage(devices[0].id, Default::default())
+        .await?;
     let coverage = coverage.unwrap();
     assert_eq!((coverage.original, coverage.audio_converted), (0, 1));
     assert_eq!((coverage.unreadable, coverage.waiting), (0, 1));

@@ -31,6 +31,7 @@ pub mod errors;
 pub mod fb_request_parsing;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
+pub mod log;
 /// HTTP middleware layers.
 pub mod middleware;
 /// Durable scan-orchestrator server wiring.
@@ -41,8 +42,9 @@ pub mod postgres_tuning;
 pub(crate) mod request_log;
 /// Scan runtime adapters, event buses, and control-plane helpers.
 pub mod scan;
-/// Startup and server-lifecycle helpers.
+pub mod settings;
 pub mod setup_code;
+/// Startup and server-lifecycle helpers.
 pub mod startup;
 /// Thumbnail resolution and serving support.
 pub mod thumbnail_service;

@@ -150,7 +150,7 @@ impl ImageService {
         images: Arc<dyn ImageRepository>,
         image_cache_dir: std::path::PathBuf,
     ) -> Self {
-        Self::new_with_concurrency(media_files, images, image_cache_dir, 12)
+        Self::new_with_concurrency(media_files, images, image_cache_dir, 12, 12)
     }
 
     pub fn new_with_concurrency(
@@ -158,6 +158,7 @@ impl ImageService {
         images: Arc<dyn ImageRepository>,
         image_cache_dir: std::path::PathBuf,
         download_concurrency: usize,
+        cache_fill_concurrency: usize,
     ) -> Self {
         let http_client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -188,34 +189,9 @@ impl ImageService {
 
         let (image_events, _) = broadcast::channel::<ImageReadyEvent>(4096);
 
-        let cache_fill_queue_size =
-            std::env::var("IMAGE_CACHE_FILL_QUEUE_SIZE")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(4096)
-                .max(1);
-        let default_cache_fill_concurrency = {
-            let db_max = std::env::var("DB_MAX_CONNECTIONS")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(100)
-                .max(1);
-            // Leave room for request traffic + other subsystems by keeping image fill
-            // to a conservative fraction of the DB pool.
-            let db_budget = (db_max / 4).max(1);
-            std::cmp::min(download_concurrency.max(1), db_budget)
-        };
-        let cache_fill_concurrency =
-            std::env::var("IMAGE_CACHE_FILL_CONCURRENCY")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(default_cache_fill_concurrency)
-                .max(1);
-        let cache_fill_max_retries =
-            std::env::var("IMAGE_CACHE_FILL_MAX_RETRIES")
-                .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(5);
+        let cache_fill_queue_size = 4096;
+        let cache_fill_concurrency = cache_fill_concurrency.max(1);
+        let cache_fill_max_retries = 5;
 
         let (cache_fill_tx, cache_fill_rx) =
             mpsc::channel::<CacheFillJob>(cache_fill_queue_size);

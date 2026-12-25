@@ -9,14 +9,19 @@ pub mod scanner;
 /// Value-source metadata for configuration diagnostics.
 pub mod sources;
 
-use crate::constants::{DEFAULT_PASSWORD_PEPPER, DEFAULT_TOKEN_KEY};
+use crate::{
+    constants::{DEFAULT_PASSWORD_PEPPER, DEFAULT_TOKEN_KEY},
+    loader::db_url::redact_database_url,
+};
 
 use rate_limits::{RateLimitSource, RateLimiterConfig};
 use scanner::{ScannerConfig, ScannerConfigSource};
 
+use ferrex_settings::Settings;
 use std::{
     fmt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -37,6 +42,8 @@ pub struct Config {
     pub scanner: ScannerConfig,
     pub rate_limiter: Option<RateLimiterSettings>,
     pub metadata: ConfigMetadata,
+    /// The settings that all of this was made from at start.
+    pub settings: Arc<Settings>,
 }
 
 impl Config {
@@ -71,9 +78,18 @@ pub struct ServerConfig {
     pub port: u16,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DatabaseConfig {
     pub primary_url: Option<String>,
+}
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let address = self.primary_url.as_deref().map(redact_database_url);
+        f.debug_struct("DatabaseConfig")
+            .field("primary_url", &address)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -167,11 +183,19 @@ impl From<&HstsSettings> for HstsLayerConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuthConfig {
     pub password_pepper: String,
     pub token_key: String,
     pub setup_token: Option<String>,
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("setup_token_chosen", &self.setup_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthConfig {
@@ -292,7 +316,6 @@ pub struct RateLimiterSettings {
 
 #[derive(Debug, Clone)]
 pub struct ConfigMetadata {
-    pub config_path: Option<PathBuf>,
     pub env_file_loaded: bool,
     pub scanner_source: ScannerConfigSource,
     pub rate_limit_source: Option<RateLimitSource>,
@@ -301,7 +324,6 @@ pub struct ConfigMetadata {
 impl Default for ConfigMetadata {
     fn default() -> Self {
         Self {
-            config_path: None,
             env_file_loaded: false,
             scanner_source: ScannerConfigSource::Default,
             rate_limit_source: None,

@@ -7,5 +7,5 @@ pub use ferrexctl::{
     RateLimiterConfig, RateLimiterSettings, RedisConfig, ScannerConfig,
     SecurityConfig, ServerConfig, cli, loader, models,
     models::{rate_limits, scanner, sources},
-    validation,
+    store, validation,
 };

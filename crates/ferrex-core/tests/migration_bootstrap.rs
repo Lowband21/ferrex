@@ -66,7 +66,9 @@ impl Fixture {
         pool
     }
     async fn database(&self) -> PostgresDatabase {
-        let db = PostgresDatabase::new(&self.url, None).await.unwrap();
+        let db = PostgresDatabase::new(&self.url, None, Default::default())
+            .await
+            .unwrap();
         self.assert_own_database(db.pool()).await;
         db
     }

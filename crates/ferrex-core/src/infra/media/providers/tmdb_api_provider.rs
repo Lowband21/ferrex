@@ -1,4 +1,7 @@
-use std::fmt;
+use std::{
+    fmt,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -125,16 +128,15 @@ pub struct EpisodeCrewCredit {
     pub popularity: Option<f32>,
 }
 
-/// Locale shared by metadata requests and playback defaults. A region never
-/// implies a language; an absent language keeps the provider's own default.
-pub fn configured_locale() -> (Option<String>, Option<String>) {
-    fn value(name: &str) -> Option<String> {
-        std::env::var(name)
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-    }
-    (value("TMDB_LANG"), value("TMDB_REGION"))
+/// What someone chose for metadata. A region never implies a language, and an
+/// absent language keeps the provider's own default.
+#[derive(Clone, Default)]
+pub struct MetadataChoice {
+    pub api_key: Option<String>,
+    pub language: Option<String>,
+    pub region: Option<String>,
+    /// For episode orders that only TheTVDB has.
+    pub tvdb_token: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -193,7 +195,6 @@ type AlternateIndex =
     std::sync::Arc<std::collections::HashMap<(u16, u16), CatalogEpisode>>;
 
 pub struct TmdbApiProvider {
-    client: Client<ReqwestClient>,
     http: reqwest::Client,
     discovery_http: Option<reqwest::Client>,
     episode_indexes: tokio::sync::Mutex<
@@ -205,9 +206,30 @@ pub struct TmdbApiProvider {
             (std::time::Instant, AlternateIndex),
         >,
     >,
+    access: RwLock<Arc<Access>>,
+}
+
+/// How to ask TMDB, and in which language. It can change while requests are
+/// under way; each of them keeps what it started with.
+struct Access {
+    client: Client<ReqwestClient>,
     api_key: String,
-    env_language: Option<String>,
-    env_region: Option<String>,
+    language: Option<String>,
+    region: Option<String>,
+    tvdb_token: Option<String>,
+}
+
+impl Access {
+    fn new(choice: MetadataChoice) -> Self {
+        let api_key = choice.api_key.unwrap_or_default();
+        Self {
+            client: Client::<ReqwestClient>::new(api_key.clone()),
+            api_key,
+            language: choice.language,
+            region: choice.region,
+            tvdb_token: choice.tvdb_token,
+        }
+    }
 }
 
 impl fmt::Debug for TmdbApiProvider {
@@ -225,18 +247,18 @@ impl Default for TmdbApiProvider {
 }
 
 impl TmdbApiProvider {
+    /// Whether there is a key at all.
     pub fn is_configured(&self) -> bool {
-        !self.api_key.trim().is_empty()
+        !self.access().api_key.trim().is_empty()
     }
+
+    /// Without a key. Use [`Self::with`] to ask for anything.
     pub fn new() -> Self {
-        let api_key =
-            std::env::var("TMDB_API_KEY").unwrap_or_else(|_| String::new());
-        let (env_language, env_region) = configured_locale();
+        Self::with(MetadataChoice::default())
+    }
 
-        let client = Client::<ReqwestClient>::new(api_key.clone());
-
+    pub fn with(choice: MetadataChoice) -> Self {
         Self {
-            client,
             http: reqwest::Client::new(),
             discovery_http: reqwest::Client::builder()
                 .retry(reqwest::retry::never())
@@ -246,9 +268,45 @@ impl TmdbApiProvider {
                 .ok(),
             episode_indexes: Default::default(),
             alternate_indexes: Default::default(),
-            api_key,
-            env_language,
-            env_region,
+            access: RwLock::new(Arc::new(Access::new(choice))),
+        }
+    }
+
+    /// Uses another key, language or region from now on.
+    pub fn choose(&self, choice: MetadataChoice) {
+        let access = Arc::new(Access::new(choice));
+        *self.access.write().unwrap_or_else(PoisonError::into_inner) = access;
+    }
+
+    /// The language and region that requests are made in.
+    pub fn locale(&self) -> (Option<String>, Option<String>) {
+        let access = self.access();
+        (access.language.clone(), access.region.clone())
+    }
+
+    fn access(&self) -> Arc<Access> {
+        let access = self.access.read().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&access)
+    }
+
+    /// Asks TMDB whether it accepts this key.
+    pub async fn try_key(&self, key: &str) -> Result<(), ProviderError> {
+        let answer = self
+            .http
+            .get("https://api.themoviedb.org/3/authentication")
+            .query(&[("api_key", key)])
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            // The address in the error would carry the key into the log.
+            .map_err(reqwest::Error::without_url)?;
+        match answer.status().as_u16() {
+            200 => Ok(()),
+            401 | 403 => Err(ProviderError::InvalidApiKey),
+            429 => Err(ProviderError::RateLimited),
+            code => Err(ProviderError::ApiError(format!(
+                "TMDB answered with HTTP {code}"
+            ))),
         }
     }
 
@@ -303,6 +361,7 @@ impl TmdbApiProvider {
         crate::api::types::semantic_discovery::DiscoverySupplement,
         ProviderError,
     > {
+        let access = self.access();
         let client = self.discovery_http.as_ref().ok_or_else(|| {
             ProviderError::ApiError(
                 "Discovery metadata client is unavailable".into(),
@@ -312,8 +371,8 @@ impl TmdbApiProvider {
             Media::Movie => "movie",
             Media::Series => "tv",
         };
-        let mut query = vec![("api_key", self.api_key.as_str())];
-        if let Some(language) = language.or(self.env_language.as_deref()) {
+        let mut query = vec![("api_key", access.api_key.as_str())];
+        if let Some(language) = language.or(access.language.as_deref()) {
             query.push(("language", language));
         }
         let mut response = client
@@ -443,15 +502,16 @@ impl TmdbApiProvider {
         language: Option<&str>,
         region: Option<&str>,
     ) -> Result<DiscoverPage<DiscoverMovieItem>, ProviderError> {
+        let access = self.access();
         let query = DiscoverMovieQuery {
-            api_key: &self.api_key,
+            api_key: &access.api_key,
             sort_by: "popularity.desc",
             include_adult: false,
             include_video: false,
             page: page.max(1),
             primary_release_year: year,
-            language: language.or(self.env_language.as_deref()),
-            region: region.or(self.env_region.as_deref()),
+            language: language.or(access.language.as_deref()),
+            region: region.or(access.region.as_deref()),
         };
 
         self.get_tmdb_json(&format!("{TMDB_V3_BASE}/discover/movie"), &query)
@@ -464,13 +524,14 @@ impl TmdbApiProvider {
         page: u32,
         language: Option<&str>,
     ) -> Result<DiscoverPage<DiscoverTvItem>, ProviderError> {
+        let access = self.access();
         let query = DiscoverTvQuery {
-            api_key: &self.api_key,
+            api_key: &access.api_key,
             sort_by: "popularity.desc",
             include_adult: false,
             page: page.max(1),
             first_air_date_year: year,
-            language: language.or(self.env_language.as_deref()),
+            language: language.or(access.language.as_deref()),
         };
 
         self.get_tmdb_json(&format!("{TMDB_V3_BASE}/discover/tv"), &query)
@@ -484,13 +545,15 @@ impl TmdbApiProvider {
         language: Option<&str>,
         region: Option<&str>,
     ) -> Result<PaginatedResult<MovieShort>, ProviderError> {
+        let access = self.access();
         let params = Params {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
             page,
-            region: region.or(self.env_region.as_deref()).map(Into::into),
+            region: region.or(access.region.as_deref()).map(Into::into),
         };
 
-        let popular_movies_cmd = self.client.list_popular_movies(&params).await;
+        let popular_movies_cmd =
+            access.client.list_popular_movies(&params).await;
 
         popular_movies_cmd.map_err(client_error)
     }
@@ -501,13 +564,14 @@ impl TmdbApiProvider {
         page: Option<u32>,
         language: Option<&str>,
     ) -> Result<PaginatedResult<TVShowShort>, ProviderError> {
+        let access = self.access();
         let params = LanguagePageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
             page,
         };
 
         let popular_tvshows_cmd =
-            self.client.list_popular_tvshows(&params).await;
+            access.client.list_popular_tvshows(&params).await;
 
         popular_tvshows_cmd.map_err(client_error)
     }
@@ -519,6 +583,7 @@ impl TmdbApiProvider {
         external_source: &str,
         is_series: bool,
     ) -> Result<Option<u64>, ProviderError> {
+        let access = self.access();
         #[derive(Deserialize)]
         struct Item {
             id: u64,
@@ -532,7 +597,7 @@ impl TmdbApiProvider {
             .get_tmdb_json(
                 &format!("{TMDB_V3_BASE}/find/{external_id}"),
                 &[
-                    ("api_key", self.api_key.as_str()),
+                    ("api_key", access.api_key.as_str()),
                     ("external_source", external_source),
                 ],
             )
@@ -561,14 +626,15 @@ impl TmdbApiProvider {
         language: Option<&str>,
         region: Option<&str>,
     ) -> Result<PaginatedResult<MovieShort>, ProviderError> {
+        let access = self.access();
         let params = MovieSearchParams {
             year,
-            language: language.or(self.env_language.as_deref()).map(Into::into),
-            region: region.or(self.env_region.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
+            region: region.or(access.region.as_deref()).map(Into::into),
             ..Default::default()
         };
 
-        let results = self.client.search_movies(query, &params).await;
+        let results = access.client.search_movies(query, &params).await;
 
         results.map_err(client_error)
     }
@@ -581,14 +647,15 @@ impl TmdbApiProvider {
         language: Option<&str>,
         region: Option<&str>,
     ) -> Result<PaginatedResult<TVShowShort>, ProviderError> {
+        let access = self.access();
         let params = SeriesSearchParams {
             first_air_date_year: year,
-            language: language.or(self.env_language.as_deref()).map(Into::into),
-            region: region.or(self.env_region.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
+            region: region.or(access.region.as_deref()).map(Into::into),
             ..Default::default()
         };
 
-        let results = self.client.search_tvshows(query, &params).await;
+        let results = access.client.search_tvshows(query, &params).await;
 
         results.map_err(client_error)
     }
@@ -599,11 +666,12 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<TmdbMovieDetails, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        let details = self.client.get_movie_details(id, &params).await;
+        let details = access.client.get_movie_details(id, &params).await;
 
         details.map_err(client_error).and_then(|response| {
             Self::confirm_metadata_identity(id, response.inner.id)?;
@@ -616,7 +684,9 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<EntityResults<Vec<LocatedReleaseDates>>, ProviderError> {
-        self.client
+        let access = self.access();
+        access
+            .client
             .get_movie_release_dates(id)
             .await
             .map_err(client_error)
@@ -631,7 +701,9 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<KeywordsResponse, ProviderError> {
-        self.client
+        let access = self.access();
+        access
+            .client
             .get_movie_keywords(id)
             .await
             .map_err(client_error)
@@ -647,11 +719,13 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<EntityResults<Vec<Video>>, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .get_movie_videos(id, &params)
             .await
             .map_err(client_error)
@@ -662,7 +736,9 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<TranslationResponse, ProviderError> {
-        self.client
+        let access = self.access();
+        access
+            .client
             .get_movie_translations(id)
             .await
             .map_err(client_error)
@@ -674,6 +750,7 @@ impl TmdbApiProvider {
         id: u64,
         country: Option<&str>,
     ) -> Result<MovieAltTitleResponse, ProviderError> {
+        let access = self.access();
         #[derive(Deserialize)]
         struct ScopedTitles {
             id: u64,
@@ -681,8 +758,8 @@ impl TmdbApiProvider {
             aliases: MovieAltTitleResponse,
         }
 
-        let mut params = vec![("api_key", self.api_key.as_str())];
-        if let Some(country) = country.or(self.env_region.as_deref()) {
+        let mut params = vec![("api_key", access.api_key.as_str())];
+        if let Some(country) = country.or(access.region.as_deref()) {
             params.push(("country", country));
         }
         let response: ScopedTitles = self
@@ -702,12 +779,14 @@ impl TmdbApiProvider {
         language: Option<&str>,
         page: Option<u32>,
     ) -> Result<PaginatedResult<MovieShort>, ProviderError> {
+        let access = self.access();
         let params = LanguagePageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
             page,
         };
 
-        self.client
+        access
+            .client
             .get_movie_recommendations(id, &params)
             .await
             .map_err(client_error)
@@ -720,12 +799,14 @@ impl TmdbApiProvider {
         language: Option<&str>,
         page: Option<u32>,
     ) -> Result<PaginatedResult<MovieShort>, ProviderError> {
+        let access = self.access();
         let params = LanguagePageParams {
             language: language.map(|l| l.into()),
             page,
         };
 
-        self.client
+        access
+            .client
             .get_similar_movies(id, &params)
             .await
             .map_err(client_error)
@@ -736,7 +817,9 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<MovieExternalIds, ProviderError> {
-        self.client
+        let access = self.access();
+        access
+            .client
             .get_movie_external_ids(id)
             .await
             .map_err(client_error)
@@ -752,11 +835,13 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<GetMovieImagesResponse, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .get_movie_images(id, &params)
             .await
             .map_err(|e| {
@@ -771,11 +856,13 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<GetMovieCreditsResponse, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .get_movie_credits(id, &params)
             .await
             .map_err(client_error)
@@ -790,8 +877,9 @@ impl TmdbApiProvider {
         path: &str,
         language: Option<&str>,
     ) -> Result<serde_json::Value, ProviderError> {
-        let mut params = vec![("api_key", self.api_key.as_str())];
-        if let Some(language) = language.or(self.env_language.as_deref()) {
+        let access = self.access();
+        let mut params = vec![("api_key", access.api_key.as_str())];
+        if let Some(language) = language.or(access.language.as_deref()) {
             params.push(("language", language));
         }
         self.get_tmdb_json(&format!("{TMDB_V3_BASE}{path}"), &params)
@@ -821,7 +909,9 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<SeriesContentRatingResponse, ProviderError> {
-        self.client
+        let access = self.access();
+        access
+            .client
             .get_tvshow_content_ratings(id)
             .await
             .map_err(client_error)
@@ -837,14 +927,16 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<GetTVshowImagesResponse, ProviderError> {
+        let access = self.access();
         let params = SeriesImageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
             include_image_language: Some(
                 format!("{},null", language.unwrap_or("en")).into(),
             ),
         };
 
-        self.client
+        access
+            .client
             .get_tvshow_images(id, &params)
             .await
             .map_err(client_error)
@@ -856,11 +948,13 @@ impl TmdbApiProvider {
         id: u64,
         language: Option<&str>,
     ) -> Result<TVShowAggregateCredits, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .get_tvshow_aggregate_credits(id, &params)
             .await
             .map_err(client_error)
@@ -878,8 +972,9 @@ impl TmdbApiProvider {
         episode_number: u16,
         language: Option<&str>,
     ) -> Result<EpisodeCredits, ProviderError> {
-        let mut query = vec![("api_key", self.api_key.as_str())];
-        if let Some(language) = language.or(self.env_language.as_deref()) {
+        let access = self.access();
+        let mut query = vec![("api_key", access.api_key.as_str())];
+        if let Some(language) = language.or(access.language.as_deref()) {
             query.push(("language", language));
         }
         self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{series_id}/season/{season_number}/episode/{episode_number}/credits"), &query).await
@@ -889,6 +984,7 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<Vec<ferrex_model::details::Keyword>, ProviderError> {
+        let access = self.access();
         #[derive(Deserialize)]
         struct Response {
             id: u64,
@@ -897,7 +993,7 @@ impl TmdbApiProvider {
         let response: Response = self
             .get_tmdb_json(
                 &format!("{TMDB_V3_BASE}/tv/{id}/keywords"),
-                &[("api_key", self.api_key.as_str())],
+                &[("api_key", access.api_key.as_str())],
             )
             .await?;
         Self::confirm_metadata_identity(id, response.id)?;
@@ -908,6 +1004,7 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<ferrex_model::details::ExternalIds, ProviderError> {
+        let access = self.access();
         #[derive(Deserialize)]
         struct Response {
             id: u64,
@@ -917,7 +1014,7 @@ impl TmdbApiProvider {
         let response: Response = self
             .get_tmdb_json(
                 &format!("{TMDB_V3_BASE}/tv/{id}/external_ids"),
-                &[("api_key", self.api_key.as_str())],
+                &[("api_key", access.api_key.as_str())],
             )
             .await?;
         Self::confirm_metadata_identity(id, response.id)?;
@@ -960,6 +1057,7 @@ impl TmdbApiProvider {
         &self,
         series_id: u64,
     ) -> Result<EpisodeIndex, ProviderError> {
+        let access = self.access();
         use std::time::{Duration, Instant};
         const TTL: Duration = Duration::from_secs(30 * 60);
         let mut cache = self.episode_indexes.lock().await;
@@ -982,7 +1080,7 @@ impl TmdbApiProvider {
             season_number: u16,
             episodes: Vec<CatalogEpisode>,
         }
-        let params = [("api_key", self.api_key.as_str())];
+        let params = [("api_key", access.api_key.as_str())];
         let show: Show = self
             .get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{series_id}"), &params)
             .await?;
@@ -1023,6 +1121,7 @@ impl TmdbApiProvider {
         series_id: u64,
         group_id: &str,
     ) -> Result<AlternateIndex, ProviderError> {
+        let access = self.access();
         use std::time::{Duration, Instant};
         const TTL: Duration = Duration::from_secs(30 * 60);
         let key = (series_id, group_id.to_owned());
@@ -1056,7 +1155,7 @@ impl TmdbApiProvider {
             id: String,
             groups: Vec<Group>,
         }
-        let params = [("api_key", self.api_key.as_str())];
+        let params = [("api_key", access.api_key.as_str())];
         let groups: ShowGroups = self
             .get_tmdb_json(
                 &format!("{TMDB_V3_BASE}/tv/{series_id}/episode_groups"),
@@ -1133,6 +1232,7 @@ impl TmdbApiProvider {
         external_id: &str,
         source: &str,
     ) -> Result<CatalogEpisode, ProviderError> {
+        let access = self.access();
         #[derive(Deserialize)]
         struct Match {
             show_id: u64,
@@ -1154,7 +1254,7 @@ impl TmdbApiProvider {
             .get_tmdb_json(
                 &format!("{TMDB_V3_BASE}/find/{external_id}"),
                 &[
-                    ("api_key", self.api_key.as_str()),
+                    ("api_key", access.api_key.as_str()),
                     ("external_source", source),
                 ],
             )
@@ -1209,9 +1309,10 @@ impl TmdbApiProvider {
                 "invalid TVDB episode order".into(),
             ));
         }
-        let token = std::env::var("TVDB_API_TOKEN")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
+        let access = self.access();
+        let token = access
+            .tvdb_token
+            .as_deref()
             .ok_or(ProviderError::InvalidApiKey)?;
         let mut result = Vec::new();
         let endpoint = format!(
@@ -1305,11 +1406,13 @@ impl TmdbApiProvider {
         &self,
         language: Option<&str>,
     ) -> Result<GenreResponse, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .list_movie_genres(&params)
             .await
             .map_err(client_error)
@@ -1320,11 +1423,13 @@ impl TmdbApiProvider {
         &self,
         language: Option<&str>,
     ) -> Result<GenreResponse, ProviderError> {
+        let access = self.access();
         let params = LanguageParams {
-            language: language.or(self.env_language.as_deref()).map(Into::into),
+            language: language.or(access.language.as_deref()).map(Into::into),
         };
 
-        self.client
+        access
+            .client
             .list_tvshow_genres(&params)
             .await
             .map_err(client_error)

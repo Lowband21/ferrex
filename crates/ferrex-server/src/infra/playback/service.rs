@@ -562,12 +562,15 @@ impl Playbacks {
     pub async fn coverage(
         &self,
         device: Uuid,
+        defaults: PlaybackDefaults,
     ) -> Result<Option<PlaybackCoverage>, MediaError> {
         let devices = self.store.devices().await?;
         match devices.into_iter().find(|one| one.id == device) {
             Some(known) => {
                 let now = self.routes.now(Path::new("")).await.idle();
-                coverage(&self.inspector, now, known.device).await.map(Some)
+                coverage(&self.inspector, now, known.device, defaults)
+                    .await
+                    .map(Some)
             }
             None => Ok(None),
         }

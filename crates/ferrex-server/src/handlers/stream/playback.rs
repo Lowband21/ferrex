@@ -55,7 +55,7 @@ pub async fn open(
         device,
         media,
         path: source.path,
-        defaults: playback_defaults(&user),
+        defaults: playback_defaults(&user, &state.settings()),
     };
     match state.playbacks().open(viewing, request).await {
         Ok(playback) => {

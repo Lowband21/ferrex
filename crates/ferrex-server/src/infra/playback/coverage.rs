@@ -5,7 +5,6 @@ use ferrex_core::{
     api::types::playback::{CoverageReason, PlaybackCoverage, UnplayableFile},
     database::repositories::media_inspections::Film,
     error::MediaError,
-    infra::media::providers::tmdb_api_provider::configured_locale,
 };
 use ferrex_model::playback::{
     defaults::{Kept, PlaybackDefaults},
@@ -26,6 +25,7 @@ pub(super) async fn coverage(
     inspector: &Inspector,
     now: Now,
     device: Device,
+    defaults: PlaybackDefaults,
 ) -> Result<PlaybackCoverage, MediaError> {
     let request = Arc::new(PlaybackRequest {
         device,
@@ -40,13 +40,8 @@ pub(super) async fn coverage(
         replaces: None,
         still_playing: false,
     });
-    let (language, region) = configured_locale();
     let mut count = Count {
-        defaults: PlaybackDefaults {
-            language,
-            region,
-            ..PlaybackDefaults::default()
-        },
+        defaults,
         ..Count::default()
     };
     let mut after = None;

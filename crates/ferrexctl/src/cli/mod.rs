@@ -372,17 +372,13 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
         .map(PathBuf::from)
         .unwrap_or_else(|| cache_root.join("thumbnails"));
 
-    let auth_defaults = crate::models::sources::FileAuthConfig::default();
     let rotate_auth = opts.rotate.rotates_auth() || opts.force;
 
     let (auth_password_pepper, pepper_rotated) = resolve_secret_with_sources(
         &existing_env,
         "AUTH_PASSWORD_PEPPER",
         ["AUTH_PASSWORD_PEPPER_FILE"].as_slice(),
-        auth_defaults
-            .password_pepper
-            .clone()
-            .and_then(|v: String| normalize_secret_from_env(&v)),
+        None,
         rotate_auth,
         64,
     )?;
@@ -394,10 +390,7 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
         &existing_env,
         "AUTH_TOKEN_KEY",
         ["AUTH_TOKEN_KEY_FILE"].as_slice(),
-        auth_defaults
-            .token_key
-            .clone()
-            .and_then(|v: String| normalize_secret_from_env(&v)),
+        None,
         rotate_auth,
         64,
     )?;
@@ -409,10 +402,7 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
         &existing_env,
         "FERREX_SETUP_TOKEN",
         ["FERREX_SETUP_TOKEN_FILE"].as_slice(),
-        auth_defaults
-            .setup_token
-            .clone()
-            .and_then(|v: String| normalize_secret_from_env(&v)),
+        None,
         rotate_auth,
         48,
     )?;
@@ -758,11 +748,13 @@ fn is_loopback_host(host: &str) -> bool {
 
 pub async fn run_config_check(opts: &CheckOptions) -> Result<()> {
     let loader = ConfigLoader::with_options(ConfigLoaderOptions {
-        config_path: None,
+        home: None,
         env_file: opts.env_file.clone(),
     });
 
-    let ConfigLoad { config, warnings } = loader.load()?;
+    let ConfigLoad {
+        config, warnings, ..
+    } = loader.load()?;
 
     if !warnings.items.is_empty() {
         println!("Warnings:");

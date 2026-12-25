@@ -51,21 +51,28 @@ impl fmt::Debug for PostgresDatabase {
     }
 }
 
+/// How many connections the server may use at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolSize {
+    pub most: u32,
+    /// Kept open while nothing happens.
+    pub kept: u32,
+}
+
+impl Default for PoolSize {
+    fn default() -> Self {
+        Self { most: 100, kept: 5 }
+    }
+}
+
 impl PostgresDatabase {
     pub async fn new(
         connection_string: &str,
         tuning_statements: Option<Vec<String>>,
+        size: PoolSize,
     ) -> Result<Self> {
-        // Get pool configuration from environment or use optimized defaults
-        let max_connections = std::env::var("DB_MAX_CONNECTIONS")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(100);
-
-        let min_connections = std::env::var("DB_MIN_CONNECTIONS")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(5);
+        let max_connections = size.most.max(1);
+        let min_connections = size.kept.min(max_connections);
 
         // Configure pool for optimal bulk query performance
         // Integrate env-aware connection option builder to reduce duplication and centralize DSN parsing.

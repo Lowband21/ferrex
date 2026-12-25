@@ -16,7 +16,7 @@ use ferrex_server::{
         app_context::AppContext,
         app_state::AppState,
         cache::{MovieBatchesCache, SeriesBundlesCache},
-        config::{ConfigLoader, ScannerConfig},
+        config::{ConfigLoad, ConfigLoader, ScannerConfig},
         orchestration::ScanOrchestrator,
         scan::scan_manager::ScanControlPlane,
         startup::StartupHooks,
@@ -239,11 +239,13 @@ async fn build_test_app_internal<H: StartupHooks>(
     )
     .context("failed to write test config env file")?;
 
-    let mut config = ConfigLoader::new()
+    let ConfigLoad {
+        mut config, store, ..
+    } = ConfigLoader::new()
         .with_path(&env_file)
+        .with_home(tempdir.path().join("home"))
         .load()
-        .context("failed to load test config")?
-        .config;
+        .context("failed to load test config")?;
     config.database.primary_url = None;
     config.redis = None;
     if media_root.is_some() {
@@ -432,6 +434,8 @@ async fn build_test_app_internal<H: StartupHooks>(
 
     let state = AppState::new(
         app_context,
+        store,
+        tmdb_provider,
         admin_sessions,
         Arc::new(SeriesBundlesCache::new()),
         Arc::new(MovieBatchesCache::new()),

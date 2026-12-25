@@ -18,6 +18,8 @@ use ferrex_core::{
     },
     domain::users::user::User,
 };
+use ferrex_model::playback::defaults::PlaybackDefaults;
+use ferrex_settings::catalog::metadata;
 use uuid::Uuid;
 
 /// Who watches what, what the server does for them, and with what.
@@ -74,7 +76,13 @@ pub async fn coverage(
     State(state): State<AppState>,
     Path(device): Path<Uuid>,
 ) -> AppResult<Json<ApiResponse<PlaybackCoverage>>> {
-    let coverage = state.playbacks().coverage(device).await?;
+    let settings = state.settings();
+    let defaults = PlaybackDefaults {
+        language: settings.get(&metadata::LANGUAGE),
+        region: settings.get(&metadata::REGION),
+        ..PlaybackDefaults::default()
+    };
+    let coverage = state.playbacks().coverage(device, defaults).await?;
     let coverage = coverage.ok_or_else(|| {
         AppError::not_found("This device has not played anything yet")
     })?;

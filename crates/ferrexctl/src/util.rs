@@ -7,21 +7,6 @@ use std::path::PathBuf;
 
 use crate::models::rate_limits::RateLimitSpec;
 
-pub fn parse_csv_var(name: &str) -> Option<Vec<String>> {
-    std::env::var(name).ok().map(|raw| {
-        raw.split(',')
-            .filter_map(|part| {
-                let trimmed = part.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                }
-            })
-            .collect()
-    })
-}
-
 pub fn rate_limit_spec_from_env() -> Option<RateLimitSpec> {
     if let Ok(path) = std::env::var("RATE_LIMITS_PATH")
         && !path.trim().is_empty()

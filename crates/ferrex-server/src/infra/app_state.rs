@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::application::auth::AuthApplicationFacade;
 use crate::infra::app_context::AppContext;
 use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
-use crate::infra::config::Config;
+use crate::infra::config::{Config, store::Store};
 use crate::infra::playback::{inspector::Inspector, service::Playbacks};
 use crate::infra::scan::scan_manager::ScanControlPlane;
 use crate::infra::setup_code::SetupCode;
@@ -33,6 +33,7 @@ use ferrex_core::domain::users::auth::{
 use ferrex_core::infra::media::{
     image_service::ImageService, providers::TmdbApiProvider,
 };
+use ferrex_settings::Settings;
 use ferrex_transcode::{hardware::Routes, tools::Tools};
 
 #[cfg(feature = "demo")]
@@ -46,8 +47,9 @@ pub struct AppState {
     pub(crate) discovery_model_settings_lock: Arc<Mutex<()>>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     local_discovery_runtime: Option<Arc<IntelligenceRunManager>>,
-    discovery_tmdb: Option<Arc<TmdbApiProvider>>,
     setup_code: SetupCode,
+    metadata_provider: Arc<TmdbApiProvider>,
+    settings: Arc<Store>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
     pub series_bundles_cache: Arc<SeriesBundlesCache>,
@@ -89,6 +91,8 @@ impl AdminSessionInfo {
 impl AppState {
     pub fn new(
         context: Arc<AppContext>,
+        settings: Arc<Store>,
+        metadata_provider: Arc<TmdbApiProvider>,
         admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
         series_bundles_cache: Arc<SeriesBundlesCache>,
         movie_batches_cache: Arc<MovieBatchesCache>,
@@ -112,8 +116,9 @@ impl AppState {
             discovery_model_settings_lock: Arc::new(Mutex::new(())),
             discovery_runtime: None,
             local_discovery_runtime: None,
-            discovery_tmdb: None,
             setup_code: SetupCode::default(),
+            metadata_provider,
+            settings,
             admin_sessions,
             series_bundles_cache,
             movie_batches_cache,
@@ -140,13 +145,6 @@ impl AppState {
         self.discovery_runtime = runtime;
         self
     }
-    pub fn with_discovery_tmdb(
-        mut self,
-        provider: Arc<TmdbApiProvider>,
-    ) -> Self {
-        self.discovery_tmdb = provider.is_configured().then_some(provider);
-        self
-    }
     pub fn discovery_runtime(&self) -> Option<Arc<IntelligenceRunManager>> {
         self.discovery_runtime.clone()
     }
@@ -162,8 +160,24 @@ impl AppState {
     ) -> Option<Arc<IntelligenceRunManager>> {
         self.local_discovery_runtime.clone()
     }
+    /// Where titles and artwork come from, whether or not it has a key.
+    pub fn metadata_provider(&self) -> &Arc<TmdbApiProvider> {
+        &self.metadata_provider
+    }
+
     pub fn discovery_tmdb(&self) -> Option<Arc<TmdbApiProvider>> {
-        self.discovery_tmdb.clone()
+        let provider = &self.metadata_provider;
+        provider.is_configured().then(|| Arc::clone(provider))
+    }
+
+    /// The settings as they are now. Do not keep them: they can change.
+    pub fn settings(&self) -> Arc<Settings> {
+        self.settings.settings()
+    }
+
+    /// The settings with the files they come from.
+    pub fn settings_store(&self) -> &Arc<Store> {
+        &self.settings
     }
 
     pub fn context(&self) -> &AppContext {
