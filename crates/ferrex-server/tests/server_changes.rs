@@ -10,7 +10,11 @@ use ferrex_console::{
     jobs::{self, Which},
     libraries::{self, Kind, Libraries, Order, Wanted},
 };
-use ferrex_core::api::routes::v1;
+use ferrex_core::{
+    api::{routes::v1, types::server_changes::ServerChangesPage},
+    domain::server_changes::{Author, Change, Target},
+    types::LibraryId,
+};
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
 use ferrex_settings::wire;
 use serde_json::{Value, json};
@@ -768,5 +772,183 @@ async fn a_change_that_cannot_be_recorded_is_not_made(
         let next = store.home().join("restore-next.json");
         assert!(!next.exists(), "{method} {path}");
     }
+    Ok(())
+}
+
+fn user_change(action: &'static str, id: Uuid) -> Change {
+    Change::new(action, Target::user(id, "somebody"), "Did something")
+}
+
+fn page(answer: TestResponse) -> ServerChangesPage {
+    answer.assert_status_ok();
+    serde_json::from_value(answer.json::<Value>()["data"].clone()).unwrap()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_record_is_read_in_pages_and_by_filter(pool: PgPool) -> Result<()> {
+    let ferrex = Fixture::new(pool).await?;
+    let admin = ferrex.person("admin1", true).await?;
+    let gone = ferrex.person("gone", false).await?;
+    let read = async |filter: &str| {
+        let path = format!("{}?{filter}", v1::admin::CHANGES);
+        ferrex.send(&admin, Method::GET, &path, json!({})).await
+    };
+    let [first, second] = [1, 2].map(Uuid::from_u128);
+    // The time of a transaction, so all of these happened at the same time.
+    sqlx::query(
+        "ALTER TABLE server_changes ALTER changed_at SET DEFAULT now()",
+    )
+    .execute(&ferrex.pool)
+    .await?;
+    let author = Author::default().with_account(Some(gone.id));
+    let mut step = ferrex.pool.begin().await?;
+    for change in [
+        user_change("test.first", first),
+        user_change("test.first", second),
+        user_change("test.second", first),
+        user_change("test.third", second),
+        user_change("testing.first", second),
+    ] {
+        author.record(&mut *step, change).await?;
+    }
+    step.commit().await?;
+
+    let mut seen = Vec::new();
+    let mut cursor = String::new();
+    for size in [2, 2, 1] {
+        let part = page(read(&format!("action=test&limit=2{cursor}")).await);
+        assert_eq!(part.changes.len(), size);
+        seen.extend(part.changes.into_iter().map(|change| change.id));
+        match part.next_cursor {
+            Some(next) => cursor = format!("&cursor={next}"),
+            None => assert_eq!(size, 1, "only the last page is the end"),
+        }
+    }
+    let all = page(read("action=test").await).changes;
+    let all = all.iter().map(|change| change.id).collect::<Vec<_>>();
+    assert_eq!(seen, all);
+    assert!(all.is_sorted_by(|one, other| one > other), "{all:?}");
+    let damaged = read("cursor=12").await;
+    damaged.assert_status(StatusCode::BAD_REQUEST);
+
+    let everything = page(read("").await).changes.len();
+    let now =
+        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    for (filter, expected) in [
+        ("action=test.".into(), 4),
+        ("action=test.first".into(), 2),
+        (format!("action=test&person={}", gone.id), 5),
+        ("action=test&person=GONE".into(), 5),
+        ("action=test&person=admin1".into(), 0),
+        (format!("action=test&target_kind=user&target_id={first}"), 2),
+        ("action=test&target_kind=library".into(), 0),
+        (format!("since={now}"), 0),
+        (format!("until={now}"), everything),
+    ] {
+        let found = page(read(&filter).await).changes.len();
+        assert_eq!(found, expected, "{filter}");
+    }
+
+    // The account goes, and its name still finds what it did.
+    let path = v1::admin::USER_ITEM.replace("{id}", &gone.id.to_string());
+    let deleted = ferrex.send(&admin, Method::DELETE, &path, json!({})).await;
+    deleted.assert_status(StatusCode::NO_CONTENT);
+    let found = page(read("action=test&person=gone").await).changes;
+    assert_eq!(found.len(), 5);
+    let actor = found[0].actor.as_ref().unwrap();
+    assert_eq!((actor.id, &*actor.name), (None, "gone"));
+    let newest = &page(read("limit=1").await).changes[0];
+    assert_eq!(newest.action, "user.delete");
+    assert_eq!(newest.actor.as_ref().unwrap().id, Some(admin.id));
+    assert_eq!(newest.address.as_deref(), Some("127.0.0.1"));
+    assert_eq!(newest.device.as_deref(), Some("Ferrex test"));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_record_does_not_name_libraries_the_reader_may_not_see(
+    pool: PgPool,
+) -> Result<()> {
+    let ferrex = Fixture::new(pool).await?;
+    let everywhere = ferrex.person("everywhere", true).await?;
+    let restricted = ferrex.person("restricted", true).await?;
+    let owner = ferrex.person("owner", false).await?;
+    let ids = [1, 2, 3, 4, 5].map(Uuid::from_u128);
+    let names = ["Seen", "Unseen", "Secret", "Former", "FormerSecret"];
+    for (id, name) in ids.iter().zip(names) {
+        let secret = name.ends_with("Secret").then_some(owner.id);
+        let family = secret.map_or("movies", |_| "personal_videos");
+        sqlx::query(
+            "INSERT INTO libraries \
+             (id, name, library_type, paths, private_owner_id) \
+             VALUES ($1, $2, $3, ARRAY['/media/' || $2], $4)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(family)
+        .bind(secret)
+        .execute(&ferrex.pool)
+        .await?;
+        let id = LibraryId(*id);
+        let summary = format!("Added the library {name}");
+        let change =
+            Change::new("library.create", Target::library(id, name), summary)
+                .after(json!({"paths": [format!("/media/{name}")]}));
+        Author::default().record(&ferrex.pool, change).await?;
+    }
+    let both = json!({"libraries": [{"name": "Seen"}, {"name": "Unseen"}]});
+    let change = user_change("user.library_access", owner.id)
+        .after(both)
+        .naming([LibraryId(ids[0]), LibraryId(ids[1])]);
+    Author::default().record(&ferrex.pool, change).await?;
+    sqlx::query("DELETE FROM libraries WHERE id = ANY($1)")
+        .bind(&ids[3..])
+        .execute(&ferrex.pool)
+        .await?;
+    sqlx::query(
+        "UPDATE account_content_policies SET all_libraries = false \
+         WHERE account_id = $1",
+    )
+    .bind(restricted.id)
+    .execute(&ferrex.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO account_library_grants (account_id, library_id) \
+         VALUES ($1, $2)",
+    )
+    .bind(restricted.id)
+    .bind(ids[0])
+    .execute(&ferrex.pool)
+    .await?;
+
+    let path = format!("{}?action=library.", v1::admin::CHANGES);
+    for (person, visible) in [
+        (&everywhere, &["Seen", "Unseen", "Former"][..]),
+        (&restricted, &["Seen"][..]),
+    ] {
+        let answer = ferrex.send(person, Method::GET, &path, json!({})).await;
+        let text = answer.text();
+        let changes = page(answer).changes;
+        assert_eq!(changes.len(), names.len(), "a hidden change still counts");
+        for (change, name) in changes.iter().rev().zip(names) {
+            let seen = visible.contains(&name);
+            assert_eq!(change.withheld, !seen, "{name}");
+            assert_eq!(change.target.name.as_deref(), seen.then_some(name));
+            assert_eq!(change.target.id.is_some(), seen, "{name}");
+            assert_eq!(change.after.is_some(), seen, "{name}");
+            let quoted = format!("the library {name}\"");
+            assert_eq!(text.contains(&quoted), seen, "{name} in {text}");
+        }
+    }
+
+    // About somebody, but naming a library: the person may be known.
+    let path = format!("{}?action=user.library_access", v1::admin::CHANGES);
+    let answer = ferrex
+        .send(&restricted, Method::GET, &path, json!({}))
+        .await;
+    let change = &page(answer).changes[0];
+    assert!(change.withheld && change.after.is_none());
+    assert_eq!(change.summary, "Did something");
+    assert_eq!(change.target.name.as_deref(), Some("somebody"));
     Ok(())
 }

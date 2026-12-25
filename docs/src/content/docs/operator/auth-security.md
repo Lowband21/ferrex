@@ -23,6 +23,12 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 - Admin-only routes require full scope. Playback/PIN sessions are rejected by admin middleware even when the user has an admin role.
 - The default security setting `device_trust_policy.admin_pin_unlock_enabled` is `false`. Attempts to enable it through the settings API are rejected; if this ever changes it must be an explicit persisted setting and UI label.
 
+## Record of changes
+
+- The server records every administrative change: who made it, from which address and device, and the values before and after. Passwords and other secrets are left out.
+- Ferrex never alters or removes a record, not even when everything is reset, a backup is restored or the account behind it is deleted.
+- Read it at `GET /api/v1/admin/changes`, the newest first. `person`, `action`, `target_kind`, `target_id`, `since` and `until` narrow it down; `action=library.` finds everything that was done to libraries.
+
 ## Remember device, auto-login, and trust duration
 
 - `remember_device` is a per-device choice. If a device-login request omits it, the persisted `device_trust_policy.remember_device_default` supplies the default.

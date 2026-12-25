@@ -771,6 +771,10 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             axum::routing::delete(admin_handlers::revoke_user_session_admin),
         )
         .route(v1::admin::STATS, get(admin_handlers::get_admin_stats))
+        .route(
+            v1::admin::CHANGES,
+            get(crate::handlers::admin::changes::list),
+        )
         .route(MEDIA_ROOT_BROWSER, get(media_root::browse_media_root))
         .route(
             v1::admin::playback::ACTIVITY,

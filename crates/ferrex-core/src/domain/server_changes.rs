@@ -40,7 +40,7 @@ pub struct Target {
     pub(crate) name: Option<String>,
 }
 
-const LIBRARY: &str = "library";
+pub(crate) const LIBRARY: &str = "library";
 
 impl Target {
     /// The server as a whole.

@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod changes;
 #[cfg(feature = "demo")]
 pub mod demo_handlers;
 pub mod dev_handlers;

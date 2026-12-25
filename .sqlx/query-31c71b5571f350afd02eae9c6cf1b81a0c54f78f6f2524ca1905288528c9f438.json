@@ -1,0 +1,110 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT c.id, c.changed_at, c.actor_id, c.actor_name,\n                   host(c.address) AS address, c.device, c.action,\n                   c.target_kind, c.target_id, c.target_name, c.summary,\n                   c.before, c.after,\n                   NOT EXISTS (\n                       SELECT 1 FROM unnest(c.library_ids) AS named(id)\n                       LEFT JOIN ferrex.libraries l ON l.id = named.id\n                       -- Nobody has access to a library that is gone. People\n                       -- with access to all may know about ordinary ones.\n                       WHERE CASE WHEN l.id IS NULL\n                           THEN c.private OR NOT EXISTS (\n                               SELECT 1 FROM ferrex.account_content_policies\n                               WHERE account_id = $1 AND all_libraries\n                           )\n                           ELSE NOT ferrex.content_account_can_read_library(\n                               $1, l.id\n                           )\n                       END\n                   ) AS \"visible!\"\n            FROM ferrex.server_changes c\n            WHERE ($2::uuid IS NULL OR c.actor_id = $2)\n              AND ($3::text IS NULL OR c.actor_name = $3)\n              AND ($4::text IS NULL OR starts_with(c.action, $4))\n              AND ($5::text IS NULL OR c.target_kind = $5)\n              AND ($6::text IS NULL OR c.target_id = $6)\n              AND ($7::timestamptz IS NULL OR c.changed_at >= $7)\n              AND ($8::timestamptz IS NULL OR c.changed_at < $8)\n              AND ($9::timestamptz IS NULL OR (c.changed_at, c.id) < ($9, $10::uuid))\n            ORDER BY c.changed_at DESC, c.id DESC\n            LIMIT $11\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "changed_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "actor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "actor_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "address",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "device",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "action",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "target_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "target_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "target_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "summary",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "before",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 12,
+        "name": "after",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 13,
+        "name": "visible!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      null,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "31c71b5571f350afd02eae9c6cf1b81a0c54f78f6f2524ca1905288528c9f438"
+}
