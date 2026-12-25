@@ -33,6 +33,8 @@ struct Draft {
     to: To,
     /// Why it cannot be applied as it is.
     wrong: Option<String>,
+    /// Whether it is on its way to the server.
+    sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,13 +89,24 @@ impl SettingsDesk {
     /// Takes in what the server says. Drafts stay, except where the server
     /// already has what they want.
     pub fn show(&mut self, view: SettingsView) {
+        self.take_in(view, false);
+    }
+
+    /// Takes in what the server says once it made the changes.
+    pub fn applied(&mut self, view: SettingsView) {
         self.sending = false;
+        self.take_in(view, true);
+    }
+
+    fn take_in(&mut self, view: SettingsView, made: bool) {
         self.view = Some(view);
         let settled: Vec<String> = self
             .drafts
             .iter()
             .filter(|(key, draft)| {
-                self.setting(key).is_none_or(|now| draft.is_settled(now))
+                let now = self.setting(key);
+                now.is_none_or(|now| draft.is_settled(now))
+                    || (made && draft.sent)
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -220,7 +233,13 @@ impl SettingsDesk {
         if same {
             self.drafts.remove(key);
         } else {
-            let draft = Draft { from, to, wrong };
+            let sent = false;
+            let draft = Draft {
+                from,
+                to,
+                wrong,
+                sent,
+            };
             self.drafts.insert(key.to_owned(), draft);
         }
     }
@@ -407,6 +426,9 @@ impl SettingsDesk {
             return None;
         }
         self.sending = true;
+        for draft in self.drafts.values_mut() {
+            draft.sent = true;
+        }
         let revision = self.view.as_ref().map(|view| view.revision);
         let changes = self.drafts.iter().map(|(key, draft)| Change {
             key: key.clone(),
@@ -425,6 +447,9 @@ impl SettingsDesk {
     /// The server did not make the changes. Nothing is lost.
     pub fn refused(&mut self, refused: Vec<Refusal>) {
         self.sending = false;
+        for draft in self.drafts.values_mut() {
+            draft.sent = false;
+        }
         for Refusal { key, message } in refused {
             if let Some(draft) = self.drafts.get_mut(&key) {
                 draft.wrong = Some(message);
@@ -531,15 +556,21 @@ impl SettingsDesk {
 }
 
 impl Draft {
+    /// Whether the server already has what this wants.
     fn is_settled(&self, now: &SettingView) -> bool {
-        match &self.to {
-            To::Unset => now.set.is_none() && now.origin != Origin::Set,
-            To::Value(value) | To::Typed(Some(value)) => {
-                // Of a secret the server only tells how it ends.
-                now.set.as_ref() == Some(value) || now.secret.is_some()
+        let value = match &self.to {
+            To::Unset => {
+                return now.set.is_none() && now.origin != Origin::Set;
             }
-            To::Typed(None) => false,
-        }
+            To::Value(value) | To::Typed(Some(value)) => value,
+            To::Typed(None) => return false,
+        };
+        let Some(secret) = &now.secret else {
+            return now.set.as_ref() == Some(value);
+        };
+        // Of a secret the server only tells how it ends, if it is long enough.
+        let end = secret.ends_with.as_deref();
+        end.is_some_and(|end| value.to_string().ends_with(end))
     }
 }
 
@@ -768,7 +799,9 @@ mod tests {
         assert_eq!(request.changes[1].value, text("5m"));
         assert_eq!(desk.apply(), None, "it is on its way");
 
-        desk.show(view(&[(EVERY, "5m".into())], 2));
+        desk.type_text("metadata.language", "de-DE".into());
+        let made = [(EVERY, "5m".into()), ("metadata.region", "DE".into())];
+        desk.applied(view(&made, 2));
         assert_eq!(desk.source(EVERY), "Set here");
         assert_eq!(desk.bar().unwrap().title, "1 change not applied yet");
         desk.discard(None);
@@ -868,11 +901,31 @@ mod tests {
         assert_eq!(desk.text(key), "");
         desk.type_text(key, "0123456789abcdef0123".into());
         assert!(desk.apply().is_some());
-        desk.show(view(&[(key, "0123456789abcdef0123".into())], 2));
+        desk.applied(view(&[(key, "0123456789abcdef0123".into())], 2));
         assert_eq!(desk.text(key), "");
         assert_eq!(desk.bar(), None);
         let secret = desk.setting(key).unwrap().secret.clone().unwrap();
         assert_eq!(secret.ends_with.as_deref(), Some("0123"));
+    }
+
+    #[test]
+    fn a_secret_stays_in_its_field_while_somebody_types_it() {
+        let mut desk = desk();
+        let key = TMDB_KEY.name();
+        // The server is asked again and again, and has another one.
+        let other = || view(&[(key, "fedcba9876543210fedc".into())], 1);
+        desk.show(other());
+        desk.type_text(key, "0123".into());
+        desk.show(other());
+        assert_eq!(desk.text(key), "0123");
+        // An answer from before the change says nothing about it.
+        let whole = "0123456789abcdef0123";
+        desk.type_text(key, whole.into());
+        assert!(desk.apply().is_some());
+        desk.show(other());
+        assert!(desk.is_sending() && desk.bar().is_some());
+        desk.applied(view(&[(key, whole.into())], 2));
+        assert_eq!((desk.text(key), desk.bar()), ("", None));
     }
 
     #[test]

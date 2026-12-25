@@ -470,7 +470,7 @@ impl Console {
     fn applied(&mut self, answer: Answer) -> Vec<Request> {
         match read::<SettingsView>(answer) {
             Ok(view) => {
-                self.settings.show(view);
+                self.settings.applied(view);
                 self.say("Applied".into(), false);
                 return self.look_again();
             }
