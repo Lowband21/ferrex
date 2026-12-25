@@ -10,7 +10,7 @@ use crate::infra::{
     app_state::AppState,
     author,
     config::store::{Author, ChangeError, Store},
-    errors::AppResult,
+    errors::{AppError, AppResult},
     log,
 };
 use described::describe;
@@ -220,6 +220,16 @@ async fn recorded(
     wanted: &[Change],
     make: impl FnOnce(&Store) -> Result<Checked, ChangeError>,
 ) -> AppResult<Result<Checked, ChangeError>> {
+    // Whoever has no account is a program with a key. An easier password would
+    // still let somebody in after the key was revoked.
+    let about_people = |one: &Change| {
+        one.key.split('.').next() == Some(catalog::sign_in::SECTION.id)
+    };
+    if author.account.is_none() && wanted.iter().any(about_people) {
+        return Err(AppError::forbidden(
+            "No key may change how people sign in. Sign in with an account",
+        ));
+    }
     let _alone = ALONE.lock().await;
     take_edits(state).await;
     let store = state.settings_store();

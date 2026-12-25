@@ -9,7 +9,7 @@ use console::{Console, data};
 use ferrex_console::{
     backup,
     connections::{self, Connections, Key, NewKey},
-    health,
+    health, people,
 };
 use ferrex_server::{
     handlers::users::{UserService, user_service::CreateUserParams},
@@ -141,11 +141,37 @@ async fn what_a_program_does_has_the_name_of_its_key(
     let who = (second.0, second.1.as_deref());
     assert_eq!(who, (None, Some("Nightly script (key)")), "no account");
 
-    let (status, why) = console
-        .ask(Method::POST, connections::KEYS, &made.key)
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(why, "No key may do this. Sign in with an account");
+    for path in [connections::KEYS, people::PEOPLE] {
+        let (status, why) = console.ask(Method::POST, path, &made.key).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(why, "No key may do this. Sign in with an account");
+    }
+    let easier = json!({"changes": [
+        {"key": "sign_in.everyone.length", "value": 1},
+    ]});
+    let request = console.server.put(wire::SETTINGS).json(&easier);
+    let refused = request.add_header("x-api-key", &made.key).await;
+    refused.assert_status(StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+/// Nobody would ever see a key whose answer is an error.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_key_that_cannot_be_recorded_is_not_made(pool: PgPool) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    sqlx::raw_sql(
+        "CREATE FUNCTION no_room() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
+         CREATE TRIGGER no_room BEFORE INSERT ON server_changes
+         FOR EACH ROW EXECUTE FUNCTION no_room();",
+    )
+    .execute(&pool)
+    .await?;
+    let wanted = json!({"name": "Homepage", "may": "look"});
+    let request = console.server.post(connections::KEYS).json(&wanted);
+    let answer = request.add_header("authorization", &console.bearer).await;
+    answer.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(console.keys().await, []);
     Ok(())
 }
 

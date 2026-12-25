@@ -80,7 +80,7 @@ pub enum May {
     Look,
     /// The same, and having libraries scanned.
     Scan,
-    /// What an administrator may do.
+    /// What an administrator may do, except about people.
     Everything,
     /// Something a newer server knows.
     #[serde(other)]
@@ -110,8 +110,9 @@ impl May {
             }
             Self::Scan => "Sees the same, and has libraries scanned",
             Self::Everything => {
-                "Does what an administrator may do, except make keys, \
-                 restore backups and erase the server"
+                "Does what an administrator may do, except change accounts \
+                 and how people sign in, make keys, restore backups and \
+                 erase the server"
             }
             Self::Unknown => "Update this app to see what it does",
         }

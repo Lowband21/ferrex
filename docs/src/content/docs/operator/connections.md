@@ -77,7 +77,7 @@ A dashboard, a script or any other program uses Ferrex with a key instead of an 
 | --- | --- |
 | Look | See whether the server is well, who is watching, what it works on and which libraries it has |
 | Look and scan | The same, and have libraries scanned |
-| Everything | What an administrator may do, except make keys, sign in on a device, restore a backup and erase the server |
+| Everything | What an administrator may do, except change accounts and how people sign in, make keys, restore a backup and erase the server |
 
 The program sends the key in the header `X-Api-Key`:
 

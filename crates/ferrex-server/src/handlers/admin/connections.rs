@@ -121,7 +121,8 @@ fn said(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// Makes a key for another program. The answer has it for the only time.
+/// Makes a key for another program. The answer has it for the only time, so
+/// there is no key without this answer.
 pub async fn make_key(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -132,14 +133,23 @@ pub async fn make_key(
         id: Some(user.id),
         name: user.display_name.clone(),
     };
-    let made = state.connections().make_key(&wanted, by)?;
-    info!(id = made.id, may = ?wanted.may, by = user.display_name, "made a key");
+    let all = state.connections();
+    let made = all.make_key(&wanted, by)?;
     let name = wanted.name.trim();
     let words = format!("Made the key {name}");
     let key = About::key(&made.id, name);
     let change = Change::new("connection.make_key", key, words)
         .after(json!({ "opens": wanted.may.title() }));
-    record(&state, &author, change).await?;
+    let recorded = author.record(state.postgres().pool(), change).await;
+    if recorded.is_err() {
+        // Nobody has seen it, and nobody could see it later.
+        all.revoke_key(&made.id)?;
+        return Err(AppError::internal(
+            "There is no new key, because it could not be recorded. The \
+             server's log says why",
+        ));
+    }
+    info!(id = made.id, may = ?wanted.may, by = user.display_name, "made a key");
     Ok((StatusCode::CREATED, Json(ApiResponse::success(made))).into_response())
 }
 

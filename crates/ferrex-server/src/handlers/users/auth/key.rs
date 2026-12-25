@@ -20,7 +20,7 @@ use chrono::Utc;
 use ferrex_console::{
     backup,
     connections::{KEY, KEYS, May},
-    health, jobs, machine,
+    health, jobs, machine, people,
 };
 use ferrex_core::{
     api::routes::v1::{
@@ -138,21 +138,19 @@ fn opens(may: May, method: &Method, route: &str) -> bool {
     match may {
         May::Look => looks,
         May::Scan => looks || scans,
-        May::Everything => administers(route),
+        May::Everything => administers(method, route),
         May::Unknown => false,
     }
 }
 
-fn administers(route: &str) -> bool {
+fn administers(method: &Method, route: &str) -> bool {
     // Whoever finds a key must not be able to make another one that nobody
-    // knows of, sign in on somebody's device, or erase the server. A backup
-    // brings the keys that were good when it was made, and one from elsewhere
-    // brings any. A stream would go on after the key was revoked.
+    // knows of, or erase the server. A backup brings the keys that were good
+    // when it was made, and one from elsewhere brings any. A stream would go
+    // on after the key was revoked.
     let closed = matches!(
         route,
         KEYS | KEY
-            | admin::sessions::REGISTER
-            | admin::sessions::REMOVE
             | admin::dev::RESET_DATABASE
             | backup::START_FROM_NOTHING
             | backup::RESTORE
@@ -164,21 +162,30 @@ fn administers(route: &str) -> bool {
         || matches!(
             route,
             catalog::LIBRARIES
-                | catalog::MANAGE
-                | catalog::MEMBERSHIP
                 | catalog::SCAN
                 | folders::INVENTORY
                 | folders::PROGRESS
                 | roles::LIST
                 | roles::PERMISSIONS
                 | roles::USER_PERMISSIONS
-                | roles::USER_ROLES
-                | roles::OVERRIDE_PERMISSION
                 | transcripts::REFRESH
                 | users::COLLECTION
-                | users::ITEM
         );
-    open && !closed
+    open && !closed && (method.is_safe() || !is_about_people(route))
+}
+
+/// Whether a route is about who gets in here, and what they may see and do.
+/// Programs may only read that. An account, a password or a right that
+/// somebody got with a key would still be there after it was revoked.
+fn is_about_people(route: &str) -> bool {
+    let below = [people::PEOPLE, admin::USERS, users::COLLECTION];
+    below.iter().any(|start| route.starts_with(start))
+        || matches!(
+            route,
+            admin::security::SETTINGS
+                | admin::sessions::REGISTER
+                | admin::sessions::REMOVE
+        )
 }
 
 fn refusal(may: May) -> &'static str {
@@ -208,6 +215,7 @@ mod tests {
         let every =
             |method: &M, route: &str| opens(May::Everything, method, route);
         let (get, post) = (&Method::GET, &Method::POST);
+        let (put, delete) = (&Method::PUT, &Method::DELETE);
 
         assert!(look(get, health::HEALTH) && every(get, health::HEALTH));
         assert!(!look(post, health::LOOK_AGAIN));
@@ -221,15 +229,30 @@ mod tests {
         for (method, change) in [
             (post, backup::BACKUPS),
             (post, libraries::COLLECTION),
-            (&Method::DELETE, libraries::ITEM),
-            (&Method::PUT, admin::USER_ROLES),
+            (delete, libraries::ITEM),
+            (put, wire::SETTINGS),
         ] {
             assert!(every(method, change), "{change}");
             assert!(!scan(method, change), "{change}");
         }
+        for route in [people::PEOPLE, admin::USERS, users::COLLECTION] {
+            assert!(every(get, route), "{route}");
+        }
         for (method, personal) in [
+            (post, people::PEOPLE),
+            (put, people::PERSON),
+            (post, people::SIGN_OUT),
+            (delete, people::DEVICE),
+            (put, admin::USER_ROLES),
+            (put, admin::USER_CONTENT_ACCESS),
+            (put, admin::security::SETTINGS),
+            (post, users::COLLECTION),
+            (put, roles::USER_ROLES),
+            (post, roles::OVERRIDE_PERMISSION),
+            (put, catalog::MEMBERSHIP),
+            (post, catalog::MANAGE),
             (post, KEYS),
-            (&Method::DELETE, KEY),
+            (delete, KEY),
             (post, admin::sessions::REGISTER),
             (post, admin::dev::RESET_DATABASE),
             (post, backup::START_FROM_NOTHING),
@@ -238,7 +261,7 @@ mod tests {
             (get, home::ROOT),
             (get, watch::STATE),
             (get, users::CURRENT),
-            (&Method::PUT, users::CHANGE_PASSWORD),
+            (put, users::CHANGE_PASSWORD),
             (post, stream::PLAYBACK),
             (get, ""),
         ] {
