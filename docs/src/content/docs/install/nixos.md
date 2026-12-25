@@ -59,3 +59,11 @@ sudo nixos-rebuild switch
 ## Back up
 
 Back up `/var/lib/ferrex`. Its folder `backups` holds the database as well.
+
+If Ferrex should put its backups on another disk, name the folder in the configuration, because the service may write nowhere else:
+
+```nix
+services.ferrex.settings.backup.folder = "/mnt/backup/ferrex";
+```
+
+Make the folder yourself and give it to the user `ferrex`.

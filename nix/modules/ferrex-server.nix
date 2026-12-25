@@ -23,6 +23,16 @@ let
       cp ${file} $out
     '';
 
+  # Folders that `settings` names for the server's own files.
+  named = folders: map toString
+    (lib.filter (folder: folder != null && folder != "") folders);
+  cacheFolders = named [
+    (cfg.settings.folders.cache or null)
+    (cfg.settings.folders.images or null)
+    (cfg.settings.folders.conversion or null)
+  ];
+  backupFolder = named [ (cfg.settings.backup.folder or null) ];
+
   baseEnvironment = {
     # Settings. Values from here are the base that the console can override,
     # except for those that `locked` names.
@@ -130,6 +140,11 @@ in
         someone changes in the console goes before them and survives a
         rebuild. The console shows where the two differ and copies its value
         out as Nix. They go before the older options of this module.
+
+        The server may write to the folders that `folders` and `backup` name
+        here. It makes missing ones, except for `backup.folder`: that one has
+        to exist and to belong to the server's user, so that no backup ends up
+        on the wrong disk while the right one is missing.
       '';
     };
 
@@ -477,10 +492,12 @@ in
       lib.optional (cfg.ctlPackage != null) cfg.ctlPackage;
 
     systemd.tmpfiles.rules = [
-      "d ${toString cfg.cacheDir} 0750 ${cfg.user} ${cfg.group} -"
-      "d ${toString cfg.cacheDir}/transcode 0750 ${cfg.user} ${cfg.group} -"
-      "d ${toString cfg.cacheDir}/thumbnails 0750 ${cfg.user} ${cfg.group} -"
-    ];
+      ''d "${toString cfg.cacheDir}" 0750 ${cfg.user} ${cfg.group} -''
+      ''d "${toString cfg.cacheDir}/transcode" 0750 ${cfg.user} ${cfg.group} -''
+      ''d "${toString cfg.cacheDir}/thumbnails" 0750 ${cfg.user} ${cfg.group} -''
+    ]
+    # One that is there already keeps its owner.
+    ++ map (folder: ''d "${folder}" :0750 :${cfg.user} :${cfg.group} -'') cacheFolders;
 
     # ── Secret generation service ────────────────────────────────────
 
@@ -604,10 +621,9 @@ in
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
-        ReadWritePaths = [
-          (toString cfg.cacheDir)
-          "/var/lib/ferrex"
-        ] ++ lib.optional (cfg.mediaRoot != null) (toString cfg.mediaRoot);
+        # The server starts without those that are missing, and tells it.
+        ReadWritePaths = [ "/var/lib/ferrex" ] ++ map (folder: ''"-${folder}"'')
+          (named [ cfg.cacheDir cfg.mediaRoot ] ++ cacheFolders ++ backupFolder);
         PrivateTmp = true;
       };
     };
