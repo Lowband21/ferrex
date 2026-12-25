@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::database::repository_ports::rbac::RbacRepository;
 use crate::domain::server_changes::{Author, Change, Target};
 use crate::domain::users::rbac::{
-    Permission, PermissionCategory, Role, UserPermissions,
+    Permission, PermissionCategory, PermissionException, Role, UserPermissions,
 };
 use crate::error::{MediaError, Result};
 
@@ -387,6 +387,63 @@ impl RbacRepository for PostgresRbacRepository {
             .with_account(Some(granted_by))
             .record(&mut *tx, change)
             .await?;
+        tx.commit().await?;
+
+        Ok(())
+    }
+
+    async fn get_permission_exceptions(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<PermissionException>> {
+        let exceptions = sqlx::query_as!(
+            PermissionException,
+            r#"
+            SELECT p.name AS permission, up.granted, up.reason
+            FROM user_permissions up
+            JOIN permissions p ON p.id = up.permission_id
+            WHERE up.user_id = $1
+            ORDER BY p.name
+            "#,
+            user_id
+        )
+        .fetch_all(&mut *self.acquire().await?)
+        .await?;
+
+        Ok(exceptions)
+    }
+
+    async fn remove_permission_exception(
+        &self,
+        user_id: Uuid,
+        permission: &str,
+        removed_by: Uuid,
+    ) -> Result<()> {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await?;
+        let removed = sqlx::query!(
+            r#"
+            DELETE FROM user_permissions up
+            USING permissions p
+            WHERE up.user_id = $1 AND p.id = up.permission_id AND p.name = $2
+            RETURNING up.granted, up.reason
+            "#,
+            user_id,
+            permission
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(was) = removed {
+            let user = Target::find_user(&mut *tx, user_id).await?;
+            let summary =
+                format!("Left {permission} to the roles of {}", user.name());
+            let change = Change::new("user.permission", user, summary)
+                .before(json!({permission: was.granted, "reason": was.reason}));
+            self.author
+                .with_account(Some(removed_by))
+                .record(&mut *tx, change)
+                .await?;
+        }
         tx.commit().await?;
 
         Ok(())

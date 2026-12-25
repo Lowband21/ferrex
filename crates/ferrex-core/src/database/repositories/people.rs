@@ -29,14 +29,33 @@ pub struct Device {
     pub platform: Option<String>,
     pub version: Option<String>,
     pub seen_at: DateTime<Utc>,
+    /// Where somebody signed in on it the last time, as far as that is known.
+    pub address: Option<String>,
 }
 
-/// A role or a library, by name.
+/// A permission that somebody has or lacks, whatever their roles say.
 #[derive(Debug, Clone)]
-pub struct Named {
+pub struct Exception {
+    pub account: Uuid,
+    pub permission: String,
+    pub granted: bool,
+    pub reason: Option<String>,
+    /// Who decided it, unless that account is gone.
+    pub decided_by: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Role {
     pub id: Uuid,
     pub name: String,
     pub help: Option<String>,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Library {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// All accounts by name.
@@ -76,11 +95,18 @@ pub async fn devices(pool: &PgPool) -> Result<Vec<Device>> {
     let devices = sqlx::query_as!(
         Device,
         r#"
-        SELECT id, user_id AS account, device_name AS name, platform,
-               app_version AS version, last_seen_at AS seen_at
-        FROM auth_device_sessions
-        WHERE revoked_at IS NULL
-        ORDER BY last_seen_at DESC, id
+        SELECT d.id, d.user_id AS account, d.device_name AS name, d.platform,
+               d.app_version AS version, d.last_seen_at AS seen_at,
+               (
+                   SELECT host(e.ip_address) FROM auth_events e
+                   WHERE e.device_session_id = d.id
+                     AND e.ip_address IS NOT NULL
+                   ORDER BY e.created_at DESC
+                   LIMIT 1
+               ) AS address
+        FROM auth_device_sessions d
+        WHERE d.revoked_at IS NULL
+        ORDER BY d.last_seen_at DESC, d.id
         "#
     )
     .fetch_all(pool)
@@ -88,11 +114,38 @@ pub async fn devices(pool: &PgPool) -> Result<Vec<Device>> {
     Ok(devices)
 }
 
+/// What was decided for single accounts.
+pub async fn exceptions(pool: &PgPool) -> Result<Vec<Exception>> {
+    let exceptions = sqlx::query_as!(
+        Exception,
+        r#"
+        SELECT up.user_id AS account, p.name AS permission, up.granted,
+               up.reason, u.display_name AS "decided_by?"
+        FROM user_permissions up
+        JOIN permissions p ON p.id = up.permission_id
+        LEFT JOIN users u ON u.id = up.granted_by
+        ORDER BY p.name
+        "#
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(exceptions)
+}
+
 /// What people can be here.
-pub async fn roles(pool: &PgPool) -> Result<Vec<Named>> {
+pub async fn roles(pool: &PgPool) -> Result<Vec<Role>> {
     let roles = sqlx::query_as!(
-        Named,
-        r#"SELECT id, name, description AS help FROM roles ORDER BY name"#
+        Role,
+        r#"
+        SELECT r.id, r.name, r.description AS help,
+               ARRAY(
+                   SELECT p.name::text FROM role_permissions rp
+                   JOIN permissions p ON p.id = rp.permission_id
+                   WHERE rp.role_id = r.id
+               ) AS "permissions!"
+        FROM roles r
+        ORDER BY r.name
+        "#
     )
     .fetch_all(pool)
     .await?;
@@ -101,11 +154,11 @@ pub async fn roles(pool: &PgPool) -> Result<Vec<Named>> {
 
 /// Libraries that an administrator can let people see, as far as `reader` may
 /// see them. A private one belongs to its owner, who invites people to it.
-pub async fn libraries(pool: &PgPool, reader: Uuid) -> Result<Vec<Named>> {
+pub async fn libraries(pool: &PgPool, reader: Uuid) -> Result<Vec<Library>> {
     let libraries = sqlx::query_as!(
-        Named,
+        Library,
         r#"
-        SELECT id, name, NULL::text AS help
+        SELECT id, name
         FROM libraries
         WHERE private_owner_id IS NULL
           AND ferrex.content_account_can_read_library($1, id)

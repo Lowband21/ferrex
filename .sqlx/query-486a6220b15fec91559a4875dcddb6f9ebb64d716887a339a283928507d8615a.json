@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT up.user_id AS account, p.name AS permission, up.granted,\n               up.reason, u.display_name AS \"decided_by?\"\n        FROM user_permissions up\n        JOIN permissions p ON p.id = up.permission_id\n        LEFT JOIN users u ON u.id = up.granted_by\n        ORDER BY p.name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "permission",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "granted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "decided_by?",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "486a6220b15fec91559a4875dcddb6f9ebb64d716887a339a283928507d8615a"
+}

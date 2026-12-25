@@ -10,8 +10,8 @@ pub mod domain;
 
 #[cfg(feature = "database")]
 pub use application::{
-    CreateUserCommand, DeleteUserCommand, ListUsersOptions, PaginatedUsers,
-    UpdateUserCommand, UserAdminError, UserAdminRecord,
+    AccountRights, CreateUserCommand, DeleteUserCommand, ListUsersOptions,
+    PaginatedUsers, UpdateUserCommand, UserAdminError, UserAdminRecord,
     UserAdministrationService,
 };
 pub use domain::*;

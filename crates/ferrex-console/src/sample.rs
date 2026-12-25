@@ -15,6 +15,7 @@ use crate::{
     log::{self, Level, Line, Page as LogPage},
     machine::{self, Lane, Measurements, Unit},
     people::{self, Account, Device, Library, People, Role},
+    rights::{self, Exception},
     viewing::{self, Counted, Day, History, Hour, Statistics, Viewing},
 };
 use chrono::DateTime;
@@ -436,11 +437,13 @@ fn day_after(after: u32) -> String {
 
 /// Four people, one of whom may not sign in any more.
 pub fn people() -> People {
-    let role = |id: u128, name: &str| Role {
+    let role = |id: u128, name: &str, rights: &[&str]| Role {
         id: Uuid::from_u128(id),
         name: name.into(),
         help: None,
+        rights: rights.iter().map(|right| (*right).into()).collect(),
     };
+    let watching = ["media:stream", "sync:create", "sync:join"];
     let library = |id: u128, name: &str| Library {
         id: Uuid::from_u128(id),
         name: name.into(),
@@ -451,6 +454,13 @@ pub fn people() -> People {
         platform: Some(platform.into()),
         version: Some("0.209.0".into()),
         seen_at: format!("2026-12-{day:02}T17:40:00Z"),
+        address: Some(format!("192.168.1.{}", 20 + id)),
+    };
+    let decided = |right: &str, allowed, reason: &str| Exception {
+        right: right.into(),
+        allowed,
+        reason: Some(reason.into()),
+        by: Some("Anna".into()),
     };
     let account = |id: u128, name: &str, role: u128, day: u32| Account {
         id: Uuid::from_u128(id),
@@ -463,6 +473,7 @@ pub fn people() -> People {
         roles: vec![Uuid::from_u128(role)],
         libraries: None,
         devices: Vec::new(),
+        exceptions: Vec::new(),
     };
     People {
         accounts: vec![
@@ -481,6 +492,10 @@ pub fn people() -> People {
             Account {
                 libraries: Some(vec![Uuid::from_u128(21)]),
                 devices: vec![device(4, "Tablet", "android", 22)],
+                exceptions: vec![
+                    decided("users:share_with", true, "Shares with Ben"),
+                    decided("sync:create", false, "Not on school days"),
+                ],
                 ..account(3, "Clara", 11, 22)
             },
             Account {
@@ -488,12 +503,17 @@ pub fn people() -> People {
                 ..account(4, "Guest", 11, 3)
             },
         ],
-        roles: vec![role(10, "admin"), role(11, "user")],
+        roles: vec![
+            role(10, "admin", &[]),
+            role(12, "guest", &watching[..1]),
+            role(11, "user", &watching),
+        ],
         libraries: vec![
             library(20, "Films"),
             library(21, "Children"),
             library(22, "Series"),
         ],
+        rights: rights::all(),
     }
 }
 

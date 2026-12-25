@@ -312,7 +312,7 @@ async fn each_administrative_route_asks_for_its_own_permission(
         (M::POST, v1::admin::playback::STOP.into(), TASKS),
         (M::GET, log::LOG.into(), LOGS),
         (M::GET, log::REPORT.into(), LOGS),
-        (M::GET, people::PEOPLE.into(), &["users:read"]),
+        (M::GET, people::PEOPLE.into(), ACCOUNTS),
         (M::POST, people::PEOPLE.into(), &["users:create"]),
         (
             M::PUT,

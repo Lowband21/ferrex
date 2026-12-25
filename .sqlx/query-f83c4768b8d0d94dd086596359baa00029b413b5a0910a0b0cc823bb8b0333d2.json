@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT p.name AS permission, up.granted, up.reason\n            FROM user_permissions up\n            JOIN permissions p ON p.id = up.permission_id\n            WHERE up.user_id = $1\n            ORDER BY p.name\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "permission",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "granted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "f83c4768b8d0d94dd086596359baa00029b413b5a0910a0b0cc823bb8b0333d2"
+}

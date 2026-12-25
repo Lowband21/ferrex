@@ -4,6 +4,7 @@
 use crate::{
     Facts, capital,
     clock::{Clock, many},
+    rights::{self, Exception, Right, Rights},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -27,6 +28,10 @@ pub struct People {
     pub roles: Vec<Role>,
     /// What they can be allowed to see.
     pub libraries: Vec<Library>,
+    /// What they can be allowed to do, in the order in which it is shown. An
+    /// older server does not tell.
+    #[serde(default)]
+    pub rights: Vec<Right>,
 }
 
 /// One account.
@@ -52,6 +57,9 @@ pub struct Account {
     pub libraries: Option<Vec<Uuid>>,
     /// Their devices, the last seen first.
     pub devices: Vec<Device>,
+    /// Rights that were decided for them alone.
+    #[serde(default)]
+    pub exceptions: Vec<Exception>,
 }
 
 /// A device that somebody uses.
@@ -67,6 +75,9 @@ pub struct Device {
     pub version: Option<String>,
     /// When it was here last.
     pub seen_at: String,
+    /// The address it signed in from the last time, if anybody knows.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 /// What somebody can be.
@@ -76,8 +87,11 @@ pub struct Role {
     pub id: Uuid,
     /// Its name, such as `admin`.
     pub name: String,
-    /// What it allows, in a sentence.
+    /// What it is for, in a sentence.
     pub help: Option<String>,
+    /// The names of the rights that come with it.
+    #[serde(default)]
+    pub rights: Vec<String>,
 }
 
 /// A library, by name.
@@ -106,6 +120,10 @@ pub struct Wanted {
     pub libraries: Option<Vec<Uuid>>,
     /// Whether they may sign in.
     pub active: bool,
+    /// Every right that is decided for them alone. Without a list, those that
+    /// are there stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exceptions: Option<Vec<Exception>>,
 }
 
 impl std::fmt::Debug for Wanted {
@@ -116,6 +134,7 @@ impl std::fmt::Debug for Wanted {
             .field("roles", &self.roles)
             .field("libraries", &self.libraries)
             .field("active", &self.active)
+            .field("exceptions", &self.exceptions)
             .finish_non_exhaustive()
     }
 }
@@ -196,7 +215,29 @@ impl Account {
     }
 }
 
+impl Device {
+    /// When it was here last, and with which version.
+    pub fn seen(&self, clock: &Clock) -> String {
+        let ago = clock.ago(&self.seen_at);
+        match &self.version {
+            Some(version) => format!("Seen {ago}, {version}"),
+            None => format!("Seen {ago}"),
+        }
+    }
+
+    /// Where from, if the server knows.
+    pub fn place(&self) -> Option<String> {
+        let address = self.address.as_ref();
+        address.map(|address| format!("Signed in from {address}"))
+    }
+}
+
 impl Role {
+    /// Whether nothing has to be allowed any more.
+    pub fn is_admin(&self) -> bool {
+        self.name == "admin"
+    }
+
     /// Its name for people.
     pub fn title(&self) -> String {
         match self.name.as_str() {
@@ -226,6 +267,10 @@ pub struct Draft {
     pub libraries: Option<BTreeSet<Uuid>>,
     /// Whether they may sign in.
     pub active: bool,
+    /// Rights that are decided for them alone.
+    pub exceptions: Vec<Exception>,
+    /// Those that were when somebody began.
+    known: Vec<Exception>,
     /// Why it was not saved.
     pub wrong: Option<String>,
     /// Whether it is on its way to the server.
@@ -258,6 +303,10 @@ pub enum Edit {
     Library(Uuid, bool),
     /// Lets them sign in, or not.
     Active(bool),
+    /// Allows or denies a right, or leaves it to their roles.
+    Right(String, Option<bool>),
+    /// Says why a right was allowed or denied.
+    Reason(String, String),
 }
 
 impl std::fmt::Debug for Edit {
@@ -280,6 +329,8 @@ impl Draft {
             roles: viewer.map(|role| role.id).into_iter().collect(),
             libraries: None,
             active: true,
+            exceptions: Vec::new(),
+            known: Vec::new(),
             wrong: None,
             sending: false,
         }
@@ -297,6 +348,8 @@ impl Draft {
             roles: one.roles.iter().copied().collect(),
             libraries: some.map(|some| some.iter().copied().collect()),
             active: one.active,
+            exceptions: one.exceptions.clone(),
+            known: one.exceptions.clone(),
             wrong: None,
             sending: false,
         }
@@ -334,7 +387,49 @@ impl Draft {
                 }
             }
             Edit::Active(active) => self.active = active,
+            Edit::Right(right, choice) => self.decide(right, choice),
+            Edit::Reason(right, reason) => {
+                let mut all = self.exceptions.iter_mut();
+                if let Some(one) = all.find(|one| one.right == right) {
+                    one.reason = Some(reason).filter(|why| !why.is_empty());
+                    one.by = None;
+                }
+            }
         }
+    }
+
+    fn decide(&mut self, right: String, choice: Option<bool>) {
+        let all = &mut self.exceptions;
+        let Some(allowed) = choice else {
+            all.retain(|one| one.right != right);
+            return;
+        };
+        // Whoever goes back to what it was finds the reason again.
+        let mut known = self.known.iter();
+        let known =
+            known.find(|one| one.right == right && one.allowed == allowed);
+        let new = Exception {
+            right,
+            allowed,
+            reason: None,
+            by: None,
+        };
+        let new = known.cloned().unwrap_or(new);
+        match all.iter_mut().find(|one| one.right == new.right) {
+            Some(one) if one.allowed == allowed => {}
+            Some(one) => *one = new,
+            None => all.push(new),
+        }
+    }
+
+    /// What they may do as it stands. A right stays in its place while
+    /// somebody decides about it.
+    pub fn rights<'a>(&'a self, all: &'a People) -> Rights<'a> {
+        let roles = all.roles.iter();
+        let roles: Vec<_> =
+            roles.filter(|role| self.roles.contains(&role.id)).collect();
+        let known = |name: &str| self.known.iter().any(|one| one.right == name);
+        Rights::of(&all.rights, &roles, &self.exceptions, known)
     }
 
     /// What to send, or what is still missing.
@@ -354,6 +449,11 @@ impl Draft {
             return Err("Choose at least one role");
         }
         let password = self.password.clone();
+        let decided = !rights::same(&self.exceptions, &self.known);
+        let exceptions = self.exceptions.iter().map(|one| Exception {
+            by: None,
+            ..one.clone()
+        });
         Ok(Wanted {
             username: new.then(|| self.username.trim().to_owned()),
             name: name.to_owned(),
@@ -364,6 +464,7 @@ impl Draft {
                 .as_ref()
                 .map(|some| some.iter().copied().collect()),
             active: self.active,
+            exceptions: decided.then(|| exceptions.collect()),
         })
     }
 }
@@ -387,6 +488,7 @@ mod tests {
             id: Uuid::from_u128(id),
             name: name.into(),
             help: None,
+            rights: vec!["media:stream".into()],
         }
     }
 
@@ -407,9 +509,11 @@ mod tests {
                 roles: vec![Uuid::from_u128(10)],
                 libraries: Some(vec![Uuid::from_u128(21)]),
                 devices: Vec::new(),
+                exceptions: Vec::new(),
             }],
             roles: vec![role(10, "admin"), role(11, "user")],
             libraries: vec![library(20, "Films"), library(21, "Series")],
+            rights: rights::all(),
         }
     }
 
@@ -466,5 +570,64 @@ mod tests {
         let wanted = draft.wanted().unwrap();
         assert_eq!((wanted.username, wanted.password), (None, None));
         assert_eq!(wanted.libraries, Some(vec![Uuid::from_u128(21)]));
+        assert_eq!(wanted.exceptions, None);
+    }
+
+    #[test]
+    fn a_right_is_only_sent_along_once_it_was_decided_anew() {
+        let (scan, play) = ("libraries:scan", "media:stream");
+        let known = Exception {
+            right: scan.into(),
+            allowed: true,
+            reason: Some("helps".into()),
+            by: Some("Clara".into()),
+        };
+        let mut all = all();
+        all.accounts[0].roles = vec![Uuid::from_u128(11)];
+        all.accounts[0].exceptions = vec![known.clone()];
+        let mut draft = Draft::of(&all.accounts[0]);
+        let decide = |draft: &mut Draft, right: &str, choice| {
+            draft.edit(Edit::Right(right.into(), choice));
+            draft.wanted().unwrap().exceptions
+        };
+        let sent = Exception {
+            by: None,
+            ..known.clone()
+        };
+
+        assert_eq!(decide(&mut draft, scan, None), Some(Vec::new()));
+        assert_eq!(decide(&mut draft, scan, Some(true)), None, "as it was");
+        assert_eq!(draft.exceptions, [known], "with who decided it, and why");
+        let denied = Exception {
+            allowed: false,
+            reason: None,
+            ..sent.clone()
+        };
+        assert_eq!(decide(&mut draft, scan, Some(false)), Some(vec![denied]));
+        decide(&mut draft, scan, Some(true));
+        decide(&mut draft, play, Some(false));
+        draft.edit(Edit::Reason(play.into(), "bed time".into()));
+        let wanted = draft.wanted().unwrap().exceptions.unwrap();
+        let bed_time = Exception {
+            right: play.into(),
+            allowed: false,
+            reason: Some("bed time".into()),
+            by: None,
+        };
+        assert_eq!(wanted, [sent, bed_time]);
+
+        // The rows do not jump while somebody chooses.
+        let rights = draft.rights(&all);
+        let on_top: Vec<_> = rights
+            .own
+            .iter()
+            .map(|one| one.right.name.as_str())
+            .collect();
+        assert_eq!(on_top, [scan]);
+        let watching = &rights.others[0].1;
+        assert_eq!(watching[0].choice(), Some(false));
+        assert_eq!(watching[0].why, "Denied: bed time");
+        draft.edit(Edit::Role(Uuid::from_u128(10), true));
+        assert!(draft.rights(&all).others.is_empty(), "nothing to choose");
     }
 }

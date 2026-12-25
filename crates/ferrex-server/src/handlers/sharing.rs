@@ -22,7 +22,7 @@ fn private<T>(value: T) -> PrivateJson<T> {
 }
 
 fn require_sharing(permissions: &UserPermissions) -> Result<(), AppError> {
-    if !permissions.has_permission(USERS_SHARE_WITH) {
+    if !permissions.allows(USERS_SHARE_WITH) {
         return Err(AppError::forbidden(
             "Permission to share with specific users is required",
         ));

@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT d.id, d.user_id AS account, d.device_name AS name, d.platform,\n               d.app_version AS version, d.last_seen_at AS seen_at,\n               (\n                   SELECT host(e.ip_address) FROM auth_events e\n                   WHERE e.device_session_id = d.id\n                     AND e.ip_address IS NOT NULL\n                   ORDER BY e.created_at DESC\n                   LIMIT 1\n               ) AS address\n        FROM auth_device_sessions d\n        WHERE d.revoked_at IS NULL\n        ORDER BY d.last_seen_at DESC, d.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "account",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "platform",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "version",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "seen_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "address",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "1d8b5d68ba719bcc3d08c069a758ab661145282c2645634c570269a597fa518b"
+}

@@ -85,6 +85,14 @@ pub struct UserPermissionOverride {
     pub reason: Option<String>,
 }
 
+/// A permission that somebody has or lacks, whatever their roles say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionException {
+    pub permission: String,
+    pub granted: bool,
+    pub reason: Option<String>,
+}
+
 /// Complete set of user permissions (computed from roles + overrides)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPermissions {

@@ -3,8 +3,9 @@
 use anyhow::Result;
 use axum::http::{Method, StatusCode};
 use console::Console;
-use ferrex_console::people::{
-    Account, DEVICE, PEOPLE, PERSON, People, SIGN_OUT, Wanted,
+use ferrex_console::{
+    people::{Account, DEVICE, PEOPLE, PERSON, People, SIGN_OUT, Wanted},
+    rights::Exception,
 };
 use ferrex_core::api::routes::v1;
 use serde_json::{Value, json};
@@ -121,6 +122,16 @@ fn ben(all: &People) -> Wanted {
         roles: vec![role(all, "user")],
         libraries: None,
         active: true,
+        exceptions: None,
+    }
+}
+
+fn decided(right: &str, allowed: bool, reason: Option<&str>) -> Exception {
+    Exception {
+        right: right.into(),
+        allowed,
+        reason: reason.map(Into::into),
+        by: None,
     }
 }
 
@@ -203,6 +214,7 @@ async fn an_account_is_added_changed_and_deleted(pool: PgPool) -> Result<()> {
         roles: vec![role(&all, "guest")],
         libraries: Some(vec![series]),
         active: true,
+        exceptions: None,
     };
     let done = console.ask(M::PUT, &path, json!(changed)).await;
     assert_eq!(done, (200, String::new()));
@@ -315,6 +327,8 @@ async fn somebody_is_signed_out_everywhere_or_on_one_device(
     ];
     let ben = console.account("ben").await;
     assert_eq!(ben.devices.len(), 2);
+    let address = ben.devices[0].address.as_deref();
+    assert_eq!(address, Some("127.0.0.1"));
     let start = recorded(&pool).await?.len();
 
     // The list has the device that was here last first.
@@ -372,6 +386,7 @@ async fn nobody_locks_themselves_or_everybody_out(pool: PgPool) -> Result<()> {
         roles: anna.roles.clone(),
         libraries: None,
         active: true,
+        exceptions: None,
     };
     let path = person(anna.id);
     let role_less = "You cannot take a role away from yourself";
@@ -448,6 +463,7 @@ async fn nobody_locks_themselves_or_everybody_out(pool: PgPool) -> Result<()> {
         roles: ben.roles.clone(),
         libraries: None,
         active: true,
+        exceptions: None,
     };
     for wanted in [
         Wanted {
@@ -484,6 +500,7 @@ async fn only_an_administrator_changes_an_administrator(
         roles: anna.roles.clone(),
         libraries: None,
         active: true,
+        exceptions: None,
     };
     let renamed = Wanted {
         name: "Boss".into(),
@@ -495,6 +512,11 @@ async fn only_an_administrator_changes_an_administrator(
     };
     let blind = Wanted {
         libraries: Some(vec![]),
+        ..as_she_is.clone()
+    };
+    let silent = decided("media:stream", false, None);
+    let silent = Wanted {
+        exceptions: Some(vec![silent]),
         ..as_she_is
     };
     let (path, id) = (person(anna.id), anna.id.to_string());
@@ -503,6 +525,7 @@ async fn only_an_administrator_changes_an_administrator(
         (M::PUT, path.clone(), json!(renamed)),
         (M::PUT, path.clone(), json!(off)),
         (M::PUT, path.clone(), json!(blind)),
+        (M::PUT, path.clone(), json!(silent)),
         (
             M::PUT,
             older(v1::admin::USER_ITEM),
@@ -642,6 +665,13 @@ async fn a_part_of_an_account_needs_its_own_permission(
         roles: vec![admin],
         ..other.clone()
     };
+    let decide = |right, allowed| Wanted {
+        exceptions: Some(vec![decided(right, allowed, None)]),
+        ..other.clone()
+    };
+    let scans = decide("libraries:scan", true);
+    let alone = decide("sync:join", false);
+    let together = decide("sync:join", true);
     let word = Wanted {
         password: Some("Another#456".into()),
         ..other.clone()
@@ -667,6 +697,16 @@ async fn a_part_of_an_account_needs_its_own_permission(
             &word,
             Err("Administrator role required to reset a password".into()),
         ),
+        (names, &alone, Err(need("users:manage_roles"))),
+        (rights, &alone, Ok(())),
+        (rights, &together, Ok(())),
+        (
+            rights,
+            &scans,
+            Err("You can only give rights that you have yourself, and \
+                 libraries:scan is not one of them"
+                .into()),
+        ),
     ] {
         let (status, said) =
             console.send(who, M::PUT, &path, json!(wanted)).await;
@@ -690,6 +730,13 @@ async fn a_part_of_an_account_needs_its_own_permission(
         ),
         (
             Wanted {
+                exceptions: scans.exceptions,
+                ..eve.clone()
+            },
+            403,
+        ),
+        (
+            Wanted {
                 libraries: Some(vec![]),
                 ..eve.clone()
             },
@@ -706,6 +753,149 @@ async fn a_part_of_an_account_needs_its_own_permission(
         let (status, said) =
             console.send(adder, M::POST, PEOPLE, json!(wanted)).await;
         assert_eq!(status, expected, "{said}");
+    }
+
+    // Nobody locks themselves out, or lifts what was decided about them.
+    let who = console.account("rights").await;
+    let herself = Wanted {
+        username: None,
+        name: who.name.clone(),
+        password: None,
+        exceptions: Some(vec![
+            decided("users:manage_roles", true, None),
+            decided("media:stream", false, None),
+        ]),
+        ..ben(&all)
+    };
+    let own = person(who.id);
+    let refused = console.send(rights, M::PUT, &own, json!(herself)).await;
+    let words = "You cannot take a right away from yourself";
+    assert_eq!(refused, (400, words.into()));
+    let done = console.ask(M::PUT, &own, json!(herself)).await;
+    assert_eq!(done, (200, String::new()), "an administrator may");
+    let lifted = Wanted {
+        exceptions: Some(vec![decided("users:manage_roles", true, None)]),
+        ..herself
+    };
+    let refused = console.send(rights, M::PUT, &own, json!(lifted)).await;
+    assert_eq!(refused.0, 403, "{}", refused.1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_right_is_decided_for_one_person_and_left_to_the_roles_again(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let all = console.people().await;
+    let list = console.server.get(v1::roles::PERMISSIONS);
+    let list = list.add_header("authorization", &console.bearer).await;
+    let list = list.json::<Value>()["data"].clone();
+    let mut offered: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["name"].as_str().unwrap().to_owned())
+        .collect();
+    let mut told: Vec<_> =
+        all.rights.iter().map(|right| right.name.clone()).collect();
+    offered.sort();
+    told.sort();
+    assert_eq!(told, offered, "there are words for each right");
+    let user = all.roles.iter().find(|role| role.name == "user").unwrap();
+    let mut usual = user.rights.clone();
+    usual.sort();
+    assert_eq!(usual, ["media:stream", "sync:create", "sync:join"]);
+
+    let scan = decided("libraries:scan", true, Some(" helps with the scans "));
+    let new = Wanted {
+        exceptions: Some(vec![scan]),
+        ..ben(&all)
+    };
+    let added = console.ask(M::POST, PEOPLE, json!(new)).await;
+    assert_eq!(added, (200, String::new()));
+    let account = console.account("ben").await;
+    let by = |exception: Exception| Exception {
+        by: Some("Anna".into()),
+        ..exception
+    };
+    let scan = decided("libraries:scan", true, Some("helps with the scans"));
+    assert_eq!(account.exceptions, [by(scan.clone())]);
+    let bearer = console.sign_in("ben", PASSWORD).await.unwrap();
+    let active = async || {
+        let request = console.server.get(v1::scan::ACTIVE);
+        let answer = request.add_header("authorization", &bearer).await;
+        answer.status_code().as_u16()
+    };
+    assert_eq!(active().await, 200, "it counts");
+
+    // An older console says nothing about rights, and loses none.
+    let path = person(account.id);
+    let as_he_is = Wanted {
+        username: None,
+        name: account.name.clone(),
+        password: None,
+        ..ben(&all)
+    };
+    let renamed = Wanted {
+        name: "Benjamin".into(),
+        ..as_he_is
+    };
+    let done = console.ask(M::PUT, &path, json!(renamed)).await;
+    assert_eq!(done, (200, String::new()));
+    assert_eq!(console.account("ben").await.exceptions, [by(scan.clone())]);
+
+    let start = recorded(&pool).await?.len();
+    let play = decided("media:stream", false, None);
+    for (exceptions, then) in [
+        (
+            vec![scan.clone(), play.clone()],
+            vec![by(scan), by(play.clone())],
+        ),
+        (vec![play.clone()], vec![by(play)]),
+        (vec![], vec![]),
+        (vec![], vec![]),
+    ] {
+        let wanted = Wanted {
+            exceptions: Some(exceptions),
+            ..renamed.clone()
+        };
+        let done = console.ask(M::PUT, &path, json!(wanted)).await;
+        assert_eq!(done, (200, String::new()));
+        assert_eq!(console.account("ben").await.exceptions, then);
+    }
+    assert_eq!(active().await, 403);
+    let rows = recorded(&pool).await?.split_off(start);
+    let told = rows.iter().map(|(action, words)| (&**action, &**words));
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [
+            ("user.permission", "Denied media:stream for ben"),
+            ("user.permission", "Left libraries:scan to the roles of ben"),
+            ("user.permission", "Left media:stream to the roles of ben"),
+        ]
+    );
+
+    let long = "a".repeat(201);
+    for (exception, words) in [
+        (
+            decided("media:delete", true, None),
+            "There is no right called media:delete",
+        ),
+        (
+            decided("users:read", true, Some(&long)),
+            "Give a shorter reason",
+        ),
+    ] {
+        let exceptions = Some(vec![exception]);
+        let wanted = Wanted {
+            exceptions,
+            ..renamed.clone()
+        };
+        let refused = console.ask(M::PUT, &path, json!(wanted)).await;
+        assert_eq!(refused, (400, words.into()));
     }
     Ok(())
 }

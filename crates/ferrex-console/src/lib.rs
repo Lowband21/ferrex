@@ -19,6 +19,7 @@ pub mod machine;
 pub mod page;
 pub mod people;
 pub mod question;
+pub mod rights;
 #[cfg(feature = "sample")]
 pub mod sample;
 pub mod settings;

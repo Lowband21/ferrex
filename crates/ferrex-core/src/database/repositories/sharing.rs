@@ -33,7 +33,7 @@ impl SharingRepository {
         Self {
             pool: pool.clone(),
             account: permissions.user_id,
-            can_share: permissions.has_permission(USERS_SHARE_WITH),
+            can_share: permissions.allows(USERS_SHARE_WITH),
         }
     }
 

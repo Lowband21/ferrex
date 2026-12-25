@@ -19,11 +19,16 @@ pub(super) fn needed(
     Some(match (method, route) {
         (
             &Method::GET,
-            admin::USERS
-            | admin::USER_SESSIONS
-            | admin::USER_CONTENT_ACCESS
-            | people::PEOPLE,
+            admin::USERS | admin::USER_SESSIONS | admin::USER_CONTENT_ACCESS,
         ) => &[USERS_READ],
+        // Nobody can look after accounts without seeing them.
+        (&Method::GET, people::PEOPLE) => &[
+            USERS_READ,
+            USERS_CREATE,
+            USERS_UPDATE,
+            USERS_DELETE,
+            USERS_MANAGE_ROLES,
+        ],
         (&Method::POST, admin::USERS | people::PEOPLE) => &[USERS_CREATE],
         (&Method::PUT, admin::USER_ITEM)
         | (&Method::DELETE, admin::REVOKE_SESSION | people::DEVICE)

@@ -2,16 +2,16 @@
 
 use ferrex_core::{
     application::rbac_bootstrap::RbacBootstrapService,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::PasswordChangeRequest,
         user::User,
         user_management::{
-            CreateUserCommand, DeleteUserCommand, ListUsersOptions,
-            PaginatedUsers, UpdateUserCommand, UserAdminError,
-            UserAdministrationService,
+            AccountRights, CreateUserCommand, DeleteUserCommand,
+            ListUsersOptions, PaginatedUsers, UpdateUserCommand,
+            UserAdminError, UserAdministrationService,
         },
     },
-    domain::{content_access::LibraryAccess, server_changes::Author},
 };
 use std::fmt;
 use tracing::info;
@@ -118,19 +118,19 @@ impl<'a> UserService<'a> {
         &self,
         params: CreateUserParams,
     ) -> AppResult<User> {
-        self.create_account(params, LibraryAccess::Everything).await
+        self.create_account(params, AccountRights::default()).await
     }
 
-    /// Creates an account that may see only some libraries from the start.
+    /// Creates an account with rights of its own from the start.
     pub async fn create_account(
         &self,
         params: CreateUserParams,
-        access: LibraryAccess,
+        rights: AccountRights,
     ) -> AppResult<User> {
         let command = Self::creation(params)?;
         let record = self
             .admin()
-            .create_account(command, access)
+            .create_account(command, rights)
             .await
             .map_err(map_admin_error)?;
 
@@ -174,15 +174,16 @@ impl<'a> UserService<'a> {
         user_id: Uuid,
         params: UpdateUserParams,
     ) -> AppResult<User> {
-        self.update_account(user_id, params, None).await
+        self.update_account(user_id, params, AccountRights::default())
+            .await
     }
 
-    /// Changes an account and the libraries it may see, or nothing at all.
+    /// Changes an account and its rights, or nothing at all.
     pub async fn update_account(
         &self,
         user_id: Uuid,
         params: UpdateUserParams,
-        access: Option<LibraryAccess>,
+        rights: AccountRights,
     ) -> AppResult<User> {
         let revokes_remote =
             params.password_change.is_some() || params.is_active == Some(false);
@@ -198,7 +199,7 @@ impl<'a> UserService<'a> {
 
         let record = self
             .admin()
-            .update_account(user_id, command, access)
+            .update_account(user_id, command, rights)
             .await
             .map_err(map_admin_error)?;
 

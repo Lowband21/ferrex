@@ -36,11 +36,9 @@ async fn viewer(state: &AppState, account: Uuid) -> Option<Viewer> {
         return None;
     }
     let rights = uow.rbac.get_user_permissions(account).await.ok()?;
-    let can_host = rights.has_permission(permissions::SYNC_CREATE);
-    let can_join = rights.has_permission(permissions::SYNC_JOIN);
-    if !rights.has_permission(permissions::MEDIA_STREAM)
-        || !(can_host || can_join)
-    {
+    let can_host = rights.allows(permissions::SYNC_CREATE);
+    let can_join = rights.allows(permissions::SYNC_JOIN);
+    if !rights.allows(permissions::MEDIA_STREAM) || !(can_host || can_join) {
         return None;
     }
     Some(Viewer {

@@ -13,9 +13,13 @@ use axum::{
     extract::{Path, State},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use ferrex_console::people::{Account, Device, Library, People, Role, Wanted};
+use ferrex_console::{
+    people::{Account, Device, Library, People, Role, Wanted},
+    rights::{self, Exception},
+};
 use ferrex_core::{
     api::types::ApiResponse,
+    application::rbac_bootstrap::is_offered,
     database::repositories::people as stored,
     domain::{
         content_access::LibraryAccess,
@@ -25,27 +29,33 @@ use ferrex_core::{
                 PasswordChangeActor, PasswordChangeRequest,
             },
             rbac::{
-                UserPermissions,
+                PermissionException, UserPermissions,
                 permissions::{USERS_MANAGE_ROLES, USERS_UPDATE},
                 roles::USER,
             },
             user::User,
+            user_management::AccountRights,
         },
     },
     types::LibraryId,
 };
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The list is asked for again afterwards, by those who may see it.
 type Done = AppResult<Json<ApiResponse<()>>>;
 
-/// Accounts with their roles, what they see and their devices.
+/// Nobody reads a longer reason.
+const LONGEST_REASON: usize = 200;
+
+/// Accounts with their roles and rights, what they see and their devices.
 pub async fn everybody(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<People>>> {
     let pool = state.postgres().pool().clone();
     let mut devices = stored::devices(&pool).await?;
+    let mut decided = exceptions(&pool).await?;
     let accounts = stored::accounts(&pool).await?;
     let accounts = accounts.into_iter().map(|one| {
         let theirs = devices.extract_if(.., |device| device.account == one.id);
@@ -55,7 +65,10 @@ pub async fn everybody(
             platform: device.platform,
             version: device.version,
             seen_at: written(device.seen_at),
+            address: device.address,
         });
+        let theirs = decided.extract_if(.., |(account, _)| *account == one.id);
+        let exceptions = theirs.map(|(_, exception)| exception);
         Account {
             you: one.id == user.id,
             id: one.id,
@@ -67,6 +80,7 @@ pub async fn everybody(
             roles: one.roles,
             libraries: (!one.everything).then_some(one.libraries),
             devices: devices.collect(),
+            exceptions: exceptions.collect(),
         }
     });
     let accounts = accounts.collect();
@@ -74,6 +88,11 @@ pub async fn everybody(
         id: one.id,
         name: one.name,
         help: one.help,
+        rights: one
+            .permissions
+            .into_iter()
+            .filter(|name| is_offered(name))
+            .collect(),
     });
     let libraries = stored::libraries(&pool, user.id).await?;
     let libraries = libraries.into_iter().map(|one| Library {
@@ -84,7 +103,24 @@ pub async fn everybody(
         accounts,
         roles: roles.collect(),
         libraries: libraries.collect(),
+        rights: rights::all(),
     })))
+}
+
+/// What was decided for single accounts, about rights that count.
+async fn exceptions(pool: &PgPool) -> AppResult<Vec<(Uuid, Exception)>> {
+    let all = stored::exceptions(pool).await?.into_iter();
+    let all = all.filter(|one| is_offered(&one.permission));
+    let all = all.map(|one| {
+        let exception = Exception {
+            right: one.permission,
+            allowed: one.granted,
+            reason: one.reason,
+            by: one.decided_by,
+        };
+        (one.account, exception)
+    });
+    Ok(all.collect())
 }
 
 /// Adds an account.
@@ -108,8 +144,13 @@ pub async fn add(
     let is_usual = |id: &Uuid| {
         roles.iter().any(|role| role.id == *id && role.name == USER)
     };
+    let decided = wanted.exceptions.map(checked).transpose()?;
+    let decided = decided.filter(|some| !some.is_empty());
     // Whoever may only add accounts adds ordinary ones.
-    if wanted.libraries.is_some() || !wanted.roles.iter().all(is_usual) {
+    if wanted.libraries.is_some()
+        || decided.is_some()
+        || !wanted.roles.iter().all(is_usual)
+    {
         ask_for(&permissions, USERS_MANAGE_ROLES)?;
     }
     let new = CreateUserParams {
@@ -121,9 +162,13 @@ pub async fn add(
         created_by: Some(user.id),
         ..Default::default()
     };
+    let rights = AccountRights {
+        libraries: Some(access(wanted.libraries)),
+        exceptions: decided.map(kept),
+    };
     UserService::new(&state)
         .by(author)
-        .create_account(new, access(wanted.libraries))
+        .create_account(new, rights)
         .await?;
     Ok(Json(ApiResponse::success(())))
 }
@@ -167,7 +212,12 @@ pub async fn change(
         (Some(some), Some(seen)) if same(some, seen) => None,
         _ => Some(access(wanted.libraries)),
     };
-    if roles.is_some() || access.is_some() {
+    let known = exceptions(postgres.pool()).await?.into_iter();
+    let known = known.filter(|(account, _)| *account == id);
+    let known: Vec<_> = known.map(|(_, exception)| exception).collect();
+    let decided = wanted.exceptions.map(checked).transpose()?;
+    let decided = decided.filter(|new| !rights::same(new, &known));
+    if roles.is_some() || access.is_some() || decided.is_some() {
         ask_for(&permissions, USERS_MANAGE_ROLES)?;
     }
     let change = UpdateUserParams {
@@ -178,9 +228,13 @@ pub async fn change(
         password_change: password,
         ..Default::default()
     };
+    let rights = AccountRights {
+        libraries: access,
+        exceptions: decided.map(kept),
+    };
     UserService::new(&state)
         .by(author)
-        .update_account(id, change, access)
+        .update_account(id, change, rights)
         .await?;
     Ok(Json(ApiResponse::success(())))
 }
@@ -238,6 +292,38 @@ fn some_role(roles: Vec<Uuid>) -> AppResult<Vec<Uuid>> {
         return Err(AppError::bad_request("Choose at least one role"));
     }
     Ok(roles)
+}
+
+/// Decisions about rights that there are, each with a reason that somebody
+/// reads, or none.
+fn checked(decided: Vec<Exception>) -> AppResult<Vec<Exception>> {
+    let decided = decided.into_iter().map(|one| {
+        if !is_offered(&one.right) {
+            let words = format!("There is no right called {}", one.right);
+            return Err(AppError::bad_request(words));
+        }
+        let reason = one.reason.map(|reason| reason.trim().to_owned());
+        let reason = reason.filter(|reason| !reason.is_empty());
+        let length = reason.as_ref().map(|reason| reason.chars().count());
+        if length > Some(LONGEST_REASON) {
+            return Err(AppError::bad_request("Give a shorter reason"));
+        }
+        Ok(Exception {
+            reason,
+            by: None,
+            ..one
+        })
+    });
+    decided.collect()
+}
+
+fn kept(decided: Vec<Exception>) -> Vec<PermissionException> {
+    let decided = decided.into_iter().map(|one| PermissionException {
+        permission: one.right,
+        granted: one.allowed,
+        reason: one.reason,
+    });
+    decided.collect()
 }
 
 fn access(libraries: Option<Vec<Uuid>>) -> LibraryAccess {

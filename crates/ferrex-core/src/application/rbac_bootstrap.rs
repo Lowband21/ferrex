@@ -120,7 +120,12 @@ const EXPECTED_BY_APPS: PermissionSeed = PermissionSeed {
 /// Whether people can be given this permission. Others from older servers
 /// stay valid where somebody has them, but control nothing.
 pub fn is_offered(name: &str) -> bool {
-    OFFERED.iter().any(|permission| permission.name == name)
+    offered().any(|offered| offered == name)
+}
+
+/// The names of all permissions that people can be given.
+pub fn offered() -> impl Iterator<Item = &'static str> {
+    OFFERED.iter().map(|permission| permission.name)
 }
 
 pub struct RbacBootstrapService {

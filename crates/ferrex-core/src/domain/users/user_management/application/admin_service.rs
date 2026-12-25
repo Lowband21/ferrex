@@ -1,5 +1,6 @@
 #![cfg(feature = "database")]
 
+use crate::application::rbac_bootstrap::{is_offered, offered};
 use crate::database::repositories::{
     channels::PostgresChannelRepository,
     content_access::PostgresContentAccessRepository,
@@ -33,7 +34,9 @@ use crate::domain::users::auth::{
     AuthCrypto,
     domain::services::{AuthenticationError, AuthenticationService},
 };
-use crate::domain::users::rbac::Role;
+use crate::domain::users::rbac::{
+    PermissionException, Role, UserPermissions, roles,
+};
 use crate::domain::users::user::User;
 use crate::error::{MediaError, Result as CoreResult};
 use crate::types::LibraryId;
@@ -114,8 +117,10 @@ impl UserAdministrationService {
         service.users = Arc::new(PostgresUsersRepository::with_connection(
             connection.clone(),
         ));
-        service.rbac =
-            Arc::new(PostgresRbacRepository::with_connection(connection));
+        service.rbac = Arc::new(
+            PostgresRbacRepository::with_connection(connection)
+                .by(self.author.clone()),
+        );
         service.auth = Arc::new(self.auth.in_transaction(tx.clone()));
         Ok((service, tx))
     }
@@ -135,15 +140,14 @@ impl UserAdministrationService {
         &self,
         command: CreateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        self.create_account(command, LibraryAccess::Everything)
-            .await
+        self.create_account(command, AccountRights::default()).await
     }
 
-    /// Creates an account that may see only some libraries from the start.
+    /// Creates an account with rights of its own from the start.
     pub async fn create_account(
         &self,
         command: CreateUserCommand,
-        access: LibraryAccess,
+        rights: AccountRights,
     ) -> Result<UserAdminRecord, UserAdminError> {
         let creator = command.created_by;
         let author = self.author.with_account(creator);
@@ -151,10 +155,10 @@ impl UserAdministrationService {
         let record = service.create_user_inner(command).await?;
         let (user, mut after) =
             (&record.user, account(&record.user, &record.roles));
+        let by = creator.unwrap_or(user.id);
         let mut named = Vec::new();
-        if access != LibraryAccess::Everything {
-            let creator = creator.unwrap_or(user.id);
-            let seen = Self::see(&tx, user.id, creator, &access).await?;
+        if let Some(access @ LibraryAccess::Only(_)) = &rights.libraries {
+            let seen = Self::see(&tx, user.id, by, access).await?;
             if let Some(Change {
                 after: Some(seen),
                 libraries,
@@ -173,6 +177,21 @@ impl UserAdministrationService {
         .after(after)
         .naming(named.into_iter().map(LibraryId));
         Self::record(&tx, &author, change).await?;
+
+        // Whoever may add accounts may add ordinary ones.
+        let ordinary = record.roles.iter().all(|role| role.name == roles::USER);
+        let was = match ordinary {
+            true => service.rbac.get_user_permissions(user.id).await?,
+            false => UserPermissions::default(),
+        };
+        if let Some(exceptions) = rights.exceptions {
+            service.set_exceptions(user.id, by, exceptions).await?;
+        }
+        if let Some(creator) = creator {
+            let editor = service.rbac.get_user_permissions(creator).await?;
+            let is = service.rbac.get_user_permissions(user.id).await?;
+            Self::check_rights(&editor, &was, &is)?;
+        }
         Self::commit(tx).await?;
         Ok(record)
     }
@@ -205,33 +224,99 @@ impl UserAdministrationService {
         user_id: Uuid,
         command: UpdateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        self.update_account(user_id, command, None).await
+        self.update_account(user_id, command, AccountRights::default())
+            .await
     }
 
-    /// Changes an account and the libraries it may see, or nothing at all.
+    /// Changes an account and its rights, or nothing at all.
     pub async fn update_account(
         &self,
         user_id: Uuid,
         command: UpdateUserCommand,
-        access: Option<LibraryAccess>,
+        rights: AccountRights,
     ) -> Result<UserAdminRecord, UserAdminError> {
         let editor = command.updated_by;
         let author = self.author.with_account(Some(editor));
         let deactivating = command.is_active == Some(false);
         let (service, tx) = self.begin_operation(Some(user_id)).await?;
         service.protect_administrators(user_id, editor).await?;
+        let own = service.rbac.get_user_permissions(editor).await?;
+        let was = service.rbac.get_user_permissions(user_id).await?;
         let (record, change) =
             service.update_user_inner(user_id, command).await?;
         if deactivating {
             self.leave_channels(&tx, user_id).await?;
         }
         Self::record(&tx, &author, change).await?;
-        if let Some(access) = &access {
+        if let Some(access) = &rights.libraries {
             let change = Self::see(&tx, user_id, editor, access).await?;
             Self::record(&tx, &author, change).await?;
         }
+        if let Some(exceptions) = rights.exceptions {
+            service.set_exceptions(user_id, editor, exceptions).await?;
+        }
+        let is = service.rbac.get_user_permissions(user_id).await?;
+        Self::check_rights(&own, &was, &is)?;
         Self::commit(tx).await?;
         Ok(record)
+    }
+
+    /// Allows and denies single permissions, and leaves the others to the
+    /// roles. What an older server knew and this one does not offer stays.
+    async fn set_exceptions(
+        &self,
+        user_id: Uuid,
+        by: Uuid,
+        wanted: Vec<PermissionException>,
+    ) -> Result<(), UserAdminError> {
+        let was = self.rbac.get_permission_exceptions(user_id).await?;
+        for old in was.iter().filter(|old| is_offered(&old.permission)) {
+            if wanted.iter().all(|new| new.permission != old.permission) {
+                self.rbac
+                    .remove_permission_exception(user_id, &old.permission, by)
+                    .await?;
+            }
+        }
+        for new in wanted.into_iter().filter(|new| !was.contains(new)) {
+            let PermissionException {
+                permission,
+                granted,
+                reason,
+            } = new;
+            self.rbac
+                .override_user_permission(
+                    user_id,
+                    &permission,
+                    granted,
+                    by,
+                    reason,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Nobody gives what they do not have, or takes something from themselves.
+    fn check_rights(
+        editor: &UserPermissions,
+        was: &UserPermissions,
+        is: &UserPermissions,
+    ) -> Result<(), UserAdminError> {
+        let gains = |right: &&str| is.allows(right) && !was.allows(right);
+        let mut gained = offered().filter(gains);
+        if let Some(right) = gained.find(|right| !editor.allows(right)) {
+            return Err(UserAdminError::PermissionDenied(format!(
+                "You can only give rights that you have yourself, and \
+                 {right} is not one of them"
+            )));
+        }
+        let loses = |right: &str| was.allows(right) && !is.allows(right);
+        if editor.user_id == is.user_id && offered().any(loses) {
+            return Err(UserAdminError::Validation(
+                "You cannot take a right away from yourself".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Signs somebody out on all of their devices.
@@ -1047,6 +1132,14 @@ impl Default for CreateUserCommand {
             created_by: None,
         }
     }
+}
+
+/// What an account may see and do besides what its roles say. Whatever is left
+/// out stays as it is.
+#[derive(Debug, Clone, Default)]
+pub struct AccountRights {
+    pub libraries: Option<LibraryAccess>,
+    pub exceptions: Option<Vec<PermissionException>>,
 }
 
 #[derive(Debug, Clone, Default)]

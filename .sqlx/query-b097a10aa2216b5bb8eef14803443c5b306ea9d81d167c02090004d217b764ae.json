@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            DELETE FROM user_permissions up\n            USING permissions p\n            WHERE up.user_id = $1 AND p.id = up.permission_id AND p.name = $2\n            RETURNING up.granted, up.reason\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "granted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "reason",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "b097a10aa2216b5bb8eef14803443c5b306ea9d81d167c02090004d217b764ae"
+}

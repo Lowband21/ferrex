@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::domain::users::rbac::{
-    Permission, PermissionCategory, Role, UserPermissions,
+    Permission, PermissionCategory, PermissionException, Role, UserPermissions,
 };
 use crate::error::Result;
 
@@ -38,6 +38,17 @@ pub trait RbacRepository: Send + Sync {
         granted: bool,
         granted_by: Uuid,
         reason: Option<String>,
+    ) -> Result<()>;
+    async fn get_permission_exceptions(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<PermissionException>>;
+    /// Leaves a permission to the roles again.
+    async fn remove_permission_exception(
+        &self,
+        user_id: Uuid,
+        permission: &str,
+        removed_by: Uuid,
     ) -> Result<()>;
 
     async fn get_admin_count(
