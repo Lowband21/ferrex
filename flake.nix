@@ -374,17 +374,17 @@
             overrideVendorGitCheckout = pinnedGitCheckout;
           };
 
-          # Another machine may order the Mac's build. The Mac takes files from it that
-          # say what they hold, or that carry a signature it trusts. A crate that came
-          # from somebody's cache does neither. So the Mac's crates have names of their
-          # own, which no cache knows, and come from crates.io. One build unpacks them
-          # all: a build for each took five seconds, a thousand times.
-          darwinCrates =
+          # The Mac may have evicted its copy of the unpacked registry while
+          # the workstation still has it. The remote builder only accepts
+          # authenticated inputs. Give it the Cargo.lock-verified archives
+          # directly and keep the patched Git checkouts in Crane.
+          darwinRegistry =
             let
-              crates = builtins.filter
+              lock = builtins.fromTOML (builtins.readFile ./Cargo.lock);
+              crates = builtins.partition
                 (package: (package.source or "") == "registry+https://github.com/rust-lang/crates.io-index")
-                (builtins.fromTOML (builtins.readFile ./Cargo.lock)).package;
-              unpack = package:
+                lock.package;
+              entry = package:
                 let
                   name = "${package.name}-${package.version}";
                   crate = import <nix/fetchurl.nix> {
@@ -393,16 +393,12 @@
                     sha256 = package.checksum;
                   };
                 in
-                ''
-                  mkdir "$out/${name}"
-                  tar -xzf ${crate} -C "$out/${name}" --strip-components=1 --no-same-owner
-                  echo '{"files":{},"package":"${package.checksum}"}' > "$out/${name}/.cargo-checksum.json"
-                '';
+                "${name} ${package.checksum} ${crate}\n";
             in
-            pkgsPlayer.runCommand "ferrex-darwin-crates" { } ''
-              mkdir "$out"
-              ${nixpkgs.lib.concatMapStrings unpack crates}
-            '';
+            {
+              manifest = nixpkgs.lib.concatMapStrings entry crates.right;
+              otherSources = lock // { package = crates.wrong; };
+            };
 
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
           vulkanPlayerRuntime = makePlayerRuntimeEnv {
@@ -425,14 +421,12 @@
               (builtins.hashFile "sha256" winitWaylandZeroConfigureResizePatch
                 == winitWaylandZeroConfigureResizePatchSha256)
               "Ferrex's winit Wayland zero-configure resize patch hash drifted";
-            craneLibPlayer.vendorCargoDeps {
+            craneLibPlayer.vendorCargoDeps ({
               inherit src;
 
               overrideVendorCargoPackage =
                 package: checkout:
-                if pkgsPlayer.stdenv.hostPlatform.isDarwin then
-                  "${darwinCrates}/${package.name}-${package.version}"
-                else if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
+                if pkgsPlayer.stdenv.hostPlatform.isLinux && package.name == "winit" then
                   assert nixpkgs.lib.assertMsg
                     (package.version == winitVersion)
                     "Ferrex's winit Wayland resize patch base version no longer matches Cargo.lock";
@@ -504,7 +498,9 @@
                   })
                 else
                   pinnedGitCheckout packages checkout;
-            };
+            } // nixpkgs.lib.optionalAttrs pkgsPlayer.stdenv.hostPlatform.isDarwin {
+              cargoLockParsed = darwinRegistry.otherSources;
+            });
 
           # Take the same iced and winit patches as Windows dev builds (nix/windows/iced.nix).
           windowsPlayerCargoVendorDir = craneLibPlayer.vendorCargoDeps {
@@ -805,6 +801,27 @@
             pname = "ferrex-player-vulkan-composited";
             version = workspaceVersion;
             cargoVendorDir = vulkanPlayerCargoVendorDir;
+            passAsFile = [ "crateManifest" ];
+            crateManifest = darwinRegistry.manifest;
+            preConfigure = ''
+              registry="$NIX_BUILD_TOP/ferrex-crates"
+              mkdir -p "$registry" .cargo
+              while read -r name checksum archive; do
+                dir="$registry/$name"
+                mkdir "$dir"
+                tar -xzf "$archive" -C "$dir" --strip-components=1 --no-same-owner
+                test -s "$dir/Cargo.toml"
+                printf '{"files":{},"package":"%s"}\n' "$checksum" > "$dir/.cargo-checksum.json"
+              done < "$crateManifestPath"
+              cat >>.cargo/config.toml <<EOF
+
+              [source.crates-io]
+              replace-with = "ferrex-crates"
+
+              [source.ferrex-crates]
+              directory = "$registry"
+              EOF
+            '';
             cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
             nativeBuildInputs = [
               pkgsPlayer.pkg-config
@@ -820,7 +837,26 @@
             SQLX_OFFLINE = "true";
             LIBCLANG_PATH = "${libclangPlayer.lib}/lib";
           };
-          darwinPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (darwinPlayerArgs // {
+          # Assemble the dependency workspace on the builder too. The stub
+          # files are plain Nix inputs. Convert the manifests there with
+          # the Nixpkgs converter in one build, without a transfer per crate.
+          darwinDummySrc = (craneLibPlayer.mkDummySrc.override {
+            pkgsBuildBuild = pkgsPlayer.pkgsBuildBuild // { writeText = builtins.toFile; };
+            writeTOML = _: table: builtins.toFile "Cargo.json" (builtins.toJSON table);
+          }) {
+            inherit src;
+            cargoLock = ./Cargo.lock;
+            extraDummyScript = ''
+              while IFS= read -r -d "" manifest; do
+                ${pkgsPlayer.remarshal}/bin/remarshal -if json -of toml -i "$manifest" -o "$manifest.toml"
+                mv "$manifest.toml" "$manifest"
+              done < <(find "$out" -type f -name Cargo.toml -print0)
+            '';
+          };
+          darwinDepsOnly = args: craneLibPlayer.buildDepsOnly (
+            (builtins.removeAttrs args [ "src" ]) // { dummySrc = darwinDummySrc; }
+          );
+          darwinPlayerCargoArtifacts = darwinDepsOnly (darwinPlayerArgs // {
             pname = "ferrex-player-vulkan-composited-deps";
             doCheck = false;
           });
@@ -837,7 +873,7 @@
             CARGO_PROFILE_DEV_DEBUG = "0";
             cargoExtraArgs = "--locked ${darwinPlaybackTestArgs} ${darwinAppTestArgs}";
           };
-          darwinTestArtifacts = craneLibPlayer.buildDepsOnly (darwinTestArgs // {
+          darwinTestArtifacts = darwinDepsOnly (darwinTestArgs // {
             pname = "ferrex-player-vulkan-test-deps";
           });
           darwinPlayerTests = suffix: checks: craneLibPlayer.mkCargoDerivation (darwinTestArgs // {
