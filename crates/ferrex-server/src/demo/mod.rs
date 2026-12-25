@@ -343,8 +343,8 @@ impl DemoCoordinator {
                 continue;
             }
 
-            let library = demo::library_from_plan(plan);
-            unit_of_work
+            let mut library = demo::library_from_plan(plan);
+            library.id = unit_of_work
                 .libraries
                 .create_library(library.clone())
                 .await

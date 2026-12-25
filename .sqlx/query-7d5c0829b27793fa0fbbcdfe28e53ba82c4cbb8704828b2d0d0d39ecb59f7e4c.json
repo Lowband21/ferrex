@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO known_titles (kind, key, id) VALUES ('library', $1, $2)\n         ON CONFLICT (kind, key) DO UPDATE\n         SET id = EXCLUDED.id, since = EXCLUDED.since",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7d5c0829b27793fa0fbbcdfe28e53ba82c4cbb8704828b2d0d0d39ecb59f7e4c"
+}

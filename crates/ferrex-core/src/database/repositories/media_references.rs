@@ -6,7 +6,7 @@ use crate::{
         },
         repository_ports::media_references::{
             ARCHIVE_FORMAT_REVISION, ArchiveKey, ArchivePublication,
-            MediaReferencesRepository, MovieBatchManifestRecord,
+            CatalogKey, MediaReferencesRepository, MovieBatchManifestRecord,
             MovieBatchVersionRecord, PublishedArchive,
             SeriesBundleVersionRecord, TvReferenceOrphanCleanup,
         },
@@ -960,6 +960,10 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
             .load_episode_references_bulk(rows)
             .await
     }
+    async fn id_for(&self, key: CatalogKey<'_>) -> Result<Uuid> {
+        super::known_titles::id_for(&self.pool, key).await
+    }
+
     async fn store_movie_reference(
         &self,
         movie: &MovieReference,

@@ -1,5 +1,6 @@
 //! Questions before something that cannot be taken back.
 
+use crate::libraries::REMEMBERED_DAYS;
 use ferrex_api_types::api::types::playback::WatchingKey;
 use uuid::Uuid;
 
@@ -133,16 +134,18 @@ impl Question {
             Self::RemoveDevice { .. } => {
                 "It asks for the password when somebody uses it again.".into()
             }
-            Self::RemoveLibrary { .. } => {
+            Self::RemoveLibrary { .. } => format!(
                 "Your files stay where they are. Ferrex forgets all it knows \
-                 about them, and where people stopped watching."
-                    .into()
-            }
+                 about them. If you add the same folders again within \
+                 {REMEMBERED_DAYS} days, people find their places, \
+                 collections and channels as they left them."
+            ),
             Self::ResetLibrary { .. } => {
                 "Your files and the library's settings stay. Ferrex forgets \
-                 all it knows about the files, and where people stopped \
-                 watching films, and finds everything again. That can take \
-                 hours."
+                 all it knows about the files and finds everything again. \
+                 That can take hours, and what plays from it now stops. \
+                 People's places, collections and channels come back with \
+                 the titles."
                     .into()
             }
             Self::RemoveBackup { .. } => {

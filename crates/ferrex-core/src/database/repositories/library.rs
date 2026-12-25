@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::known_titles;
 use crate::{
     database::repository_ports::library::LibraryRepository,
     domain::server_changes::{Author, Change, Target},
@@ -155,7 +156,7 @@ fn settings(library: &Library) -> Value {
 
 #[async_trait]
 impl LibraryRepository for PostgresLibraryRepository {
-    async fn create_library(&self, library: Library) -> Result<LibraryId> {
+    async fn create_library(&self, mut library: Library) -> Result<LibraryId> {
         let paths: Vec<String> = library
             .paths
             .iter()
@@ -163,6 +164,9 @@ impl LibraryRepository for PostgresLibraryRepository {
             .collect();
 
         let library_type = Self::encode_type(library.library_type);
+        let known =
+            known_titles::library_id(self.pool(), library_type, &paths).await?;
+        library.id = known.unwrap_or(library.id);
         let mut tx = self.pool().begin().await?;
 
         sqlx::query!(
@@ -366,6 +370,8 @@ impl LibraryRepository for PostgresLibraryRepository {
 
     async fn delete_library(&self, id: LibraryId) -> Result<()> {
         let mut tx = self.pool().begin().await?;
+        // Takes the locks in the order that everybody keeps to.
+        known_titles::remember_library(&mut tx, id).await?;
         let library = sqlx::query!(
             "SELECT name FROM libraries WHERE id = $1 FOR UPDATE",
             id.as_uuid()

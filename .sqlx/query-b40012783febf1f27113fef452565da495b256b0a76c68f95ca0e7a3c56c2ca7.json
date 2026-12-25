@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT library_type, paths FROM libraries WHERE id = $1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_type",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "paths",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "b40012783febf1f27113fef452565da495b256b0a76c68f95ca0e7a3c56c2ca7"
+}

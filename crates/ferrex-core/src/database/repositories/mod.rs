@@ -12,6 +12,7 @@ mod global_watch_projection;
 pub mod images;
 pub mod indices;
 pub mod intelligence;
+pub mod known_titles;
 pub mod lab;
 pub mod library;
 pub mod library_facts;

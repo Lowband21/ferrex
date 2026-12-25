@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE content_access_server SET corpus_revision = corpus_revision + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5c8cee2dfe301558e6880ac9317ff8098b168998411960b979b0d57b32b8330e"
+}

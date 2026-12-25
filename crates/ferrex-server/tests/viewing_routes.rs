@@ -4,10 +4,17 @@ use anyhow::Result;
 use axum::http::StatusCode;
 use chrono::Utc;
 use console::Console;
-use ferrex_console::viewing::{self, History, Statistics};
-use ferrex_core::database::repositories::{
-    playbacks::Viewer,
-    viewings::{Seen, Viewings},
+use ferrex_console::{
+    libraries::REMEMBERED_DAYS,
+    viewing::{self, History, Statistics},
+};
+use ferrex_core::{
+    database::repositories::{
+        known_titles,
+        playbacks::Viewer,
+        viewings::{Seen, Viewings},
+    },
+    types::LibraryId,
 };
 use ferrex_server::infra::upkeep::clean;
 use sqlx::PgPool;
@@ -169,17 +176,32 @@ async fn what_was_watched_is_listed_and_added_up(pool: PgPool) -> Result<()> {
     let hours: f64 = sums.by_hour.iter().map(|hour| hour.seconds).sum();
     assert_eq!(hours, whole + 40.0);
 
-    // Scanning a library from the start keeps what was watched there.
-    let start_over = "WITH gone AS (DELETE FROM libraries RETURNING *) \
-         INSERT INTO libraries(id, name, library_type, paths) \
-         SELECT id, name, library_type, paths FROM gone";
+    // Scanning a library from the start keeps what was watched there. So
+    // does deleting it, for as long as it can come back.
     let pool = &story.pool;
-    sqlx::query(start_over).execute(pool).await?;
+    let own_folder =
+        "UPDATE libraries SET paths = ARRAY[name::text] RETURNING id";
+    let ids: Vec<Uuid> = sqlx::query_scalar(own_folder).fetch_all(pool).await?;
+    for id in &ids {
+        let mut one = pool.acquire().await?;
+        assert!(known_titles::start_over(&mut one, LibraryId(*id)).await?);
+    }
     assert_eq!(clean(pool, Utc::now(), 0).await?, "Nothing to remove");
     let same: History = console.get(viewing::HISTORY).await;
     assert_eq!(titles(&same), titles(&all));
-    sqlx::query("DELETE FROM libraries").execute(pool).await?;
-    assert_eq!(clean(pool, Utc::now(), 0).await?, "Removed 3 viewings");
+    let libraries = console.state.unit_of_work().libraries.clone();
+    for id in ids {
+        libraries.delete_library(LibraryId(id)).await?;
+    }
+    assert_eq!(clean(pool, Utc::now(), 0).await?, "Nothing to remove");
+    sqlx::query(
+        "UPDATE known_titles SET since = since - make_interval(days => $1)",
+    )
+    .bind(REMEMBERED_DAYS as i32 + 1)
+    .execute(pool)
+    .await?;
+    let said = clean(pool, Utc::now(), 0).await?;
+    assert!(said.ends_with(" old title ids, 3 viewings"), "{said}");
 
     for path in [viewing::HISTORY, viewing::STATISTICS] {
         let request = server.get(path);

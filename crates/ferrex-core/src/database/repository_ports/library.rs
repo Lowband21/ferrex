@@ -11,7 +11,9 @@ use crate::types::library::Library;
 /// must not leak infra types into domain/application layers.
 #[async_trait]
 pub trait LibraryRepository: Send + Sync {
-    /// Create a library and return its identifier.
+    /// Create a library and return its identifier. That is another one than
+    /// asked for if a library with the same folders was deleted lately: it is
+    /// the same library then, and people find in it what they left.
     async fn create_library(&self, library: Library) -> Result<LibraryId>;
 
     /// Fetch a library by id.

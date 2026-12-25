@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.id AS \"id!\" FROM known_titles k\n         WHERE k.kind = $1 AND k.key = $2\n           AND NOT EXISTS (SELECT 1 FROM libraries l WHERE l.id = k.id)\n           AND NOT EXISTS (SELECT 1 FROM media_files f WHERE f.id = k.id)\n           AND NOT EXISTS (\n               SELECT 1 FROM content_media_libraries t WHERE t.id = k.id\n           )",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c127c3cfcacaa23ac0ef9936db8b2217dba80ea49330956ff0dd457d793c91f1"
+}

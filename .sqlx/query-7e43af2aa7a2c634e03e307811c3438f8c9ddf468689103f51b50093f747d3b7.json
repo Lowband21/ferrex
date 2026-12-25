@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM known_titles WHERE (kind, key) IN (\n                 SELECT kind, key FROM known_titles WHERE since < $1 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e43af2aa7a2c634e03e307811c3438f8c9ddf468689103f51b50093f747d3b7"
+}

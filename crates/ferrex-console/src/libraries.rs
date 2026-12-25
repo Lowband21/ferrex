@@ -18,6 +18,9 @@ pub const SCAN: &str = "/api/v1/admin/libraries/{id}/scan";
 pub const RESET: &str = "/api/v1/admin/libraries/{id}/reset";
 /// The folders in a folder of the server. `?in=` names it.
 pub const FOLDERS: &str = "/api/v1/admin/folders";
+/// A deleted library that is added again within so many days is the same one
+/// for everybody.
+pub const REMEMBERED_DAYS: u32 = 30;
 
 /// Every library, and the disks they are on.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

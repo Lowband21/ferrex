@@ -169,8 +169,23 @@ async fn only_what_nobody_needs_is_removed(pool: PgPool) -> Result<()> {
         .await?;
     }
 
+    for days in [31, 29] {
+        sqlx::query(
+            "INSERT INTO known_titles (kind, key, id, since) \
+             VALUES ('movie', $1, uuidv7(), \
+                     now() - make_interval(days => $2))",
+        )
+        .bind(format!("a film from {days} days ago"))
+        .bind(days)
+        .execute(&pool)
+        .await?;
+    }
+
     let said = clean(&pool, Utc::now(), 0).await?;
-    assert_eq!(said, "Removed 1 finished job, 1 expired sign-in");
+    assert_eq!(
+        said,
+        "Removed 1 finished job, 1 expired sign-in, 1 old title id"
+    );
     let left: Vec<_> = states(&pool)
         .await?
         .into_iter()

@@ -5,7 +5,7 @@
 
 use crate::infra::{app_state::AppState, regular::Task};
 use chrono::{DateTime, Utc};
-use ferrex_console::clock::many;
+use ferrex_console::{clock::many, libraries::REMEMBERED_DAYS};
 use ferrex_settings::catalog::history;
 use sqlx::{PgPool, postgres::PgQueryResult};
 use std::time::Duration;
@@ -146,17 +146,33 @@ pub async fn clean(
     });
     tell(entries.await?, "old sign-in record", "old sign-in records");
 
+    // What nobody has brought back by now stays away.
+    let ids = steps(|| {
+        sqlx::query!(
+            "DELETE FROM known_titles WHERE (kind, key) IN (
+                 SELECT kind, key FROM known_titles WHERE since < $1 LIMIT $2
+             )",
+            days(REMEMBERED_DAYS.into()),
+            STEP,
+        )
+        .execute(pool)
+    });
+    tell(ids.await?, "old title id", "old title ids");
+
     // Nobody can say any more who may know of what was watched in a library
-    // that is gone.
+    // that is gone for good.
     let before = (keep > 0).then(|| days(keep.into()));
     let viewings = steps(|| {
         sqlx::query!(
             "DELETE FROM playback_history WHERE id IN (
                  SELECT h.id FROM playback_history h
                  WHERE h.ended_at < $1
-                    OR NOT EXISTS (
+                    OR (NOT EXISTS (
                        SELECT 1 FROM libraries l WHERE l.id = h.library_id
-                    )
+                    ) AND NOT EXISTS (
+                       SELECT 1 FROM known_titles k
+                       WHERE k.kind = 'library' AND k.id = h.library_id
+                    ))
                  LIMIT $2
              )",
             before,

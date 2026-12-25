@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use ferrex_model::MediaID;
+use uuid::Uuid;
 
 use crate::{
     error::Result,
@@ -82,6 +83,59 @@ pub struct PublishedArchive {
     pub bytes: Vec<u8>,
 }
 
+/// What a title or a file is found by again when a scan comes across it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogKey<'a> {
+    Movie {
+        library: LibraryId,
+        tmdb_id: u64,
+    },
+    Series {
+        library: LibraryId,
+        tmdb_id: u64,
+    },
+    Season {
+        series: SeriesID,
+        number: u16,
+    },
+    Episode {
+        series: SeriesID,
+        season: u16,
+        number: u16,
+    },
+    File(&'a str),
+}
+impl CatalogKey<'_> {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Movie { .. } => "movie",
+            Self::Series { .. } => "series",
+            Self::Season { .. } => "season",
+            Self::Episode { .. } => "episode",
+            Self::File(_) => "file",
+        }
+    }
+    pub fn storage_key(self) -> String {
+        match self {
+            Self::Movie { library, tmdb_id }
+            | Self::Series { library, tmdb_id } => {
+                format!("{}:{tmdb_id}", library.to_uuid())
+            }
+            Self::Season { series, number } => {
+                format!("{}:{number}", series.to_uuid())
+            }
+            Self::Episode {
+                series,
+                season,
+                number,
+            } => {
+                format!("{}:{season}:{number}", series.to_uuid())
+            }
+            Self::File(path) => path.to_owned(),
+        }
+    }
+}
+
 /// Repository port for media references in the catalog context.
 ///
 /// Focuses on lightweight references (Movie/Series/Season/Episode) used by
@@ -156,6 +210,12 @@ pub trait MediaReferencesRepository: Send + Sync {
         ))
     }
     // Store operations
+    /// The id to store a title or file under: the one that it has, the one
+    /// that it had before its library was started over or deleted, or a new
+    /// one. A scan asks before it stores pictures, because they are found by
+    /// the id of their title.
+    async fn id_for(&self, key: CatalogKey<'_>) -> Result<Uuid>;
+
     /// Store/refresh a movie reference and return the canonical reference id.
     ///
     /// Important: this may differ from the passed `movie.id` when the DB

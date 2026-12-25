@@ -25,8 +25,9 @@ use super::tmdb_match::{
 
 use crate::{
     database::repository_ports::{
-        images::VarInput, media_files::MediaFilesWritePort,
-        media_references::MediaReferencesRepository,
+        images::VarInput,
+        media_files::MediaFilesWritePort,
+        media_references::{CatalogKey, MediaReferencesRepository},
     },
     domain::media::tv_parser::{EpisodeAddress, TvParser},
     error::{MediaError, Result},
@@ -2736,7 +2737,11 @@ impl TmdbMetadataActor {
             }
         };
 
-        let movie_id = MovieID::new();
+        let key = CatalogKey::Movie {
+            library: library_id,
+            tmdb_id,
+        };
+        let movie_id = MovieID(self.media_refs.id_for(key).await?);
 
         let mut media_file = MediaFile::new_with_policy(
             MediaID::Movie(movie_id),
@@ -2744,6 +2749,8 @@ impl TmdbMetadataActor {
             library_id,
             allow_zero_length,
         )?;
+        media_file.id =
+            self.media_refs.id_for(CatalogKey::File(path_norm)).await?;
         if let Some(meta) = metadata {
             media_file.media_file_metadata = Some(meta.clone());
         }
@@ -3371,7 +3378,11 @@ impl TmdbMetadataActor {
             Some(details.homepage.clone())
         };
 
-        let series_id = SeriesID::new();
+        let key = CatalogKey::Series {
+            library: library_id,
+            tmdb_id,
+        };
+        let series_id = SeriesID(self.media_refs.id_for(key).await?);
 
         let mut primary_poster_iid: Option<Uuid> = None;
         let mut primary_backdrop_iid: Option<Uuid> = None;
@@ -3555,8 +3566,12 @@ impl TmdbMetadataActor {
                 if reason.starts_with(SEASON_NOT_FOUND_PREFIX) => {}
             Err(error) => return Err(error),
         }
+        let key = CatalogKey::Season {
+            series: series.id,
+            number: 0,
+        };
         let mut season = SeasonReference {
-            id: SeasonID::new(),
+            id: SeasonID(self.media_refs.id_for(key).await?),
             library_id: series.library_id,
             series_id: series.id,
             tmdb_series_id: series.tmdb_id,
@@ -3645,7 +3660,11 @@ impl TmdbMetadataActor {
         season_number: u16,
         season_details: TmdbSeason,
     ) -> Result<SeasonReference> {
-        let season_id = SeasonID::new();
+        let key = CatalogKey::Season {
+            series: series_ref.id,
+            number: season_number,
+        };
+        let season_id = SeasonID(self.media_refs.id_for(key).await?);
 
         let poster_path = season_details.inner.poster_path.clone();
         let primary_poster_iid = if let Some(path) = poster_path
@@ -3747,7 +3766,12 @@ impl TmdbMetadataActor {
             }
         };
 
-        let episode_id = EpisodeID::new();
+        let key = CatalogKey::Episode {
+            series: series_ref.id,
+            season: season_ref.season_number.value(),
+            number: info.episode_number,
+        };
+        let episode_id = EpisodeID(self.media_refs.id_for(key).await?);
 
         let mut media_file = MediaFile::new_with_policy(
             MediaID::Episode(episode_id),
@@ -3755,6 +3779,8 @@ impl TmdbMetadataActor {
             command.analyzed.library_id,
             allow_zero_length,
         )?;
+        let key = CatalogKey::File(&command.analyzed.path_norm);
+        media_file.id = self.media_refs.id_for(key).await?;
 
         if let Some(meta) = metadata.clone() {
             media_file.media_file_metadata = Some(meta);

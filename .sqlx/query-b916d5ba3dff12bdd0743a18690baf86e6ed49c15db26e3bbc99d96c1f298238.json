@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM playback_history WHERE id IN (\n                 SELECT h.id FROM playback_history h\n                 WHERE h.ended_at < $1\n                    OR (NOT EXISTS (\n                       SELECT 1 FROM libraries l WHERE l.id = h.library_id\n                    ) AND NOT EXISTS (\n                       SELECT 1 FROM known_titles k\n                       WHERE k.kind = 'library' AND k.id = h.library_id\n                    ))\n                 LIMIT $2\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b916d5ba3dff12bdd0743a18690baf86e6ed49c15db26e3bbc99d96c1f298238"
+}
