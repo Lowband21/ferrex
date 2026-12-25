@@ -12,6 +12,9 @@ use ferrex_core::{
     domain::scan::orchestration::LibraryActorConfig,
     types::{LibraryId, LibraryReference},
 };
+use ferrex_server::infra::scan::scan_manager::ScanControlError::{
+    ScanNotFound, ScanTerminal,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
@@ -149,10 +152,13 @@ impl Scanned {
     #[allow(unused)]
     pub async fn scan(&self) -> Result<()> {
         let scans = self.console.state.scan_control();
-        // The last one may still wait for pictures.
+        // The last one may still wait for pictures, or end by itself right now.
         for scan in scans.active_scans().await {
             let ended = scans.cancel_scan(scan.library_id, &scan.scan_id);
-            ended.await.map_err(|error| anyhow!(error.message()))?;
+            match ended.await {
+                Ok(_) | Err(ScanNotFound | ScanTerminal) => {}
+                Err(error) => bail!(error.message()),
+            }
         }
         for library in &self.libraries {
             let library = LibraryId(*library);
