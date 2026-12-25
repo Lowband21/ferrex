@@ -356,6 +356,16 @@ def visit(page, server, pictures, engine):
     expect(dialog).to_have_count(0)
     assert len(server.changes) == before, "Escape is not a yes"
     expect(page.get_by_role("button", name="Stop", exact=True)).to_be_focused()
+    # Neither is the key that led to the question, if somebody still holds it.
+    page.keyboard.down("Enter")
+    expect(dialog.get_by_role("button", name="Stop")).to_be_focused()
+    page.keyboard.down("Enter")
+    page.wait_for_timeout(200)
+    page.keyboard.up("Enter")
+    expect(dialog).to_be_visible()
+    assert len(server.changes) == before, "a held key is not a yes"
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     page.get_by_role("tab", name="Statistics").click()
     expect(page.get_by_text("Hours of the week")).to_be_visible()
     keep("statistics")

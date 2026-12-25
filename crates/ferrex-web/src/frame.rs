@@ -226,6 +226,10 @@ fn question(bench: Bench) -> Element {
                 if event.key() == Key::Escape {
                     bench.act(Message::No);
                 }
+                // Whoever still holds the key that led here has not said yes.
+                if event.key() == Key::Enter && event.is_auto_repeating() {
+                    event.prevent_default();
+                }
             },
             div {
                 class: "dialog",
