@@ -106,6 +106,16 @@ pub struct Counted {
     pub times: u64,
 }
 
+impl Viewing {
+    /// The title, with the episode of a series.
+    pub fn name(&self) -> String {
+        match &self.episode {
+            Some(episode) => format!("{} {episode}", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
 /// `4 minutes`, `3 h 20 min` or `124 hours`.
 pub fn length(seconds: f64) -> String {
     let minutes = (seconds.max(0.0) / 60.0).round() as u64;

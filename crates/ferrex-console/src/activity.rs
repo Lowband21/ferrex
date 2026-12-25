@@ -1,11 +1,84 @@
 //! Who is watching, in words.
 
 use crate::{
+    Facts,
     clock::{many, position},
     machine::scaled,
 };
-use ferrex_api_types::api::types::playback::{PlaybackActivity, Watching};
+use ferrex_api_types::api::{
+    routes::v1::images,
+    types::playback::{PlaybackActivity, PlaybackCoverage, Watching},
+};
 use ferrex_model::playback::plan::ReasonKind;
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// `Nobody is watching` or `3 people are watching`.
+pub fn summary(activity: &PlaybackActivity) -> String {
+    let people = activity.watching.iter().map(|one| one.user.as_str());
+    match people.collect::<BTreeSet<_>>().len() {
+        0 => "Nobody is watching".into(),
+        1 => "One person is watching".into(),
+        many => format!("{many} people are watching"),
+    }
+}
+
+/// What there is to know about a stream.
+pub fn facts(one: &Watching) -> Facts {
+    let on = one.device.clone().unwrap_or_else(|| "Unknown".into());
+    let speed = one.speed.map(|speed| format!("{speed:.1} times playback"));
+    let known = [
+        ("Person", Some(one.user.clone())),
+        ("Device", Some(on)),
+        ("Plays", Some(one.plays.clone())),
+        ("Position", place(one)),
+        ("Sends", rate(one)),
+        ("Converts", speed),
+    ];
+    let known = known.into_iter();
+    known
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
+}
+
+/// `No film is being converted` or `3 films are being converted`.
+pub fn converting(activity: &PlaybackActivity) -> String {
+    match activity.conversions {
+        0 => "No film is being converted".into(),
+        1 => "One film is being converted".into(),
+        films => format!("{films} films are being converted"),
+    }
+}
+
+/// How many files a device gets in which way, the best first.
+pub fn ways(known: &PlaybackCoverage) -> Vec<(&'static str, u32)> {
+    let ways = [
+        ("As it is", known.original + known.repackaged),
+        ("Sound converted", known.audio_converted),
+        ("Picture converted", known.video_converted),
+        ("Not at all", known.unplayable),
+    ];
+    ways.into_iter().filter(|(_, files)| *files > 0).collect()
+}
+
+/// What keeps files from being sent to a device as they are, and how many.
+pub fn hindrances(known: &PlaybackCoverage) -> Vec<(String, u32)> {
+    let all = known.reasons.iter().map(|one| {
+        let what = reason(one.kind);
+        let words = match &one.detail {
+            Some(detail) => format!("{what}: {detail}"),
+            None => what.to_owned(),
+        };
+        (words, one.files)
+    });
+    all.collect()
+}
+
+/// Where the wide picture behind a stream is.
+pub fn picture(id: Uuid) -> String {
+    let path = images::IID_ITEM.replace("{iid}", &id.to_string());
+    format!("{path}?wide=true")
+}
 
 /// `Anna · Living room`, or just the name on a device without one.
 pub fn who(one: &Watching) -> String {
@@ -150,6 +223,17 @@ mod tests {
         assert_eq!(sign(Some("Bravia TV"), Some("android")), "tv");
         assert_eq!(sign(Some("Pixel 9"), Some("android")), "smartphone");
         assert_eq!(going_out(&activity(0, 0)).unwrap(), "76 Mb/s going out");
+    }
+
+    #[test]
+    fn one_person_with_two_screens_is_one_person() {
+        let mut now = activity(0, 0);
+        assert_eq!(summary(&now), "One person is watching");
+        now.watching[1].user = "Ben".into();
+        assert_eq!(summary(&now), "2 people are watching");
+        let known = facts(&now.watching[1]);
+        assert_eq!(known[0], ("Person", "Ben".to_owned()));
+        assert!(known.iter().all(|(name, _)| *name != "Converts"));
     }
 
     #[test]

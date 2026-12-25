@@ -1,0 +1,522 @@
+//! A household to try a console with: a server on which people watch, work
+//! fails and backups are made.
+
+use crate::{
+    ask::Ask,
+    backup::{self, Backup, Backups, Holds, Why},
+    clock::Clock,
+    desk::Message,
+    health::{self, Health, Need, Remedy, Weight},
+    jobs::{self, Failure, Jobs, Regular, Which, Work},
+    log::{self, Level, Line, Page as LogPage},
+    machine::{self, Lane, Measurements, Unit},
+    viewing::{self, Counted, Day, History, Hour, Statistics, Viewing},
+};
+use chrono::DateTime;
+use ferrex_api_types::api::{
+    routes::v1::admin::playback,
+    types::playback::{
+        ConversionLimits, ConverterStatus, CoverageReason, PlaybackActivity,
+        PlaybackCoverage, PlaybackDevice, UnplayableFile, Watching,
+        WatchingKey,
+    },
+};
+use ferrex_model::playback::plan::ReasonKind;
+use ferrex_settings::{
+    Declared, Layer, Settings, Value, catalog,
+    wire::{self, HistoryEntry, SettingsView},
+};
+use serde::Serialize;
+use std::f32::consts::TAU;
+use uuid::Uuid;
+
+/// Friday, 25 December 2026, 19:58 in a place one hour ahead of UTC.
+pub const NOW: i64 = 1_798_225_080_000;
+
+/// The settings of a server whose machine declares some of them, with
+/// others set in the console.
+pub fn settings(set: &[(&str, Value)]) -> SettingsView {
+    let mut declared = Declared {
+        by: "NixOS".into(),
+        ..Declared::default()
+    };
+    let known = |key: &str| catalog::find(key).expect("a setting");
+    for (key, value) in [
+        ("scanning.watch.mode", Value::from("timer")),
+        ("scanning.watch.every", Value::from("2m")),
+        ("folders.media", Value::from("/mnt/media")),
+    ] {
+        declared.layer.set(known(key), Some(value));
+    }
+    declared.locked.insert("folders.media");
+    let mut layer = Layer::default();
+    layer.set(
+        known("metadata.tmdb_key"),
+        Some(Value::from("0123456789abcdef0123456789abcdef")),
+    );
+    for (key, value) in set {
+        layer.set(known(key), Some(value.clone()));
+    }
+    let settings = Settings::new(declared, layer);
+    SettingsView::new(&settings, &settings, 7, vec![], "/var/lib/ferrex".into())
+}
+
+/// The stream with this number.
+pub fn key(number: u128) -> WatchingKey {
+    WatchingKey {
+        user: Uuid::from_u128(number),
+        device: Some(Uuid::from_u128(number)),
+        file: Uuid::from_u128(number),
+    }
+}
+
+/// Three people watch.
+pub fn activity() -> PlaybackActivity {
+    let one = |number: u128, user: &str, device: &str, title: &str| Watching {
+        key: Some(key(number)),
+        media: Some(Uuid::from_u128(number)),
+        backdrop: Some(Uuid::from_u128(number)),
+        user: user.into(),
+        device: Some(device.into()),
+        platform: Some("android-tv".into()),
+        title: title.into(),
+        position: Some(4_350.0),
+        duration: Some(7_020.0),
+        plays: "Original".into(),
+        converted: false,
+        why: None,
+        speed: None,
+        bit_rate: Some(38_000_000),
+    };
+    PlaybackActivity {
+        watching: vec![
+            one(1, "Anna", "Living room", "Arrival"),
+            Watching {
+                platform: Some("android".into()),
+                position: Some(2_900.0),
+                plays: "1080p, HDR kept".into(),
+                converted: true,
+                why: Some("The connection carries 18 Mb/s".into()),
+                speed: Some(2.4),
+                bit_rate: Some(12_000_000),
+                ..one(2, "Ben", "Pixel 9", "Spirited Away")
+            },
+            Watching {
+                platform: Some("linux".into()),
+                position: Some(380.0),
+                plays: "Sound converted".into(),
+                why: Some("TrueHD cannot be played there".into()),
+                bit_rate: Some(24_000_000),
+                ..one(3, "Clara", "Study", "The Truman Show")
+            },
+        ],
+        conversions: 1,
+        room: 4,
+        converters: vec![ConverterStatus {
+            name: "Intel UHD 630".into(),
+            about: String::new(),
+            works: true,
+            state: "in use".into(),
+            films: 1,
+        }],
+        testing: false,
+        limits: ConversionLimits::default(),
+    }
+}
+
+/// Two things need somebody.
+pub fn health() -> Health {
+    Health {
+        version: "0.208.0".into(),
+        started_at: "2026-12-21T09:00:00Z".into(),
+        needs: vec![
+            Need {
+                key: "folder:/mnt/media/series-2".into(),
+                weight: Weight::Attention,
+                since: "2026-12-25T18:42:00Z".into(),
+                title: "A folder of Series does not answer".into(),
+                detail: "/mnt/media/series-2 cannot be scanned. Its titles \
+                         stay in the library for now, but they do not play."
+                    .into(),
+                remedy: Some(Remedy::LookAgain),
+            },
+            Need {
+                key: "backup:failed".into(),
+                weight: Weight::Attention,
+                since: "2026-12-24T03:00:00Z".into(),
+                title: "The last backup could not be made".into(),
+                detail: "The disk is full. The server tries again in an hour."
+                    .into(),
+                remedy: Some(Remedy::OpenSetting {
+                    key: "backup.folder".into(),
+                }),
+            },
+        ],
+    }
+}
+
+/// Fifteen minutes of a machine that has work to do.
+pub fn machine() -> Measurements {
+    let wave = |at: usize, turns: f32, low: f32, high: f32| {
+        let x = at as f32 / 450.0;
+        let slow = (x * turns * TAU).sin() * 0.5 + 0.5;
+        let quick = (x * turns * 7.3 * TAU).sin() * 0.12;
+        low + (high - low) * (slow + quick).clamp(0.0, 1.0)
+    };
+    let lane = |id: &str, title: &str, unit, most, turns, low, high| Lane {
+        id: id.into(),
+        title: title.into(),
+        unit,
+        most,
+        values: (0..450).map(|at| wave(at, turns, low, high)).collect(),
+        own: None,
+    };
+    let gigabytes = |count: f32| count * (1_u64 << 30) as f32;
+    let all = f64::from(gigabytes(10.0));
+    let (low, high) = (gigabytes(4.8), gigabytes(5.4));
+    Measurements {
+        last: 450,
+        started_at: "2026-12-21T09:00:00Z".into(),
+        every_ms: 2_000,
+        lanes: vec![
+            lane(
+                "processor",
+                "Processor",
+                Unit::Percent,
+                None,
+                3.0,
+                9.0,
+                41.0,
+            ),
+            lane("memory", "Memory", Unit::Bytes, Some(all), 1.0, low, high),
+            lane(
+                "graphics:0",
+                "Graphics",
+                Unit::Percent,
+                None,
+                4.0,
+                12.0,
+                52.0,
+            ),
+            lane("disk", "Disk", Unit::BytesPerSecond, None, 6.0, 2e6, 91e6),
+            lane(
+                "sending",
+                "Sending",
+                Unit::BitsPerSecond,
+                None,
+                2.0,
+                30e6,
+                96e6,
+            ),
+        ],
+    }
+}
+
+/// A few minutes of the log.
+pub fn log() -> LogPage {
+    let said = [
+        (
+            Level::Info,
+            "scan",
+            "Films: 12 folders changed, 3 new titles found",
+        ),
+        (Level::Info, "playback", "playback opened"),
+        (Level::Warn, "scan", "The folder does not answer"),
+        (Level::Info, "metadata", "3 titles have new artwork"),
+        (
+            Level::Error,
+            "server",
+            "a backup could not be written: disk full",
+        ),
+        (
+            Level::Info,
+            "sign in",
+            "Anna signed in on the living room TV",
+        ),
+    ];
+    let lines = (1..=240_u64).map(|id| {
+        let (level, part, text) = said[(id % 6) as usize];
+        Line {
+            id,
+            at: format!("2026-12-25T18:{:02}:{:02}.120Z", id / 60, id % 60),
+            level,
+            part: part.into(),
+            text: text.into(),
+            about: vec![("library".into(), "Films".into())],
+        }
+    });
+    LogPage {
+        lines: lines.collect(),
+        last: 240,
+        more: true,
+        parts: ["metadata", "playback", "scan", "server", "sign in"]
+            .map(String::from)
+            .to_vec(),
+    }
+}
+
+/// A week of backups.
+pub fn backups() -> Backups {
+    let one = |day: u32, why, watched| Backup {
+        name: format!("ferrex-202612{day:02}-030000-schedule.tar"),
+        made_at: format!("2026-12-{day:02}T03:00:12Z"),
+        why,
+        bytes: 48_000_000 + u64::from(day) * 90_000,
+        version: "0.208.0".into(),
+        holds: Holds {
+            people: 6,
+            libraries: 4,
+            films: 3_412,
+            series: 214,
+            watched,
+            collections: 18,
+            channels: 5,
+        },
+        problem: None,
+    };
+    Backups {
+        folder: "/var/lib/ferrex/backups".into(),
+        next_at: Some("2026-12-26T03:00:00Z".into()),
+        busy: None,
+        failed: None,
+        restored: None,
+        list: vec![
+            one(25, Why::Schedule, 8_120),
+            one(24, Why::Schedule, 8_112),
+            one(23, Why::Update, 8_104),
+            one(23, Why::Schedule, 8_104),
+            one(12, Why::Asked, 7_990),
+        ],
+    }
+}
+
+/// Two kinds of work go on, and one has failed.
+pub fn jobs() -> Jobs {
+    let work = |title: &str, running, waiting, now: &str| Work {
+        kind: title.into(),
+        title: title.into(),
+        running,
+        waiting,
+        later: 0,
+        failed: 0,
+        done: 1_204,
+        now: vec![now.into()],
+    };
+    Jobs {
+        work: vec![
+            work("Reading folders", 3, 41, "/mnt/media/films/Arrival (2016)"),
+            work(
+                "Getting details",
+                6,
+                212,
+                "/mnt/media/series/Dark/S01E04.mkv",
+            ),
+        ],
+        failed: vec![Failure {
+            which: Which {
+                kind: "metadata".into(),
+                library: "1".into(),
+                reason: "media_match_ambiguous".into(),
+            },
+            title: "Getting details".into(),
+            library: "Films".into(),
+            count: 14,
+            at: "2026-12-25T17:12:00Z".into(),
+            about: vec!["/mnt/media/films/The Fall/The.Fall.1080p.mkv".into()],
+        }],
+        regular: vec![Regular {
+            task: "backup".into(),
+            title: "Backup".into(),
+            help: "Copies the database.".into(),
+            running: false,
+            last_at: Some("2026-12-25T03:00:12Z".into()),
+            result: Some("Made a backup".into()),
+            failed: false,
+            next_at: Some("2026-12-26T03:00:00Z".into()),
+        }],
+    }
+}
+
+/// What was watched lately.
+pub fn history() -> History {
+    let titles = [
+        ("Arrival", None, "Original", None),
+        ("Dark", Some("S01E04"), "Original", None),
+        (
+            "Spirited Away",
+            None,
+            "1080p, HDR kept",
+            Some("The connection"),
+        ),
+        ("The Truman Show", None, "Sound converted", Some("TrueHD")),
+    ];
+    let viewings = (0..60_usize).map(|at| {
+        let (title, episode, plays, why) = titles[at % 4];
+        let day = 25 - at / 5;
+        Viewing {
+            id: at.to_string(),
+            person: ["Anna", "Ben", "Clara"][at % 3].into(),
+            device: Some(["Living room", "Pixel 9", "Study"][at % 3].into()),
+            platform: None,
+            title: title.into(),
+            episode: episode.map(String::from),
+            started_at: format!("2026-12-{day:02}T{:02}:12:00Z", 21 - at % 5),
+            ended_at: format!("2026-12-{day:02}T{:02}:50:00Z", 21 - at % 5),
+            seconds: 1_400.0 + 700.0 * (at % 9) as f64,
+            done: Some(0.4),
+            plays: plays.into(),
+            converted: at % 4 == 2,
+            why: why.map(String::from),
+        }
+    });
+    History {
+        viewings: viewings.collect(),
+        more: true,
+    }
+}
+
+/// A month of it, added up.
+pub fn statistics() -> Statistics {
+    let counted = |some: &[(&str, f64)]| {
+        let some = some.iter().map(|(name, hours)| Counted {
+            name: (*name).into(),
+            seconds: hours * 3_600.0,
+            times: (hours * 0.8) as u64 + 1,
+        });
+        some.collect()
+    };
+    let by_day = (0..30_u32).filter(|at| at % 11 != 4).map(|at| {
+        let day = day_after(at);
+        let much = f64::from((at * 7) % 13) + 1.0;
+        Day {
+            day,
+            original: much * 1_900.0,
+            converted: if at % 3 == 0 { much * 800.0 } else { 0.0 },
+        }
+    });
+    let by_hour = (1..=7_u8).flat_map(|weekday| {
+        (0..24_u8).filter_map(move |hour| {
+            let evening = f64::from(hour).mul_add(-1.0, 21.0).abs();
+            let much = (6.0 - evening).max(0.0) * f64::from(weekday + 2);
+            (much > 0.0).then_some(Hour {
+                weekday,
+                hour,
+                seconds: much * 300.0,
+            })
+        })
+    });
+    Statistics {
+        days: 30,
+        by_day: by_day.collect(),
+        by_hour: by_hour.collect(),
+        people: counted(&[("Anna", 41.0), ("Ben", 22.5), ("Clara", 9.0)]),
+        titles: counted(&[
+            ("Dark", 18.0),
+            ("Spirited Away", 6.3),
+            ("Arrival", 5.8),
+            ("The Truman Show", 3.4),
+        ]),
+        devices: counted(&[("Living room", 52.0), ("Pixel 9", 14.0)]),
+        reasons: counted(&[("As it is", 60.0), ("The connection", 9.5)]),
+    }
+}
+
+/// The day that is so many days after 26 November.
+fn day_after(after: u32) -> String {
+    match 26 + after {
+        day if day <= 30 => format!("2026-11-{day:02}"),
+        day => format!("2026-12-{:02}", day - 30),
+    }
+}
+
+/// Devices that have played something.
+pub fn devices() -> Vec<PlaybackDevice> {
+    let names = [
+        ("Living room", "android-tv", 1),
+        ("Pixel 9", "android", 3),
+        ("Study", "linux", 60 * 26),
+    ];
+    let devices = names.into_iter().enumerate();
+    let devices = devices.map(|(at, (name, platform, minutes))| {
+        let seen = NOW - minutes * 60_000;
+        PlaybackDevice {
+            id: Uuid::from_u128(at as u128 + 1),
+            name: name.into(),
+            platform: Some(platform.into()),
+            seen_at: DateTime::from_timestamp_millis(seen).unwrap_or_default(),
+        }
+    });
+    devices.collect()
+}
+
+/// How the library plays on a phone.
+pub fn coverage() -> PlaybackCoverage {
+    let reason = |kind, detail: Option<&str>, files| CoverageReason {
+        kind,
+        detail: detail.map(String::from),
+        files,
+    };
+    PlaybackCoverage {
+        original: 3_104,
+        repackaged: 212,
+        audio_converted: 418,
+        video_converted: 1_160,
+        unplayable: 2,
+        waiting: 41,
+        unreadable: 3,
+        reasons: vec![
+            reason(ReasonKind::VideoSize, Some("2160p"), 812),
+            reason(ReasonKind::AudioCodec, Some("TrueHD"), 418),
+            reason(ReasonKind::Hdr, Some("Dolby Vision"), 348),
+        ],
+        unplayable_files: vec![UnplayableFile {
+            media_file_id: Uuid::from_u128(9),
+            filename: "home-video-1999.rm".into(),
+            reasons: Vec::new(),
+        }],
+    }
+}
+
+/// A server's answer with something in it.
+pub fn answer(data: &impl Serialize) -> String {
+    let data = serde_json::to_value(data).unwrap_or_default();
+    serde_json::json!({ "status": "success", "data": data }).to_string()
+}
+
+/// Everything that a console hears in its first moments.
+pub fn news() -> Vec<Message> {
+    let heard = [
+        (Ask::Health, answer(&health())),
+        (Ask::Machine, answer(&machine())),
+        (Ask::Activity, answer(&activity())),
+        (Ask::Settings, answer(&settings(&[]))),
+        (Ask::LogNews, answer(&log())),
+        (Ask::Backups, answer(&backups())),
+        (Ask::Jobs, answer(&jobs())),
+        (Ask::Devices, answer(&devices())),
+        (Ask::Statistics, answer(&statistics())),
+    ];
+    let heard = heard.into_iter();
+    let heard =
+        heard.map(|(ask, body)| Message::Answered(ask, Ok((200, body))));
+    let now = Message::Tick(Clock::new(NOW, 60));
+    std::iter::once(now).chain(heard).collect()
+}
+
+/// What a server with this household answers, by the address that is asked.
+pub fn answers() -> Vec<(&'static str, String)> {
+    vec![
+        (health::HEALTH, answer(&health())),
+        (machine::MACHINE, answer(&machine())),
+        (playback::ACTIVITY, answer(&activity())),
+        (playback::DEVICES, answer(&devices())),
+        (playback::COVERAGE, answer(&coverage())),
+        (wire::SETTINGS, answer(&settings(&[]))),
+        (wire::HISTORY, answer(&Vec::<HistoryEntry>::new())),
+        (log::LOG, answer(&log())),
+        (backup::BACKUPS, answer(&backups())),
+        (jobs::JOBS, answer(&jobs())),
+        (viewing::HISTORY, answer(&history())),
+        (viewing::STATISTICS, answer(&statistics())),
+    ]
+}

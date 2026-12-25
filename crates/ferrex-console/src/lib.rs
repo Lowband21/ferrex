@@ -8,13 +8,41 @@ pub mod ask;
 pub mod backup;
 pub mod clock;
 pub mod console;
+pub mod desk;
 pub mod health;
 pub mod jobs;
 pub mod log;
 pub mod machine;
 pub mod page;
+pub mod question;
+#[cfg(feature = "sample")]
+pub mod sample;
 pub mod settings;
 pub mod viewing;
+
+/// How something is, for the colour of the words about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mood {
+    /// As it should be.
+    Quiet,
+    /// Something is being done.
+    Busy,
+    /// Something is wrong.
+    Wrong,
+}
+
+/// What is known about something: names, and the value of each.
+pub type Facts = Vec<(&'static str, String)>;
+
+/// The same text with a capital letter.
+pub fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters
+        .next()
+        .map(|letter| letter.to_uppercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
+}
+
 /// Text as a part of an address.
 pub(crate) fn escape(text: &str) -> String {
     use std::fmt::Write as _;

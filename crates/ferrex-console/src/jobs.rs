@@ -1,5 +1,9 @@
 //! What the server does in the background.
 
+use crate::{
+    Facts, Mood,
+    clock::{Clock, many},
+};
 use serde::{Deserialize, Serialize};
 
 /// Everything that is going on.
@@ -106,6 +110,84 @@ impl Jobs {
                 format!("{running} running, {waiting} waiting")
             }
         }
+    }
+}
+
+impl Jobs {
+    /// Work that is being done or waits.
+    pub fn busy(&self) -> impl Iterator<Item = &Work> {
+        let busy = |one: &&Work| one.running + one.waiting + one.later > 0;
+        self.work.iter().filter(busy)
+    }
+
+    /// `14 jobs failed`, if any did.
+    pub fn failures(&self) -> Option<String> {
+        let sum: u64 = self.failed.iter().map(|one| one.count).sum();
+        (sum > 0).then(|| format!("{} failed", many(sum, "job", "jobs")))
+    }
+}
+
+impl Work {
+    /// How much of it is where, for the columns beside its name.
+    pub fn numbers(&self) -> [(&'static str, u64); 4] {
+        [
+            ("running", self.running),
+            ("waiting", self.waiting),
+            ("later", self.later),
+            ("done today", self.done),
+        ]
+    }
+}
+
+impl Failure {
+    /// Why it failed.
+    pub fn words(&self) -> &str {
+        reason(&self.which.reason)
+    }
+
+    /// What there is to know about it.
+    pub fn facts(&self, clock: &Clock) -> Facts {
+        let code = &self.which.reason;
+        let code = (self.words() != code).then(|| code.clone());
+        let known = [
+            ("Library", Some(self.library.clone())),
+            ("Failed", Some(many(self.count, "time", "times"))),
+            ("Last", Some(clock.say(&self.at))),
+            ("Code", code),
+        ];
+        let known = known.into_iter();
+        known
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect()
+    }
+
+    /// How many more there are than those it names.
+    pub fn more(&self) -> u64 {
+        self.count.saturating_sub(self.about.len() as u64)
+    }
+}
+
+impl Regular {
+    /// How it went last, or what it does if it never ran.
+    pub fn said(&self, clock: &Clock) -> (String, Mood) {
+        match (&self.result, &self.last_at) {
+            _ if self.running => ("Running now".into(), Mood::Busy),
+            (Some(result), Some(at)) => {
+                let mood = if self.failed {
+                    Mood::Wrong
+                } else {
+                    Mood::Quiet
+                };
+                (format!("{result}, {}", clock.say(at)), mood)
+            }
+            _ => (self.help.clone(), Mood::Quiet),
+        }
+    }
+
+    /// `Due tomorrow at 04:00`.
+    pub fn due(&self, clock: &Clock) -> Option<String> {
+        let next = self.next_at.as_ref()?;
+        Some(format!("Due {}", clock.say_next(next)))
     }
 }
 

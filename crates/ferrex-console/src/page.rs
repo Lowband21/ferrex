@@ -68,6 +68,23 @@ pub const MENU: [Group; 3] = [
     },
 ];
 
+/// Rights to look after a part of the server. The console opens for whoever has
+/// one of them.
+pub const RIGHTS: [&str; 12] = [
+    "server:read_settings",
+    "server:read_logs",
+    "server:manage_tasks",
+    "users:read",
+    "users:create",
+    "users:update",
+    "users:delete",
+    "users:manage_roles",
+    "libraries:create",
+    "libraries:update",
+    "libraries:delete",
+    "libraries:scan",
+];
+
 impl Page {
     /// What the menu calls it.
     pub fn title(self) -> &'static str {
@@ -85,6 +102,24 @@ impl Page {
             Self::Backups => "Backups",
             Self::Connections => "Connections",
             Self::AllSettings => "All settings",
+        }
+    }
+
+    /// Whether there is something on it. An empty page is not in the menu.
+    pub fn is_ready(self) -> bool {
+        !matches!(self, Self::Review | Self::Connections)
+    }
+
+    /// The sections of settings that it is about.
+    pub fn sections(self) -> &'static [&'static str] {
+        match self {
+            Self::Libraries => &["folders", "scanning"],
+            Self::People => &["sign_in", "history"],
+            Self::Playback => &["conversion"],
+            Self::Metadata => &["metadata", "subtitles", "discovery"],
+            Self::Network => &["network", "remote"],
+            Self::Backups => &["backup"],
+            _ => &[],
         }
     }
 
@@ -136,6 +171,21 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_section_of_settings_has_one_page() {
+        let known = ferrex_settings::catalog::SECTIONS;
+        let pages = MENU.iter().flat_map(|group| group.pages);
+        let mut shown: Vec<_> =
+            pages.flat_map(|page| page.sections()).collect();
+        for section in &shown {
+            assert!(known.iter().any(|one| one.id == **section), "{section}");
+        }
+        let count = shown.len();
+        shown.sort_unstable();
+        shown.dedup();
+        assert_eq!(shown.len(), count, "a section is on two pages");
+    }
 
     #[test]
     fn every_page_is_found_by_its_name() {

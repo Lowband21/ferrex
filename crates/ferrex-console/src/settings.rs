@@ -1,10 +1,11 @@
 //! Looking at settings, changing them, and applying the changes together.
 
+use crate::clock::Clock;
 use ferrex_settings::{
     AUTOMATIC, Applies, Origin, Place, Value, catalog,
     change::{Change, Refusal},
     environment,
-    wire::{ChangeRequest, SettingView, SettingsView, Shape},
+    wire::{ChangeRequest, HistoryEntry, SettingView, SettingsView, Shape},
 };
 use std::collections::BTreeMap;
 
@@ -461,6 +462,35 @@ impl SettingsDesk {
         Some(format!("{name}={}", quoted(&value, false)))
     }
 
+    /// How to keep the shown value outside of this console: what to call that,
+    /// and the text for it. Nobody should paste a secret there.
+    pub fn elsewhere(&self, key: &str) -> Option<(&'static str, String)> {
+        if self.setting(key)?.secret.is_some() {
+            return None;
+        }
+        // Whoever declares settings in NixOS wants to declare this one there.
+        let nix = self.declared_by().to_lowercase().contains("nix");
+        Some(if nix {
+            ("Keep it in your flake", self.as_nix(key)?)
+        } else {
+            ("As an environment variable", self.as_variable(key)?)
+        })
+    }
+
+    /// The words for a way back from what was set here.
+    pub fn way_back(&self, key: &str) -> Option<String> {
+        if self.mark(key) != Mark::Set {
+            return None;
+        }
+        let declared = self.setting(key)?.declared.is_some();
+        let to = if declared {
+            self.declared_by()
+        } else {
+            "the default"
+        };
+        Some(format!("Return to {to}"))
+    }
+
     /// Settings that fit what someone types into the search, the best first.
     pub fn find(&self, wanted: &str) -> Vec<&SettingView> {
         let words: Vec<String> =
@@ -566,6 +596,32 @@ fn is_automatic(shape: &Shape) -> bool {
             ..
         }
     )
+}
+
+/// When a change of a setting counts.
+pub fn when(setting: &SettingView) -> &'static str {
+    match setting.applies {
+        Applies::AtOnce => "A change counts at once.",
+        Applies::Restart => "A change counts after the server's next restart.",
+    }
+}
+
+/// What an earlier change did to a setting, who made it, and when.
+pub fn step(
+    setting: &SettingView,
+    entry: &HistoryEntry,
+    clock: &Clock,
+) -> String {
+    let step = entry.steps.iter().find(|step| step.key == setting.key);
+    let to = match step {
+        Some(step) if step.secret => "A new one".into(),
+        Some(step) => step.to.as_ref().map_or_else(
+            || "Back to the default".into(),
+            |to| say(&setting.shape, to),
+        ),
+        None => String::new(),
+    };
+    format!("{to}, by {} {}", entry.by, clock.say(&entry.at))
 }
 
 /// Whether this setting can be changed from here.

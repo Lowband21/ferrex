@@ -1,5 +1,6 @@
 //! What the machine under the server is doing.
 
+use crate::clock::Clock;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -65,6 +66,34 @@ pub struct Machine {
     lanes: Vec<(Lane, VecDeque<f32>)>,
 }
 
+/// One lane, ready to be drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Samples {
+    /// What was measured.
+    pub lane: Lane,
+    /// From 0 to 1, the latest last.
+    pub samples: Vec<f32>,
+    /// The value that 1 stands for.
+    pub top: f32,
+    /// The latest value.
+    pub now: f64,
+    /// The time between two of them, in milliseconds.
+    pub every_ms: i64,
+}
+
+impl Samples {
+    /// `41% at 19:42:10`, for the value at a place.
+    pub fn say(&self, at: usize, clock: &Clock) -> String {
+        let last = self.samples.len().saturating_sub(1);
+        let at = at.min(last);
+        let share = self.samples.get(at).copied().unwrap_or(0.0);
+        let value = self.lane.say(f64::from(self.top * share));
+        let ago = (last - at) as i64 * self.every_ms;
+        let then = Clock::new(clock.now_ms() - ago, clock.ahead_minutes());
+        format!("{value} at {}", then.exact(&then.written()))
+    }
+}
+
 impl Machine {
     /// The number to ask with, so that only news comes back.
     pub fn after(&self) -> u64 {
@@ -103,6 +132,24 @@ impl Machine {
                 (lane, all)
             })
             .collect();
+    }
+
+    /// All lanes as shares of the most that a drawing has room for.
+    pub fn samples(&self) -> Vec<Samples> {
+        let lanes = self.lanes().map(|(lane, values)| {
+            let top = lane.top(values);
+            Samples {
+                lane: lane.clone(),
+                samples: values
+                    .iter()
+                    .map(|value| (value / top).clamp(0.0, 1.0))
+                    .collect(),
+                top,
+                now: values.back().copied().unwrap_or(0.0).into(),
+                every_ms: self.every_ms(),
+            }
+        });
+        lanes.collect()
     }
 
     /// The lanes with all values that are known, the latest last.
@@ -202,6 +249,17 @@ mod tests {
         assert_eq!((machine.after(), values(&machine)), (1, vec![9.0]));
         machine.show(news(2, "tuesday", &[0.5; KEPT]));
         assert_eq!(values(&machine).len(), KEPT);
+    }
+
+    #[test]
+    fn a_place_in_the_drawing_tells_its_value_and_time() {
+        let mut machine = Machine::default();
+        machine.show(news(3, "monday", &[10.0, 41.0, 12.0]));
+        let samples = machine.samples().remove(0);
+        // 25 December 2026, 19:58:00.
+        let clock = Clock::new(1_798_225_080_000, 60);
+        assert_eq!(samples.say(1, &clock), "41% at 19:57:58");
+        assert_eq!(samples.say(99, &clock), "12% at 19:58:00");
     }
 
     #[test]

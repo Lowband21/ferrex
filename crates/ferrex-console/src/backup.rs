@@ -1,5 +1,10 @@
 //! Backups of the server.
 
+use crate::{
+    Facts, capital,
+    clock::{Clock, many},
+};
+use ferrex_settings::write_size;
 use serde::{Deserialize, Serialize};
 
 /// All backups. A POST makes one now.
@@ -140,4 +145,127 @@ pub struct Holds {
     pub collections: u64,
     /// Channels.
     pub channels: u64,
+}
+
+/// What to tell about every backup.
+pub const PRIVATE: &str = "It holds password hashes and keys. Keep a copy \
+    only where nobody else can read it.";
+
+impl Backups {
+    /// Whether there is one, and from when.
+    pub fn summary(&self, clock: &Clock) -> String {
+        match self.list.first() {
+            Some(last) => {
+                format!("The last backup is from {}", clock.say(&last.made_at))
+            }
+            None => "There is no backup yet".into(),
+        }
+    }
+
+    /// `Next one tomorrow at 04:00`.
+    pub fn next(&self, clock: &Clock) -> Option<String> {
+        let next = clock.say_next(self.next_at.as_ref()?);
+        Some(format!("Next one {next}"))
+    }
+
+    /// What went wrong lately, and why.
+    pub fn trouble(&self, clock: &Clock) -> Option<(String, &str)> {
+        if let Some(why) = &self.failed {
+            return Some(("The last backup could not be made".into(), why));
+        }
+        let last = self.restored.as_ref()?;
+        let when = clock.say(&last.at);
+        let title = format!("The restore from {when} changed nothing");
+        Some((title, last.failed.as_ref()?))
+    }
+}
+
+impl Backup {
+    /// Its size. Two digits are enough to compare it with others.
+    pub fn size(&self) -> String {
+        let mut units = [30, 20, 10].into_iter();
+        let unit = units.find(|unit| self.bytes >= 10 << unit);
+        write_size(unit.map_or(self.bytes, |unit| self.bytes >> unit << unit))
+    }
+
+    /// Why it was made and what is in it, in one line.
+    pub fn detail(&self) -> String {
+        format!(
+            "{}. {}, {} watched",
+            self.why.title(),
+            many(self.holds.people, "account", "accounts"),
+            many(self.holds.watched, "title", "titles"),
+        )
+    }
+
+    /// What there is to know about it.
+    pub fn facts(&self, clock: &Clock) -> Facts {
+        let holds = &self.holds;
+        let library = format!(
+            "{}, {}",
+            many(holds.films, "film", "films"),
+            many(holds.series, "series", "series"),
+        );
+        let made_here = format!(
+            "{}, {}",
+            many(holds.collections, "collection", "collections"),
+            many(holds.channels, "channel", "channels"),
+        );
+        vec![
+            ("Made", capital(&clock.say(&self.made_at))),
+            ("Why", self.why.title().into()),
+            ("Version", self.version.clone()),
+            ("Size", self.size()),
+            ("People", many(holds.people, "account", "accounts")),
+            ("Library", library),
+            ("Watched", many(holds.watched, "title", "titles")),
+            ("Made here", made_here),
+            ("File", self.name.clone()),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_short_and_a_failure_is_told() {
+        let backup = |bytes| Backup {
+            name: "a.tar".into(),
+            made_at: "2026-12-25T03:00:00Z".into(),
+            why: Why::Schedule,
+            bytes,
+            version: "1".into(),
+            holds: Holds {
+                people: 1,
+                watched: 2,
+                ..Holds::default()
+            },
+            problem: None,
+        };
+        let sizes = [900, 48_212_345, 12_884_901_888].map(|b| backup(b).size());
+        assert_eq!(sizes, ["900 B", "45 MB", "12 GB"]);
+        assert_eq!(backup(1).detail(), "Daily. 1 account, 2 titles watched");
+
+        // Friday, 25 December 2026, 19:58.
+        let clock = Clock::new(1_798_225_080_000, 60);
+        let mut all = Backups {
+            list: vec![backup(1)],
+            ..Default::default()
+        };
+        assert_eq!(all.summary(&clock), "The last backup is from 04:00");
+        assert_eq!(all.trouble(&clock), None);
+        let restored = |failed| Restored {
+            name: "a.tar".into(),
+            at: "2026-12-25T18:00:00Z".into(),
+            failed,
+        };
+        all.restored = Some(restored(None));
+        assert_eq!(all.trouble(&clock), None, "a success needs no warning");
+        all.restored = Some(restored(Some("The file is damaged".into())));
+        let (title, why) = all.trouble(&clock).unwrap();
+        assert!(title.ends_with("changed nothing"), "{title}");
+        assert_eq!(why, "The file is damaged");
+    }
 }

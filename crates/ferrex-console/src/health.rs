@@ -1,5 +1,9 @@
 //! Whether the server is well, and what it needs from its operator.
 
+use crate::{
+    capital,
+    clock::{Clock, lasting},
+};
 use serde::{Deserialize, Serialize};
 
 /// Where the server says how it is.
@@ -85,6 +89,43 @@ impl Health {
             (1, _) => "Running. One thing needs you.".into(),
             (many, _) => format!("Running. {} things need you.", number(many)),
         }
+    }
+}
+
+impl Health {
+    /// `Two things need you`, above the list of them.
+    pub fn title(&self) -> String {
+        match self.needs.len() {
+            1 => "One thing needs you".into(),
+            many => format!("{} things need you", number(many)),
+        }
+    }
+
+    /// `Running for 4 days`.
+    pub fn running(&self, clock: &Clock) -> Option<String> {
+        let started = clock.read(&self.started_at)?.timestamp_millis();
+        let seconds = (clock.now_ms() - started).max(0) / 1_000;
+        Some(format!("Running for {}", lasting(seconds.unsigned_abs())))
+    }
+}
+
+impl Need {
+    /// Since when, and what it means.
+    pub fn said(&self, clock: &Clock) -> String {
+        format!("{}. {}", capital(&clock.since(&self.since)), self.detail)
+    }
+}
+
+impl Remedy {
+    /// The word on its button. A remedy that this console does not know gets
+    /// none.
+    pub fn word(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::OpenSetting { .. } => "Open setting",
+            Self::OpenLibrary { .. } => "Open library",
+            Self::LookAgain => "Check again",
+            Self::Unknown => return None,
+        })
     }
 }
 
