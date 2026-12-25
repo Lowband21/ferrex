@@ -1105,6 +1105,24 @@ fn whoever_is_led_to_a_setting_types_at_once() {
 }
 
 #[test]
+fn an_explanation_nobody_asked_for_does_not_cover_the_setting() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    let key = "scanning.watch.every";
+    act(&mut desk, Do::Open(Page::Libraries));
+    act(&mut desk, Do::Tab(Tab::Scanning));
+    act(&mut desk, Do::Type(key.into(), "5".into()));
+    let mut explains = |desk: &Window, text: f32| {
+        let words = "Keep it in your flake";
+        stage.find(desk.view(&Kit::new(text)), words).is_some()
+    };
+    assert!(explains(&desk, USUAL));
+    assert!(!explains(&desk, LARGE), "it lies over the field there");
+    act(&mut desk, Do::Look(Subject::Setting(key.into())));
+    assert!(explains(&desk, LARGE), "somebody wants to see it");
+}
+
+#[test]
 fn details_that_are_pushed_shut_open_again_with_the_next_row() {
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();

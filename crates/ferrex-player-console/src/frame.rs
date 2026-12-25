@@ -53,7 +53,9 @@ fn bench<'a>(desk: &'a Window, kit: &Kit, room: Room) -> Element<'a, Message> {
     if let Some((seam, list)) = list {
         bench = bench.list(seam, list);
     }
-    if let Some((seam, details)) = inspector {
+    // What nobody asked for must not lie over the work.
+    let covers = room.sheet && desk.explains_unasked();
+    if let Some((seam, details)) = inspector.filter(|_| !covers) {
         bench = bench.inspector(seam, details, Message::Desk(Do::Close));
     }
     let question = desk.question.as_ref().map(|question| {

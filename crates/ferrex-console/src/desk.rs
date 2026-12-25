@@ -93,6 +93,8 @@ pub struct Desk {
     pub section: Option<String>,
     /// What is explained beside the page.
     pub subject: Option<Subject>,
+    /// Whether nobody asked for that.
+    unasked: bool,
     /// The open part of the page, if it has several.
     pub tab: Tab,
     /// An account that somebody adds or changes, beside the page instead of
@@ -423,7 +425,9 @@ impl Desk {
                 Vec::new()
             }
             // Whoever chooses it again wants to see less.
-            Message::Look(subject) if self.is_subject(&subject) => {
+            Message::Look(subject)
+                if self.is_subject(&subject) && !self.explains_unasked() =>
+            {
                 self.subject = None;
                 Vec::new()
             }
@@ -1224,12 +1228,25 @@ impl Desk {
             _ => Vec::new(),
         });
         self.subject = Some(subject);
+        self.unasked = false;
         self.drop_drafts();
         requests
     }
 
+    /// Explains a setting that somebody changes or was led to.
     fn update_setting(&mut self, key: String) -> Vec<Request> {
-        self.look(Subject::Setting(key))
+        // Whoever has an explanation open wants to see the next one as well.
+        let asked = self.subject.is_some() && !self.explains_unasked();
+        let requests = self.look(Subject::Setting(key));
+        self.unasked = !asked;
+        requests
+    }
+
+    /// Whether the explanation beside the page came by itself, because
+    /// somebody changed a setting or was led to one. It is for the room beside
+    /// the page, and must not lie over what they are doing.
+    pub fn explains_unasked(&self) -> bool {
+        self.unasked && matches!(self.subject, Some(Subject::Setting(_)))
     }
 
     /// Asks for what was watched, if that is open.
@@ -1561,6 +1578,31 @@ mod tests {
         let effects = desk.update(Message::Type(key.into(), "50".into()));
         assert_eq!(effects, []);
         assert!(desk.is_subject(&Subject::Setting(key.into())));
+    }
+
+    #[test]
+    fn an_explanation_knows_whether_somebody_asked_for_it() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::AllSettings));
+        let [every, on] = ["scanning.watch.every", "scanning.watch.on"];
+        let typed = |key: &str| Message::Type(key.into(), "5".into());
+        let look = |key: &str| Message::Look(Subject::Setting(key.into()));
+        desk.update(typed(every));
+        assert!(desk.explains_unasked());
+        desk.update(look(every));
+        assert!(desk.subject.is_some() && !desk.explains_unasked());
+        // From then on it follows whoever changes another one.
+        desk.update(typed(on));
+        assert!(desk.is_subject(&Subject::Setting(on.into())));
+        assert!(!desk.explains_unasked());
+        desk.update(look(on));
+        assert_eq!(desk.subject, None);
+        desk.update(typed(on));
+        assert!(desk.explains_unasked());
+        // Everything else beside a page is there because somebody wants it.
+        desk.update(Message::Open(Page::Libraries));
+        desk.update(Message::WriteLibrary(None));
+        assert!(!desk.explains_unasked());
     }
 
     /// A desk whose page for people is open.

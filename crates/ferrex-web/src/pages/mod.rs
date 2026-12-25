@@ -92,6 +92,7 @@ pub fn view(bench: Bench) -> Element {
             Line { seam }
         }
     });
+    let unasked = desk.explains_unasked();
     let details = parts.details.map(|(seam, details)| {
         let width = panes.length(seam);
         let folded = panes.is_folded(seam);
@@ -100,6 +101,7 @@ pub fn view(bench: Bench) -> Element {
             aside {
                 class: "pane details",
                 class: if folded { "folded" },
+                class: if unasked { "unasked" },
                 width: "{width}",
                 "aria-label": "Details",
                 button {
