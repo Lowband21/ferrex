@@ -123,6 +123,7 @@ pub fn update_library_ui(
             DomainUpdateResult::task(Task::none())
         }
         LibraryUiMessage::SetViewMode(id, mode) => {
+            let folder = state.domains.settings.folder.clone();
             let scroll =
                 crate::domains::ui::views::library_surface::change_browse_mode(
                     state, id, mode,
@@ -136,7 +137,7 @@ pub fn update_library_ui(
             let generation = surfaces.preference_generation;
             let preferences = surfaces.preferences.clone();
             let sequence=crate::domains::ui::views::library_surface::preferences::next_write();
-            DomainUpdateResult::task(Task::batch([scroll,Task::perform(crate::domains::ui::views::library_surface::preferences::save(preferences,sequence), move|result|crate::common::messages::DomainMessage::Ui(LibraryUiMessage::ViewPreferencesSaved(generation,result).into()))]))
+            DomainUpdateResult::task(Task::batch([scroll,Task::perform(crate::domains::ui::views::library_surface::preferences::save(folder,preferences,sequence), move|result|crate::common::messages::DomainMessage::Ui(LibraryUiMessage::ViewPreferencesSaved(generation,result).into()))]))
         }
         LibraryUiMessage::SurfaceScrolled(id, viewport) => {
             crate::domains::ui::views::library_surface::retained_mut(state)

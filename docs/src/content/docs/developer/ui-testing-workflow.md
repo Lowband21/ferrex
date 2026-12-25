@@ -28,7 +28,9 @@ just screenshot --preset TenFootDetail --viewport 1920x1080 \
   --output target/ui-screenshots/detail.png
 ```
 
-`--viewport` sets the logical layout. A scale factor of 2 doubles the output dimensions. Use `Immediate` for static states, or `Patient` for a flow that waits on UI events.
+`--viewport` sets the logical layout. A scale factor of 2 doubles the output dimensions. `--text-scale 1.5` draws text and controls at 150%. Use `Immediate` for static states, or `Patient` for a flow that waits on UI events.
+
+A capture starts with the default settings. It does not read or change the settings of your own player.
 
 ## Replay a recorded flow
 

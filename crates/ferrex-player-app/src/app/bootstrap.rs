@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::common::messages::DomainMessage;
 use crate::domains::auth::{storage::AuthStorage, types::AuthenticationFlow};
+use crate::domains::settings::persistence;
 use crate::infra::service_registry::init_registry;
 use crate::state::{InterfaceMode, State};
 
@@ -196,9 +197,10 @@ pub fn base_state(config: &AppConfig) -> State {
         state.background.start(path);
     }
 
-    // Pending collection saves and the lease requirement survive a restart
-    // (S8, I5); isolated runs keep none.
+    // Settings, pending collection saves and the lease requirement survive a
+    // restart (S8, I5); isolated runs keep none.
     if !config.use_test_stubs() {
+        persistence::use_default_store(&mut state);
         state.domains.ui.state.collection_save.use_default_store();
         state.connection.use_default_store();
     }

@@ -13,7 +13,7 @@ use crate::{
         library::{messages::LibraryMessage, startup},
         ui::{shell_ui::UiShellMessage, types::ViewState},
     },
-    infra::services::api::ApiService,
+    infra::{panes, services::api::ApiService},
     state::State,
 };
 use ferrex_client_core::feature::{
@@ -28,18 +28,21 @@ use ferrex_console::{
     page::Page,
 };
 use ferrex_player_console::{Effect, Window};
-use ferrex_player_kit::{Kit, Panes, focus};
+use ferrex_player_kit::{Kit, focus};
 use iced::{
     Element, Subscription, Task,
     advanced::widget::operate,
     keyboard::{self, Key},
     widget::image::Handle,
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// The largest answer. A page of the log is the longest there is.
 const MOST: u32 = 16 << 20;
+
+/// The sizes of its panes.
+const PANES: &str = "console.json";
 
 /// The console, once somebody has opened it.
 #[derive(Debug, Default)]
@@ -231,7 +234,9 @@ fn open(state: &mut State, page: Option<Page>) -> Task<DomainMessage> {
             server: host(&state.server_url),
             person: person(state),
         };
-        let window = Some(Window::new(place, access, stored_panes()));
+        let folder = state.domains.settings.folder.as_deref();
+        let panes = panes::stored(folder, PANES);
+        let window = Some(Window::new(place, access, panes));
         let id = Uuid::new_v4();
         state.domains.console = Console { window, id, owner };
     }
@@ -259,8 +264,9 @@ fn pass_on(
         .collect();
     let tasks = effects.into_iter().map(|effect| match effect {
         Effect::Desk(effect) => carry_out(&state.api_service, id, effect),
-        Effect::KeepPanes(panes) => {
-            store_panes(&panes);
+        Effect::KeepPanes(changed) => {
+            let folder = state.domains.settings.folder.as_deref();
+            panes::store(folder, PANES, &changed);
             Task::none()
         }
     });
@@ -451,34 +457,6 @@ async fn bring(api: Arc<dyn ApiService>, path: String) -> Option<Answer> {
             ..Trouble::unreachable()
         }),
     })
-}
-
-fn panes_file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("ferrex-player/console.json"))
-}
-
-fn stored_panes() -> Panes {
-    let read =
-        || serde_json::from_slice(&std::fs::read(panes_file()?).ok()?).ok();
-    read().unwrap_or_default()
-}
-
-/// A size that cannot be remembered is no reason to bother anyone.
-fn store_panes(panes: &Panes) {
-    let write = || -> std::io::Result<()> {
-        let Some(file) = panes_file() else {
-            return Ok(());
-        };
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = file.with_extension("new");
-        std::fs::write(&new, serde_json::to_vec_pretty(panes)?)?;
-        std::fs::rename(new, file)
-    };
-    if let Err(error) = write() {
-        log::warn!("the console's panes are not remembered: {error}");
-    }
 }
 
 #[cfg(test)]

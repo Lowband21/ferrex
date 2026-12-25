@@ -51,6 +51,7 @@ pub(crate) fn load_preferences(
         common::messages::DomainMessage,
         domains::ui::library_ui::LibraryUiMessage,
     };
+    let folder = state.domains.settings.folder.clone();
     let retained = retained_mut(state);
     if !matches!(retained.preference_load, PreferenceLoadState::Idle) {
         return iced::Task::none();
@@ -61,7 +62,7 @@ pub(crate) fn load_preferences(
         request,
         generation,
     };
-    iced::Task::perform(preferences::load(), move |result| {
+    iced::Task::perform(preferences::load(folder), move |result| {
         DomainMessage::Ui(
             LibraryUiMessage::ViewPreferencesLoaded(
                 request, generation, result,

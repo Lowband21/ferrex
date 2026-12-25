@@ -1,6 +1,7 @@
 //! Single ordinary endpoint replacement, using the same State/service factory.
 use crate::{
-    common::messages::DomainMessage, domains::auth::storage::AuthStorage,
+    common::messages::DomainMessage,
+    domains::{auth::storage::AuthStorage, settings::persistence},
     state::State,
 };
 use ferrex_player_ui::{
@@ -195,6 +196,8 @@ fn replace_endpoint(
         selection.destination.clone(),
         state.interface_mode,
     );
+    let settings = state.domains.settings.folder.clone();
+    persistence::open(&mut replacement, settings);
     replacement.skip_stored_session = !selection.restore_session;
     replacement.endpoint.error = AuthStorage::new()
         .and_then(|storage| {
@@ -541,6 +544,7 @@ mod tests {
         let main = iced::window::Id::unique();
         state.windows.set(WindowKind::Main, main);
         state.domains.ui.state.size_provider.scale = 1.5;
+        let settings = state.domains.settings.folder.clone();
         let original_epoch = state.connection.epoch();
         let original_api = state.api_service.clone();
         let begun = AtomicUsize::new(0);
@@ -595,6 +599,7 @@ mod tests {
         ));
         assert_eq!(state.windows.get(WindowKind::Main), Some(main));
         assert_eq!(state.domains.ui.state.size_provider.scale, 1.5);
+        assert_eq!(state.domains.settings.folder, settings);
         assert_eq!(
             state
                 .endpoint

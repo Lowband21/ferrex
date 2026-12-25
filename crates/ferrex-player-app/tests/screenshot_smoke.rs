@@ -17,6 +17,7 @@ fn screenshot_smoke_captures_small_png_or_skips_without_renderer() {
             height: 180,
         },
         scale_factor: 1.0,
+        text_scale: None,
         mode: Mode::Immediate,
         settle_ms: 0,
         output: output.clone(),

@@ -2,8 +2,17 @@
 use super::sections::{
     display::DisplayState, playback::PlaybackState, theme::ThemeState,
 };
-use crate::{infra::runtime_config::RuntimeConfig, state::State};
+use crate::{
+    infra::{panes, runtime_config::RuntimeConfig},
+    state::State,
+};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+const FILE: &str = "preferences.json";
+/// The sizes of the panes of the settings.
+pub const PANES: &str = "panes-settings.json";
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
@@ -24,12 +33,25 @@ impl Default for Preferences {
         }
     }
 }
-fn path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|p| p.join("ferrex-player/preferences.json"))
+/// A folder that nobody has. It comes into being with its first file.
+pub(super) fn apart() -> PathBuf {
+    let name = format!("ferrex-player-{}", uuid::Uuid::new_v4());
+    std::env::temp_dir().join(name)
+}
+/// Reads what somebody chose on this device, and keeps it there from now on.
+pub fn use_default_store(state: &mut State) {
+    let folder = dirs::config_dir().map(|folder| folder.join("ferrex-player"));
+    open(state, folder);
+}
+/// Reads the settings in this folder, and keeps them there from now on.
+pub fn open(state: &mut State, folder: Option<PathBuf>) {
+    state.domains.settings.folder = folder;
+    restore(state);
 }
 pub fn save(state: &State) -> Result<(), String> {
-    let path = path().ok_or("Application settings directory unavailable")?;
     let settings = &state.domains.settings;
+    let folder = settings.folder.as_ref();
+    let folder = folder.ok_or("Application settings directory unavailable")?;
     let prefs = Preferences {
         scale: state.domains.ui.state.scaling_context.user_scale,
         display: settings.display.clone(),
@@ -38,8 +60,8 @@ pub fn save(state: &State) -> Result<(), String> {
         runtime: state.runtime_config.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&prefs).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(path.parent().unwrap())
-        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let path = folder.join(FILE);
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(temporary, path).map_err(|e| e.to_string())
@@ -68,12 +90,13 @@ pub fn record_save(
         Err(e) => *error = Some(format!("{failure}: {e}")),
     }
 }
-pub fn restore(state: &mut State) {
-    state.domains.settings.panes = crate::infra::panes::stored("settings");
-    let Some(path) = path() else {
+fn restore(state: &mut State) {
+    let settings = &mut state.domains.settings;
+    let Some(folder) = &settings.folder else {
         return;
     };
-    let prefs = match std::fs::read(path) {
+    settings.panes = panes::stored(Some(folder), PANES);
+    let prefs = match std::fs::read(folder.join(FILE)) {
         Ok(bytes) => match decode(&bytes) {
             Ok(p) => p,
             Err(e) => {
@@ -187,6 +210,22 @@ fn normalize(p: &mut Preferences) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn settings_come_back_from_their_folder_and_from_no_other() {
+        let start = || State::new("http://127.0.0.1:9".into());
+        let mut first = start();
+        let folder = first.domains.settings.folder.clone().unwrap();
+        assert!(folder.starts_with(std::env::temp_dir()));
+        first.domains.settings.display.grid_poster_gap = 37.;
+        save(&first).unwrap();
+
+        let mut second = start();
+        assert_ne!(second.domains.settings.folder.as_ref(), Some(&folder));
+        assert_ne!(second.domains.settings.display.grid_poster_gap, 37.);
+        open(&mut second, Some(folder.clone()));
+        assert_eq!(second.domains.settings.display.grid_poster_gap, 37.);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn older_preferences_retain_scale_and_missing_fields_use_defaults() {
         let mut p=decode(br#"{"scale":1.5,"display":{"grid_poster_gap":37.0},"playback":{"auto_play_next":false},"future_field":"ignored"}"#).unwrap();

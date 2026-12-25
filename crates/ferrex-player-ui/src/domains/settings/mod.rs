@@ -20,6 +20,7 @@ pub use ferrex_player_settings::{
     SettingsMessage, SettingsSection,
 };
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::common::messages::{CrossDomainEvent, DomainMessage};
@@ -34,6 +35,10 @@ use sections::theme::ThemeState;
 
 /// Desktop settings domain wrapper.
 pub struct SettingsDomain {
+    /// Where this device keeps what somebody chose. Before the app names the
+    /// folder of whoever uses it, this is one that nobody has: tests and
+    /// pictures neither show nor change what somebody chose.
+    pub folder: Option<PathBuf>,
     /// The section that is open.
     pub current_section: state::SettingsSection,
     /// The sizes of the panes of the settings.
@@ -64,6 +69,7 @@ pub struct SettingsDomain {
 impl SettingsDomain {
     pub fn new(state: SettingsDomainState) -> Self {
         Self {
+            folder: Some(persistence::apart()),
             current_section: state.current_section,
             panes: Default::default(),
             fine_tuning: false,

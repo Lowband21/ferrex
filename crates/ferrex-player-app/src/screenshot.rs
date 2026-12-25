@@ -63,6 +63,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ferrex_core::player_prelude::UserScale;
 use iced::{Size, Theme, window};
 use iced_test::{
     Emulator, Ice,
@@ -80,7 +81,10 @@ use crate::{
         presets::{self, PlayerScenario},
     },
     common::messages::DomainMessage,
-    domains::ui::{shell_ui::UiShellMessage, window_ui::WindowUiMessage},
+    domains::{
+        settings::SettingsMessage,
+        ui::{shell_ui::UiShellMessage, window_ui::WindowUiMessage},
+    },
     state::State,
 };
 
@@ -121,6 +125,8 @@ OPTIONS:
     -v, --viewport <WxH>        Logical viewport, for example 1280x720. Defaults to 1280x720,
                                 or to .ice metadata when --ice is provided.
     -s, --scale-factor <N>      Physical scale factor used for the PNG. Defaults to 1.0.
+        --text-scale <N>        Size of text and controls, for example 1.5, as somebody sets it in the
+                                app. Defaults to that of the preset.
     -m, --mode <MODE>           Emulator mode: Zen, Patient, or Immediate. Defaults to Immediate,
                                 or to .ice metadata when --ice is provided.
         --settle-ms <MS>        Milliseconds to process runtime actions before capture. Defaults to 100.
@@ -234,6 +240,8 @@ pub struct ScreenshotSpec {
     pub viewport: Viewport,
     /// Physical scale factor used for PNG capture.
     pub scale_factor: f32,
+    /// Size of text and controls, unless it is that of the preset.
+    pub text_scale: Option<f32>,
     /// Runtime task waiting strategy used by the emulator.
     pub mode: Mode,
     /// Settle time before capture.
@@ -311,6 +319,7 @@ impl ScreenshotSpec {
             preset,
             viewport,
             scale_factor: raw.scale_factor.unwrap_or(DEFAULT_SCALE_FACTOR),
+            text_scale: raw.text_scale,
             mode,
             settle_ms: raw.settle_ms.unwrap_or(DEFAULT_SETTLE_MS),
             output,
@@ -326,6 +335,7 @@ struct RawScreenshotArgs {
     preset: Option<ScreenshotPreset>,
     viewport: Option<Viewport>,
     scale_factor: Option<f32>,
+    text_scale: Option<f32>,
     mode: Option<Mode>,
     settle_ms: Option<u64>,
     output: Option<PathBuf>,
@@ -356,6 +366,10 @@ impl RawScreenshotArgs {
                 "-s" | "--scale" | "--scale-factor" => {
                     let value = next_value(&mut args, &arg)?;
                     raw.scale_factor = Some(parse_scale_factor(&value)?);
+                }
+                "--text-scale" => {
+                    let value = next_value(&mut args, &arg)?;
+                    raw.text_scale = Some(parse_scale_factor(&value)?);
                 }
                 "-m" | "--mode" => {
                     let value = next_value(&mut args, &arg)?;
@@ -392,6 +406,10 @@ impl RawScreenshotArgs {
                 value if value.starts_with("--scale=") => {
                     let value = value.trim_start_matches("--scale=");
                     raw.scale_factor = Some(parse_scale_factor(value)?);
+                }
+                value if value.starts_with("--text-scale=") => {
+                    let value = value.trim_start_matches("--text-scale=");
+                    raw.text_scale = Some(parse_scale_factor(value)?);
                 }
                 value if value.starts_with("--mode=") => {
                     let value = value.trim_start_matches("--mode=");
@@ -603,6 +621,9 @@ pub struct CaptureMetadata {
     pub viewport: Viewport,
     /// Scale factor requested for the physical PNG.
     pub scale_factor: f32,
+    /// Size of text and controls, unless it is that of the preset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_scale: Option<f32>,
     /// Emulator mode used by the runner.
     pub mode: String,
     /// Settle time in milliseconds before capture.
@@ -625,6 +646,7 @@ impl CaptureMetadata {
             preset: spec.preset.to_string(),
             viewport: spec.viewport,
             scale_factor: spec.scale_factor,
+            text_scale: spec.text_scale,
             mode: spec.mode.to_string(),
             settle_ms: spec.settle_ms,
             physical_width: screenshot.size.width,
@@ -725,6 +747,12 @@ where
     wait_until_ready(&mut emulator, program, &mut receiver, None)?;
     trace_step("ensure main window");
     ensure_main_window(&mut emulator, program, &mut receiver)?;
+    if let Some(scale) = spec.text_scale {
+        trace_step("set the size of text");
+        let size = SettingsMessage::SetUserScale(UserScale::Custom(scale));
+        emulator.update(program, DomainMessage::Settings(size));
+        drain_available(&mut emulator, program, &mut receiver, None)?;
+    }
     trace_step("inject viewport");
     inject_viewport(&mut emulator, program, &mut receiver, spec.viewport)?;
 
@@ -1452,6 +1480,7 @@ mod tests {
             "1920x1080",
             "--scale-factor",
             "2.0",
+            "--text-scale=1.5",
             "--mode",
             "Patient",
             "--settle-ms",
@@ -1470,6 +1499,7 @@ mod tests {
             }
         );
         assert_eq!(spec.scale_factor, 2.0);
+        assert_eq!(spec.text_scale, Some(1.5));
         assert_eq!(spec.mode, Mode::Patient);
         assert_eq!(spec.settle_ms, 250);
         assert_eq!(spec.output, PathBuf::from("artifacts/first-run.png"));
@@ -1519,6 +1549,7 @@ mod tests {
                 height: 600,
             },
             scale_factor: 1.5,
+            text_scale: None,
             mode: Mode::Immediate,
             settle_ms: 42,
             output: PathBuf::from("first-run.png"),
@@ -1619,6 +1650,7 @@ mod tests {
                 height: 1,
             },
             scale_factor: 1.0,
+            text_scale: None,
             mode: Mode::Immediate,
             settle_ms: 0,
             output: output.clone(),

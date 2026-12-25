@@ -86,6 +86,7 @@ impl VisualQaCase {
             preset: self.preset,
             viewport: self.viewport,
             scale_factor: 1.0,
+            text_scale: None,
             mode: self.mode,
             settle_ms: self.settle_ms,
             output,

@@ -15,14 +15,15 @@ struct File {
     version: u32,
     preferences: ViewPreferences,
 }
-fn path() -> Result<PathBuf, String> {
-    dirs::config_dir()
-        .map(|p| p.join("ferrex-player").join("library-views-v1.json"))
+/// The file in the folder of the settings.
+fn path(folder: Option<PathBuf>) -> Result<PathBuf, String> {
+    folder
+        .map(|folder| folder.join("library-views-v1.json"))
         .ok_or_else(|| "Display preference directory unavailable".into())
 }
-pub async fn load() -> Result<ViewPreferences, String> {
+pub async fn load(folder: Option<PathBuf>) -> Result<ViewPreferences, String> {
     tokio::task::spawn_blocking(|| {
-        let path = path()?;
+        let path = path(folder)?;
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -45,6 +46,7 @@ pub fn next_write() -> u64 {
     LATEST.fetch_add(1, Ordering::SeqCst) + 1
 }
 pub async fn save(
+    folder: Option<PathBuf>,
     preferences: ViewPreferences,
     sequence: u64,
 ) -> Result<(), String> {
@@ -56,7 +58,7 @@ pub async fn save(
         if sequence != LATEST.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let path = path()?;
+        let path = path(folder)?;
         std::fs::create_dir_all(path.parent().unwrap())
             .map_err(|e| e.to_string())?;
         let bytes = serde_json::to_vec_pretty(&File {

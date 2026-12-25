@@ -464,7 +464,7 @@ impl State {
             "[Architecture] TabManager created for independent tab state management"
         );
 
-        let mut state = Self {
+        Self {
             app_quit: None,
             endpoint: Default::default(),
             connection: Default::default(),
@@ -504,9 +504,7 @@ impl State {
             catalog: Default::default(),
             story: Default::default(),
             ordinary_playback: Default::default(),
-        };
-        crate::domains::settings::persistence::restore(&mut state);
-        state
+        }
     }
 
     /// Helper method to access UI state (commonly accessed)
