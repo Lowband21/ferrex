@@ -523,7 +523,8 @@ in
 
     systemd.services.ferrex-db-extensions = lib.mkIf cfg.database.createLocally {
       description = "Ferrex PostgreSQL extension provisioning";
-      after = [ "postgresql.service" ];
+      # The target is reached once NixOS has made the database and its user.
+      after = [ "postgresql.service" "postgresql.target" ];
       before = [ "ferrex-db-migrate.service" ];
       wantedBy = [ "ferrex-db-migrate.service" ];
       serviceConfig = {
@@ -546,7 +547,7 @@ in
 
     systemd.services.ferrex-db-migrate = lib.mkIf cfg.database.runMigrations {
       description = "Ferrex database migrations";
-      after = [ "postgresql.service" "network.target" ]
+      after = [ "postgresql.service" "postgresql.target" "network.target" ]
         ++ lib.optional cfg.database.createLocally "ferrex-db-extensions.service"
         ++ lib.optional (cfg.autoGenerateSecrets && cfg.secretsFile == null) "ferrex-secrets-init.service";
       requires =
@@ -573,7 +574,7 @@ in
 
     systemd.services.ferrex-server = {
       description = "Ferrex Media Server";
-      after = [ "network.target" "postgresql.service" ]
+      after = [ "network.target" "postgresql.service" "postgresql.target" ]
         ++ lib.optional cfg.database.runMigrations "ferrex-db-migrate.service"
         ++ lib.optional (cfg.autoGenerateSecrets && cfg.secretsFile == null) "ferrex-secrets-init.service";
       requires =
