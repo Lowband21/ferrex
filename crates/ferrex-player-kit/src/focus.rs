@@ -886,10 +886,8 @@ mod tests {
         assert_eq!(revealed(area(0.0), row(24.0)).y, 800.0);
         assert_eq!(revealed(area(800.0), row(0.0)).y, 0.0);
         // One that barely fits shows whole, from below and from above.
-        let tall = Rectangle::new(
-            Point::new(0.0, 500.0),
-            Size::new(200.0, 190.0),
-        );
+        let tall =
+            Rectangle::new(Point::new(0.0, 500.0), Size::new(200.0, 190.0));
         assert_eq!(revealed(area(0.0), tall).y, 395.0);
         assert_eq!(revealed(area(800.0), tall).y, 395.0);
     }
