@@ -53,6 +53,7 @@ use crate::infra::{
     content_negotiation::{AcceptedFormat, json_or_flatbuffers},
     demo_mode,
     errors::{AppError, AppResult},
+    setup_code,
 };
 use axum::extract::ConnectInfo;
 use ferrex_core::domain::setup::SetupClaimError;
@@ -150,7 +151,7 @@ pub struct SetupStatus {
     pub needs_setup: bool,
     /// Whether an admin user exists
     pub has_admin: bool,
-    /// Whether clients must supply the configured setup token
+    /// Whether clients must supply the setup token or the server's own code
     pub requires_setup_token: bool,
     /// Total number of users
     pub user_count: usize,
@@ -198,7 +199,7 @@ pub struct CreateAdminRequest {
     pub display_name: String,
     /// Strong password (not a PIN)
     pub password: String,
-    /// Optional setup token (can be set via FERREX_SETUP_TOKEN env var)
+    /// The operator's setup token, or the code from the server's log
     #[serde(default)]
     pub setup_token: Option<String>,
     /// Claim token returned from the secure claim confirmation flow
@@ -239,62 +240,54 @@ pub async fn check_setup_status(
     State(state): State<AppState>,
     AcceptedFormat(response_format): AcceptedFormat,
 ) -> AppResult<Response> {
-    let user_service = UserService::new(&state);
-    let needs_setup = user_service.needs_setup().await?;
-
-    // Get user and library counts
-    let users = state
-        .unit_of_work()
-        .users
-        .get_all_users()
-        .await
-        .map_err(|e| AppError::internal_logged("Failed to get users", e))?;
-
-    let libraries = state
-        .unit_of_work()
-        .libraries
-        .list_libraries()
-        .await
-        .map_err(|e| AppError::internal_logged("Failed to get libraries", e))?;
-    let libraries = demo_mode::filter_libraries(&state, libraries);
-
-    let security_repo = state.unit_of_work().security_settings.clone();
-    let security_settings =
-        security_repo.get_settings().await.map_err(|e| {
-            AppError::internal_logged("Failed to load security settings", e)
-        })?;
-
-    let requires_setup_token = state
-        .config()
-        .auth
-        .setup_token
-        .clone()
-        .or_else(|| std::env::var("FERREX_SETUP_TOKEN").ok())
-        .is_some_and(|value| !value.trim().is_empty());
-
-    let status = SetupStatus {
-        needs_setup,
-        has_admin: !needs_setup,
-        requires_setup_token,
-        user_count: users.len(),
-        library_count: libraries.len(),
-        admin_password_policy: PasswordPolicyResponse::from(
-            &security_settings.admin_password_policy,
-        ),
-        user_password_policy: PasswordPolicyResponse::from(
-            &security_settings.user_password_policy,
-        ),
-        pin_policy: PinPolicyResponse::from(&security_settings.pin_policy),
-        device_trust_policy: DeviceTrustPolicyResponse::from(
-            &security_settings.device_trust_policy,
-        ),
-    };
-
+    let status = check_setup_status_internal(&state).await?;
     Ok(json_or_flatbuffers(
         response_format,
         ApiResponse::success(status.clone()),
         || fb_auth::serialize_setup_status(&setup_status_to_fb(&status)),
     ))
+}
+
+/// The setup token that the server's operator chose, if any.
+fn chosen_setup_token(state: &AppState) -> Option<&str> {
+    let token = state.config().auth.setup_token.as_deref()?;
+    (!token.trim().is_empty()).then_some(token)
+}
+
+/// Tells the operator at start how to create the first account.
+pub async fn announce_code(state: &AppState) -> AppResult<()> {
+    let needs_setup = UserService::new(state).needs_setup().await?;
+    if needs_setup && chosen_setup_token(state).is_none() {
+        state.setup_code().announce();
+    }
+    Ok(())
+}
+
+/// Only someone who can read the server's settings or its log may go on.
+fn require_setup_code(
+    state: &AppState,
+    request: &CreateAdminRequest,
+    client_ip: &str,
+) -> AppResult<()> {
+    let given = request.setup_token.as_deref().unwrap_or_default().trim();
+    let (accepted, wanted) = match chosen_setup_token(state) {
+        Some(token) => (
+            setup_code::same(token.trim(), given),
+            "the setup token that was chosen for this server",
+        ),
+        None => (
+            state.setup_code().matches(given),
+            "the setup code from the server's log",
+        ),
+    };
+    if accepted {
+        return Ok(());
+    }
+    if given.is_empty() {
+        return Err(AppError::unauthorized(format!("Enter {wanted}")));
+    }
+    warn!("Failed setup attempt with a wrong code from {client_ip}");
+    Err(AppError::unauthorized(format!("This is not {wanted}")))
 }
 
 /// Create the initial admin user
@@ -312,45 +305,6 @@ pub async fn create_initial_admin(
     // Check rate limit
     get_rate_limiter().check_rate_limit(&client_ip).await?;
 
-    // Check setup token if configured, preferring config over direct env lookup
-    if let Some(expected_token) = state
-        .config()
-        .auth
-        .setup_token
-        .clone()
-        .or_else(|| std::env::var("FERREX_SETUP_TOKEN").ok())
-        .filter(|token| !token.is_empty())
-    {
-        // Token is required
-        let provided_token = request
-            .setup_token
-            .as_ref()
-            .ok_or_else(|| AppError::unauthorized("Setup token required"))?;
-
-        // Constant-time comparison to prevent timing attacks
-        if provided_token.len() != expected_token.len() {
-            return Err(AppError::unauthorized("Invalid setup token"));
-        }
-
-        let mut matches = true;
-        for (a, b) in provided_token.bytes().zip(expected_token.bytes()) {
-            matches &= a == b;
-        }
-
-        if !matches {
-            warn!(
-                "Failed setup attempt with invalid token from IP: {}",
-                client_ip
-            );
-            return Err(AppError::unauthorized("Invalid setup token"));
-        }
-    }
-    // Validate request
-    request.validate().map_err(|e| {
-        warn!("Invalid setup request from IP {}: {}", client_ip, e);
-        AppError::bad_request(format!("Validation error: {}", e))
-    })?;
-
     // Check if admin already exists
     let setup_status = check_setup_status_internal(&state).await?;
     if setup_status.has_admin {
@@ -362,6 +316,14 @@ pub async fn create_initial_admin(
             "Admin user already exists. Use normal registration process.",
         ));
     }
+
+    require_setup_code(&state, &request, &client_ip)?;
+
+    // Validate request
+    request.validate().map_err(|e| {
+        warn!("Invalid setup request from IP {}: {}", client_ip, e);
+        AppError::bad_request(format!("Validation error: {}", e))
+    })?;
 
     let claim_service = state.setup_claim_service();
     let claim_token = request
@@ -471,20 +433,14 @@ pub async fn create_initial_admin(
     Ok(Json(ApiResponse::success(auth_token)))
 }
 
-/// Internal helper to check setup status
+/// Works out what a client needs to know before anyone can sign in.
 async fn check_setup_status_internal(
     state: &AppState,
 ) -> AppResult<SetupStatus> {
     let user_service = UserService::new(state);
     let needs_setup = user_service.needs_setup().await?;
-    let requires_setup_token = state
-        .config()
-        .auth
-        .setup_token
-        .clone()
-        .or_else(|| std::env::var("FERREX_SETUP_TOKEN").ok())
-        .is_some_and(|value| !value.trim().is_empty());
 
+    // Get user and library counts
     let users = state
         .unit_of_work()
         .users
@@ -506,10 +462,14 @@ async fn check_setup_status_internal(
             AppError::internal_logged("Failed to load security settings", e)
         })?;
 
+    // Accounts can also go away while the server runs.
+    announce_code(state).await?;
+    let chosen = chosen_setup_token(state).is_some();
+
     Ok(SetupStatus {
         needs_setup,
         has_admin: !needs_setup,
-        requires_setup_token,
+        requires_setup_token: needs_setup || chosen,
         user_count: users.len(),
         library_count: libraries.len(),
         admin_password_policy: PasswordPolicyResponse::from(

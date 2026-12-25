@@ -90,7 +90,7 @@ pub fn apply_guard_rails(
     let mut warnings = ConfigWarnings::default();
 
     if !config.dev_mode {
-        enforce_secret(&config.auth, &mut warnings)?;
+        enforce_secret(&config.auth)?;
         if config.cors.is_wildcard_included() {
             return Err(ConfigGuardRailError::DangerousCorsWildcard);
         }
@@ -130,10 +130,7 @@ pub fn apply_guard_rails(
     Ok(warnings)
 }
 
-fn enforce_secret(
-    auth: &AuthConfig,
-    warnings: &mut ConfigWarnings,
-) -> Result<(), ConfigGuardRailError> {
+fn enforce_secret(auth: &AuthConfig) -> Result<(), ConfigGuardRailError> {
     const MIN_SECRET_LENGTH: usize = 32;
 
     if auth.is_default_pepper() {
@@ -162,13 +159,6 @@ fn enforce_secret(
             field: "AUTH_TOKEN_KEY",
             reason: format!("must be at least {MIN_SECRET_LENGTH} characters"),
         });
-    }
-
-    if auth.setup_token.is_none() {
-        warnings.push_with_hint(
-            "FERREX_SETUP_TOKEN not set; first admin creation endpoint is open",
-            "Set FERREX_SETUP_TOKEN to gate initial admin provisioning",
-        );
     }
 
     Ok(())

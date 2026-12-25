@@ -9,6 +9,14 @@ sidebar:
 
 Ferrex uses password-authenticated full sessions for account and admin work, and device-bound PIN sessions for playback convenience. The server never stores raw device PINs; proof-based device PIN setup/change routes and the device PIN login route accept only client-derived proof material. The current desktop player PIN-login compatibility path still submits the entered secret through the username/password login flow, so the no-raw-PIN guarantee applies to the proof-based device PIN routes rather than that legacy login path.
 
+## The first account
+
+A new server has no accounts. Creating the first one needs a code, so being on the same network is not enough.
+
+- The server makes up a setup code at every start until an account exists, and writes it to its log. Read it with `docker compose logs ferrex`, the log view of your NAS, or `journalctl -u ferrex-server`.
+- If you set `FERREX_SETUP_TOKEN`, that token is asked for instead and no code is made up.
+- Clearing all accounts brings the code back, without a restart.
+
 ## Password login and full scope
 
 - Username/password login creates a full-scope session plus a refresh token.

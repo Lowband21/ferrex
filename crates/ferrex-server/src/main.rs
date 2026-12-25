@@ -773,6 +773,7 @@ async fn wire_app_resources(
     .with_discovery_runtime(discovery_runtime)
     .with_local_discovery_runtime(local_discovery_runtime)
     .with_discovery_tmdb(tmdb_provider.clone());
+    ferrex_server::handlers::users::setup::announce_code(&state).await?;
 
     ferrex_server::handlers::live_collections::spawn_live_refresh_worker(
         state.clone(),

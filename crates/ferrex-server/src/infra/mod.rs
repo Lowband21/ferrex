@@ -42,6 +42,7 @@ pub(crate) mod request_log;
 /// Scan runtime adapters, event buses, and control-plane helpers.
 pub mod scan;
 /// Startup and server-lifecycle helpers.
+pub mod setup_code;
 pub mod startup;
 /// Thumbnail resolution and serving support.
 pub mod thumbnail_service;

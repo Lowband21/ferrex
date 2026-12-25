@@ -12,6 +12,7 @@ use crate::infra::cache::{MovieBatchesCache, SeriesBundlesCache};
 use crate::infra::config::Config;
 use crate::infra::playback::{inspector::Inspector, service::Playbacks};
 use crate::infra::scan::scan_manager::ScanControlPlane;
+use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
 use ferrex_core::application::{
@@ -46,6 +47,7 @@ pub struct AppState {
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     local_discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     discovery_tmdb: Option<Arc<TmdbApiProvider>>,
+    setup_code: SetupCode,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
     pub series_bundles_cache: Arc<SeriesBundlesCache>,
@@ -111,10 +113,16 @@ impl AppState {
             discovery_runtime: None,
             local_discovery_runtime: None,
             discovery_tmdb: None,
+            setup_code: SetupCode::default(),
             admin_sessions,
             series_bundles_cache,
             movie_batches_cache,
         }
+    }
+
+    /// What the first account needs when the operator chose no setup token.
+    pub fn setup_code(&self) -> &SetupCode {
+        &self.setup_code
     }
 
     pub fn inspector(&self) -> &Arc<Inspector> {

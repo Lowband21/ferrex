@@ -55,12 +55,28 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
         .to_string();
 
     let password = format!("Setup-Fixture-9!{}", Uuid::new_v4());
+    let status: serde_json::Value = server.get(v1::setup::STATUS).await.json();
+    assert_eq!(status["data"]["requires_setup_token"], true);
+    for guess in [json!(null), json!("AAAA-AAAA-AAAA")] {
+        let stranger = server
+            .post(v1::setup::CREATE_ADMIN)
+            .json(&json!({
+                "username": "stranger",
+                "display_name": "Stranger",
+                "password": password,
+                "setup_token": guess,
+                "claim_token": claim_token
+            }))
+            .await;
+        stranger.assert_status(StatusCode::UNAUTHORIZED);
+    }
     let create_admin = server
         .post(v1::setup::CREATE_ADMIN)
         .json(&json!({
             "username": "primaryadmin",
             "display_name": "Administrator",
             "password": password,
+            "setup_token": state.setup_code().code(),
             "claim_token": claim_token
         }))
         .await;
@@ -201,6 +217,7 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
             "username": "recoveredadmin",
             "display_name": "Recovered Administrator",
             "password": password,
+            "setup_token": state.setup_code().code(),
             "claim_token": old_token
         }))
         .await;
@@ -233,6 +250,7 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
             "username": "recoveredadmin",
             "display_name": "Recovered Administrator",
             "password": password,
+            "setup_token": state.setup_code().code(),
             "claim_token": new_token
         }))
         .await;
