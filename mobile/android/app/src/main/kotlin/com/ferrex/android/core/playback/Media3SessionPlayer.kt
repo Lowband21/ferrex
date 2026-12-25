@@ -289,7 +289,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         callbacks = events
         listener = object : Player.Listener {
             override fun onEvents(player: Player, eventsMask: Player.Events) {
-                if (!recoveringAudio) events.changed()
+                if (!recoveringAudio && eventsMask.tellMoreThanLoading()) events.changed()
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state != Player.STATE_BUFFERING) readiness.clear()
@@ -470,6 +470,9 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     }
 }
 
+/** Loading goes on and off all through a film. Nothing that is shown or kept depends on it. */
+internal fun Player.Events.tellMoreThanLoading() = (0 until size()).any { get(it) != Player.EVENT_IS_LOADING_CHANGED }
+
 /** Observe the exact Media3 readiness decision without changing its byte/time buffer policy.
  * A denied decision is the only point at which we know buffer readiness is blocking playback.
  * Both alternate thresholds matter: Media3 permits playback once time OR allocated bytes suffice.
@@ -512,6 +515,23 @@ internal class PlaybackReadinessLoadControl(
     allocator: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
 ) : DefaultLoadControl(allocator, minBufferMs, 120_000, startBufferMs, rebufferMs,
     targetBytes, false, 0, false) {
+    private var full = false
+
+    /**
+     * Media3 asks a hundred times a second. A large film fills [targetBytes] long before it has the least time that is
+     * wanted, and then Media3 by itself loads another megabyte for each one that has played. It tells everyone each time
+     * that it begins and that it stops, twenty times a second in all, on the thread that also answers the remote. An
+     * eighth of the buffer has to be free first.
+     */
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+        val buffered = playoutMs(parameters)
+        if (full && buffered > 2_000 && allocator.totalBytesAllocated > targetBytes - targetBytes / 8) return false
+        return super.shouldContinueLoading(parameters).also { full = !it && allocator.totalBytesAllocated >= targetBytes }
+    }
+
+    private fun playoutMs(parameters: LoadControl.Parameters) =
+        Util.getPlayoutDurationForMediaDuration(parameters.bufferedDurationUs, parameters.playbackSpeed) / 1_000
+
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         val ready = super.shouldStartPlayback(parameters)
         readiness.record(parameters, ready, allocator.totalBytesAllocated,

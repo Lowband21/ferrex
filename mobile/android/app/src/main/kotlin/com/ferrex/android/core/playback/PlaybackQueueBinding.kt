@@ -110,7 +110,8 @@ internal class PlaybackQueueBinding(
         val start = requestedOffset.coerceIn(0, (source.items.size - 1).coerceAtLeast(0))
         val items = source.items.drop(start).take(256).map { item ->
             if (item.key == source.facts.currentKey && item.mediaId != null) item.copy(
-                positionMs = (host.player?.currentPosition ?: item.positionMs.toLong()).coerceAtLeast(0).toULong(),
+                // Whole seconds: a pause or a jump comes with many events, and one answer serves them all.
+                positionMs = ((host.player?.currentPosition ?: item.positionMs.toLong()).coerceAtLeast(0) / 1_000 * 1_000).toULong(),
                 durationMs = host.player?.duration?.takeIf { it > 0 }?.toULong() ?: item.durationMs,
             ) else item
         }

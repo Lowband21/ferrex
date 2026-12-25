@@ -1005,10 +1005,15 @@ private fun PlayerContent(
         val window = activity?.window
         val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         val previouslyKeptOn = window?.attributes?.flags?.and(flag) != 0 && window != null
+        var keptOn: Boolean? = null
         fun updateScreenOn() {
             val playing = !videoOnly && attachment?.let(session::attached) == true && exoPlayer.playWhenReady &&
                 exoPlayer.playbackState in setOf(Player.STATE_BUFFERING, Player.STATE_READY) && exoPlayer.playerError == null
-            if (previouslyKeptOn || playing) window?.addFlags(flag) else window?.clearFlags(flag)
+            val keep = previouslyKeptOn || playing
+            // Android lays the whole window out again for each of these, even where nothing changes.
+            if (keep == keptOn) return
+            keptOn = keep
+            if (keep) window?.addFlags(flag) else window?.clearFlags(flag)
         }
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = updateScreenOn()

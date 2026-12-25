@@ -38,6 +38,7 @@ import com.ferrex.android.core.playback.PlaybackArtworkController
 import com.ferrex.android.core.playback.PlaybackControl
 import com.ferrex.android.core.playback.PlaybackDiagnosticLog
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.tellMoreThanLoading
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.SettableFuture
@@ -91,7 +92,7 @@ class FerrexPlaybackService : MediaLibraryService() {
     }
 
     private val notificationListener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) { updateNotification() }
+        override fun onEvents(player: Player, events: Player.Events) { if (events.tellMoreThanLoading()) updateNotification() }
     }
 
     override fun onCreate() {
