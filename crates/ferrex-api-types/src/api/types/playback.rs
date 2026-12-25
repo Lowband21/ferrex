@@ -32,8 +32,26 @@ pub struct PlaybackActivity {
     pub limits: ConversionLimits,
 }
 
+/// One viewer of one film, to tell them apart and to stop them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WatchingKey {
+    pub user: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Uuid>,
+    pub file: Uuid,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Watching {
+    /// Missing from servers that cannot stop anyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<WatchingKey>,
+    /// The film or episode in the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Uuid>,
+    /// The image behind its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<Uuid>,
     pub user: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,

@@ -24,6 +24,8 @@ use crate::rkyv_wrappers::DateTimeWrapper;
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
+/// 95 of 100 recent jobs of a scan took at most this long, in milliseconds. 0
+/// means that the scan has not finished such a job yet.
 pub struct ScanStageLatencySummary {
     pub scan: u64,
     pub analyze: u64,

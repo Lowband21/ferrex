@@ -607,6 +607,9 @@ impl Playbacks {
             let facts = one.facts.as_ref();
             let told = summary(one.plan.as_ref(), facts, picture);
             Watching {
+                key: None,
+                media: None,
+                backdrop: None,
                 user: one.user,
                 device: one.device,
                 platform: one.platform,

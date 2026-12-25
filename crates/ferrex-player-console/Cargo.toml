@@ -1,0 +1,43 @@
+[package]
+name = "ferrex-player-console"
+description = "The server console of the desktop player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferrex-api-types = { path = "../ferrex-api-types" }
+ferrex-console = { path = "../ferrex-console" }
+ferrex-player-kit = { path = "../ferrex-player-kit" }
+ferrex-settings = { path = "../ferrex-settings" }
+# The same fork and features as the player UI, so both build the same Iced.
+iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
+  "tokio",
+  "image",
+  "canvas",
+  "advanced",
+  "wgpu",
+  "wayland",
+  "batch",
+  "lazy",
+  "crisp",
+] }
+lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = [
+  "iced",
+] }
+uuid.workspace = true
+
+[dev-dependencies]
+ferrex-console = { path = "../ferrex-console", features = ["sample"] }
+iced_test = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_test", default-features = false }
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true

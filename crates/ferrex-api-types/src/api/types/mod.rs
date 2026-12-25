@@ -23,6 +23,7 @@ pub mod playback_defaults;
 pub mod responses;
 pub mod scan;
 pub mod search;
+pub mod server_changes;
 pub mod setup;
 pub mod sharing;
 pub mod system_collections;
@@ -73,7 +74,8 @@ pub use responses::{
     ApiErrorBody, ApiErrorDetail, ApiResponse, MediaStats, MetadataRequest,
 };
 pub use scan::{
-    ActiveScansResponse, LatestProgressResponse, ScanActiveRunsResponse,
+    ActiveScansResponse, LatestProgressResponse, MediaProblem,
+    MediaProblemKind, MediaProblemsResponse, ScanActiveRunsResponse,
     ScanCommandAcceptedResponse, ScanCommandRequest, ScanLifecycleStatus,
     ScanRecoveryCapabilities, ScanRunLookupResponse, ScanRunMode,
     ScanRunStatusDto, ScanSnapshotDto, ScanStartCommandLookupResponse,
@@ -124,7 +126,8 @@ pub mod player {
     };
     pub use super::responses::ApiResponse;
     pub use super::scan::{
-        ActiveScansResponse, LatestProgressResponse, ScanActiveRunsResponse,
+        ActiveScansResponse, LatestProgressResponse, MediaProblem,
+        MediaProblemKind, MediaProblemsResponse, ScanActiveRunsResponse,
         ScanCommandAcceptedResponse, ScanCommandRequest, ScanLifecycleStatus,
         ScanRecoveryCapabilities, ScanRunLookupResponse, ScanRunMode,
         ScanRunStatusDto, ScanSnapshotDto, ScanStartCommandLookupResponse,

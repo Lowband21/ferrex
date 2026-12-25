@@ -7,6 +7,9 @@ members = [
   "crates/ferrex-remote-core",
   "crates/ferrex-design",
   "crates/ferrex-server",
+  "crates/ferrex-settings",
+  "crates/ferrex-console",
+  "crates/ferrex-web",
   "crates/ferrex-core",
   "crates/ferrex-player",
   "crates/ferrex-player-app",
@@ -14,6 +17,8 @@ members = [
   "crates/ferrex-player-api",
   "crates/ferrex-player-auth",
   "crates/ferrex-player-foundation",
+  "crates/ferrex-player-kit",
+  "crates/ferrex-player-console",
   "crates/ferrex-player-repository",
   "crates/ferrex-player-library",
   "crates/ferrex-player-media",
@@ -102,6 +107,14 @@ version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-foundation]
 path = "crates/ferrex-player-foundation"
+version = "0.1.2-alpha"
+
+[workspace.dependencies.ferrex-player-kit]
+path = "crates/ferrex-player-kit"
+version = "0.1.2-alpha"
+
+[workspace.dependencies.ferrex-player-console]
+path = "crates/ferrex-player-console"
 version = "0.1.2-alpha"
 
 [workspace.dependencies.ferrex-player-repository]
@@ -288,6 +301,7 @@ tempfile = "3.23"
 
 # gzip codec (test-only decoding of compressed HTTP bodies; already locked)
 flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 # Regex
 regex = "1.12"
@@ -370,6 +384,13 @@ incremental = false
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+
+# The server's console for browsers, which travels over the network.
+[profile.release-web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
 
 [profile.release-lite]
 inherits = "release"

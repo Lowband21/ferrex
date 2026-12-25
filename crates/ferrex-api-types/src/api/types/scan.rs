@@ -420,6 +420,94 @@ pub struct ScanStartCommandLookupResponse {
     pub command: Option<ScanStartCommandStatus>,
 }
 
+/// What sort of trouble a file or folder gives.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialEq,
+    Eq,
+    Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaProblemKind {
+    /// The file cannot be read, or not as a video.
+    Unreadable,
+    /// Nothing in the catalog fits.
+    Unmatched,
+    /// More than one thing in the catalog fits.
+    Ambiguous,
+    /// The metadata provider or a sidecar file failed.
+    Metadata,
+    Artwork,
+    /// The folder cannot be read, or the library cannot use what is in it.
+    Folder,
+    /// The server itself failed.
+    Internal,
+}
+
+impl MediaProblemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Unmatched => "unmatched",
+            Self::Ambiguous => "ambiguous",
+            Self::Metadata => "metadata",
+            Self::Artwork => "artwork",
+            Self::Folder => "folder",
+            Self::Internal => "internal",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "unreadable" => Some(Self::Unreadable),
+            "unmatched" => Some(Self::Unmatched),
+            "ambiguous" => Some(Self::Ambiguous),
+            "metadata" => Some(Self::Metadata),
+            "artwork" => Some(Self::Artwork),
+            "folder" => Some(Self::Folder),
+            "internal" => Some(Self::Internal),
+            _ => None,
+        }
+    }
+}
+
+/// A file or folder that a scan could not use, and why.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct MediaProblem {
+    pub id: Uuid,
+    pub library_id: LibraryId,
+    pub path: String,
+    /// Set if the file is in the library in spite of the problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_file_id: Option<Uuid>,
+    pub kind: MediaProblemKind,
+    /// Stable and finer than `kind`. Servers can add codes.
+    pub code: String,
+    /// What happened and what to do next.
+    pub message: String,
+    /// The scan or sweep that saw it last. Absent after a file change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_id: Option<Uuid>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    pub occurrences: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+}
+
+/// One page of problems, the ones seen last first.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct MediaProblemsResponse {
+    pub problems: Vec<MediaProblem>,
+    /// Asks for the next page. Absent on the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

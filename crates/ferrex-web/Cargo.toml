@@ -1,0 +1,62 @@
+[package]
+name = "ferrex-web"
+description = "The server console in a browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+# Compiled for browsers by `nix/web.nix`. Everything also compiles for the
+# machine at hand, so that the usual checks look at all of it.
+[dependencies]
+dioxus = { version = "0.7.9", default-features = false, features = ["minimal", "web"] }
+ferrex-api-types = { path = "../ferrex-api-types" }
+ferrex-console = { path = "../ferrex-console" }
+ferrex-settings = { path = "../ferrex-settings" }
+js-sys = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+uuid = { workspace = true, features = ["js"] }
+# The tool in nix/web.nix has to be of the same version.
+wasm-bindgen = "=0.2.117"
+wasm-bindgen-futures = "0.4"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "AddEventListenerOptions",
+  "Clipboard",
+  "Document",
+  "DomRect",
+  "Element",
+  "Event",
+  "EventTarget",
+  "File",
+  "FileList",
+  "Headers",
+  "HtmlAnchorElement",
+  "HtmlElement",
+  "HtmlInputElement",
+  "HtmlTextAreaElement",
+  "KeyboardEvent",
+  "Location",
+  "Navigator",
+  "PointerEvent",
+  "RequestCredentials",
+  "RequestInit",
+  "Response",
+  "Storage",
+  "VisibilityState",
+  "Window",
+]
+
+[dev-dependencies]
+ferrex-console = { path = "../ferrex-console", features = ["sample"] }
+dioxus-ssr = { version = "0.7.9", default-features = false }

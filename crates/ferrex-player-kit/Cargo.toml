@@ -1,0 +1,37 @@
+[package]
+name = "ferrex-player-kit"
+description = "Square Iced components shared by the server console and the desktop player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The same fork and features as the player UI, so both build the same Iced.
+iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
+  "tokio",
+  "image",
+  "canvas",
+  "advanced",
+  "wgpu",
+  "wayland",
+  "batch",
+  "lazy",
+  "crisp",
+] }
+lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git", features = [
+  "iced",
+] }
+serde.workspace = true
+
+[dev-dependencies]
+iced_test = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_test", default-features = false }
+image.workspace = true
+serde_json.workspace = true

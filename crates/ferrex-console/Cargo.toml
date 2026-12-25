@@ -1,0 +1,31 @@
+[package]
+name = "ferrex-console"
+description = "The Ferrex server console, apart from drawing it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[features]
+# A household to try a console with.
+sample = []
+
+[[example]]
+name = "samples"
+required-features = ["sample"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["alloc", "std"] }
+ferrex-api-types = { path = "../ferrex-api-types" }
+ferrex-model = { path = "../ferrex-model", features = ["serde"] }
+ferrex-settings = { path = "../ferrex-settings" }
+uuid.workspace = true

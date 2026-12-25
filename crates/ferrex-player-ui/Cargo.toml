@@ -45,6 +45,9 @@ ferrex-contracts = { path = "../ferrex-contracts", features = [
 ferrex-player-api = { workspace = true }
 ferrex-player-auth = { workspace = true }
 ferrex-player-foundation = { workspace = true }
+ferrex-console = { path = "../ferrex-console" }
+ferrex-player-console = { workspace = true }
+ferrex-player-kit = { workspace = true }
 ferrex-player-repository = { workspace = true }
 ferrex-player-library = { workspace = true }
 ferrex-player-media = { workspace = true }

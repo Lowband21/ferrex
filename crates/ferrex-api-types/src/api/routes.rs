@@ -164,6 +164,7 @@ pub mod v1 {
         pub const CANCEL: &str =
             v1_path!("/discovery/proposals/{proposal_id}/cancel");
         pub const BUDGET: &str = v1_path!("/admin/discovery/budget");
+        pub const MODEL: &str = v1_path!("/admin/discovery/model");
         pub const EXPLORE: &str = v1_path!("/discovery/explore");
         pub const RESUME: &str = v1_path!("/discovery/resume");
     }
@@ -418,17 +419,26 @@ pub mod v1 {
         pub const USER_ITEM: &str = v1_path!("/admin/users/{id}");
         pub const USER_ROLES: &str = v1_path!("/admin/users/{id}/roles");
         pub const USER_SESSIONS: &str = v1_path!("/admin/users/{id}/sessions");
+        /// Which libraries an account may see.
+        pub const USER_CONTENT_ACCESS: &str =
+            v1_path!("/admin/users/{id}/content-access");
         pub const REVOKE_SESSION: &str =
             v1_path!("/admin/users/{user_id}/sessions/{session_id}");
         pub const STATS: &str = v1_path!("/admin/stats");
+        /// What people changed on the server.
+        pub const CHANGES: &str = v1_path!("/admin/changes");
 
         pub const MEDIA_ROOT_BROWSER: &str =
             v1_path!("/admin/media/root-browser");
+        /// Files and folders that scans could not use. Open to everybody who
+        /// may scan, for the libraries they can see.
+        pub const MEDIA_PROBLEMS: &str = v1_path!("/admin/media/problems");
 
         pub mod playback {
             pub const ACTIVITY: &str = v1_path!("/admin/playback");
             pub const LIMITS: &str = v1_path!("/admin/playback/limits");
             pub const TEST: &str = v1_path!("/admin/playback/test");
+            pub const STOP: &str = v1_path!("/admin/playback/stop");
             pub const DEVICES: &str = v1_path!("/admin/playback/devices");
             pub const COVERAGE: &str =
                 v1_path!("/admin/playback/devices/{device}/coverage");
