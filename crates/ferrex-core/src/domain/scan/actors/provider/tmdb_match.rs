@@ -9,7 +9,7 @@ use super::evidence::{Fit, Name, Title};
 pub(super) struct TitleMatch {
     pub exact_normalized: bool,
     contains_normalized: bool,
-    /// The same but for small words or accents.
+    /// The same but for small words, accents or spaces.
     same_words: bool,
     overlap_bp: u16,
     jaccard_bp: u16,
@@ -269,6 +269,9 @@ mod tests {
             title(10, "IT: Welcome to Derry", Some(2025), 2),
             title(12, "Der Himmel über Berlin", Some(1987), 5),
             title(13, "Amélie", Some(2001), 5),
+            title(14, "Ocean's Eleven", Some(2001), 5),
+            title(15, "WALL·E", Some(2008), 5),
+            title(16, "The Queen's Gambit", Some(2020), 5),
         ];
         let said = "IT Welcome to Derry";
         assert_eq!(chosen(said, Some(2025), &titles).unwrap(), Some(10));
@@ -276,6 +279,15 @@ mod tests {
             assert_eq!(chosen(said, Some(1987), &titles).unwrap(), Some(12));
         }
         assert_eq!(chosen("Amelie", Some(2001), &titles).unwrap(), Some(13));
+        // Downloads have no apostrophes in their names.
+        for (said, year, id) in [
+            ("Oceans Eleven", 2001, 14),
+            ("Walle", 2008, 15),
+            ("Queens Gambit", 2020, 16),
+        ] {
+            let found = chosen(said, Some(year), &titles).unwrap();
+            assert_eq!(found, Some(id), "{said}");
+        }
         // Without the year, only the exact title is good enough.
         assert_eq!(chosen("Amelie", None, &titles).unwrap(), None);
     }

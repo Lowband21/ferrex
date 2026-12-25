@@ -404,13 +404,16 @@ impl Name {
         self.plain.is_empty()
     }
 
-    /// The same but for spelling and small words.
+    /// The same but for spelling, small words and spaces. The names of
+    /// downloads leave out apostrophes, as in `Oceans Eleven`.
     pub fn sounds_like(&self, other: &Self) -> bool {
-        let same_words = self.words.len() >= 2 && self.words == other.words;
-        let mut spellings = self.spellings.iter();
+        let same_words = self.words.len().min(other.words.len()) >= 2
+            && self.words.concat() == other.words.concat();
+        let letters = |one: &String| one.replace(' ', "");
+        let theirs = other.spellings.each_ref().map(letters);
+        let mut mine = self.spellings.iter().map(letters);
         !self.is_empty()
-            && (same_words
-                || spellings.any(|one| other.spellings.contains(one)))
+            && (same_words || mine.any(|one| theirs.contains(&one)))
     }
 
     /// Whether the other name begins with this one and goes on.
