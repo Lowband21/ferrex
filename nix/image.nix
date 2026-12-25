@@ -8,9 +8,11 @@
 # An update then only brings the packages that changed.
 {
   busybox,
+  callPackage,
   curl,
   dockerTools,
   lib,
+  postgresql_17,
   runCommand,
   testers,
   tzdata,
@@ -129,6 +131,10 @@ let
     };
     testScript =
       let
+        # The second Compose file asks for it.
+        postgres = callPackage ./trial/postgres.nix {
+          postgresql = postgresql_17;
+        };
         files = lib.fileset.toSource {
           root = ../.;
           fileset = lib.fileset.unions [
@@ -140,14 +146,22 @@ let
       in
       ''
         start_all()
+        docker.wait_for_unit("docker.service")
+        docker.succeed("${postgres} | docker load")
+        trial = "bash ${files}/scripts/qa/image-trial.sh ferrex-server:${version}"
         for machine in [docker, podman]:
             name = machine.name
             machine.wait_for_unit("multi-user.target")
-            machine.succeed(f"${image} | {name} load")
-            print(machine.succeed(
-                f"RUNTIME={name} bash ${files}/scripts/qa/image-trial.sh "
-                "ferrex-server:${version} 2>&1"
-            ))
+            machine.succeed(
+                f"${image} | {name} load",
+                f"(RUNTIME={name} {trial} && touch /tmp/passed; touch /tmp/ended)"
+                " >/tmp/said 2>&1 &",
+            )
+        for machine in [docker, podman]:
+            machine.wait_for_file("/tmp/ended", timeout=3000)
+            print(machine.name, machine.succeed("cat /tmp/said"))
+        for machine in [docker, podman]:
+            machine.succeed("test -e /tmp/passed")
       '';
   };
 in
