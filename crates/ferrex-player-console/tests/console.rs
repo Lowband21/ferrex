@@ -12,6 +12,7 @@ use ferrex_console::{
     libraries::Edit as Change,
     page::{MENU, Page},
     people::Edit,
+    question::Question,
     sample::{
         NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
         news, only_people, only_reads, people, place, poster, reply, settings,
@@ -19,26 +20,31 @@ use ferrex_console::{
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
-use ferrex_player_kit::{Kit, Panes};
+use ferrex_player_kit::{Kit, Panes, focus};
 use ferrex_settings::Value;
 use iced::{
     Event, Point, Rectangle, Size, Vector,
     advanced::widget::{
         Id, Operation,
-        operation::{Focusable, Scrollable},
+        operation::{self, Focusable, Outcome, Scrollable},
     },
+    event::Status,
+    keyboard::{Key, Modifiers, key::Named},
     mouse,
+    time::Instant,
     widget::image::Handle,
 };
 use iced_test::{
+    Selector,
     core::clipboard,
     runtime::{
         UserInterface,
         user_interface::{Cache, State},
     },
+    selector::Candidate,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 use uuid::Uuid;
 
 #[path = "../../ferrex-player-kit/tests/stage/mod.rs"]
@@ -46,6 +52,10 @@ mod stage;
 use stage::Stage;
 
 const BACKUP: &str = "ferrex-20261224-030000-schedule.tar";
+
+/// The usual size of the text, and the largest one that all of it is made for.
+const USUAL: f32 = 1.0;
+const LARGE: f32 = 1.5;
 
 fn ok(data: &impl Serialize) -> Answer {
     Ok((200, answer(data)))
@@ -110,40 +120,26 @@ fn go(window: &mut Window, message: Do) {
     settle(window, effects);
 }
 
-fn keep(name: &str, desk: &Window, kit: &Kit, size: Size) {
-    let mut stage = Stage::new(size.width, size.height);
-    // The first frames ask for images and fonts, and later ones have them.
-    for _ in 0..6 {
-        stage.draw(desk.view(kit));
-    }
-    let pixels = stage.draw(desk.view(kit));
-    let first = &pixels[..4];
-    let drawn = pixels.chunks(4).any(|pixel| pixel != first);
-    assert!(drawn, "{name} is empty");
-    if let Some(folder) = std::env::var_os("FERREX_CONSOLE_PICTURES") {
-        let file = PathBuf::from(folder).join(format!("{name}.png"));
-        let (width, height) = (size.width as u32, size.height as u32);
-        image::RgbaImage::from_raw(width, height, pixels)
-            .unwrap()
-            .save(file)
-            .unwrap();
-    }
-}
-
 /// Every page as somebody finds it who uses it.
-fn tour(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
-    let kit = Kit::new(1.0);
+fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let usual = Size::new(1440.0, 900.0);
     let mut desk = desk();
     show("overview", &desk, &kit, usual);
     show("overview-wide", &desk, &kit, Size::new(2560.0, 1080.0));
     show("overview-small", &desk, &kit, Size::new(900.0, 640.0));
-    show("overview-large-text", &desk, &Kit::new(1.5), usual);
 
     act(&mut desk, Do::Look(Subject::Stream(key(2))));
     assert_eq!(desk.page(), Page::Activity, "a tile leads to its details");
     show("activity", &desk, &kit, usual);
     show("activity-small", &desk, &kit, Size::new(900.0, 640.0));
+    let stop = Question::Stop {
+        key: key(2),
+        person: "Ben".into(),
+        title: "Spirited Away".into(),
+    };
+    act(&mut desk, Do::Ask(stop));
+    show("activity-question", &desk, &kit, usual);
+    act(&mut desk, Do::No);
     act(&mut desk, Do::Tab(Tab::Statistics));
     act(&mut desk, Do::Answered(Ask::Statistics, ok(&statistics())));
     show("statistics", &desk, &kit, Size::new(1440.0, 1100.0));
@@ -285,9 +281,9 @@ fn something(page: Page, tab: Tab) -> Option<Subject> {
 fn visit(
     who: &str,
     access: Access,
+    kit: Kit,
     mut show: impl FnMut(&str, &Window, &Kit, Size),
 ) {
-    let kit = Kit::new(1.0);
     let mut desk = window(access.clone());
     go(&mut desk, Do::Tick(Clock::new(NOW, 60)));
     let all = || MENU.iter().flat_map(|group| group.pages).copied();
@@ -320,15 +316,361 @@ fn visit(
 }
 
 /// What two people find who may do less.
-fn visits(mut show: impl FnMut(&str, &Window, &Kit, Size)) {
-    visit("only-reads", only_reads(), &mut show);
-    visit("only-people", only_people(), &mut show);
+fn visits(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
+    visit("only-reads", only_reads(), kit, &mut show);
+    visit("only-people", only_people(), kit, &mut show);
+}
+
+/// All of it.
+fn everywhere(text: f32, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
+    tour(Kit::new(text), &mut show);
+    visits(Kit::new(text), &mut show);
 }
 
 #[test]
 fn every_page_can_be_drawn() {
-    tour(keep);
-    visits(keep);
+    let mut stage = Stage::new(1440.0, 900.0);
+    let folder = std::env::var_os("FERREX_CONSOLE_PICTURES");
+    for (text, also) in [(USUAL, ""), (LARGE, "-large-text")] {
+        everywhere(text, |name, desk, kit, size| {
+            stage.reset(size);
+            // The first frames ask for images and fonts, and later ones have
+            // them.
+            let before = if folder.is_some() { 6 } else { 0 };
+            for _ in 0..before {
+                stage.draw(desk.view(kit));
+            }
+            let pixels = stage.draw(desk.view(kit));
+            let first = &pixels[..4];
+            let drawn = pixels.chunks(4).any(|pixel| pixel != first);
+            assert!(drawn, "{name}{also} is empty");
+            let Some(folder) = &folder else { return };
+            let file = PathBuf::from(folder).join(format!("{name}{also}.png"));
+            let (width, height) = (size.width as u32, size.height as u32);
+            image::RgbaImage::from_raw(width, height, pixels)
+                .unwrap()
+                .save(file)
+                .unwrap();
+        });
+    }
+}
+
+/// Something that takes the keyboard.
+#[derive(Debug, Clone, PartialEq)]
+struct Stop {
+    id: Option<Id>,
+    /// Where it lies on the page, whether or not that is scrolled there.
+    bounds: Rectangle,
+    /// What the window shows of it.
+    place: Rectangle,
+    /// Whether the keyboard is here.
+    held: bool,
+}
+
+/// Somebody with nothing but a keyboard, in front of a page.
+struct Walk<'a, 'b> {
+    page: &'a mut stage::Page<'b, Message>,
+    renderer: &'a mut iced::Renderer,
+    size: Size,
+    /// The time in all pictures, so that they differ by nothing that moves.
+    now: Instant,
+    /// What they could not do or see.
+    wrong: Vec<String>,
+}
+
+impl Walk<'_, '_> {
+    fn all<T: Clone + Send>(
+        &mut self,
+        select: impl FnMut(Candidate<'_>) -> Option<T> + Send,
+    ) -> Vec<T> {
+        let mut all = select.find_all();
+        self.page
+            .operate(self.renderer, &mut operation::black_box(&mut all));
+        match all.finish() {
+            Outcome::Some(all) => all,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Everything that takes the keyboard, in the order of Tab.
+    fn stops(&mut self) -> Vec<Stop> {
+        self.all(|one| match one {
+            Candidate::Focusable {
+                id,
+                bounds,
+                visible_bounds,
+                state,
+            } => Some(Stop {
+                id: id.cloned(),
+                bounds,
+                place: visible_bounds.unwrap_or_default(),
+                held: state.is_focused(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Tells the page what happens. Returns whether anything took it, and what
+    /// that says.
+    fn send(&mut self, event: Event) -> (bool, Vec<Message>) {
+        let mut said = Vec::new();
+        let (_, taken) = self.page.update(
+            &[event],
+            mouse::Cursor::Unavailable,
+            self.renderer,
+            &mut clipboard::Null,
+            &mut said,
+        );
+        (taken == [Status::Captured], said)
+    }
+
+    fn press(
+        &mut self,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> (bool, Vec<Message>) {
+        let text = match &key {
+            Key::Character(letter) => Some(letter.clone()),
+            _ => None,
+        };
+        self.send(stage::pressed(key, modifiers, text))
+    }
+
+    fn tab(&mut self, back: bool) {
+        let shift = if back {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let (taken, _) = self.press(Key::Named(Named::Tab), shift);
+        // A question moves the keyboard itself, and elsewhere the app does.
+        match (taken, back) {
+            (true, _) => {}
+            (_, true) => {
+                stage::run(self.page, self.renderer, focus::previous::<()>());
+            }
+            _ => stage::run(self.page, self.renderer, focus::next::<()>()),
+        }
+    }
+
+    /// Whether the keyboard is at one of the stops, and nowhere else.
+    fn reached(&mut self, at: usize) -> Option<Stop> {
+        let all = self.stops();
+        let held: Vec<_> = all.iter().filter(|stop| stop.held).collect();
+        let meant = all.get(at);
+        if let [one] = held[..]
+            && Some(one) == meant
+        {
+            return Some(one.clone());
+        }
+        let wrong = format!("Tab leads to {held:?} and not to {meant:?}");
+        self.wrong.push(wrong);
+        None
+    }
+
+    /// Whether all of a stop is to be seen, or as much of it as the area
+    /// around it has room for.
+    fn is_in_sight(&mut self, stop: &Stop) -> bool {
+        let mut areas = self.all(|one| match one {
+            Candidate::Scrollable { visible_bounds, .. } => visible_bounds,
+            _ => None,
+        });
+        areas.push(Rectangle::with_size(self.size));
+        let (whole, place) = (stop.bounds, stop.place);
+        areas.into_iter().any(|area| {
+            place.is_within(&area.expand(1.0))
+                && place.width >= whole.width.min(area.width) - 1.0
+                && place.height >= whole.height.min(area.height) - 1.0
+        })
+    }
+
+    fn picture(&mut self) -> Vec<u8> {
+        let cursor = mouse::Cursor::Unavailable;
+        let (now, size) = (self.now, self.size);
+        stage::frame(self.page, self.renderer, cursor, now, size, 0.5)
+    }
+
+    /// Whether anybody can tell that the keyboard is at a stop.
+    fn shows(&mut self, at: usize, place: Rectangle) -> bool {
+        // A hint that opens beside it could pass for its ring. The wheel keeps
+        // hints shut.
+        let delta = mouse::ScrollDelta::Lines { x: 0.0, y: 0.0 };
+        self.send(Event::Mouse(mouse::Event::WheelScrolled { delta }));
+        let with = self.picture();
+        stage::run(self.page, self.renderer, Give { to: None, at: 0 });
+        let without = self.picture();
+        self.give(at);
+        // The ring of some controls lies a little outside of them.
+        let window = Rectangle::with_size(self.size);
+        let Some(around) = place.expand(16.0).intersection(&window) else {
+            return false;
+        };
+        let pixel = |at: f32| (at / 2.0) as usize;
+        let wide = pixel(self.size.width);
+        let (left, right) = (pixel(around.x), pixel(around.x + around.width));
+        let mut lines = pixel(around.y)..pixel(around.y + around.height);
+        lines.any(|y| {
+            let line = 4 * (y * wide + left)..4 * (y * wide + right);
+            let mut both = with[line.clone()].iter().zip(&without[line]);
+            both.any(|(with, without)| with.abs_diff(*without) > 40)
+        })
+    }
+
+    fn give(&mut self, to: usize) {
+        let give = Give {
+            to: Some(to),
+            at: 0,
+        };
+        stage::run(self.page, self.renderer, give);
+    }
+
+    /// Whether some key does something at a stop.
+    fn works(&mut self, at: usize) -> bool {
+        let keys = [
+            Key::Named(Named::Enter),
+            Key::Named(Named::Space),
+            Key::Character("7".into()),
+            Key::Named(Named::ArrowDown),
+            Key::Named(Named::ArrowUp),
+            Key::Named(Named::ArrowLeft),
+            Key::Named(Named::ArrowRight),
+        ];
+        let works = keys.into_iter().any(|key| {
+            let (taken, _) = self.press(key, Modifiers::empty());
+            // In a list the arrow keys only lead to its neighbour.
+            taken && self.stops()[at].held
+        });
+        // This closes a list that opened.
+        self.press(Key::Named(Named::Escape), Modifiers::empty());
+        self.give(at);
+        works
+    }
+
+    /// Goes to every stop and back again, and tries all of them. Those that
+    /// were drawn before are not drawn again.
+    fn through(&mut self, drawn: &mut HashSet<String>) -> Option<()> {
+        // A question takes the keyboard when it is drawn.
+        self.picture();
+        let all = self.stops();
+        let count = all.len();
+        let start = all.iter().position(|stop| stop.held);
+        let start = start.map_or(0, |at| at + 1);
+        let way: Vec<_> = (0..count).map(|at| (start + at) % count).collect();
+        for at in &way {
+            self.tab(false);
+            let stop = self.reached(*at)?;
+            if !self.is_in_sight(&stop) {
+                self.wrong.push(format!("not all of it shows: {stop:?}"));
+            }
+            if drawn.insert(format!("{:?} {:?}", stop.id, stop.place))
+                && !self.shows(*at, stop.place)
+            {
+                self.wrong.push(format!("no ring: {stop:?}"));
+            }
+            if !self.works(*at) {
+                self.wrong.push(format!("no key does anything: {stop:?}"));
+            }
+        }
+        self.tab(false);
+        self.reached(*way.first()?)?;
+        for at in way.iter().rev() {
+            self.tab(true);
+            self.reached(*at)?;
+        }
+        let long = self.all(|one| match one {
+            Candidate::Scrollable {
+                bounds,
+                content_bounds,
+                visible_bounds: Some(_),
+                ..
+            } if content_bounds.height > bounds.height + 1.0 => {
+                Some(content_bounds)
+            }
+            _ => None,
+        });
+        for words in long {
+            let mut stops = all.iter().map(|stop| stop.bounds.center());
+            if !stops.any(|stop| words.contains(stop)) {
+                self.wrong.push(format!("only a pointer scrolls {words:?}"));
+            }
+        }
+        Some(())
+    }
+}
+
+/// Hands the keyboard to one of the stops, or takes it from all of them.
+struct Give {
+    to: Option<usize>,
+    at: usize,
+}
+
+impl Operation for Give {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&Id>,
+        _bounds: Rectangle,
+        state: &mut dyn Focusable,
+    ) {
+        if self.to == Some(self.at) {
+            state.focus();
+        } else {
+            state.unfocus();
+        }
+        self.at += 1;
+    }
+}
+
+/// Uses all of the console without a pointer.
+fn with_the_keyboard_alone(text: f32) {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut drawn = HashSet::new();
+    let mut wrong = Vec::new();
+    everywhere(text, |name, desk, kit, size| {
+        stage.reset(size);
+        let said = stage.with(desk.view(kit), |page, renderer, _| {
+            let mut walk = Walk {
+                page,
+                renderer,
+                size,
+                now: Instant::now(),
+                wrong: Vec::new(),
+            };
+            walk.through(&mut drawn);
+            // Whatever lies over the page goes away again.
+            let sheet = walk.all(|one| match one {
+                Candidate::Text { content, .. } => {
+                    (content == "Details").then_some(())
+                }
+                _ => None,
+            });
+            let covered = !sheet.is_empty() || desk.question.is_some();
+            let escape = Key::Named(Named::Escape);
+            let (_, said) = walk.press(escape, Modifiers::empty());
+            let closes = said
+                .iter()
+                .any(|one| matches!(one, Message::Desk(Do::Close | Do::No)));
+            if closes != covered {
+                walk.wrong.push(format!("Escape says {said:?}"));
+            }
+            walk.wrong
+        });
+        wrong.extend(said.into_iter().map(|one| format!("{name}: {one}")));
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn every_page_can_be_used_with_the_keyboard_alone() {
+    with_the_keyboard_alone(USUAL);
+}
+
+#[test]
+fn every_page_can_be_used_with_the_keyboard_alone_and_large_text() {
+    with_the_keyboard_alone(LARGE);
 }
 
 /// The places of all controls that take the keyboard.
@@ -394,20 +736,23 @@ fn the_keyboard_reaches_whatever_the_pointer_can_press() {
                     continue;
                 };
                 pressed += 1;
-                // A switch also takes a press 6 pixels around itself, and each
+                // A switch also takes a press a little around itself, and each
                 // control rounds on its own.
+                let around = kit.px(6.0) + 1.0;
                 let mut all = keyboard.0.iter();
-                let reached = all.any(|one| one.expand(7.0).contains(place));
+                let reached = all.any(|one| one.expand(around).contains(place));
                 assert!(reached, "{page}: only the pointer gets to {place:?}");
             }
         }
-        // A page that does not open has little more than the menu.
+        // A page that does not open has little more than the menu, and a
+        // question lets nobody get to more than its answers.
         let all = desk.console.access.is_administrator();
-        let enough = if all { 100 } else { 20 };
+        let asks = desk.question.is_some();
+        let enough = if all && !asks { 100 } else { 20 };
         assert!(pressed > enough, "{page}: {pressed}");
     };
-    tour(&mut reach);
-    visits(&mut reach);
+    everywhere(USUAL, &mut reach);
+    everywhere(LARGE, &mut reach);
 }
 
 #[test]
@@ -415,7 +760,7 @@ fn whatever_can_be_pressed_is_allowed() {
     let mut stage = Stage::new(1440.0, 900.0);
     let renderer = &mut stage.renderer;
     let mut offered = 0;
-    visits(|page, desk, kit, _| {
+    visits(Kit::new(USUAL), |page, desk, kit, _| {
         // All of a page fits into this.
         let size = Size::new(1440.0, 2400.0);
         let mut view = UserInterface::build(
@@ -464,7 +809,8 @@ fn whatever_can_be_pressed_is_allowed() {
 #[test]
 fn whoever_only_looks_finds_no_button_that_changes_something() {
     let mut stage = Stage::new(1440.0, 1800.0);
-    visit("only-reads", only_reads(), |name, desk, kit, _| {
+    let kit = Kit::new(USUAL);
+    visit("only-reads", only_reads(), kit, |name, desk, kit, _| {
         let mut has = |words: &str| stage.find(desk.view(kit), words).is_some();
         let missing: &[&str] = match (desk.page(), desk.tab) {
             // The disks belong to the libraries.
@@ -605,7 +951,6 @@ fn a_line_below_any_page_leads_to_the_log() {
 #[test]
 fn whoever_is_led_to_a_setting_types_at_once() {
     use ferrex_console::health::Remedy;
-    use ferrex_player_kit::focus;
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
     let key = "metadata.tmdb_key".to_owned();
@@ -627,8 +972,6 @@ fn whoever_is_led_to_a_setting_types_at_once() {
 
 #[test]
 fn details_that_are_pushed_shut_open_again_with_the_next_row() {
-    use ferrex_player_kit::focus;
-    use iced::keyboard::{Modifiers, key::Named};
     let mut stage = Stage::new(1440.0, 900.0);
     let mut desk = desk();
     let kit = Kit::new(1.0);

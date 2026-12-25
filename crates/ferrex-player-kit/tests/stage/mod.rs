@@ -19,6 +19,9 @@ use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::{UserInterface, user_interface::Cache};
 use iced_test::selector::Bounded;
 
+/// A view as it lies in the window.
+pub type Page<'a, Message> = UserInterface<'a, Message, Theme, iced::Renderer>;
+
 /// The window and what its widgets remember between two views.
 pub struct Stage {
     pub renderer: iced::Renderer,
@@ -62,11 +65,12 @@ impl Stage {
         self.cursor = mouse::Cursor::Unavailable;
     }
 
-    fn with<Message, T>(
+    /// Lays a view out once, for whoever wants to do a lot with it.
+    pub fn with<Message, T>(
         &mut self,
         view: Element<'_, Message>,
         act: impl FnOnce(
-            &mut UserInterface<'_, Message, Theme, iced::Renderer>,
+            &mut Page<'_, Message>,
             &mut iced::Renderer,
             mouse::Cursor,
         ) -> T,
@@ -187,16 +191,7 @@ impl Stage {
         view: Element<'_, Message>,
         operation: impl Operation + 'static,
     ) {
-        self.with(view, |interface, renderer, _| {
-            let mut operation: Box<dyn Operation> = Box::new(operation);
-            loop {
-                interface.operate(renderer, operation.as_mut());
-                match operation.finish() {
-                    operation::Outcome::Chain(next) => operation = next,
-                    _ => break,
-                }
-            }
-        });
+        self.with(view, |page, renderer, _| run(page, renderer, operation));
     }
 
     /// Where something is that a selector finds, such as a word or an ID.
@@ -223,36 +218,15 @@ impl Stage {
 
     /// Draws a frame and returns its pixels as RGBA.
     pub fn draw<Message>(&mut self, view: Element<'_, Message>) -> Vec<u8> {
-        let size = self.size;
-        let frame = window::Event::RedrawRequested(self.now);
-        self.with(view, |interface, renderer, cursor| {
-            let mut messages = Vec::new();
-            interface.update(
-                &[Event::Window(frame)],
-                cursor,
-                renderer,
-                &mut clipboard::Null,
-                &mut messages,
-            );
-            interface.draw(
-                renderer,
-                &Theme::Dark,
-                &Style {
-                    text_color: Color::WHITE,
-                },
-                cursor,
-            );
-            <iced::Renderer as Headless>::screenshot(
-                renderer,
-                Size::new(size.width as u32, size.height as u32),
-                1.0,
-                Color::BLACK,
-            )
+        let (size, now) = (self.size, self.now);
+        self.with(view, |page, renderer, cursor| {
+            frame(page, renderer, cursor, now, size, 1.0)
         })
     }
 }
 
-fn pressed(key: Key, modifiers: Modifiers, text: Option<SmolStr>) -> Event {
+/// What a window reports when a key goes down.
+pub fn pressed(key: Key, modifiers: Modifiers, text: Option<SmolStr>) -> Event {
     Event::Keyboard(keyboard::Event::KeyPressed {
         modified_key: key.clone(),
         key,
@@ -262,4 +236,54 @@ fn pressed(key: Key, modifiers: Modifiers, text: Option<SmolStr>) -> Event {
         text,
         repeat: false,
     })
+}
+
+/// Runs an operation and what follows from it on a page.
+pub fn run<Message>(
+    page: &mut Page<'_, Message>,
+    renderer: &iced::Renderer,
+    operation: impl Operation + 'static,
+) {
+    let mut operation: Box<dyn Operation> = Box::new(operation);
+    loop {
+        page.operate(renderer, operation.as_mut());
+        match operation.finish() {
+            operation::Outcome::Chain(next) => operation = next,
+            _ => break,
+        }
+    }
+}
+
+/// Draws a frame of a page at a share of its size.
+pub fn frame<Message>(
+    page: &mut Page<'_, Message>,
+    renderer: &mut iced::Renderer,
+    cursor: mouse::Cursor,
+    now: Instant,
+    size: Size,
+    share: f32,
+) -> Vec<u8> {
+    let frame = window::Event::RedrawRequested(now);
+    page.update(
+        &[Event::Window(frame)],
+        cursor,
+        renderer,
+        &mut clipboard::Null,
+        &mut Vec::new(),
+    );
+    page.draw(
+        renderer,
+        &Theme::Dark,
+        &Style {
+            text_color: Color::WHITE,
+        },
+        cursor,
+    );
+    let size = size * share;
+    <iced::Renderer as Headless>::screenshot(
+        renderer,
+        Size::new(size.width as u32, size.height as u32),
+        share,
+        Color::BLACK,
+    )
 }
