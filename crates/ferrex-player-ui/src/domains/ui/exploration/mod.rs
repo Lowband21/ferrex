@@ -123,6 +123,7 @@ pub struct ExplorationState {
     pub receipt: Option<CreatedLiveCollectionReceipt>,
     pub failed_operation: Option<DiscoveryOperation>,
     pub failure_details_open: bool,
+    pub build_options_open: bool,
     pub profiles: Vec<DiscoveryProviderProfile>,
     pub pipeline_capabilities: Option<DiscoveryPipelineCapabilities>,
     pub capabilities_loading: bool,
@@ -162,6 +163,7 @@ impl Default for ExplorationState {
             receipt: None,
             failed_operation: None,
             failure_details_open: false,
+            build_options_open: false,
             profiles: vec![],
             pipeline_capabilities: None,
             capabilities_loading: false,
@@ -304,6 +306,24 @@ impl ExplorationState {
                         .as_ref()
                         .is_some_and(DiscoveryProposal::can_continue_evaluation)
             })
+    }
+    /// A cold editor may queue a start while its journal loads. Once we know
+    /// the server's capabilities, avoid offering a command it cannot run.
+    pub(crate) fn can_start(&self) -> bool {
+        !self.blocked
+            && self.quarantined.is_none()
+            && self.pending().is_none()
+            && self.preview.is_none()
+            && (self.journal.is_none()
+                || (!self.loading && self.primary_profile().is_some()))
+    }
+    pub(crate) fn unavailable(&self) -> bool {
+        self.journal.is_some()
+            && !self.loading
+            && !self.blocked
+            && self.pending().is_none()
+            && self.quarantined.is_none()
+            && self.primary_profile().is_none()
     }
     fn primary_profile(&self) -> Option<DiscoveryPipelineProfile> {
         let caps = self.pipeline_capabilities.as_ref()?;
@@ -458,6 +478,20 @@ impl ExplorationState {
             &self.considered_results
         }
     }
+    pub(crate) fn alternative_count(
+        &self,
+        tab: ferrex_player_search::types::SearchMediaTab,
+    ) -> usize {
+        self.displayed_considered_results()
+            .iter()
+            .filter(|(id, _)| {
+                !self.displayed_considered_excludes(*id)
+                    && ferrex_player_search::types::SearchMediaTab::for_id(*id)
+                        == tab
+            })
+            .count()
+    }
+
     pub fn displayed_considered_card(
         &self,
         id: MediaID,
@@ -603,7 +637,7 @@ async fn resolve_history(
         journal: Journal::new(server_url.into(), grant.clone()),
         quarantined: None,
         reset: true,
-        notice: Some("Saved history was archived. Start a new discovery when ready; previous decisions remain in the private archive.".into()),
+        notice: Some("Your earlier choices are in the private archive. You can start a new draft.".into()),
         current: None,
         preview: None,
         receipt: None,
@@ -619,7 +653,7 @@ async fn resolve_history(
         match result {
             Ok(Outcome::Retired) => {
                 if source.pending_creation {
-                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new discovery when ready.".into());
+                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new draft when ready.".into());
                 }
             }
             Ok(Outcome::Operation(operation))
@@ -681,7 +715,7 @@ async fn restore_compatible(
     };
     let (journal, source, upgrade) = match stored {
         StoredJournal::Historical(_) if restoring_history => {
-            return Err("This saved Discovery uses a format this Ferrex version cannot restore. The original history entry was preserved.".into());
+            return Err("This draft uses a format this Ferrex version cannot restore. The original history entry was preserved.".into());
         }
         StoredJournal::Historical(source) => {
             return resolve_history(api, store, server_url, grant, source)
@@ -713,7 +747,7 @@ async fn restore_compatible(
     ] {
         if let Some(id) = id {
             match network::read_operation(api, id).await {
-                Ok(Outcome::Retired) if restoring_history => return Err("This saved Discovery uses a result format this Ferrex version cannot restore. The original history entry was preserved.".into()),
+                Ok(Outcome::Retired) if restoring_history => return Err("This draft uses a result format this Ferrex version cannot restore. The original history entry was preserved.".into()),
                 Ok(Outcome::Retired) => return resolve_history(api, store, server_url, grant, source).await,
                 Ok(Outcome::Operation(operation)) => {
                     network::validate_operation(&operation, grant)?;
@@ -734,7 +768,7 @@ async fn restore_compatible(
             Ok(Outcome::Retired) => {
                 let mut restored = resolve_history(api, store, server_url, grant, source).await?;
                 if restored.quarantined.is_none() && restored.receipt.is_none() {
-                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new discovery when ready.".into());
+                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new draft when ready.".into());
                 }
                 return Ok(restored);
             }
@@ -768,6 +802,7 @@ async fn restore_compatible(
 
 #[derive(Clone)]
 pub enum Message {
+    BuildOptions,
     Presentation(presentation::Message),
     HistoryRecorded {
         authority: ContentTaskAuthority,
@@ -884,7 +919,6 @@ pub enum Message {
     SaveMember(MediaID),
     SavePin(MediaID),
     Automatic(bool),
-    Interval(u32),
     Create,
 }
 impl std::fmt::Debug for Message {
@@ -1318,7 +1352,7 @@ async fn model_availability(
         errors.push("Could not load comparison models.");
     }
     if capabilities.is_err() {
-        errors.push("Could not check discovery model availability.");
+        errors.push("Could not check model availability.");
     }
     (
         profiles.unwrap_or_default(),
@@ -1364,7 +1398,7 @@ fn validate_failed_operation(
         || operation.record.proposal.is_some()
         || reviewable_operation(operation)
     {
-        return Err("The stopped request no longer matches this exploration. Check its status before continuing.".into());
+        return Err("The stopped request no longer matches this draft. Check its status before continuing.".into());
     }
     match &failed.command {
         Command::Discover(request) => {
@@ -1387,8 +1421,7 @@ fn validate_failed_operation(
                 )?;
             if actual != expected {
                 return Err(
-                    "The stopped request has different discovery settings."
-                        .into(),
+                    "The stopped request has different draft settings.".into(),
                 );
             }
             // Native generation submits no pins. The rule cannot prove a
@@ -1474,9 +1507,9 @@ fn hosted_model_available(model: &str) -> bool {
 
 fn discovery_label(profile: Option<DiscoveryPipelineProfile>) -> &'static str {
     match profile {
-        Some(DiscoveryPipelineProfile::Hosted) => "Discover",
-        Some(DiscoveryPipelineProfile::Super) => "Discover · Super",
-        _ => "Discover",
+        Some(DiscoveryPipelineProfile::Hosted) => "Hosted model",
+        Some(DiscoveryPipelineProfile::Super) => "Super model",
+        _ => "Default model",
     }
 }
 
@@ -1487,12 +1520,12 @@ async fn verify_failed_model(
 ) -> Result<(), String> {
     let available = match command {
         Command::Discover(request) => {
-            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check discovery availability. Refresh models before trying again.")?;
+            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check collection builder availability. Refresh models before trying again.")?;
             pipeline_supported(&request.pipeline, &caps)
                 && request.target_count <= caps.max_requested_count
         }
         Command::Refine(_) => {
-            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check discovery availability. Refresh models before trying again.")?;
+            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check collection builder availability. Refresh models before trying again.")?;
             pipeline_supported(&operation.rule.pipeline, &caps)
                 && operation.rule.target_count <= caps.max_requested_count
         }
@@ -1511,7 +1544,7 @@ async fn verify_failed_model(
     if available {
         Ok(())
     } else {
-        Err("The requested model or discovery settings are no longer available. Refresh models before trying again.".into())
+        Err("The requested model or draft settings are no longer available. Refresh models before trying again.".into())
     }
 }
 
@@ -1737,7 +1770,7 @@ fn run_pending(
                 }
                 // Capability is checked on the connected server, before dispatch.
                 if api.discovery_profiles().await.is_err() {
-                    return Message::Outcome { epoch, id, result: Err("Reviewed discovery is not available on this server yet.".to_owned().into()) };
+                    return Message::Outcome { epoch, id, result: Err("This server doesn’t support collection drafts.".to_owned().into()) };
                 }
             }
             if let Err(error) = network::verify(&api, &grant).await {
@@ -1834,7 +1867,7 @@ fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
         return Task::none();
     }
     let Some(journal) = e.journal.as_mut() else {
-        e.error = Some("Reconnect to verify access before discovering.".into());
+        e.error = Some("Reconnect to build a collection.".into());
         return Task::none();
     };
     journal.pending = Some(Pending {
@@ -1864,14 +1897,25 @@ fn current_ids(e: &ExplorationState) -> Vec<MediaID> {
         .and_then(|op| op.record.proposal.as_ref())
         .map(|p| p.choices.iter().map(|c| c.media_id).collect())
         .unwrap_or_default();
-    if let Some(journal) = &e.journal {
-        for id in &journal.additions {
-            if !ids.contains(id) {
-                ids.push(*id);
-            }
-        }
+    if let Some(journal) =
+        e.journal.as_ref().filter(|j| !j.additions.is_empty())
+    {
+        let mut seen: std::collections::HashSet<_> =
+            ids.iter().copied().collect();
+        ids.extend(
+            journal
+                .additions
+                .iter()
+                .copied()
+                .filter(|id| seen.insert(*id)),
+        );
     }
     ids
+}
+
+// Counts and review use the same ranked membership, including manual additions.
+fn included_ids(e: &ExplorationState) -> impl Iterator<Item = MediaID> + '_ {
+    current_ids(e).into_iter().filter(|id| !e.is_excluded(*id))
 }
 
 fn browse_considered(
@@ -2037,7 +2081,7 @@ fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
 
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     use super::search_sessions;
-    if matches!(&msg, Message::Presentation(_)) {
+    if matches!(&msg, Message::Presentation(_) | Message::BuildOptions) {
         // Hover/focus/replay must not persist history or move the result route.
         return DomainUpdateResult::task(update_task(state, msg));
     }
@@ -2088,6 +2132,12 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         return retry_restore_from_store(state, scope, grant, store);
     }
     match msg {
+        Message::BuildOptions => {
+            let options =
+                &mut state.domains.ui.state.exploration.build_options_open;
+            *options = !*options;
+            Task::none()
+        }
         Message::Presentation(message) => presentation::update(state, message),
         Message::HistoryRecorded { .. } => Task::none(),
         #[cfg(feature = "discovery-diagnostics")]
@@ -2602,7 +2652,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     && e.receipt.is_none()
                     && e.error.is_none()
                 {
-                    e.error = Some("This saved Discovery has no readable result reference. The original history entry was preserved.".into());
+                    e.error = Some("This draft has no readable result reference. The original history entry was preserved.".into());
                 }
             }
             let start =
@@ -2939,7 +2989,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             let Some(profile) = e.primary_profile() else {
                 state.domains.ui.state.exploration.error = Some(
-                    "Discovery is unavailable. Refresh models to retry.".into(),
+                    "The builder is unavailable. Refresh models to try again."
+                        .into(),
                 );
                 return Task::none();
             };
@@ -3063,7 +3114,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Refine(target) => {
             let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit() {
+            if !e.can_edit()
+                || e.journal.as_ref().is_some_and(|j| j.save.is_some())
+            {
                 return Task::none();
             }
             if target.is_some_and(|id| !current_ids(e).contains(&id)) {
@@ -3242,7 +3295,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     .is_some_and(|op| op.rule.steering.len() >= 8)
             {
                 state.domains.ui.state.exploration.error =
-                    Some("Start a new discovery to make more changes.".into());
+                    Some("Start a new draft to make more changes.".into());
                 return Task::none();
             }
             if draft.instruction.len() > 512 {
@@ -3384,10 +3437,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         Message::Retry => run_pending(state, true, false),
         Message::ReviewSave => {
             let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit() {
+            if !e.can_edit()
+                || e.journal.as_ref().is_some_and(|j| j.save.is_some())
+            {
                 return Task::none();
             }
-            let ids = current_ids(e);
+            let reviewed: Vec<_> = included_ids(e).collect();
+            if reviewed.is_empty() {
+                return Task::none();
+            }
             let journal = e.journal.as_mut().unwrap();
             journal.draft = None;
             journal.save = Some(SaveDraft {
@@ -3400,10 +3458,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     .chars()
                     .take(100)
                     .collect(),
-                reviewed: ids
-                    .into_iter()
-                    .filter(|id| !journal.excluded.contains(id))
-                    .collect(),
+                reviewed,
                 pinned: vec![],
                 automatic: false,
                 interval_minutes: 1440,
@@ -3482,17 +3537,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             persist(state)
         }
-        Message::Interval(interval) => {
-            let e = &mut state.domains.ui.state.exploration;
-            if e.can_edit()
-                && (15..=43200).contains(&interval)
-                && let Some(save) =
-                    e.journal.as_mut().and_then(|j| j.save.as_mut())
-            {
-                save.interval_minutes = interval;
-            }
-            persist(state)
-        }
         Message::Create => {
             let e = &state.domains.ui.state.exploration;
             if !e.can_edit() {
@@ -3502,6 +3546,13 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(save) = journal.save.as_ref() else {
                 return Task::none();
             };
+            if save.automatic {
+                state.domains.ui.state.exploration.error = Some(
+                    "Switch to manual refresh before creating this collection."
+                        .into(),
+                );
+                return Task::none();
+            }
             if save.title.len() > 512 {
                 state.domains.ui.state.exploration.error =
                     Some("Keep the collection name within 512 bytes.".into());
@@ -3655,8 +3706,7 @@ fn finish(
             {
                 e.presentation.activity.connection_uncertain();
                 e.error = Some(
-                    "The response no longer belongs to this exploration."
-                        .into(),
+                    "The response no longer belongs to this draft.".into(),
                 );
                 return Task::none();
             }
@@ -3758,7 +3808,7 @@ fn finish(
                     None
                 } else {
                     Some(op.record.error.clone().unwrap_or_else(|| {
-                        "Discovery did not complete.".into()
+                        "The draft could not be completed.".into()
                     }))
                 };
                 return persist(state);

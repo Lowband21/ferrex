@@ -66,6 +66,10 @@ pub(crate) async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
     let id = detail.summary.identity.id;
     let mut state = State::new("http://127.0.0.1:9".into());
     let user = api.fetch_current_user().await.unwrap();
+    // Model the signed-in viewer’s manual collection. The generic sample is
+    // system-owned, so it cannot exercise Add titles or the TV editor handoff.
+    detail.summary.owner.owner_type = CollectionOwnerType::User;
+    detail.summary.owner.user_id = Some(user.id);
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
     state.domains.auth.state.auth_flow =

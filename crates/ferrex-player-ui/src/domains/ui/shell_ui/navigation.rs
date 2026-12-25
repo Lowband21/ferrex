@@ -851,20 +851,25 @@ pub(crate) fn bind(state: &mut State) -> Task<DomainMessage> {
     step(state, NavEvent::Bind { authority })
 }
 
-/// Bind the current authority and permitted libraries; expire search frames
-/// whose session was replaced. Runs after every update.
-pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
-    let authority = authority(state);
-    let mut tasks = Vec::new();
+// A logout can arrive while Search is still the caller of a details read.
+// Retire its navigation frame in the same update that revokes its results.
+pub(crate) fn signed_out(state: &mut State) -> Task<DomainMessage> {
+    update_authority(state, None)
+}
+
+fn update_authority(
+    state: &mut State,
+    authority: Option<Authority>,
+) -> Task<DomainMessage> {
     let previous = state.domains.ui.state.navigation.bound.clone();
     if previous != authority {
         state.domains.ui.state.navigation.bound = authority.clone();
-        tasks.push(step(
+        let task = step(
             state,
             NavEvent::Bind {
                 authority: authority.clone(),
             },
-        ));
+        );
         let identity = |a: &Option<Authority>| {
             a.as_ref().map(|a| (a.account.clone(), a.server.clone()))
         };
@@ -881,7 +886,18 @@ pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
             // A new session leaves no layer whose end could land.
             state.domains.ui.state.navigation.layer = None;
         }
+        task
+    } else {
+        Task::none()
     }
+}
+
+/// Bind the current authority and permitted libraries; expire search frames
+/// whose session was replaced. Runs after every update.
+pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    let authority = authority(state);
+    let mut tasks = Vec::new();
+    tasks.push(update_authority(state, authority.clone()));
     // A restore read waits for the repository; answer it once loaded.
     tasks.push(answer_read(state));
     // An attempt begun after the open layer opened plays under it, so its
@@ -1246,7 +1262,14 @@ pub fn back_label(state: &State) -> String {
                     })
                     .unwrap_or_else(|| "details".into())
             }
-            Surface::Search => "Search".into(),
+            Surface::Search => state
+                .domains
+                .ui
+                .state
+                .search_sessions
+                .workspace
+                .title()
+                .into(),
             Surface::CollectionMembers { collection } => {
                 crate::domains::ui::collections::collections_tab(state)
                     .and_then(|tab| tab.summary(CollectionId(collection.0)))

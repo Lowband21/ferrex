@@ -449,6 +449,8 @@ fn grouped_fixture() -> State {
 
 fn discovery_fixture() -> State {
     let mut state = fixture();
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
     state
         .domains
         .search
@@ -636,6 +638,21 @@ fn native_discovery_eligibility() {
     assert_eq!(state.domains.search.state.generation, generation);
 }
 
+fn builder_capabilities() -> DiscoveryPipelineCapabilities {
+    DiscoveryPipelineCapabilities {
+        plan_edit_v1: false,
+        version: 1,
+        enabled: true,
+        profiles: vec![
+            DiscoveryPipelineProfile::Super,
+            DiscoveryPipelineProfile::Hosted,
+        ],
+        classifier_available: true,
+        max_evaluated_candidates: 4096,
+        max_requested_count: 10000,
+    }
+}
+
 fn reviewed_fixture() -> State {
     use ferrex_player_ui::common::messages::ContentTaskAuthority;
     let mut state = discovery_fixture();
@@ -688,6 +705,8 @@ fn reviewed_fixture() -> State {
         comparison: None,
     };
     state.domains.ui.state.exploration.current = Some(op);
+    state.domains.ui.state.exploration.pipeline_capabilities =
+        Some(builder_capabilities());
     // IDs and drafts only; never seeded cached artwork or credentials. All
     // displayed cards/art are the existing authorized production fixture.
     state.domains.ui.state.exploration.journal = Some(serde_json::from_value(serde_json::json!({
@@ -937,17 +956,10 @@ fn native_discovery_terminal_failure_recovery() {
         Size::new(646., 369.),
     );
     // Ordinary completed empty search retains its established message.
-    let mut empty = terminal_failure_fixture();
-    empty.domains.ui.state.exploration.failed_operation = None;
-    empty
-        .domains
-        .ui
-        .state
-        .exploration
-        .journal
-        .as_mut()
-        .unwrap()
-        .failed_attempt = None;
+    let mut empty = fixture();
+    empty.domains.search.state.results.clear();
+    empty.domains.search.state.loaded_groups = 0;
+    empty.domains.search.state.total_results = 0;
     let mut empty_ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         Size::new(924., 538.),
@@ -1029,6 +1041,12 @@ fn native_reviewed_discovery_controls() {
         .choices[0]
         .media_id;
     let size = Size::new(1620., 1080.);
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("00-review.png"),
+        size,
+    );
     let messages = {
         let mut ui = iced_test::Simulator::with_size(
             iced::Settings::default(),
@@ -1048,7 +1066,7 @@ fn native_reviewed_discovery_controls() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Refine remaining\""),
+            Step::Input("click \"Refine picks\""),
             Step::Input("type \"A little more mysterious\""),
             Step::Frames(4),
         ],
@@ -1429,6 +1447,10 @@ fn native_discovery_contract_versions() {
         ("v5-caveat", Some(5), 2),
         ("v5-catalog-fallback", Some(5), 2),
     ] {
+        // This test clicks Rebuild. Advertise an available model for
+        // each restored result, including after the first frame loads.
+        state.domains.ui.state.exploration.pipeline_capabilities =
+            Some(builder_capabilities());
         // Deliberately retain the old projected row bytes as a restored client
         // can; the view must consult the current proposal version again.
         state
@@ -1575,14 +1597,17 @@ fn native_discovery_contract_versions() {
         if !supported {
             ui.click(iced_test::selector::id("search-rerun-discovery"))
                 .unwrap();
+            let messages: Vec<_> = ui.into_messages().collect();
             assert_eq!(
-                ui.into_messages()
+                messages
+                    .iter()
                     .filter(|m| matches!(
                         m,
                         DomainMessage::Search(SearchMessage::Discover)
                     ))
                     .count(),
-                1
+                1,
+                "{name}: one explicit rebuild command after activation, got {messages:?}",
             );
             // Observe the explicit message without executing inference.
         } else {
@@ -2132,12 +2157,18 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         ui.simulate([discover]);
         ui.click(iced_test::selector::id("search-lookup-action"))
             .unwrap();
-        ui.click(iced_test::selector::id("search-discover-action"))
-            .unwrap();
+        assert!(
+            ui.find(iced_test::selector::id("search-discover-action"))
+                .is_err()
+        );
+        assert!(
+            ui.find(iced_test::selector::id("collection-build-action"))
+                .is_err()
+        );
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(messages.iter().any(|message| matches!(
             message,
-            DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
+            DomainMessage::Search(SearchMessage::ExecuteSearch)
         )));
         assert_eq!(
             messages
@@ -2147,8 +2178,8 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
                     DomainMessage::Search(SearchMessage::Discover)
                 ))
                 .count(),
-            2,
-            "only the explicit Ctrl+Enter gesture and Discover icon may request discovery"
+            0,
+            "typing, Enter and modified Enter in Search must never start a collection"
         );
         assert!(messages.iter().any(|message| matches!(
             message,
@@ -2235,7 +2266,9 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     );
     assert_last_visible(&state, size);
 
-    // Retain the complete proposal sequence, including a last choice without a card.
+    // A separate builder workspace can receive a final choice without a card.
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
     for row in &mut state.domains.search.state.results {
         row.discovery_interpretation = Some("A considered suggestion with room to inspect the complete explanation. This deliberately long interpretation must wrap naturally instead of being clipped by a fixed-height result widget.".repeat(2));
         row.discovery_facts =
@@ -2243,7 +2276,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     }
     state.domains.search.state.results.push(SearchResponse {
         media_ref: None, title: "The final returned suggestion".into(), subtitle: Some("Details unavailable".into()),
-        year: None, poster_url: None, match_label: "Discovery suggestion".into(), group_id: "missing-card-last".into(),
+        year: None, poster_url: None, match_label: "Draft pick".into(), group_id: "missing-card-last".into(),
         search_match: None,
         is_episode_match: false, discovery_facts: vec!["A retained server-grounded fact".into()],
         discovery_interpretation: Some("This result stays inspectable even without its hydrated media card.".into()),
@@ -2501,6 +2534,85 @@ fn inspect_why(
     state
 }
 
+/// A reviewed draft owns a revision-bound disclosure, separate from the
+/// inline catalog fallback used by a historical result without a journal.
+fn inspect_review_reason(
+    state: State,
+    media: MediaID,
+    expected: Option<&str>,
+    path: &Path,
+    size: Size,
+) -> State {
+    use crate::domains::ui::exploration::{
+        presentation::why, view::why as panel,
+    };
+    let retained = review_decisions(&state);
+    let target =
+        why::target(&state, media).expect("displayed choice or alternative");
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let trigger = panel::trigger_id(&target);
+    let button = ui.find(iced_test::selector::id(trigger.clone())).unwrap();
+    if button
+        .visible_bounds()
+        .is_none_or(|visible| visible.height + 0.5 < button.bounds().height)
+    {
+        // A child preview can retain a lower reading position from its parent.
+        ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Pixels {
+                x: 0.,
+                y: size.height * 0.45 - button.bounds().y,
+            },
+        })]);
+    }
+    ui.click(iced_test::selector::id(trigger)).unwrap();
+    let mut steps: Vec<_> = ui.into_messages().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    let mut state = stage(state, &steps, path, size);
+    let evidence =
+        why::evidence(&state).expect("actual Why control opens this result");
+    assert_eq!(evidence.target, &target);
+    assert_eq!(evidence.rationale.map(|r| r.text.as_str()), expected);
+    assert!(state.domains.ui.state.exploration.presentation.why.pinned());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let visible = ui
+        .find(iced_test::selector::id(panel::panel_id(&target)))
+        .unwrap()
+        .visible_bounds()
+        .unwrap();
+    assert!(visible.width > 200. && visible.height > 80.);
+    let catalog = ui.find("Catalog").unwrap();
+    assert!(
+        catalog.visible_bounds().is_some(),
+        "catalog context must stay readable"
+    );
+    if let Some(reason) = expected {
+        assert!(ui.find(reason).unwrap().visible_bounds().is_some());
+    }
+    ui.click(iced_test::selector::id(panel::close_id(&target)))
+        .unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() {
+        drop(crate::update::update(&mut state, message));
+    }
+    assert!(why::evidence(&state).is_none());
+    assert_eq!(
+        review_decisions(&state),
+        retained,
+        "inspection cannot change membership"
+    );
+    state
+}
+
 fn review_decisions(state: &State) -> Vec<u8> {
     let e = &state.domains.ui.state.exploration;
     let journal = e.journal.as_ref();
@@ -2690,6 +2802,12 @@ fn native_reliability_reviewed_membership() {
         };
         // Scripted decisions and matched-fact text exercise native rendering;
         // this is not a factual query/classifier receipt for the donor movies.
+        let probability = match items.len() {
+            0 => Some(0.82),
+            2 => Some(0.67),
+            _ => None,
+        };
+        let hash = format!("native-evidence-{media_id}");
         items.push(DiscoveryConsideredCandidate {
             matched_filter_facts: if items.len() == 1 {
                 vec!["Genre: Thriller".into()]
@@ -2701,14 +2819,25 @@ fn native_reliability_reviewed_membership() {
             title: movie.title.to_string(),
             year,
             card: Some(card),
-            evidence_hash: format!("native-evidence-{media_id}"),
-            judgment: None,
-            // Scripted estimates test presentation only, never model quality.
-            estimated_match_probability: match items.len() {
-                0 => Some(0.82),
-                2 => Some(0.67),
-                _ => None,
-            },
+            evidence_hash: hash.clone(),
+            judgment: probability.map(|value| DiscoveryClassifierJudgment {
+                version: 1,
+                media_id,
+                query_plan_version: proposal
+                    .query_plan
+                    .as_ref()
+                    .unwrap()
+                    .version,
+                model_snapshot: "native-fixture".into(),
+                rubric_revision: "1".into(),
+                evidence_hash: hash,
+                match_probability: Some(value),
+                evidence_sufficient: None,
+                raw: serde_json::json!({}),
+                usage: serde_json::json!({}),
+                calibrated: false,
+            }),
+            estimated_match_probability: probability,
             classified: items.len() != 1,
             inspected: false,
             selected: false,
@@ -2736,19 +2865,6 @@ fn native_reliability_reviewed_membership() {
             current.record.proposal.as_ref().unwrap(),
         );
     state.domains.search.state.discovery = current.record.proposal.clone();
-    state.domains.ui.state.exploration.pipeline_capabilities =
-        Some(DiscoveryPipelineCapabilities {
-            plan_edit_v1: false,
-            version: 1,
-            enabled: true,
-            profiles: vec![
-                DiscoveryPipelineProfile::Super,
-                DiscoveryPipelineProfile::Hosted,
-            ],
-            classifier_available: true,
-            max_evaluated_candidates: 4096,
-            max_requested_count: 10000,
-        });
     for item in &page.items {
         state
             .domains
@@ -2772,25 +2888,44 @@ fn native_reliability_reviewed_membership() {
             .unwrap()
             .considered_open
     );
+    let options = format!(
+        "click \"Build options · {} titles\"",
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .requested_count
+    );
     state = stage(
         state,
-        &[Step::Input("click \"Evaluate · Super\""), Step::Frames(4)],
+        &[
+            Step::Input(&options),
+            Step::Frames(4),
+            Step::Input("click \"Hosted model\""),
+            Step::Frames(4),
+            Step::Input("click \"Hide build options\""),
+            Step::Frames(4),
+        ],
         &evidence.join("01-main-picks.png"),
         size,
     );
-    let main_group = state.domains.search.state.results[0].group_id.clone();
-    state = inspect_why(
+    assert!(!state.domains.ui.state.exploration.build_options_open);
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    state = inspect_review_reason(
         state,
-        &main_group,
-        false,
+        selected[0],
+        Some(PARENT_REASON),
         &evidence.join("01a-main-why.png"),
         size,
     );
-    let fallback_group = state.domains.search.state.results[1].group_id.clone();
-    state = inspect_why(
+    state = inspect_review_reason(
         state,
-        &fallback_group,
-        true,
+        selected[1],
+        None,
         &evidence.join("01b-main-catalog-fallback.png"),
         size,
     );
@@ -2844,11 +2979,10 @@ fn native_reliability_reviewed_membership() {
         &evidence.join("02-inline-alternatives.png"),
         size,
     );
-    let alternative_group = format!("considered:{}", added_ids[0]);
-    state = inspect_why(
+    state = inspect_review_reason(
         state,
-        &alternative_group,
-        true,
+        added_ids[0],
+        None,
         &evidence.join("02a-alternative-why.png"),
         size,
     );
@@ -2871,6 +3005,12 @@ fn native_reliability_reviewed_membership() {
         size,
         crate::domains::ui::views::components::view_search_overlay(&state)
             .unwrap(),
+    );
+    assert!(
+        ui.find("Model estimate · 82% fit")
+            .unwrap()
+            .visible_bounds()
+            .is_some()
     );
     assert!(
         ui.find(iced_test::selector::id(format!(
@@ -2909,7 +3049,7 @@ fn native_reliability_reviewed_membership() {
     state = stage(
         state,
         &[
-            Step::Input("click \"Refine remaining\""),
+            Step::Input("click \"Refine picks\""),
             Step::Input("type \"A little more mysterious\""),
             Step::Frames(4),
         ],
@@ -3080,6 +3220,11 @@ fn native_reliability_reviewed_membership() {
     child_page.proposal_revision = child.proposal_revision.clone().unwrap();
     child_page.evidence_revision = "native-child-evidence-v1".into();
     child_page.items[2].estimated_match_probability = Some(0.12);
+    child_page.items[2]
+        .judgment
+        .as_mut()
+        .unwrap()
+        .match_probability = Some(0.12);
     let api = std::sync::Arc::new(
         ferrex_player_ui::infra::testing::TestApiService::new(
             &state.server_url,
@@ -3151,10 +3296,10 @@ fn native_reliability_reviewed_membership() {
         state.domains.search.state.selection_rationale(row),
         Some(CHILD_REASON)
     );
-    state = inspect_why(
+    state = inspect_review_reason(
         state,
-        &main_group,
-        false,
+        selected[0],
+        Some(CHILD_REASON),
         &evidence.join("06b-child-selection-reason.png"),
         size,
     );
@@ -3214,11 +3359,10 @@ fn native_reliability_reviewed_membership() {
         &evidence.join("06-child-preview-alternatives.png"),
         size,
     );
-    let child_group = format!("considered:{}", added_ids[2]);
-    state = inspect_why(
+    state = inspect_review_reason(
         state,
-        &child_group,
-        true,
+        added_ids[2],
+        None,
         &evidence.join("06a-child-alternative-why.png"),
         size,
     );
@@ -3430,4 +3574,145 @@ fn native_search_route_detail_back() {
             .collect::<Vec<_>>(),
         groups
     );
+}
+
+/// Enter the real Collections directory, then use its distinct primary action.
+/// Typing or selecting an idea is local until the user requests a build.
+#[test]
+#[ignore = "native WGPU with isolated XDG and capture directories"]
+fn native_collection_builder_and_lookup_destinations() {
+    use super::collection_save_tests::stage_live;
+    use crate::domains::ui::{
+        search_sessions::{Focus, Workspace},
+        shell_ui::Destination,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    for (label, size, remote) in [
+        ("desktop", Size::new(1280., 800.), false),
+        ("compact", Size::new(460., 780.), false),
+        ("couch", Size::new(1440., 900.), true),
+    ] {
+        let shot = |step| output.join(format!("{label}-{step}.png"));
+        let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+        let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
+        let api = std::sync::Arc::new(
+            ferrex_player_ui::infra::testing::TestApiService::new(
+                &state.server_url,
+            ),
+        );
+        let snapshot =
+            ferrex_player_ui::common::messages::ContentTaskAuthority::capture(
+                &state,
+            )
+            .unwrap()
+            .snapshot
+            .unwrap();
+        api.set_content_access_snapshot(Some(snapshot.snapshot().clone()));
+        if label != "compact" {
+            api.set_discovery_pipeline_capabilities(builder_capabilities());
+        }
+        state.api_service = api.clone();
+        if remote {
+            state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        }
+        state = stage_live(
+            state,
+            &[
+                Step::Message(DomainMessage::Ui(
+                    UiShellMessage::SelectDestination(Destination::Collections)
+                        .into(),
+                )),
+                Step::Frames(8),
+            ],
+            &shot("collections"),
+            size,
+        );
+        state = stage_live(
+            state,
+            &[Step::Input("click \"Build a collection\""), Step::Frames(8)],
+            &shot(if label == "compact" {
+                "unavailable"
+            } else {
+                "builder"
+            }),
+            size,
+        );
+        if label == "compact" {
+            assert!(
+                !state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .pipeline_capabilities
+                    .as_ref()
+                    .unwrap()
+                    .enabled
+            );
+            api.set_discovery_pipeline_capabilities(builder_capabilities());
+            state = stage_live(
+                state,
+                &[Step::Input("click \"Check again\""), Step::Frames(8)],
+                &shot("builder"),
+                size,
+            );
+        }
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .pipeline_capabilities
+                .as_ref()
+                .unwrap()
+                .enabled
+        );
+        let sessions = &state.domains.ui.state.search_sessions;
+        assert_eq!(sessions.workspace, Workspace::Builder);
+        assert!(state.domains.search.state.query.is_empty());
+        assert!(state.domains.ui.state.exploration.pending().is_none());
+        if !remote {
+            let click = super::collection_save_tests::click_control(
+                &state,
+                size,
+                Focus::Example(0).id(),
+            );
+            state = stage_live(
+                state,
+                &[Step::Input(&click), Step::Frames(4)],
+                &shot("idea"),
+                size,
+            );
+            assert_eq!(
+                state.domains.search.state.query,
+                "Quiet mysteries set by the sea"
+            );
+            assert!(state.domains.search.state.current_strategy.is_none());
+            assert!(state.domains.ui.state.exploration.pending().is_none());
+        }
+        let builder = state.domains.ui.state.search_sessions.active;
+        state = stage_live(
+            state,
+            &[
+                Step::Message(DomainMessage::Ui(
+                    UiShellMessage::OpenSearchOverlay.into(),
+                )),
+                Step::Frames(6),
+            ],
+            &shot("lookup"),
+            size,
+        );
+        assert_eq!(
+            state.domains.ui.state.search_sessions.workspace,
+            Workspace::Search
+        );
+        assert_ne!(state.domains.ui.state.search_sessions.active, builder);
+        assert!(state.domains.search.state.query.is_empty());
+        assert!(state.domains.ui.state.exploration.pending().is_none());
+    }
 }

@@ -340,7 +340,12 @@ pub(crate) fn view_tenfoot_sidebar(state: &State) -> Element<'_, UiMessage> {
             HeaderTarget::Account => Icon::User,
             HeaderTarget::WatchRecovery => Icon::RotateCcw,
         };
-        let selected = if search_overlay {
+        let selected = if (search_overlay
+            || matches!(state.domains.ui.state.view, ViewState::Search(_)))
+            && state.domains.ui.state.search_sessions.workspace.builder()
+        {
+            target == HeaderTarget::Collections
+        } else if search_overlay {
             target == HeaderTarget::Search
         } else {
             match target {
@@ -658,9 +663,23 @@ pub(super) fn desktop_primary_parts<'a>(
 ) -> (Element<'a, UiMessage>, Element<'a, UiMessage>) {
     let scale = state.domains.ui.state.size_provider.scale;
     let width = if compact { 40.0 } else { 64.0 } * scale;
-    let active = crate::domains::ui::shell_ui::destinations::active(state);
+    let editor = matches!(state.domains.ui.state.view, ViewState::Search(_))
+        || state.domains.search.state.presentation.is_overlay();
+    let builder = state.domains.ui.state.search_sessions.workspace.builder();
+    let active = if editor {
+        builder.then_some(Destination::Collections)
+    } else {
+        crate::domains::ui::shell_ui::destinations::active(state)
+    };
     let mut navigation = row![];
-    if state.domains.ui.state.navigation.depth() > 1 {
+    // Entry and history already own a Back button in the editor toolbar.
+    use crate::domains::ui::search_sessions::Route;
+    if state.domains.ui.state.navigation.depth() > 1
+        && !matches!(
+            state.domains.ui.state.view,
+            ViewState::Search(Route::Entry(_) | Route::History)
+        )
+    {
         navigation = navigation.push(header_icon(
             Icon::ArrowLeft,
             "Back",
@@ -691,7 +710,7 @@ pub(super) fn desktop_primary_parts<'a>(
             Icon::Search,
             "Search",
             Some(UiShellMessage::OpenSearchOverlay.into()),
-            false,
+            editor && !builder,
             scale,
             width
         ),

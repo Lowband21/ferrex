@@ -156,7 +156,10 @@ async fn history_is_durable_ordered_and_deletion_fences_delayed_writes() {
     );
     drop(reopened);
     let delayed = store.ticket();
-    store.remove(vec![id], false).await.unwrap();
+    store
+        .remove(vec![id], None, Default::default())
+        .await
+        .unwrap();
     assert!(!store.save(delayed, record(id)).await.unwrap());
     assert!(!store.save(store.ticket(), record(id)).await.unwrap());
     let reopened = history::Store::at(root.path().join("history")).unwrap();
@@ -171,7 +174,14 @@ async fn clear_fences_inflight_entries_but_allows_future_new_searches() {
     let unseen = Uuid::new_v4();
     store.save(store.ticket(), record(old)).await.unwrap();
     let delayed = store.ticket();
-    store.remove(vec![unseen], true).await.unwrap();
+    store
+        .remove(
+            vec![unseen],
+            Some(crate::domains::ui::search_sessions::Workspace::Search),
+            Default::default(),
+        )
+        .await
+        .unwrap();
     assert!(!store.save(delayed, record(Uuid::new_v4())).await.unwrap());
     assert!(!store.save(store.ticket(), record(unseen)).await.unwrap());
     assert!(!store.save(store.ticket(), record(old)).await.unwrap());
@@ -375,7 +385,11 @@ async fn clear_preserves_searches_started_after_the_confirmation() {
     let store = history::Store::at(root.path().join("history")).unwrap();
     let old = Uuid::new_v4();
     store.save(store.ticket(), record(old)).await.unwrap();
-    let clear = store.remove(vec![old], true);
+    let clear = store.remove(
+        vec![old],
+        Some(crate::domains::ui::search_sessions::Workspace::Search),
+        Default::default(),
+    );
     let fresh = Uuid::new_v4();
     store.save(store.ticket(), record(fresh)).await.unwrap();
     clear.await.unwrap();
@@ -656,7 +670,10 @@ async fn local_rename_survives_checkpoint_save_without_changing_identity_query_o
     let checkpoint = reopened.load(id).await.unwrap();
     assert_eq!(checkpoint.search.query, original.search.query);
     assert_eq!(checkpoint.search.scroll_y, 412.0);
-    reopened.remove(vec![id], false).await.unwrap();
+    reopened
+        .remove(vec![id], None, Default::default())
+        .await
+        .unwrap();
     assert!(reopened.rename(id, "Delayed rename".into()).await.is_err());
     assert!(reopened.summaries().is_empty());
 }
@@ -716,5 +733,430 @@ async fn stale_rename_completion_does_not_close_a_reopened_editor() {
     assert_eq!(
         s.domains.ui.state.search_sessions.error.as_deref(),
         Some("Storage unavailable")
+    );
+}
+
+#[tokio::test]
+async fn collection_entry_edits_without_lookup_and_global_search_creates_a_separate_session()
+ {
+    use crate::domains::search::{SearchMessage, update::update as reduce};
+    let mut s = state().await;
+    let (_, entry) = s.domains.ui.state.search_sessions.builder_entry(&s);
+    drop(update(&mut s, entry));
+    let builder = s.domains.ui.state.search_sessions.active;
+    assert_eq!(
+        s.domains.ui.state.search_sessions.workspace,
+        Workspace::Builder
+    );
+    let idea = "Caper movies with an unreliable narrator";
+    drop(reduce(&mut s, SearchMessage::UpdateQuery(idea.into())));
+    drop(reduce(
+        &mut s,
+        SearchMessage::SetMediaTab(
+            ferrex_player_search::types::SearchMediaTab::Series,
+        ),
+    ));
+    drop(reduce(&mut s, SearchMessage::ExecuteSearch));
+    assert_eq!(s.domains.search.state.query, idea);
+    assert!(!s.domains.search.state.is_searching);
+    assert!(s.domains.search.state.current_strategy.is_none());
+    assert!(checkpoint(&s).is_none());
+    assert!(view::focus_order(&s, &[]).contains(&Focus::Discover));
+    assert!(!view::focus_order(&s, &[]).contains(&Focus::Lookup));
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(1080., 720.),
+            view::view(&s),
+        );
+        ui.click(iced_test::selector::id(Focus::Discover.id()))
+            .unwrap();
+        let actions = ui.into_messages().collect::<Vec<_>>();
+        assert!(actions.iter().any(|m| matches!(
+            m,
+            DomainMessage::Search(SearchMessage::Discover)
+        )));
+        assert!(!actions.iter().any(|m| matches!(
+            m,
+            DomainMessage::Search(SearchMessage::ExecuteSearch)
+        )));
+    }
+    drop(update(&mut s, Message::Fresh));
+    assert_eq!(
+        s.domains.ui.state.search_sessions.workspace,
+        Workspace::Search
+    );
+    assert_ne!(s.domains.ui.state.search_sessions.active, builder);
+    assert!(s.domains.search.state.query.is_empty());
+    drop(reduce(&mut s, SearchMessage::UpdateQuery("a title".into())));
+    drop(reduce(&mut s, SearchMessage::Discover));
+    assert!(s.domains.ui.state.exploration.pending().is_none());
+    assert!(view::focus_order(&s, &[]).contains(&Focus::Lookup));
+    assert!(!view::focus_order(&s, &[]).contains(&Focus::Discover));
+    let (_, entry) = s.domains.ui.state.search_sessions.builder_entry(&s);
+    assert!(matches!(entry, Message::Resume(id) if id == builder));
+    drop(update(&mut s, entry));
+    assert!(
+        matches!(s.domains.ui.state.view, ViewState::Search(Route::Entry(id)) if id == builder)
+    );
+    assert_eq!(
+        s.domains.ui.state.search_sessions.workspace,
+        Workspace::Builder
+    );
+    assert_eq!(s.domains.search.state.query, idea);
+}
+
+#[tokio::test]
+async fn clearing_each_history_fences_only_its_writes_and_preserves_unconfirmed_work()
+ {
+    use crate::domains::ui::exploration::journal::{Command, Pending};
+    use ferrex_core::api::types::semantic_discovery::DiscoveryRequest;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history");
+    let store = history::Store::at(path.clone()).unwrap();
+    let query = record(Uuid::new_v4());
+    let mut draft = record(Uuid::new_v4());
+    draft.journal = Some(Journal::new(
+        draft.server_url.clone(),
+        draft.authority.clone(),
+    ));
+    let mut pending = draft.clone();
+    pending.id = Uuid::new_v4();
+    let request_id = Uuid::new_v4();
+    pending.journal.as_mut().unwrap().pending = Some(Pending {
+        command: Command::Discover(DiscoveryRequest {
+            request_id,
+            prompt: pending.search.query.clone(),
+            pipeline: Default::default(),
+            filters: Default::default(),
+            library_ids: vec![],
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 12,
+            use_watch_history: false,
+            language: None,
+        }),
+        cancel_requested: false,
+        rejection: None,
+    });
+    assert!(store.save(store.ticket(), query.clone()).await.unwrap());
+    assert!(store.save(store.ticket(), draft.clone()).await.unwrap());
+    let delayed = store.ticket();
+    store
+        .remove(vec![], Some(Workspace::Search), Default::default())
+        .await
+        .unwrap();
+    assert!(store.load(query.id).await.is_err());
+    assert!(store.load(draft.id).await.is_ok());
+    assert!(store.save(delayed, pending.clone()).await.unwrap());
+    // Clearing while this session is starting its next build must not
+    // tombstone the older, already indexed revision of the same draft.
+    let mut updating = pending.clone();
+    updating.id = draft.id;
+    let previous = store.ticket();
+    store
+        .remove(vec![], Some(Workspace::Builder), [updating.id].into())
+        .await
+        .unwrap();
+    assert!(store.save(previous, updating).await.unwrap());
+    assert!(store.save(store.ticket(), draft.clone()).await.unwrap());
+    drop(store);
+    // A version-one index from before separate workspaces has no pending flag.
+    let index_path = path.join("index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).unwrap()).unwrap();
+    for entry in index["entries"].as_object_mut().unwrap().values_mut() {
+        entry.as_object_mut().unwrap().remove("pending");
+    }
+    std::fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    let store = history::Store::at(path.clone()).unwrap();
+    let rows = store.summaries();
+    assert!(
+        rows.iter()
+            .any(|entry| entry.id == pending.id && entry.pending())
+    );
+    assert!(
+        rows.iter()
+            .any(|entry| entry.id == draft.id && !entry.pending())
+    );
+    let search = record(Uuid::new_v4());
+    let late_lookup = store.ticket();
+    store
+        .remove(
+            vec![draft.id, pending.id],
+            Some(Workspace::Builder),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert!(store.save(late_lookup, search.clone()).await.unwrap());
+    drop(store);
+    let store = history::Store::at(path).unwrap();
+    assert!(store.load(draft.id).await.is_err());
+    let mut s = state().await;
+    s.domains.ui.state.search_sessions.rows = store.summaries();
+    let sessions = &s.domains.ui.state.search_sessions;
+    assert_eq!(sessions.row_count(), 1);
+    assert_eq!(sessions.visible_rows().next().unwrap().id, search.id);
+    assert!(
+        matches!(sessions.builder_entry(&s).1, Message::Resume(id) if id == pending.id)
+    );
+    let recovered = store.load(pending.id).await.unwrap().journal.unwrap();
+    assert_eq!(recovered.pending.unwrap().command.id(), request_id);
+}
+
+#[tokio::test]
+async fn history_clear_keeps_an_unsubmitted_editor_usable_and_retires_deleted_draft_cards()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = state().await;
+    let store = history::Store::at(root.path().join("history")).unwrap();
+    s.domains.ui.state.search_sessions.store = Some(store.clone());
+    for workspace in [Workspace::Builder, Workspace::Search] {
+        let _ = new_editor(&mut s, Some("A new idea".into()), workspace);
+        let id = s.domains.ui.state.search_sessions.active;
+        let _ = update(&mut s, Message::AskClear);
+        let task = update(&mut s, Message::Clear).task;
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            while stream.next().await.is_some() {}
+        }
+        let mut first = record(id);
+        if workspace.builder() {
+            first.journal = Some(Journal::new(
+                first.server_url.clone(),
+                first.authority.clone(),
+            ));
+        }
+        assert!(store.save(store.ticket(), first).await.unwrap());
+        let cleared = store.remove(vec![id], None, Default::default()).await;
+        let _ = update(&mut s, Message::Removed(cleared));
+        assert!(matches!(
+            s.domains.ui.state.search_sessions.builder_entry(&s).1,
+            Message::BuildCollection
+        ));
+    }
+}
+
+#[tokio::test]
+async fn empty_couch_lookup_offers_the_untried_media_type_and_keeps_its_query()
+{
+    use crate::domains::search::{
+        SearchMessage, types::SearchMediaTab, update::update as reduce,
+    };
+    use crate::domains::ui::views::{components::search_workspace, tenfoot};
+    let mut s = state().await;
+    s.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let _ = fresh(&mut s, Some("Harbour".into()));
+    let _ = reduce(&mut s, SearchMessage::ExecuteSearch);
+    let identity = request_identity(&s);
+    let _ = reduce(
+        &mut s,
+        SearchMessage::ResultsReceived {
+            identity,
+            results: vec![],
+            total_count: 0,
+            next_cursor: None,
+            append: false,
+            group_count: 0,
+        },
+    );
+    let query = &s.domains.search.state;
+    assert_eq!(query.tab_result_count(SearchMediaTab::Movies), Some(0));
+    assert!(search_workspace::empty_results(query, true).1.is_none());
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1920., 1080.),
+        tenfoot::search::view(&s),
+    );
+    ui.click(iced_test::selector::id("search-empty-switch"))
+        .unwrap();
+    let action = ui
+        .into_messages()
+        .find_map(|message| match message {
+            DomainMessage::Ui(UiMessage::SearchSession(
+                owned @ Message::Forward { .. },
+            )) => Some(owned),
+            _ => None,
+        })
+        .unwrap();
+    let _ = update(&mut s, action);
+    assert_eq!(s.domains.search.state.media_tab, SearchMediaTab::Series);
+    assert_eq!(s.domains.search.state.query, "Harbour");
+    assert!(s.domains.ui.state.exploration.pending().is_none());
+    let identity = request_identity(&s);
+    let _ = reduce(
+        &mut s,
+        SearchMessage::ResultsReceived {
+            identity,
+            results: vec![],
+            total_count: 0,
+            next_cursor: None,
+            append: false,
+            group_count: 0,
+        },
+    );
+    assert!(
+        search_workspace::empty_results(&s.domains.search.state, false)
+            .1
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn title_count_owns_its_edits_and_tab_returns_to_the_idea() {
+    use iced::keyboard::key::Named;
+    let mut s = state().await;
+    drop(update(&mut s, Message::BuildCollection));
+    let idea = "Road trips through the desert";
+    s.domains.search.state.query = idea.to_owned();
+    let (_, grant) = authority(&s).unwrap();
+    let e = &mut s.domains.ui.state.exploration;
+    e.loading = false;
+    e.journal = Some(Journal::new(s.server_url.clone(), grant));
+    e.build_options_open = true;
+    let count = iced::widget::Id::from("discovery-requested-count");
+    let dispatch = |s: &mut State, key: Option<Named>| {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(1120., 820.),
+            view::view(s),
+        );
+        if let Some(key) = key {
+            if key == Named::Backspace {
+                ui.tap_key(Named::End);
+            }
+            ui.tap_key(key);
+        } else {
+            ui.click(iced_test::selector::id(count.clone())).unwrap();
+        }
+        for message in ui.into_messages().collect::<Vec<_>>() {
+            let _ = crate::update::update(s, message);
+        }
+    };
+    dispatch(&mut s, None);
+    assert_eq!(
+        s.domains.ui.state.search_sessions.focused,
+        Some(Focus::BuilderControl(count.clone()))
+    );
+    dispatch(&mut s, Some(Named::Backspace));
+    assert_eq!(s.domains.search.state.query, idea);
+    assert_eq!(
+        s.domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .requested_count,
+        "1"
+    );
+    for _ in 0..8 {
+        dispatch(&mut s, Some(Named::Tab));
+        if s.domains.ui.state.search_sessions.focused == Some(Focus::Query) {
+            break;
+        }
+    }
+    assert_eq!(
+        s.domains.ui.state.search_sessions.focused,
+        Some(Focus::Query)
+    );
+    assert!(s.domains.ui.state.exploration.pending().is_none());
+}
+
+#[tokio::test]
+async fn delayed_builder_work_cannot_displace_a_newer_unsent_idea() {
+    let mut s = state().await;
+    let _ = new_editor(&mut s, Some("First idea".into()), Workspace::Builder);
+    let old = s.domains.ui.state.search_sessions.active;
+    let _ = new_editor(&mut s, Some("Second idea".into()), Workspace::Builder);
+    let latest = s.domains.ui.state.search_sessions.active;
+    let _ = fresh(&mut s, Some("A title".into()));
+    let _ = update(
+        &mut s,
+        Message::Forward {
+            id: old,
+            message: Box::new(DomainMessage::Search(
+                crate::domains::search::SearchMessage::ResultsScrolled(24.0),
+            )),
+        },
+    );
+    assert_eq!(s.domains.search.state.query, "A title");
+    let (_, resume) = s.domains.ui.state.search_sessions.builder_entry(&s);
+    assert!(matches!(resume,Message::Resume(id) if id==latest));
+    let _ = update(&mut s, resume);
+    assert_eq!(s.domains.search.state.query, "Second idea");
+}
+
+#[tokio::test]
+async fn a_cold_draft_that_fails_to_open_leaves_retry_and_an_editable_idea() {
+    use crate::domains::search::{SearchMessage, update::update as reduce};
+    let root = tempfile::tempdir().unwrap();
+    let mut s = state().await;
+    let store = history::Store::at(root.path().join("history")).unwrap();
+    let mut draft = record(Uuid::new_v4());
+    let id = draft.id;
+    draft.journal =
+        Some(Journal::new(s.server_url.clone(), authority(&s).unwrap().1));
+    assert!(store.save(store.ticket(), draft).await.unwrap());
+    s.domains.ui.state.search_sessions.rows = store.summaries();
+    s.domains.ui.state.search_sessions.store = Some(store);
+    let _ = update(&mut s, Message::Resume(id));
+    let opened = &s.domains.ui.state.search_sessions;
+    assert!(opened.workspace.builder());
+    assert!(matches!(
+        s.domains.ui.state.view,
+        ViewState::Search(Route::Entry(_))
+    ));
+    assert_eq!(opened.pending_restore, Some(id));
+    let generation = opened.generation;
+    let _ = update(
+        &mut s,
+        Message::Restored {
+            id,
+            generation,
+            result: Err("Draft unavailable".into()),
+        },
+    );
+    assert_eq!(
+        s.domains.ui.state.search_sessions.history_problem(),
+        Some("Draft unavailable")
+    );
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(900., 650.),
+        view::view(&s),
+    );
+    ui.click(iced_test::selector::id(Focus::Retry.id()))
+        .unwrap();
+    for message in ui.into_messages().collect::<Vec<_>>() {
+        let _ = crate::update::update(&mut s, message);
+    }
+    assert_eq!(s.domains.ui.state.search_sessions.pending_restore, Some(id));
+    let generation = s.domains.ui.state.search_sessions.generation;
+    let _ = reduce(&mut s, SearchMessage::UpdateQuery("A new idea".into()));
+    let _ = update(
+        &mut s,
+        Message::Restored {
+            id,
+            generation,
+            result: Err("Late read".into()),
+        },
+    );
+    assert_eq!(s.domains.search.state.query, "A new idea");
+    assert!(
+        s.domains
+            .ui
+            .state
+            .search_sessions
+            .history_problem()
+            .is_none()
+    );
+    assert!(s.domains.ui.state.exploration.pending().is_none());
+    let _ = fresh(&mut s, None);
+    assert!(s.domains.search.state.query.is_empty());
+    assert_eq!(
+        s.domains.ui.state.search_sessions.workspace,
+        Workspace::Search
     );
 }

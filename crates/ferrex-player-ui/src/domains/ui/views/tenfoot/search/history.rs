@@ -33,18 +33,18 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     let sessions = &state.domains.ui.state.search_sessions;
     let full = is_full(state);
     let start = if full {
-        (sessions.page * PAGE_SIZE).min(sessions.rows.len())
+        (sessions.page * PAGE_SIZE).min(sessions.row_count())
     } else {
         0
     };
     let end =
-        (start + if full { PAGE_SIZE } else { 5 }).min(sessions.rows.len());
+        (start + if full { PAGE_SIZE } else { 5 }).min(sessions.row_count());
     let mut content = column![controls::label(
         state,
         if full {
-            "Exploration history"
+            sessions.workspace.history_title(true)
         } else {
-            "Recent explorations"
+            sessions.workspace.title()
         },
         30.0,
         false
@@ -53,19 +53,71 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     if sessions.loading {
         content = content.push(controls::label(
             state,
-            "Loading history…",
+            sessions.history_loading_label(),
             24.0,
             true,
         ));
     }
-    if let Some(error) = &sessions.error {
-        content = content.push(controls::label(state, error, 24.0, true));
+    if let Some(error) = sessions.history_problem() {
+        content = content
+            .push(controls::label(state, error, 24.0, true))
+            .push(controls::action(
+                state,
+                Focus::Retry.id(),
+                "Try again",
+                (!sessions.loading).then(|| message(Message::Retry)),
+                false,
+            ));
     }
-    if sessions.rows.is_empty() && !sessions.loading {
-        content =
-            content.push(controls::label(state, "No history yet", 24.0, true));
+    if !full {
+        content = content.push(controls::label(state, if sessions.workspace.builder() {
+            "Describe a theme or a mood. Review the picks, then save your collection."
+        } else { "Enter a title or person. Choose Series to find episodes." }, 24.0, true));
     }
-    for entry in &sessions.rows[start..end] {
+    if !full
+        && sessions.workspace.builder()
+        && let Some(guidance) = super::discovery::guidance(state, sizes.scale)
+    {
+        content = content.push(guidance);
+    }
+    if !full
+        && sessions.workspace.builder()
+        && state.domains.search.state.query.is_empty()
+    {
+        for (index, idea) in crate::domains::ui::search_sessions::view::IDEAS
+            .iter()
+            .enumerate()
+        {
+            content = content.push(controls::action(
+                state,
+                Focus::Example(index).id(),
+                *idea,
+                Some(DomainMessage::Search(
+                    crate::domains::search::SearchMessage::UpdateQuery(
+                        (*idea).into(),
+                    ),
+                )),
+                false,
+            ));
+        }
+    }
+    if !full && sessions.row_count() > 0 {
+        content = content.push(controls::label(
+            state,
+            sessions.workspace.history_title(false),
+            24.0,
+            false,
+        ));
+    }
+    if full && sessions.row_count() == 0 && !sessions.loading {
+        content = content.push(controls::label(
+            state,
+            sessions.workspace.empty(),
+            24.0,
+            true,
+        ));
+    }
+    for entry in sessions.visible_rows().skip(start).take(end - start) {
         let date = chrono::DateTime::from_timestamp_millis(entry.timestamp())
             .map(|d| {
                 d.with_timezone(&chrono::Local)
@@ -87,7 +139,13 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 state,
                 format!(
                     "{} · {date}",
-                    if entry.discover { "Discover" } else { "Search" }
+                    if entry.pending() {
+                        "Check status"
+                    } else if entry.discover {
+                        "Draft"
+                    } else {
+                        "Search"
+                    }
                 ),
                 20.0,
                 true
@@ -101,7 +159,8 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     state,
                     delete.id(),
                     "Delete",
-                    Some(message(Message::Delete(entry.id))),
+                    (!entry.pending())
+                        .then(|| message(Message::Delete(entry.id))),
                     false
                 ),
             ]
@@ -110,7 +169,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         );
     }
     if full {
-        let pages = sessions.rows.len().div_ceil(PAGE_SIZE).max(1);
+        let pages = sessions.row_count().div_ceil(PAGE_SIZE).max(1);
         content = content.push(
             row![
                 controls::action(
@@ -157,11 +216,28 @@ pub fn confirmation(state: &State) -> Element<'_, DomainMessage> {
     let content = column![
         controls::label(
             state,
-            "Clear this device’s exploration history?",
+            state
+                .domains
+                .ui
+                .state
+                .search_sessions
+                .workspace
+                .confirmation(),
             32.0,
             false
         ),
-        controls::label(state, "Saved collections stay.", 24.0, true),
+        controls::label(
+            state,
+            state
+                .domains
+                .ui
+                .state
+                .search_sessions
+                .workspace
+                .clear_detail(),
+            24.0,
+            true
+        ),
         row![
             controls::action(
                 state,

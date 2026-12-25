@@ -213,6 +213,8 @@ pub struct WhyEvidence<'a> {
     pub target: &'a WhyTarget,
     pub rationale: Option<&'a DiscoverySelectionRationale>,
     pub catalog_facts: &'a [String],
+    /// Only primary choices need a badge. Alternatives have a fit line beside Add.
+    pub primary_choice: bool,
     pub estimated_fit: Option<f64>,
     pub uncertain: Option<bool>,
 }
@@ -270,6 +272,7 @@ pub fn evidence_for_target<'a>(
             let judgment = c.judgment.as_ref()?;
             (judgment.version == 1
                 && judgment.media_id == target.media_id
+                && judgment.match_probability == c.estimated_match_probability
                 && judgment.evidence_hash == c.evidence_hash
                 && proposal.query_plan.as_ref().is_some_and(|plan| {
                     plan.version == judgment.query_plan_version
@@ -285,6 +288,7 @@ pub fn evidence_for_target<'a>(
             .map(|c| c.facts.as_slice())
             .or_else(|| candidate.map(|c| c.matched_filter_facts.as_slice()))
             .unwrap_or_default(),
+        primary_choice: choice.is_some(),
         estimated_fit,
         uncertain: choice
             .and_then(|c| c.uncertain)

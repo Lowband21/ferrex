@@ -964,7 +964,7 @@ fn update_inner(
             if w.route == Route::Discovery
                 && (!broad || w.conflict || w.loaded.data["enabled"] != true)
             {
-                w.error = Some("Load and review the current Discovery settings before saving.".into());
+                w.error = Some("Load and review the current collection builder settings before saving.".into());
                 return DomainUpdateResult::task(Task::none());
             }
             if matches!(action, Action::Save)
@@ -1140,7 +1140,7 @@ async fn read(
         Route::Discovery => {
             if !broad {
                 return Err(
-                    "Administrator access is required for Discovery settings."
+                    "Administrator access is required for collection builder settings."
                         .into(),
                 );
             }
@@ -1148,7 +1148,7 @@ async fn read(
                 get(&s, "/api/v1/admin/discovery/model").await?;
             if settings.version != 1 || settings.revision < 0 {
                 return Err(
-                    "The server returned unsupported Discovery settings."
+                    "The server returned unsupported collection builder settings."
                         .into(),
                 );
             }
@@ -1470,7 +1470,7 @@ async fn mutate(
                 }
                 Route::Discovery => {
                     if !broad {
-                        return Err("Administrator access is required for Discovery settings.".into());
+                        return Err("Administrator access is required for collection builder settings.".into());
                     }
                     let body = discovery_update(&d)?;
                     s.request(
@@ -1679,7 +1679,7 @@ async fn mutate(
     }
     if conflict {
         notice = if route == Route::Discovery {
-            "Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving."
+            "The builder settings changed elsewhere. Review the current model before saving your changes."
         } else {
             "Library access changed elsewhere. Your selection is retained. Review the latest policy before saving."
         }.into();
@@ -1774,7 +1774,7 @@ fn reconcile_discovery_read(w: &mut Workspace, data: &Loaded) {
         w.notice = Some("Current server settings match your choice.".into());
     } else {
         w.conflict = true;
-        w.notice = Some("Discovery settings changed elsewhere. Your draft is retained. Review the current model before saving.".into());
+        w.notice = Some("The builder settings changed elsewhere. Review the current model before saving your changes.".into());
     }
 }
 

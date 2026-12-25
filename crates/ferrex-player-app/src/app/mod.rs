@@ -402,7 +402,10 @@ fn daemon_title(state: &State, window_id: window::Id) -> String {
         .get(WindowKind::Search)
         .is_some_and(|id| id == window_id)
     {
-        "Ferrex Search".to_string()
+        format!(
+            "Ferrex {}",
+            state.domains.ui.state.search_sessions.workspace.title()
+        )
     } else {
         if let Some(preview) = state.design_preview.as_ref() {
             format!(

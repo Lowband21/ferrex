@@ -307,7 +307,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         Route::Devices => "Devices".into(),
         Route::Playback => "Playback".into(),
         Route::Policy => "Server security".into(),
-        Route::Discovery => "Discovery model".into(),
+        Route::Discovery => "Collection builder model".into(),
     };
     let sizes = &state.domains.ui.state.size_provider;
     let mut heading = row![]
@@ -382,7 +382,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             row![
                 action(state, "Playback", Message::Open(Route::Playback)),
                 action(state, "Security", Message::Open(Route::Policy)),
-                action(state, "Discovery", Message::Open(Route::Discovery)),
+                action(
+                    state,
+                    "Collection builder",
+                    Message::Open(Route::Discovery)
+                ),
             ]
             .spacing(8),
         );
@@ -798,7 +802,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
         }
         Route::Discovery => {
-            c = c.push(text("Choose the model that interprets and selects results for new Discovery requests. Requests already running keep their model.").size(fonts.body));
+            c = c.push(text("Choose the model that interprets collection ideas and selects titles. Drafts in progress keep their current model.").size(fonts.body));
             let effective = &w.loaded.data["effective"];
             for (stage, label) in
                 [("planning", "Interpretation"), ("selection", "Selection")]
@@ -816,7 +820,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 }
             }
             if w.loaded.data["enabled"] == false {
-                c = c.push(text("Discovery is disabled on this server. Enable it in the server configuration before choosing a model.").size(fonts.body));
+                c = c.push(text("The collection builder is off. Enable discovery in the server configuration before choosing a model.").size(fonts.body));
             } else if workspace::broad_admin(state)
                 && w.loaded.data["version"] == 1
             {
@@ -850,7 +854,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 } else {
                     c = c.push(action(
                         state,
-                        "Save Discovery model",
+                        "Save builder model",
                         Message::Ask(Action::Save),
                     ));
                 }
@@ -982,9 +986,9 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
             }
             Route::Policy => "These password, PIN and remembered-device rules will apply across the server.".to_owned(),
             Route::Discovery => if w.draft().flag("use_defaults") {
-                "Restore the server’s configured Discovery models for new requests.".to_owned()
+                "Use the server’s default models for new collection drafts.".to_owned()
             } else {
-                format!("Use {} through {} for new Discovery requests across the server.", w.draft().text("model").trim(), w.draft().text("provider").trim())
+                format!("Use {} through {} for new collection drafts across the server.", w.draft().text("model").trim(), w.draft().text("provider").trim())
             },
             _ => "Changes are checked against saved state.".to_owned(),
         },

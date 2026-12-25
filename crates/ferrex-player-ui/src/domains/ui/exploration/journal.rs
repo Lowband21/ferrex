@@ -1,13 +1,14 @@
 //! Device-local decisions and original operation payloads. Media cards are never
 //! restored from disk: the controller reads them from a freshly authorized API.
 pub(crate) mod history_source;
+use crate::domains::ui::search_sessions::history::finish_publication;
 use ferrex_core::api::types::{live_collections::*, semantic_discovery::*};
 use ferrex_model::MediaID;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{Read, Write},
     path::PathBuf,
     sync::{
@@ -176,12 +177,14 @@ impl Journal {
     ) -> Result<(), String> {
         if self.version != VERSION {
             return Err(
-                "This saved exploration needs a different Ferrex version."
-                    .into(),
+                "This saved draft needs a different Ferrex version.".into()
             );
         }
         if self.server_url != server_url || self.authority != *authority {
-            return Err("Access changed. Start a new exploration with the current library.".into());
+            return Err(
+                "Access changed. Start a new draft with the current library."
+                    .into(),
+            );
         }
         // Drafts may be invalid while editing. The whole journal has a bounded
         // byte budget; command limits are enforced at submission, not restore.
@@ -239,7 +242,7 @@ impl Journal {
                     || s.pinned.iter().any(|id| !s.reviewed.contains(id))
             })
         {
-            return Err("The saved exploration could not be restored.".into());
+            return Err("The saved draft could not be restored.".into());
         }
         Ok(())
     }
@@ -259,7 +262,7 @@ pub struct HistoricalJournal {
 impl HistoricalJournal {
     fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "The saved exploration could not be decoded.")?;
+            .map_err(|_| "The saved draft could not be decoded.")?;
         let pending = value.get("pending").filter(|v| !v.is_null());
         let pending_id = pending
             .map(|p| {
@@ -420,14 +423,13 @@ impl Store {
             return Ok(None);
         };
         let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "The saved exploration could not be decoded.")?;
+            .map_err(|_| "The saved draft could not be decoded.")?;
         let version = value["version"]
             .as_u64()
-            .ok_or("The saved exploration has no supported version.")?;
+            .ok_or("The saved draft has no supported version.")?;
         if !matches!(version, 1 | 2) {
             return Err(
-                "This saved exploration needs a different Ferrex version."
-                    .into(),
+                "This saved draft needs a different Ferrex version.".into()
             );
         }
         let source = HistoricalJournal::from_bytes(bytes)?;
@@ -449,7 +451,9 @@ impl Store {
             }));
         }
         if version == u64::from(VERSION) {
-            return Err("The saved exploration violates its required pipeline contract.".into());
+            return Err(
+                "This version cannot read the saved build options.".into()
+            );
         }
         Ok(Some(StoredJournal::Historical(source)))
     }
@@ -459,8 +463,7 @@ impl Store {
             None => Ok(None),
             Some(StoredJournal::Typed { journal, .. }) => Ok(Some(journal)),
             Some(StoredJournal::Historical(_)) => {
-                Err("The saved history is not an executable exploration."
-                    .into())
+                Err("The saved history is not a resumable draft.".into())
             }
         }
     }
@@ -478,14 +481,14 @@ impl Store {
                 return Ok(None);
             }
             Err(_) => {
-                return Err("Could not read the saved exploration.".into());
+                return Err("Could not read the saved draft.".into());
             }
         };
         let metadata = file
             .metadata()
             .map_err(|_| "Could not inspect device storage.")?;
         if !metadata.is_file() {
-            return Err("The saved exploration is not a regular file.".into());
+            return Err("The saved draft is not a regular file.".into());
         }
         #[cfg(unix)]
         {
@@ -495,19 +498,16 @@ impl Store {
                 || metadata.nlink() != 1
             {
                 return Err(
-                    "The saved exploration needs private device storage."
-                        .into(),
+                    "The saved draft needs private device storage.".into()
                 );
             }
         }
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "Could not read the saved exploration.")?;
+            .map_err(|_| "Could not read the saved draft.")?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(
-                "The saved exploration exceeds its storage limit.".into()
-            );
+            return Err("The saved draft exceeds its storage limit.".into());
         }
         Ok(Some(bytes))
     }
@@ -546,7 +546,7 @@ impl Store {
                     let _ = fs::remove_file(&archive);
                     return Err("Could not preserve saved history.".into());
                 }
-                File::open(directory).and_then(|dir| dir.sync_all()).map_err(|_| "Could not finish preserving saved history.")?;
+                finish_publication(&file, directory).map_err(|_| "Could not finish preserving saved history.")?;
             }
             // Keep the same lock through replacement; write_locked never
             // reacquires it. An archive alone never authorizes UI state change.
@@ -597,9 +597,9 @@ impl Store {
     ) -> Result<bool, String> {
         self.history_source.invalidate(ticket);
         let bytes = serde_json::to_vec(journal)
-            .map_err(|_| "Could not save the exploration.")?;
+            .map_err(|_| "Could not save the draft on this device.")?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err("This exploration exceeds its storage limit.".into());
+            return Err("This draft exceeds its storage limit.".into());
         }
         let directory = self
             .path
@@ -624,18 +624,19 @@ impl Store {
         let result = (|| {
             let mut file = options
                 .open(&temporary)
-                .map_err(|_| "Could not save the exploration.")?;
+                .map_err(|_| "Could not save the draft on this device.")?;
             file.write_all(&bytes)
                 .and_then(|_| file.sync_all())
-                .map_err(|_| "Could not save the exploration.")?;
+                .map_err(|_| "Could not save the draft on this device.")?;
             if !self.is_current(ticket) {
                 return Ok(false);
             }
-            fs::rename(&temporary, &self.path)
-                .map_err(|_| "Could not finish saving the exploration.")?;
-            File::open(directory)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|_| "Could not finish saving the exploration.")?;
+            fs::rename(&temporary, &self.path).map_err(
+                |_| "Could not finish saving the draft on this device.",
+            )?;
+            finish_publication(&file, directory).map_err(
+                |_| "Could not finish saving the draft on this device.",
+            )?;
             Ok(true)
         })();
         let _ = fs::remove_file(&temporary);

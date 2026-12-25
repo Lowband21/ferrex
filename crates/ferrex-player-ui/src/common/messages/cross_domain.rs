@@ -136,6 +136,8 @@ pub fn handle_event(
         // User logged out - clear state
         CrossDomainEvent::UserLoggedOut => {
             state.content_access = None;
+            let navigation =
+                crate::domains::ui::shell_ui::navigation::signed_out(state);
             clear_cached_content(state);
             if let Some(cache) = state.disk_media_repo_cache.as_ref() {
                 cache.revoke();
@@ -161,6 +163,7 @@ pub fn handle_event(
 
             // Clear all sensitive data
             Task::batch(vec![
+                navigation,
                 Task::done(DomainMessage::Event(
                     CrossDomainEvent::ClearMediaStore,
                 )),

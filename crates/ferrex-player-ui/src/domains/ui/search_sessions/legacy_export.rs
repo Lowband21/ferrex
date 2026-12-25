@@ -113,7 +113,7 @@ impl Sources {
                         let Some(request_id) = history_source::request(j)
                         else {
                             self.held(
-                                "Legacy Discovery selection is ambiguous.",
+                                "Unable to identify the picks in this older draft.",
                             );
                             continue;
                         };
@@ -185,7 +185,7 @@ impl Sources {
             // A journal has no original recorded timestamp or complete Search for
             // every old shape. Do not invent these from the current login/draft.
             if record.request.is_none() || record.search.is_none() {
-                self.held("Historical journal lacks an unambiguous portable Search/Discovery record.");
+                self.held("Unable to identify a search or collection draft in this older journal.");
             } else {
                 self.held("Journal-only record has no original recorded time; preserved for operation recovery.");
             }

@@ -162,11 +162,11 @@ fn native_search_history_entry_and_confirmation() {
     ))
     .unwrap();
     for (index, title) in [
+        "The Grand Budapest Hotel",
         "Strange worlds, a little wonder, less menace",
         "Wes Anderson",
-        "A quieter kind of science fiction",
         "The Fall",
-        "Movies directed by Wes Anderson",
+        "Arrival",
     ]
     .iter()
     .enumerate()
@@ -197,7 +197,18 @@ fn native_search_history_entry_and_confirmation() {
         None,
     ))
     .unwrap();
+    let draft = Uuid::from_u128(2);
     let first = Uuid::from_u128(1);
+    assert_eq!(state.domains.ui.state.search_sessions.row_count(), 4);
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .search_sessions
+            .visible_rows()
+            .any(|entry| entry.id == draft)
+    );
     let open = Focus::Open(first).id();
     let delete = Focus::Delete(first).id();
     let size = Size::new(1440.0, 1080.0);
@@ -232,16 +243,37 @@ fn native_search_history_entry_and_confirmation() {
     );
     capture(&mut ui, &mut renderer, size, &out.join("entry.png"));
     let messages = input(&mut ui, &mut renderer, &[key(Named::Tab)], None);
-    assert!(matches!(session(&messages), Session::Step(false)));
+    assert!(matches!(
+        session(&messages),
+        Session::Step { reverse: false, .. }
+    ));
     let cache = ui.into_cache();
-    let _ = search_sessions::update(&mut state, Session::Step(false));
+    let _ = search_sessions::update(
+        &mut state,
+        Session::Step {
+            reverse: false,
+            controls: Vec::new(),
+        },
+    );
     assert_eq!(
         state.domains.ui.state.search_sessions.focused,
         Some(Focus::Back)
     );
     // Traverse to the independent row-delete action using the production reducer.
-    let _ = search_sessions::update(&mut state, Session::Step(false));
-    let _ = search_sessions::update(&mut state, Session::Step(false));
+    let _ = search_sessions::update(
+        &mut state,
+        Session::Step {
+            reverse: false,
+            controls: Vec::new(),
+        },
+    );
+    let _ = search_sessions::update(
+        &mut state,
+        Session::Step {
+            reverse: false,
+            controls: Vec::new(),
+        },
+    );
     assert_eq!(
         state.domains.ui.state.search_sessions.focused,
         Some(Focus::Delete(first))
@@ -301,6 +333,24 @@ fn native_search_history_entry_and_confirmation() {
     ));
     let cache = ui.into_cache();
     let _ = search_sessions::update(&mut state, Session::CancelClear);
+    let _ = search_sessions::update(&mut state, Session::BuildCollection);
+    let _ = search_sessions::update(&mut state, Session::History);
+    let mut ui = UserInterface::build(
+        crate::view::view(&state, main),
+        size,
+        cache,
+        &mut renderer,
+    );
+    let draft_row = Focus::Open(draft).id();
+    let mut draft_bounds = Bounds {
+        ids: vec![draft_row.clone(), open.clone()],
+        ..Default::default()
+    };
+    ui.operate(&renderer, &mut draft_bounds);
+    assert!(draft_bounds.found.iter().any(|(id, _)| id == &draft_row));
+    assert!(!draft_bounds.found.iter().any(|(id, _)| id == &open));
+    capture(&mut ui, &mut renderer, size, &out.join("draft-history.png"));
+    let cache = ui.into_cache();
     let _ = search_sessions::fresh(&mut state, None);
     state.domains.ui.state.size_provider =
         crate::infra::design_tokens::SizeProvider::new(

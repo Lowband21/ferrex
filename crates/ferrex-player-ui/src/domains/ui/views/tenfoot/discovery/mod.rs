@@ -25,8 +25,7 @@ pub(super) fn has_work(state: &State) -> bool {
             .is_some_and(|j| j.failed_attempt.is_some())
 }
 
-/// Use the journal controller in couch mode as well as Desktop. The legacy
-/// SearchMessage::Discover path does not enter that controller in ten-foot.
+/// Match the remote action to the current operation, including cancellation.
 pub(super) fn primary_action(
     state: &State,
 ) -> (&'static str, Option<DomainMessage>) {
@@ -37,7 +36,7 @@ pub(super) fn primary_action(
             ("Saving collection…", None)
         } else {
             (
-                "Cancel discovery",
+                "Cancel build",
                 (!pending.cancel_requested)
                     .then(|| exploration::message(Message::Cancel)),
             )
@@ -47,23 +46,30 @@ pub(super) fn primary_action(
     if search.is_discovering {
         // Retain cancellation for a legacy request resumed from older state.
         return (
-            "Cancel discovery",
+            "Cancel build",
             Some(DomainMessage::Search(SearchMessage::CancelDiscovery)),
         );
     }
-    ("Discover", start_action(state))
+    if e.current.is_some() && e.preview.is_none() {
+        return (
+            "New draft",
+            Some(DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::SearchSession(
+                    crate::domains::ui::search_sessions::Message::New,
+                ),
+            )),
+        );
+    }
+    ("Build draft", start_action(state))
 }
 
 pub(super) fn start_action(state: &State) -> Option<DomainMessage> {
     let e = &state.domains.ui.state.exploration;
     let search = &state.domains.search.state;
-    (!search.query.trim().is_empty()
+    (state.domains.ui.state.search_sessions.workspace.builder()
+        && !search.query.trim().is_empty()
         && !search.is_discovering
-        && e.pending().is_none()
-        && !e.loading
-        && !e.blocked
-        && e.quarantined.is_none()
-        && e.preview.is_none())
+        && e.can_start())
     .then(|| exploration::message(exploration::Message::Start))
 }
 
@@ -75,12 +81,8 @@ pub fn guidance(
     let mut showing = false;
     let e = &state.domains.ui.state.exploration;
     if e.loading {
-        content = content.push(controls::label(
-            state,
-            "Loading discovery…",
-            24.0,
-            true,
-        ));
+        content =
+            content.push(controls::label(state, "Loading draft…", 24.0, true));
         showing = true;
     }
     if let Some(status) = exploration::view::status(state, scale) {
@@ -93,15 +95,22 @@ pub fn guidance(
         content = content.push(interpretation);
         showing = true;
     }
-    if let Some(error) = &e.capabilities_error {
+    if let Some(error) = e.capabilities_error.as_deref().or_else(|| {
+        e.unavailable()
+            .then_some("This server has no collection builder available.")
+    }) {
         content = content.push(controls::label(state, error, 22.0, true));
         showing = true;
     }
-    if e.capabilities_error.is_some() || e.error.is_some() {
+    if e.unavailable() || e.capabilities_error.is_some() || e.error.is_some() {
         content = content.push(controls::action(
             state,
             "tenfoot-discovery-refresh-models",
-            "Check discovery availability",
+            if e.capabilities_loading {
+                "Checking availability…"
+            } else {
+                "Check builder availability"
+            },
             (!e.capabilities_loading && !e.loading && !e.blocked).then(|| {
                 exploration::message(exploration::Message::RefreshModels)
             }),

@@ -19,6 +19,95 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Input, history and clearing belong to one destination. Old checkpoints
+/// already distinguish a builder by the presence of its operation journal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Workspace {
+    #[default]
+    Search,
+    Builder,
+}
+impl Workspace {
+    pub fn builder(self) -> bool {
+        self == Self::Builder
+    }
+    fn from_journal(present: bool) -> Self {
+        if present { Self::Builder } else { Self::Search }
+    }
+    pub fn title(self) -> &'static str {
+        if self.builder() {
+            "Collection builder"
+        } else {
+            "Search"
+        }
+    }
+    pub fn new_label(self) -> &'static str {
+        if self.builder() {
+            "New draft"
+        } else {
+            "New search"
+        }
+    }
+    pub fn history_title(self, full: bool) -> &'static str {
+        match (self, full) {
+            (Self::Builder, true) => "Collection drafts",
+            (Self::Builder, false) => "Recent drafts",
+            (Self::Search, true) => "Search history",
+            (Self::Search, false) => "Recent searches",
+        }
+    }
+    pub fn empty(self) -> &'static str {
+        if self.builder() {
+            "No collection drafts yet."
+        } else {
+            "No searches yet."
+        }
+    }
+    pub fn confirmation(self) -> &'static str {
+        if self.builder() {
+            "Clear draft history on this device?"
+        } else {
+            "Clear search history on this device?"
+        }
+    }
+    pub fn clear_detail(self) -> &'static str {
+        if self.builder() {
+            "Saved collections, active builds and search history stay intact."
+        } else {
+            "Your collection drafts stay in Collections."
+        }
+    }
+    pub fn prompt(self) -> &'static str {
+        if self.builder() {
+            "Describe a mood, theme or occasion…"
+        } else {
+            "Search titles and people…"
+        }
+    }
+    pub fn submit(self) -> crate::domains::search::SearchMessage {
+        use crate::domains::search::SearchMessage;
+        if self.builder() {
+            SearchMessage::Discover
+        } else {
+            SearchMessage::ExecuteSearch
+        }
+    }
+}
+
+/// Return submits an editable idea. Reopening the keyboard on reviewed
+/// picks must never silently start a second build with the old description.
+pub(crate) fn editor_submit(
+    state: &State,
+) -> Option<crate::domains::search::SearchMessage> {
+    let ui = &state.domains.ui.state;
+    let workspace = ui.search_sessions.workspace;
+    let draft = &ui.exploration;
+    if workspace.builder() && (draft.current.is_some() || !draft.can_start()) {
+        return None;
+    }
+    Some(workspace.submit())
+}
+
 /// Persist editing/cursor decisions, not hydrated media, playback URLs or caches.
 /// Lookup restores through authorized deterministic Search; Discover reads its
 /// stored server operation. Neither restoration starts model inference.
@@ -84,6 +173,7 @@ pub struct Checkpoint {
 }
 #[derive(Debug)]
 pub struct Retained {
+    workspace: Workspace,
     search: SearchState,
     exploration: exploration::ExplorationState,
     authority: Option<ContentTaskAuthority>,
@@ -92,6 +182,13 @@ pub struct Retained {
 }
 #[derive(Debug)]
 pub struct Sessions {
+    pub workspace: Workspace,
+    // An unfinished description survives a visit to Search without becoming
+    // a persisted history item or starting a lookup.
+    last_builder: Option<Uuid>,
+    // Clearing local history keeps recovery intact. Do not advertise a
+    // settled, cleared session as the next draft on the directory.
+    cleared_drafts: std::collections::HashSet<Uuid>,
     pub(crate) detached_viewport:
         Option<super::search_surface::viewport::DetachedViewport>,
     pub(crate) sync: sync_binding::Binding,
@@ -109,6 +206,7 @@ pub struct Sessions {
     pub focused: Option<Focus>,
     pub generation: u64,
     pending_restore: Option<Uuid>,
+    restore_failure: Option<(Uuid, String)>,
     cursor: Option<SearchCheckpoint>,
     history_return: Option<HistoryReturn>,
     /// The routes a search page went through inside its navigation frame
@@ -134,9 +232,148 @@ struct HistoryReturn {
     mode: crate::domains::search::types::SearchMode,
     keyboard: crate::domains::search::keyboard::TenFootKeyboardState,
 }
+impl Sessions {
+    pub(crate) fn history_loading_label(&self) -> &'static str {
+        match (self.pending_restore, self.workspace) {
+            (Some(_), Workspace::Builder) => "Opening draft…",
+            (Some(_), Workspace::Search) => "Opening search…",
+            (None, _) => "Loading history…",
+        }
+    }
+    pub(crate) fn history_problem(&self) -> Option<&str> {
+        self.restore_failure
+            .as_ref()
+            .map(|(_, reason)| reason.as_str())
+            .or(self.error.as_deref())
+    }
+
+    pub fn visible_rows(&self) -> impl Iterator<Item = &history::Summary> {
+        self.rows
+            .iter()
+            .filter(|e| e.discover == self.workspace.builder())
+    }
+    pub fn row_count(&self) -> usize {
+        self.visible_rows().count()
+    }
+
+    pub fn can_clear(&self) -> bool {
+        self.visible_rows().any(|row| !row.pending())
+    }
+
+    /// An active build stays reachable immediately, even before the history
+    /// store publishes its checkpoint. Reopening never starts a request.
+    pub fn running_builder(&self, state: &State) -> Option<Uuid> {
+        if state.domains.ui.state.exploration.pending().is_some() {
+            return Some(self.active);
+        }
+        // Prefer the newest unfinished draft in history. A retained session
+        // supersedes its last disk snapshot while a completion is being written.
+        let running = |session: &Retained| {
+            session.exploration.pending().is_some()
+                && session
+                    .authority
+                    .as_ref()
+                    .is_some_and(|a| a.is_current(state))
+        };
+        self.rows
+            .iter()
+            .find(|row| {
+                row.discover
+                    && row.id != self.active
+                    && self.retained.get(&row.id).map_or(row.pending(), running)
+            })
+            .map(|row| row.id)
+            .or_else(|| {
+                self.retained
+                    .iter()
+                    .filter(|(_, session)| running(session))
+                    .map(|(id, _)| *id)
+                    .min()
+            })
+    }
+    fn last_draft<'a>(
+        &'a self,
+        state: &'a State,
+    ) -> Option<(Uuid, &'a str, &'a exploration::ExplorationState)> {
+        let (id, search, draft) = if self.workspace.builder()
+            || self.legacy
+                && state.domains.ui.state.exploration.current.is_some()
+        {
+            (
+                self.active,
+                &state.domains.search.state,
+                &state.domains.ui.state.exploration,
+            )
+        } else {
+            let id = self.last_builder?;
+            let retained = self.retained.get(&id)?;
+            if !retained.workspace.builder()
+                || !retained.authority.as_ref()?.is_current(state)
+            {
+                return None;
+            }
+            (id, &retained.search, &retained.exploration)
+        };
+        (!self.cleared_drafts.contains(&id)).then_some((
+            id,
+            search.query.as_str(),
+            draft,
+        ))
+    }
+
+    fn unfinished_idea(&self, state: &State) -> Option<Uuid> {
+        let (id, query, draft) = self.last_draft(state)?;
+        (!query.trim().is_empty()
+            && draft.current.is_none()
+            && draft.pending().is_none()
+            && draft.preview.is_none()
+            && draft.failed_operation.is_none())
+        .then_some(id)
+    }
+
+    pub fn builder_entry(&self, state: &State) -> (&'static str, Message) {
+        // A newly typed idea has no checkpoint yet. Keep it reachable even
+        // while an earlier build progresses in draft history.
+        if let Some(id) = self.unfinished_idea(state) {
+            return ("Resume idea", Message::Resume(id));
+        }
+        if let Some(id) = self.running_builder(state) {
+            let live = if id == self.active {
+                Some(&state.domains.ui.state.exploration)
+            } else {
+                self.retained.get(&id).map(|r| &r.exploration)
+            };
+            let label = match live.and_then(|e| e.pending()) {
+                Some(pending)
+                    if matches!(
+                        pending.command,
+                        exploration::journal::Command::Create(_)
+                    ) =>
+                {
+                    "Check collection save"
+                }
+                Some(_) => "View draft progress",
+                None => "Check draft status",
+            };
+            (label, Message::Resume(id))
+        } else if let Some((id, _, draft)) = self.last_draft(state)
+            && draft.current.is_some()
+            && draft.receipt.is_none()
+            && draft.journal.is_some()
+        {
+            ("Resume draft", Message::Resume(id))
+        } else {
+            ("Build a collection", Message::BuildCollection)
+        }
+    }
+}
+
 impl Default for Sessions {
     fn default() -> Self {
         Self {
+            workspace: Workspace::Search,
+            last_builder: None,
+            cleared_drafts: Default::default(),
             detached_viewport: None,
             sync: Default::default(),
             active: Uuid::nil(),
@@ -153,6 +390,7 @@ impl Default for Sessions {
             focused: None,
             generation: 0,
             pending_restore: None,
+            restore_failure: None,
             cursor: None,
             history_return: None,
             routes: None,
@@ -180,6 +418,8 @@ pub enum Focus {
     Query,
     Lookup,
     Discover,
+    BuilderControl(iced::widget::Id),
+    Example(usize),
     Back,
     Open(Uuid),
     Delete(Uuid),
@@ -208,9 +448,14 @@ pub enum Message {
     },
     Sync(sync_binding::Message),
     Focus(Focus),
-    Step(bool),
+    Step {
+        reverse: bool,
+        controls: Vec<iced::widget::Id>,
+    },
     Activate,
     Fresh,
+    BuildCollection,
+    New,
     History,
     Back,
     Resume(Uuid),
@@ -238,7 +483,7 @@ pub enum Message {
     Page(usize),
     Loaded(Result<history::Store, String>),
     Saved(Result<bool, String>),
-    Removed(Result<(), String>),
+    Removed(Result<Vec<Uuid>, String>),
     Restored {
         id: Uuid,
         generation: u64,
@@ -349,6 +594,11 @@ fn checkpoint(state: &State) -> Option<Checkpoint> {
         || e.failed_operation.is_some())
     .then(|| e.journal.clone())
     .flatten();
+    if state.domains.ui.state.search_sessions.workspace.builder()
+        && journal.is_none()
+    {
+        return None;
+    }
     if s.query.trim().is_empty() && journal.is_none() {
         return None;
     }
@@ -360,10 +610,10 @@ fn checkpoint(state: &State) -> Option<Checkpoint> {
         return None;
     }
     let mut search = SearchCheckpoint::capture(s);
-    if search.query.trim().is_empty() {
-        if let Some(op) = e.current.as_ref().or(e.preview.as_ref()) {
-            search.query = op.rule.prompt.clone();
-        }
+    if search.query.trim().is_empty()
+        && let Some(op) = e.current.as_ref().or(e.preview.as_ref())
+    {
+        search.query = op.rule.prompt.clone();
     }
     Some(Checkpoint {
         version: 1,
@@ -400,9 +650,20 @@ fn retain_active(state: &mut State) {
     let search = std::mem::take(&mut state.domains.search.state);
     let exploration = std::mem::take(&mut state.domains.ui.state.exploration);
     let s = &mut state.domains.ui.state.search_sessions;
+    let workspace = if s.legacy
+        && (exploration.pending().is_some() || exploration.current.is_some())
+    {
+        Workspace::Builder
+    } else {
+        s.workspace
+    };
+    if workspace.builder() {
+        s.last_builder = Some(s.active);
+    }
     s.retained.insert(
         s.active,
         Retained {
+            workspace,
             search,
             exploration,
             authority,
@@ -430,11 +691,21 @@ fn activate_memory(state: &mut State, id: Uuid) -> bool {
     state.domains.ui.state.exploration = retained.exploration;
     state.domains.ui.state.search_sessions.active = id;
     state.domains.ui.state.search_sessions.legacy = retained.legacy;
+    state.domains.ui.state.search_sessions.workspace = retained.workspace;
     state.domains.ui.state.search_sessions.cursor = retained.cursor;
     true
 }
+// Progress and history writes temporarily enter a retained editor. Only
+// explicit navigation may change which idea Collections will open next.
+fn swap_for_dispatch(state: &mut State, id: Uuid) -> bool {
+    let visible = state.domains.ui.state.search_sessions.last_builder;
+    let switched = activate_memory(state, id);
+    state.domains.ui.state.search_sessions.last_builder = visible;
+    switched
+}
 fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
     state.domains.ui.state.search_sessions.rename = None;
+    state.domains.ui.state.search_sessions.confirm_clear = false;
     if state.interface_mode.is_tenfoot()
         && route.session().is_some()
         && !matches!(state.domains.ui.state.view, ViewState::Search(_))
@@ -489,6 +760,14 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
 }
 /// Start a fresh editor without dropping a running operation or its identity.
 pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
+    new_editor(state, seed, Workspace::Search)
+}
+
+fn new_editor(
+    state: &mut State,
+    seed: Option<String>,
+    workspace: Workspace,
+) -> DomainUpdateResult {
     state.domains.ui.state.search_sessions.detail_request = None;
     state.domains.ui.state.search_sessions.history_return = None;
     cancel_restore(state);
@@ -502,6 +781,8 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     let id = Uuid::new_v4();
     let s = &mut state.domains.ui.state.search_sessions;
     s.active = id;
+    s.workspace = workspace;
+    s.page = 0;
     s.legacy = false;
     s.generation = s.generation.wrapping_add(1);
     s.confirm_clear = false;
@@ -519,6 +800,7 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
 }
 pub fn before_query_edit(state: &mut State, query: &str) {
     state.domains.ui.state.search_sessions.detail_request = None;
+    state.domains.ui.state.search_sessions.restore_failure = None;
     if state
         .domains
         .ui
@@ -528,12 +810,16 @@ pub fn before_query_edit(state: &mut State, query: &str) {
         .is_some()
     {
         cancel_restore(state);
-        state.domains.ui.state.view = ViewState::Search(Route::Entry(
-            state.domains.ui.state.search_sessions.active,
-        ));
+        if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
+            state.domains.ui.state.view = ViewState::Search(Route::Entry(
+                state.domains.ui.state.search_sessions.active,
+            ));
+        }
     }
-    if state.interface_mode.is_tenfoot()
-        || !matches!(state.domains.ui.state.view, ViewState::Search(_))
+    let builder = state.domains.ui.state.search_sessions.workspace.builder();
+    if !builder
+        && (state.interface_mode.is_tenfoot()
+            || !matches!(state.domains.ui.state.view, ViewState::Search(_)))
     {
         return;
     }
@@ -541,39 +827,54 @@ pub fn before_query_edit(state: &mut State, query: &str) {
         && (!state.domains.search.state.results.is_empty()
             || (state.domains.search.state.current_strategy.is_some()
                 && !state.domains.search.state.is_searching)
-            || state.domains.ui.state.exploration.pending().is_some())
+            || state.domains.ui.state.exploration.pending().is_some()
+            || builder && state.domains.ui.state.exploration.current.is_some())
     {
         // The public update wrapper checkpoints before this rotation.
         let detached = state.domains.search.state.presentation
             == crate::domains::search::types::SearchPresentation::DetachedWindow
             && state.search_window_id.is_some();
         let draft = SearchCheckpoint::capture(&state.domains.search.state);
+        let keyboard = state.domains.search.state.tenfoot_keyboard.clone();
+        let overlay = state.interface_mode.is_tenfoot()
+            && !matches!(state.domains.ui.state.view, ViewState::Search(_));
+        let presentation = state.domains.search.state.presentation;
+        let mode = state.domains.search.state.mode;
         retain_active(state);
         let s = &mut state.domains.ui.state.search_sessions;
         s.active = Uuid::new_v4();
         s.legacy = false;
         s.generation = s.generation.wrapping_add(1);
         state.domains.search.state = draft.restore(s.generation);
+        if overlay {
+            state.domains.search.state.presentation = presentation;
+            state.domains.search.state.mode = mode;
+            state.domains.search.state.tenfoot_keyboard = keyboard;
+            return;
+        }
         // Rotating a retained results session does not move its native editor.
         state.domains.search.state.presentation = if detached {
             crate::domains::search::types::SearchPresentation::DetachedWindow
         } else {
             crate::domains::search::types::SearchPresentation::Page
         };
-        state.domains.ui.state.view =
-            ViewState::Search(Route::Results(s.active));
+        state.domains.ui.state.view = ViewState::Search(if builder {
+            Route::Entry(s.active)
+        } else {
+            Route::Results(s.active)
+        });
     }
 }
 pub fn result_route(state: &mut State, requested: bool) -> Task<DomainMessage> {
-    if let ViewState::Search(Route::Entry(id)) = state.domains.ui.state.view {
-        if id == state.domains.ui.state.search_sessions.active
-            && !state.domains.search.state.query.is_empty()
-            && (requested
-                || state.domains.ui.state.exploration.pending().is_some())
-        {
-            state.domains.ui.state.view = ViewState::Search(Route::Results(id));
-            return crate::domains::ui::windows::focus::focus_active_search_input(state);
-        }
+    if let ViewState::Search(Route::Entry(id)) = state.domains.ui.state.view
+        && id == state.domains.ui.state.search_sessions.active
+        && !state.domains.search.state.query.trim().is_empty()
+        && (requested || state.domains.ui.state.exploration.pending().is_some())
+    {
+        state.domains.ui.state.view = ViewState::Search(Route::Results(id));
+        return crate::domains::ui::windows::focus::focus_active_search_input(
+            state,
+        );
     }
     Task::none()
 }
@@ -587,16 +888,15 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
         {
             state.domains.search.state.presentation = SearchPresentation::Page;
         }
-        if let Some(id) = route.session() {
-            if id != state.domains.ui.state.search_sessions.active
-                && state.domains.ui.state.search_sessions.pending_restore
-                    != Some(id)
-                && state.domains.ui.state.search_sessions.error.is_none()
-            {
-                let result = resume(state, id);
-                state.domains.ui.state.view = ViewState::Search(route);
-                return result.task;
-            }
+        let sessions = &state.domains.ui.state.search_sessions;
+        if let Some(id) = route.session()
+            && id != sessions.active
+            && sessions.pending_restore != Some(id)
+            && sessions.history_problem().is_none()
+        {
+            let result = resume(state, id);
+            state.domains.ui.state.view = ViewState::Search(route);
+            return result.task;
         }
     } else if state.domains.search.state.presentation
         == SearchPresentation::Page
@@ -613,14 +913,46 @@ pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
 }
 fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     cancel_restore(state);
-    let saved = remember(state);
+    let s = &state.domains.ui.state.search_sessions;
+    // A cold draft can be opened directly from the Collections directory.
+    // Give loading, failure and retry a visible home before reading disk.
+    // Editing the new idea or leaving the page cancels this readback.
+    let opening_draft = id != s.active
+        && !s.retained.contains_key(&id)
+        && s.rows.iter().any(|row| row.id == id && row.discover)
+        && !matches!(state.domains.ui.state.view, ViewState::Search(_))
+        && state.domains.search.state.presentation
+            == crate::domains::search::types::SearchPresentation::Hidden;
+    let saved = if opening_draft {
+        new_editor(state, None, Workspace::Builder).task
+    } else {
+        remember(state)
+    };
     let Some((scope, _)) = authority(state) else {
         return DomainUpdateResult::task(saved);
     };
     if id == state.domains.ui.state.search_sessions.active
         || activate_memory(state, id)
     {
-        let presented = enter(state, Route::Results(id));
+        if state.domains.ui.state.exploration.pending().is_some()
+            || state.domains.ui.state.exploration.current.is_some()
+        {
+            state.domains.ui.state.search_sessions.workspace =
+                Workspace::Builder;
+        }
+        let route = if state
+            .domains
+            .ui
+            .state
+            .search_sessions
+            .unfinished_idea(state)
+            == Some(id)
+        {
+            Route::Entry(id)
+        } else {
+            Route::Results(id)
+        };
+        let presented = enter(state, route);
         return DomainUpdateResult::task(Task::batch([saved, presented]));
     }
     let Some(store) = state.domains.ui.state.search_sessions.store.clone()
@@ -729,8 +1061,8 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             state.domains.ui.state.search_sessions.focused = Some(f);
             DomainUpdateResult::task(Task::none())
         }
-        Message::Step(reverse) => {
-            let order = view::focus_order(state);
+        Message::Step { reverse, controls } => {
+            let order = view::focus_order(state, &controls);
             let s = &mut state.domains.ui.state.search_sessions;
             let index = s
                 .focused
@@ -759,6 +1091,12 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             )
         }
         Message::Fresh => fresh(state, None),
+        Message::BuildCollection => new_editor(state, None, Workspace::Builder),
+        Message::New => new_editor(
+            state,
+            None,
+            state.domains.ui.state.search_sessions.workspace,
+        ),
         Message::Back => back(state),
         Message::History => {
             state.domains.ui.state.search_sessions.detail_request = None;
@@ -801,7 +1139,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Resume(id) => resume(state, id),
         Message::Rename(id) => {
             let s = &mut state.domains.ui.state.search_sessions;
-            if let Some(row) = s.rows.iter().find(|row| row.id == id) {
+            if let Some(row) = s.rows.iter().find(|row| {
+                row.id == id && row.discover == s.workspace.builder()
+            }) {
                 s.rename = Some(Rename {
                     id,
                     editor: Uuid::new_v4(),
@@ -898,6 +1238,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             if s.loading {
                 return DomainUpdateResult::task(Task::none());
             }
+            if let Some((id, _)) = s.restore_failure.take() {
+                return resume(state, id);
+            }
             if let Some(store) = s.store.take() {
                 store.invalidate();
             }
@@ -917,11 +1260,21 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         }
         Message::Page(page) => {
             let s = &mut state.domains.ui.state.search_sessions;
-            s.page = page.min(s.rows.len().saturating_sub(1) / 20);
+            s.page = page.min(s.row_count().saturating_sub(1) / 20);
             s.focused = Some(Focus::Back);
             DomainUpdateResult::task(Task::none())
         }
         Message::Delete(id) => {
+            if !state
+                .domains
+                .ui
+                .state
+                .search_sessions
+                .visible_rows()
+                .any(|row| row.id == id && !row.pending())
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
             // Pointer activation supersedes an older keyboard target. Otherwise
             // shrinking the list can reveal an unrelated, previously named row.
             state.domains.ui.state.search_sessions.focused =
@@ -929,15 +1282,40 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             remove(state, vec![id], false)
         }
         Message::Clear => {
-            let ids = state
-                .domains
-                .ui
-                .state
-                .search_sessions
+            let sessions = &state.domains.ui.state.search_sessions;
+            // An unsent idea or empty search has never been a history
+            // entry. Tombstoning its editor would also hide future work.
+            let submitted =
+                |search: &SearchState,
+                 draft: &exploration::ExplorationState| {
+                    if draft.pending().is_some() {
+                        return false;
+                    }
+                    if draft.current.is_some()
+                        || draft.preview.is_some()
+                        || draft.failed_operation.is_some()
+                    {
+                        return sessions.workspace.builder();
+                    }
+                    !sessions.workspace.builder()
+                        && (search.is_searching
+                            || search.current_strategy.is_some())
+                };
+            let ids = sessions
                 .retained
-                .keys()
-                .copied()
-                .chain([state.domains.ui.state.search_sessions.active])
+                .iter()
+                .filter(|(_, saved)| {
+                    saved.workspace == sessions.workspace
+                        && submitted(&saved.search, &saved.exploration)
+                })
+                .map(|(id, _)| *id)
+                .chain(
+                    submitted(
+                        &state.domains.search.state,
+                        &state.domains.ui.state.exploration,
+                    )
+                    .then_some(sessions.active),
+                )
                 .collect();
             remove(state, ids, true)
         }
@@ -968,12 +1346,12 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 .collect::<Vec<_>>();
             let mut tasks = vec![persist(state)];
             for id in ids {
-                if activate_memory(state, id) {
+                if swap_for_dispatch(state, id) {
                     tasks.push(persist(state));
                 }
             }
             if state.domains.ui.state.search_sessions.active != active {
-                let _ = activate_memory(state, active);
+                let _ = swap_for_dispatch(state, active);
             }
             DomainUpdateResult::task(Task::batch(tasks))
         }
@@ -992,14 +1370,22 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Removed(result) => {
             let s = &mut state.domains.ui.state.search_sessions;
             s.confirm_clear = false;
-            if let Err(e) = result {
-                s.error = Some(e);
-            } else if let Some(store) = &s.store {
-                s.rows = history::present(
-                    store.summaries(),
-                    s.sync.snapshot.as_deref(),
-                );
-                s.page = 0;
+            match result {
+                Err(e) => s.error = Some(e),
+                Ok(ids) => {
+                    for id in ids {
+                        if s.active == id || s.retained.contains_key(&id) {
+                            s.cleared_drafts.insert(id);
+                        }
+                    }
+                    if let Some(store) = &s.store {
+                        s.rows = history::present(
+                            store.summaries(),
+                            s.sync.snapshot.as_deref(),
+                        );
+                        s.page = 0;
+                    }
+                }
             }
             DomainUpdateResult::task(Task::none())
         }
@@ -1025,14 +1411,17 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                     r
                 }
                 Ok(_) => {
-                    state.domains.ui.state.search_sessions.error = Some(
-                        "This entry belongs to another account or server."
-                            .into(),
-                    );
+                    state.domains.ui.state.search_sessions.restore_failure =
+                        Some((
+                            id,
+                            "This entry belongs to another account or server."
+                                .into(),
+                        ));
                     return DomainUpdateResult::task(Task::none());
                 }
                 Err(e) => {
-                    state.domains.ui.state.search_sessions.error = Some(e);
+                    state.domains.ui.state.search_sessions.restore_failure =
+                        Some((id, e));
                     return DomainUpdateResult::task(Task::none());
                 }
             };
@@ -1040,6 +1429,8 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             state.domains.search.state = record.search.restore(generation);
             state.domains.ui.state.search_sessions.active = id;
             state.domains.ui.state.search_sessions.legacy = record.legacy;
+            state.domains.ui.state.search_sessions.workspace =
+                Workspace::from_journal(record.journal.is_some());
             let presented = enter(state, Route::Results(id));
             let task = if let Some(journal) = record.journal {
                 exploration::restore_history(state, journal)
@@ -1075,8 +1466,24 @@ fn remove(
         s.loading = false;
         s.generation = s.generation.wrapping_add(1);
     }
+    // The journal can already be dispatching while the history index still
+    // describes the previous, settled revision. Protect both observations.
+    let in_flight = s
+        .retained
+        .iter()
+        .filter_map(|(id, saved)| saved.exploration.pending().map(|_| *id))
+        .chain(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .pending()
+                .map(|_| s.active),
+        )
+        .collect();
     DomainUpdateResult::task(Task::perform(
-        store.remove(ids, clear),
+        store.remove(ids, clear.then_some(s.workspace), in_flight),
         move |r| DomainMessage::ContentScoped {
             authority: scope.clone(),
             message: Box::new(message(Message::Removed(r))),
@@ -1100,7 +1507,7 @@ fn forward(
     }
     let original = state.domains.ui.state.search_sessions.active;
     let background = id != original;
-    if background && !activate_memory(state, id) {
+    if background && !swap_for_dispatch(state, id) {
         return DomainUpdateResult::task(Task::none());
     }
     let view = state.domains.ui.state.view.clone();
@@ -1118,7 +1525,7 @@ fn forward(
     };
     if background {
         let saved = persist(state);
-        let _ = activate_memory(state, original);
+        let _ = swap_for_dispatch(state, original);
         state.domains.ui.state.view = view;
         result.task = Task::batch([result.task, saved]);
         result.events.clear();
@@ -1155,6 +1562,7 @@ pub fn restore_cursor(state: &mut State) {
 
 fn cancel_restore(state: &mut State) {
     let s = &mut state.domains.ui.state.search_sessions;
+    s.restore_failure = None;
     if s.pending_restore.take().is_some() {
         s.generation = s.generation.wrapping_add(1);
         s.loading = false;

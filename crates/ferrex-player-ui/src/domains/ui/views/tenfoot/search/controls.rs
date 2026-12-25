@@ -55,36 +55,43 @@ pub(super) fn action_with_width<'a>(
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let accent = theme::design_accent();
     let id = id.into();
-    let control = button(label(state, title.into(), 24.0, false))
-        .width(width)
-        .padding([sizes.scale(12.0), sizes.scale(18.0)])
-        .on_press_maybe(message.clone())
-        .style(move |_, status| button::Style {
-            background: Some(
-                surfaces
-                    .surface(if selected {
-                        Color::from_rgb8(34, 52, 59)
-                    } else {
-                        PANEL
-                    })
-                    .into(),
-            ),
-            text_color: if status == button::Status::Disabled {
-                surfaces.secondary(MUTED).scale_alpha(0.5)
-            } else {
-                surfaces.primary(WHITE)
-            },
-            border: Border {
-                color: if status == button::Status::Hovered {
-                    accent
+    // Inherit the button's ink so a disabled search or draft action
+    // cannot look identical to the live controls beside it.
+    let title: String = title.into();
+    let control = button(
+        text(title)
+            .font(Font::with_name("Inter"))
+            .size(sizes.scale_font(24.0)),
+    )
+    .width(width)
+    .padding([sizes.scale(12.0), sizes.scale(18.0)])
+    .on_press_maybe(message.clone())
+    .style(move |_, status| button::Style {
+        background: Some(
+            surfaces
+                .surface(if selected {
+                    Color::from_rgb8(34, 52, 59)
                 } else {
-                    surfaces.border(Color::from_rgb8(57, 79, 86))
-                },
-                width: if selected { 2.0 } else { 1.0 },
-                radius: surfaces.control_radius(6.0).into(),
+                    PANEL
+                })
+                .into(),
+        ),
+        text_color: if status == button::Status::Disabled {
+            surfaces.secondary(MUTED).scale_alpha(0.72)
+        } else {
+            surfaces.primary(WHITE)
+        },
+        border: Border {
+            color: if status == button::Status::Hovered {
+                accent
+            } else {
+                surfaces.border(Color::from_rgb8(57, 79, 86))
             },
-            ..Default::default()
-        });
+            width: if selected { 2.0 } else { 1.0 },
+            radius: surfaces.control_radius(6.0).into(),
+        },
+        ..Default::default()
+    });
     match message {
         Some(message) => keyboard_action_with_id(
             container(control).id(id.clone()).width(width),

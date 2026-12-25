@@ -31,10 +31,17 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let scale = sizes.scale;
     let surfaces = SurfaceTokens::from_sizes(sizes);
     let spacing = sizes.scale(20.0);
-    let discovering = search.discovery.is_some() || search.is_discovering;
+    let builder = state.domains.ui.state.search_sessions.workspace.builder();
+    let discovering =
+        builder && (search.discovery.is_some() || search.is_discovering);
     let mut tabs = row![].spacing(sizes.scale(12.0));
     for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
-        let label = search.tab_result_count(tab).map_or_else(
+        let count = if builder {
+            Some(state.domains.ui.state.exploration.alternative_count(tab))
+        } else {
+            search.tab_result_count(tab)
+        };
+        let label = count.map_or_else(
             || tab.label().to_owned(),
             |count| format!("{} · {count}", tab.label()),
         );
@@ -48,8 +55,14 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     }
     // Tabs share the work scroll instead of consuming its remaining height.
     // This one tree also retains card/evidence state across viewport changes.
-    let mut body = column![tabs].spacing(spacing);
-    if let Some(guidance) = discovery::guidance(state, scale) {
+    let mut body = column![].spacing(spacing);
+    let alternatives = if builder {
+        Some(tabs)
+    } else {
+        body = body.push(tabs);
+        None
+    };
+    if builder && let Some(guidance) = discovery::guidance(state, scale) {
         body = body.push(guidance);
     }
     if let Some(error) = &search.error {
@@ -58,11 +71,12 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     if search.is_searching {
         body = body.push(controls::label(state, "Searching…", 24.0, true));
     }
-    if let Some(eligibility) = search
-        .discovery
-        .as_ref()
-        .and_then(|proposal| proposal.eligibility.as_ref())
-        .filter(|eligibility| matches!(eligibility.version, 1 | 2))
+    if builder
+        && let Some(eligibility) = search
+            .discovery
+            .as_ref()
+            .and_then(|proposal| proposal.eligibility.as_ref())
+            .filter(|eligibility| matches!(eligibility.version, 1 | 2))
     {
         let labels = ferrex_player_search::types::describe_discovery_filters(
             &eligibility.filters,
@@ -79,14 +93,14 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             );
         }
     }
-    if let Some(notice) = search.discovery_explanation_notice() {
+    if builder && let Some(notice) = search.discovery_explanation_notice() {
         body = body.push(
             row![
                 controls::label(state, notice, 22.0, true),
                 controls::action(
                     state,
                     "search-rerun-discovery",
-                    "Run Discover again",
+                    "Rebuild draft",
                     discovery::start_action(state),
                     false
                 ),
@@ -106,7 +120,7 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         {
             end += 1;
         }
-        if search.visible_in_tab(&search.results[index], search.media_tab) {
+        if search.visible_result(&search.results[index]) {
             groups.push((index, end));
         }
         index = end;
@@ -156,33 +170,45 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     }
     let e = &state.domains.ui.state.exploration;
     if groups.is_empty()
+        && !search.query.trim().is_empty()
         && !search.is_searching
         && !search.is_discovering
         && search.error.is_none()
-        && !e.loading
-        && !e.blocked
-        && e.error.is_none()
-        && e.capabilities_error.is_none()
-        && e.pending().is_none()
-        && e.quarantined.is_none()
-        && e.failed_operation.is_none()
-        && e.journal
-            .as_ref()
-            .is_none_or(|journal| journal.failed_attempt.is_none())
+        && (!builder
+            || (search.discovery.is_some()
+                && !e.loading
+                && !e.blocked
+                && e.error.is_none()
+                && e.capabilities_error.is_none()
+                && e.pending().is_none()
+                && e.quarantined.is_none()
+                && e.failed_operation.is_none()
+                && e.journal
+                    .as_ref()
+                    .is_none_or(|journal| journal.failed_attempt.is_none())))
     {
-        body = body.push(controls::label(
-            state,
-            if search.next_cursor.is_some() {
-                "No loaded matches for this type"
-            } else {
-                "No matching titles"
-            },
-            26.0,
-            true,
-        ));
+        let (label, alternate) =
+            search_workspace::empty_results(search, builder);
+        body = body.push(controls::label(state, label, 26.0, true));
+        if let Some((tab, action)) = alternate {
+            body = body.push(controls::action(
+                state,
+                "search-empty-switch",
+                action,
+                Some(DomainMessage::Search(SearchMessage::SetMediaTab(tab))),
+                false,
+            ));
+        }
     }
-    if let Some(heading) = exploration::view::considered(state, scale) {
+    if builder
+        && let Some(heading) = exploration::view::considered(state, scale)
+    {
         body = body.push(heading);
+        if let Some(tabs) = alternatives
+            && e.displayed_considered_page().is_some()
+        {
+            body = body.push(tabs.wrap());
+        }
         for (id, result) in
             e.displayed_considered_results().iter().filter(|(id, _)| {
                 !e.displayed_considered_excludes(*id)
@@ -230,7 +256,7 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             false,
         ));
     }
-    if let Some(proposal) = &search.discovery {
+    if builder && let Some(proposal) = &search.discovery {
         for notice in &proposal.notices {
             body = body.push(controls::label(state, notice, 22.0, true));
         }
@@ -246,7 +272,9 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let mut content = column![results]
         .spacing(sizes.scale(if short { 8.0 } else { 16.0 }))
         .height(Length::Fill);
-    let shelf = if short {
+    let shelf = if !builder {
+        None
+    } else if short {
         exploration::view::shelf_bounded(state, scale, bounds.height * 0.4)
     } else {
         discovery::shelf(state, scale)

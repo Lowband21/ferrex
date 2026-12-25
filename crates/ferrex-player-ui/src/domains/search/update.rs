@@ -106,6 +106,58 @@ impl SearchUpdateContext for State {
 
 pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
     use crate::domains::ui::search_sessions;
+    let builder = state.domains.ui.state.search_sessions.workspace.builder();
+    // A retained keyboard, debounce or native window cannot turn a lookup
+    // into a draft or dispatch a title query from the description editor.
+    if matches!(message, SearchMessage::Discover)
+        && (!builder
+            || state.domains.ui.state.exploration.pending().is_some()
+            || state.domains.search.state.query.trim().is_empty())
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if builder {
+        match &message {
+            SearchMessage::SetMediaTab(_)
+                if state.domains.search.state.discovery.is_none()
+                    || state
+                        .domains
+                        .ui
+                        .state
+                        .exploration
+                        .displayed_considered_page()
+                        .is_none() =>
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            SearchMessage::SearchDebounced(_)
+            | SearchMessage::ExecuteSearch => {
+                return DomainUpdateResult::task(Task::none());
+            }
+            SearchMessage::UpdateQuery(query) => {
+                if state.domains.ui.state.exploration.pending().is_some()
+                    || state.domains.search.state.query == *query
+                {
+                    return DomainUpdateResult::task(Task::none());
+                }
+                let saved = search_sessions::remember(state);
+                search_sessions::before_query_edit(state, query);
+                let search = &mut state.domains.search.state;
+                search.generation = search.generation.wrapping_add(1);
+                search.query = query.clone();
+                search.error = None;
+                search.escape_pending = false;
+                return DomainUpdateResult::task(saved);
+            }
+            SearchMessage::ClearSearch => {
+                return search_sessions::update(
+                    state,
+                    search_sessions::Message::New,
+                );
+            }
+            _ => {}
+        }
+    }
     // The fresh-entry editor records explicit searches, not debounced drafts.
     if matches!(&message, SearchMessage::SearchDebounced(_))
         && matches!(state.domains.ui.state.view,crate::domains::ui::types::ViewState::Search(search_sessions::Route::Entry(id)) if id==state.domains.ui.state.search_sessions.active)
@@ -113,6 +165,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     }
     let requested = matches!(&message, SearchMessage::ExecuteSearch);
+    let builder_submit = matches!(&message, SearchMessage::Discover);
     let submission = if requested {
         search_sessions::sync_binding::admissions::before_search(state)
     } else {
@@ -150,7 +203,8 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
     if received {
         search_sessions::restore_cursor(state);
     }
-    let focus = search_sessions::result_route(state, requested);
+    let focus =
+        search_sessions::result_route(state, requested || builder_submit);
     result.task = Task::batch([
         saved,
         focus.map(move |m| search_sessions::bind(id, m)),
@@ -612,9 +666,14 @@ fn activate_tenfoot_keyboard_key(
             ).map(move |edit| DomainMessage::Ui(UiShellMessage::ApplySearchEdit { generation, edit }.into())))
         }
         TenFootKeyboardAction::ExecuteSearch => {
+            use crate::domains::ui::search_sessions;
             close_tenfoot_keyboard_for_results(state);
-            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                UiShellMessage::ExecuteSearch.into(),
+            let Some(command) = search_sessions::editor_submit(state) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            DomainUpdateResult::task(Task::done(search_sessions::bind(
+                state.domains.ui.state.search_sessions.active,
+                DomainMessage::Search(command),
             )))
         }
         TenFootKeyboardAction::CloseKeyboard => {

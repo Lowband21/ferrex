@@ -94,6 +94,7 @@ pub struct Token {
     pub field: Field,
     visit: Uuid,
     session: Uuid,
+    workspace: search_sessions::Workspace,
     input_generation: u64,
     search_generation: u64,
     authority: ContentTaskAuthority,
@@ -182,6 +183,7 @@ pub fn capture(state: &State, field: Field) -> Option<Token> {
         field,
         visit: state.domains.ui.state.tenfoot_shell.search_keyboard.visit,
         session: state.domains.ui.state.search_sessions.active,
+        workspace: state.domains.ui.state.search_sessions.workspace,
         input_generation: state.focus.input_generation(),
         search_generation: state.domains.search.state.generation,
         authority: ContentTaskAuthority::capture(state)
@@ -193,6 +195,8 @@ impl Token {
     fn current(&self, state: &State) -> bool {
         self.authority.is_current(state)
             && self.session == state.domains.ui.state.search_sessions.active
+            && self.workspace
+                == state.domains.ui.state.search_sessions.workspace
             && self.input_generation == state.focus.input_generation()
             && self.search_generation == state.domains.search.state.generation
             && self.editor == editor(state, self.field)
@@ -321,9 +325,14 @@ pub fn input(
 }
 pub fn key_label(state: &State, key: TenFootKeyboardKey) -> String {
     if key == TenFootKeyboardKey::Search
-        && token(state).is_some_and(|token| token.field != Field::Query)
+        && (token(state).is_some_and(|token| token.field != Field::Query)
+            || search_sessions::editor_submit(state).is_none())
     {
         "Done".into()
+    } else if key == TenFootKeyboardKey::Search
+        && state.domains.ui.state.search_sessions.workspace.builder()
+    {
+        "Build".into()
     } else {
         key.label()
     }
@@ -336,7 +345,14 @@ pub fn bind_native_message(
     command: DomainMessage,
 ) -> DomainMessage {
     match command {
-        DomainMessage::Search(SearchMessage::ExecuteSearch) => {
+        DomainMessage::Search(
+            request @ (SearchMessage::ExecuteSearch | SearchMessage::Discover),
+        ) => {
+            if matches!(request, SearchMessage::Discover)
+                != state.domains.ui.state.search_sessions.workspace.builder()
+            {
+                return DomainMessage::NoOp;
+            }
             capture(state, Field::Query)
                 .map(|token| message(Message::Submit(token)))
                 .unwrap_or(DomainMessage::NoOp)
@@ -490,13 +506,12 @@ pub fn update(state: &mut State, command: Message) -> DomainUpdateResult {
             } else {
                 Task::none()
             };
-            // Admit the existing ordinary lookup synchronously while this
-            // exact query/session/generation still owns the submit.
-            let search = crate::domains::search::update::update(
-                state,
-                SearchMessage::ExecuteSearch,
-            )
-            .task;
+            // Only the exact editor visit may submit its destination's action.
+            let Some(command) = search_sessions::editor_submit(state) else {
+                return DomainUpdateResult::task(close);
+            };
+            let search =
+                crate::domains::search::update::update(state, command).task;
             DomainUpdateResult::task(Task::batch([close, search]))
         }
         Message::Move(binding, direction) => {
@@ -570,11 +585,17 @@ pub fn update(state: &mut State, command: Message) -> DomainUpdateResult {
                     if binding.field == Field::Query =>
                 {
                     let closed = close(state);
+                    let Some(command) = search_sessions::editor_submit(state)
+                    else {
+                        return closed;
+                    };
+                    let action = search_sessions::bind(
+                        state.domains.ui.state.search_sessions.active,
+                        DomainMessage::Search(command),
+                    );
                     DomainUpdateResult::task(Task::batch([
                         closed.task,
-                        Task::done(DomainMessage::Ui(
-                            super::UiShellMessage::ExecuteSearch.into(),
-                        )),
+                        Task::done(action),
                     ]))
                 }
                 TenFootKeyboardAction::ExecuteSearch

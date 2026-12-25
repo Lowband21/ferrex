@@ -160,6 +160,13 @@ pub(crate) fn request_changed(state: &mut State, previous: Identity) {
         .as_mut()
         .filter(|view| view.identity.same_editor(previous))
     {
+        if state.domains.search.state.discovery.is_some()
+            && previous.tab != current.tab
+        {
+            // Both alternative tabs sit beneath the same ranked draft.
+            view.offsets[current.tab.index()] =
+                view.offsets[previous.tab.index()];
+        }
         view.identity = current;
     }
 }

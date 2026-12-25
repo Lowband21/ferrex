@@ -71,10 +71,9 @@ pub fn card<'a>(
     let surfaces =
         SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let evidence = why::evidence_for_target(state, &target);
-    let fit = evidence.and_then(|e| e.estimated_fit).map_or_else(
-        || "Fit unavailable".to_owned(),
-        |p| format!("{:.0}% estimated fit", p * 100.0),
-    );
+    let estimate = evidence
+        .filter(|e| e.primary_choice)
+        .and_then(|e| e.estimated_fit);
     let title = title(state, &target);
     let action = intent(&target, WhyAction::TogglePinned);
     let trigger = control(
@@ -103,20 +102,26 @@ pub fn card<'a>(
                 inside: false,
             },
         ));
-    let fit = container(
-        row![
-            icon_text_with_size(Icon::Info, 16.0 * scale),
-            text(fit).size(14.0 * scale)
-        ]
-        .spacing(8.0 * scale)
-        .align_y(Alignment::Center),
-    )
-    .padding([0.0, 12.0 * scale])
-    .height(44.0 * scale)
-    .center_y(44.0 * scale)
-    .style(move |_| corner(surfaces, scale));
+    let mut corners = row![];
+    if let Some(probability) = estimate {
+        let fit = format!("{:.0}% estimated fit", probability * 100.0);
+        corners = corners.push(
+            container(
+                row![
+                    icon_text_with_size(Icon::Info, 16.0 * scale),
+                    text(fit).size(14.0 * scale)
+                ]
+                .spacing(8.0 * scale)
+                .align_y(Alignment::Center),
+            )
+            .padding([0.0, 12.0 * scale])
+            .height(44.0 * scale)
+            .center_y(44.0 * scale)
+            .style(move |_| corner(surfaces, scale)),
+        );
+    }
     let corners =
-        container(row![fit, Space::new().width(Length::Fill), trigger])
+        container(corners.push(Space::new().width(Length::Fill)).push(trigger))
             .padding(16.0 * scale)
             .width(Length::Fill);
     let underlay = stack![content, corners].into();
@@ -298,9 +303,11 @@ fn panel_content<'a>(
         if rationale.basis.contains(&ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis::ModelKnowledge) {
             body = body.push(text("Includes model knowledge").size(14.0 * scale).color(surfaces.secondary(MUTED)));
         }
-    } else if evidence.estimated_fit.is_none() {
+    } else if evidence.estimated_fit.is_none()
+        && evidence.catalog_facts.is_empty()
+    {
         body = body.push(
-            text("No matching rationale or fit estimate is available.")
+            text("No explanation was supplied for this title.")
                 .size(15.0 * scale)
                 .color(surfaces.secondary(MUTED)),
         );
@@ -320,11 +327,17 @@ fn panel_content<'a>(
     let mut catalog = kind.to_owned();
     if let Some(subtitle) = row
         .and_then(|r| r.subtitle.as_deref())
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(kind))
     {
         catalog.push_str(" · ");
         catalog.push_str(subtitle);
-    } else if let Some(year) = row.and_then(|r| r.year) {
+    } else if let Some(year) = row.and_then(|r| r.year)
+        && !evidence.catalog_facts.iter().any(|fact| {
+            fact.strip_prefix("Year: ").and_then(|s| s.parse().ok())
+                == Some(year)
+        })
+    {
         catalog.push_str(&format!(" · {year}"));
     }
     if !evidence.catalog_facts.is_empty() {

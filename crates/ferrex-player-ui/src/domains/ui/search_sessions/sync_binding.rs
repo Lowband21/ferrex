@@ -254,7 +254,7 @@ pub fn update(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     let session=session.await.map_err(|e|format!("{e:?}"))?;
                     let record=session.reopen(id).await.map_err(|e|format!("{e:?}"))?;
                     let operation=if let Some(reference)=&record.entry.record.discovery {
-                        if !matches!(record.discovery_availability,ferrex_player_api::history::HistoryAvailability::Ready){return Err("Discovery is unavailable under current access.".into());}
+                        if !matches!(record.discovery_availability,ferrex_player_api::history::HistoryAvailability::Ready){return Err("This draft isn’t available with your current library access.".into());}
                         Some(session.read_discovery_operation(reference.request_id).await.map_err(|e|format!("{e:?}"))?)
                     }else{None};
                     Ok((record,operation))
@@ -285,20 +285,11 @@ pub fn update(state: &mut State, msg: Message) -> Task<DomainMessage> {
             };
             let r = record.entry.record;
             // Preserve resident pending recovery: portable reopen cannot overwrite it.
-            if state
-                .domains
-                .ui
-                .state
-                .exploration
-                .journal
-                .as_ref()
-                .is_some_and(|j| j.pending.is_some())
-            {
-                binding.status =
-                    Some("Recover the pending operation first.".into());
-                return Task::none();
-            }
-            let saved = super::fresh(state, None).task;
+            // A different history entry has its own request journal. Preserve
+            // any pending build in the retained session while loading it.
+            let workspace =
+                super::Workspace::from_journal(r.discovery.is_some());
+            let saved = super::new_editor(state, None, workspace).task;
             let search = super::SearchCheckpoint {
                 query: r.search.query,
                 fields: r.search.fields,

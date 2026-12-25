@@ -32,6 +32,7 @@ struct Frame {
     drop_native_lookup: bool,
     drop_scan_preflight: bool,
     requested_quit: Option<iced::window::Id>,
+    requested_focus: Option<iced::window::Id>,
     captured_channel_actions:
         Option<Vec<crate::domains::ui::channels::ChannelsMessage>>,
 }
@@ -104,6 +105,7 @@ impl Frame {
             drop_native_lookup: false,
             drop_scan_preflight: false,
             requested_quit: None,
+            requested_focus: None,
             captured_channel_actions: None,
         }
     }
@@ -337,6 +339,15 @@ impl Frame {
                         iced_runtime::Action::Widget(op) => self.operate(op),
                         iced_runtime::Action::Output(message) => {
                             pending.push(self.output(message))
+                        }
+                        iced_runtime::Action::Window(
+                            iced::window::Action::GainFocus(id),
+                        ) => {
+                            assert_eq!(
+                                Some(id),
+                                self.state.windows.get(WindowKind::Main)
+                            );
+                            self.requested_focus = Some(id);
                         }
                         other => panic!("unhandled selected effect {other:?}"),
                     }
@@ -1315,6 +1326,202 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
     frame.assert_control_visible(&input_focus::reveal_id(&key));
 }
 
+// Keep the native tree and drain the focus tasks across Done. A fresh
+// Simulator has no record of where the real layout returned the caret.
+#[tokio::test]
+async fn compact_keyboard_reveals_offscreen_done_and_returns_to_query_opener() {
+    use crate::domains::{
+        search::{
+            keyboard::{TenFootKeyboardKey, TenFootKeyboardState},
+            types::SearchPresentation,
+        },
+        ui::{
+            messages::UiMessage,
+            search_sessions::Message as Session,
+            shell_ui::{
+                search_keyboard::{self, Field, Message as KeyMessage},
+                tenfoot::Message as TenFoot,
+            },
+            types::ViewState,
+        },
+    };
+
+    fn key_message(message: &DomainMessage) -> Option<&KeyMessage> {
+        match message {
+            DomainMessage::Ui(UiMessage::Shell(UiShellMessage::TenFoot(
+                TenFoot::SearchKeyboard(message),
+            ))) => Some(message),
+            DomainMessage::Ui(UiMessage::SearchSession(Session::Forward {
+                message,
+                ..
+            })) => key_message(message),
+            DomainMessage::ContentScoped { message, .. } => {
+                key_message(message)
+            }
+            _ => None,
+        }
+    }
+    async fn press(frame: &mut Frame, key: Named) {
+        let mut count = 0;
+        for event in iced_test::simulator::tap_key(Key::Named(key), None) {
+            let (_, messages) =
+                frame.raw_event(&event, mouse::Cursor::Unavailable);
+            for message in messages {
+                let matched = match key {
+                    Named::Enter => matches!(key_message(&message),
+                        Some(KeyMessage::Activate(binding)) if binding.field == Field::Query),
+                    Named::Escape => matches!(
+                        &message,
+                        DomainMessage::Ui(UiMessage::SearchSession(
+                            Session::Back
+                        ))
+                    ),
+                    _ => matches!(key_message(&message),
+                        Some(KeyMessage::Move(binding, _)) if binding.field == Field::Query),
+                };
+                count += usize::from(matched);
+                let task = frame.output(message);
+                frame.drain(task).await;
+            }
+        }
+        assert_eq!(count, 1, "one action for {key:?}");
+    }
+
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.domains.ui.state.view = ViewState::Channels;
+    crate::domains::ui::shell_ui::navigation::stack(
+        &mut state,
+        &[ViewState::Library, ViewState::Channels],
+    );
+    state.domains.search.state.presentation = SearchPresentation::Overlay;
+    state.domains.search.state.query = "Retained unsent intention".into();
+    state.domains.settings.preferences.user_scale =
+        ferrex_core::player_prelude::UserScale::Custom(1.5);
+    let mut frame = Frame::new(Box::new(state)).await;
+    let session = frame.state.domains.ui.state.search_sessions.active;
+    let generation = frame.state.domains.search.state.generation;
+    let query = frame.state.domains.search.state.query.clone();
+
+    frame
+        .click_input_control(Id::from(search_keyboard::TOGGLE_ID))
+        .await;
+    assert!(frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    let rows = TenFootKeyboardState::rows();
+    let last = rows.len() - 1;
+    let column = rows[last]
+        .iter()
+        .position(|key| *key == TenFootKeyboardKey::Done)
+        .unwrap();
+    let id = search::keyboard::key_id(last, column);
+    let initial = frame.measurement();
+    let done = initial.nodes.iter().find(|node| node.id == id).unwrap();
+    let region = done
+        .regions
+        .iter()
+        .find(|region| {
+            region.id.as_ref()
+                == Some(&Id::from("tenfoot-search-keyboard-scroll"))
+        })
+        .expect("compact scroll region");
+    assert!(done.bounds.height <= region.bounds.height);
+    assert!(
+        clipped_bounds(
+            done.bounds,
+            &done.regions,
+            Rectangle::with_size(frame.size)
+        )
+        .is_none(),
+        "Done must actually start offscreen"
+    );
+    for _ in 0..rows.len() {
+        if frame
+            .state
+            .domains
+            .search
+            .state
+            .tenfoot_keyboard
+            .focus()
+            .row
+            == last
+        {
+            break;
+        }
+        press(&mut frame, Named::ArrowDown).await;
+    }
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .search
+            .state
+            .tenfoot_keyboard
+            .focus()
+            .row,
+        last
+    );
+    for _ in 0..rows[last].len() {
+        if frame
+            .state
+            .domains
+            .search
+            .state
+            .tenfoot_keyboard
+            .focus()
+            .column
+            == column
+        {
+            break;
+        }
+        press(&mut frame, Named::ArrowRight).await;
+    }
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .search
+            .state
+            .tenfoot_keyboard
+            .focused_key(),
+        Some(TenFootKeyboardKey::Done)
+    );
+    frame.assert_native_action_visible(&id);
+    press(&mut frame, Named::Enter).await;
+    assert!(!frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    assert_eq!(
+        frame.state.domains.search.state.presentation,
+        SearchPresentation::Overlay
+    );
+    assert_eq!(frame.state.domains.search.state.generation, generation);
+    assert_eq!(frame.state.domains.search.state.query, query);
+    assert_eq!(frame.state.domains.ui.state.search_sessions.active, session);
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|node| node.id == Field::Query.id() && node.focused)
+    );
+    frame.assert_focused_input_visible();
+
+    assert_eq!(frame.requested_focus, None);
+    press(&mut frame, Named::Escape).await;
+    assert_eq!(
+        frame.requested_focus,
+        frame.state.windows.get(WindowKind::Main)
+    );
+    assert_eq!(
+        frame.state.domains.search.state.presentation,
+        SearchPresentation::Hidden
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Channels
+    ));
+    assert_eq!(frame.state.domains.search.state.query, query);
+    assert_eq!(frame.state.domains.ui.state.search_sessions.active, session);
+}
+
 #[tokio::test]
 async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_ownership()
  {
@@ -1367,6 +1574,29 @@ async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_own
     frame.hardware_text("Back to the Future").await;
     frame.assert_focused_input_visible();
     let session = frame.state.domains.ui.state.search_sessions.active;
+    // The same native editor is reused in both destinations. A late
+    // submission for the other destination never borrows the current visit.
+    let lookup = || DomainMessage::Search(SearchMessage::ExecuteSearch);
+    let build = || DomainMessage::Search(SearchMessage::Discover);
+    assert!(matches!(
+        keyboard::bind_native_message(&frame.state, build()),
+        DomainMessage::NoOp
+    ));
+    frame.state.domains.ui.state.search_sessions.workspace =
+        search_sessions::Workspace::Builder;
+    assert!(matches!(
+        keyboard::bind_native_message(&frame.state, lookup()),
+        DomainMessage::NoOp
+    ));
+    assert!(wrapped_submit(
+        &keyboard::bind_native_message(
+            &frame.state,
+            search_sessions::bind(session, build())
+        ),
+        session
+    ));
+    frame.state.domains.ui.state.search_sessions.workspace =
+        search_sessions::Workspace::Search;
     let foreign_session = uuid::Uuid::new_v4();
     let foreign = keyboard::bind_native_message(
         &frame.state,

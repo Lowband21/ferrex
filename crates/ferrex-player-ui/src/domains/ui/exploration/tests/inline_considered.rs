@@ -46,7 +46,9 @@ async fn completed_results_autoload_alternatives_without_changing_reviewed_membe
     else {
         panic!()
     };
-    let mut op = operation(&state, request, &ids()[..3]);
+    let mut picks = ids();
+    picks[1] = MediaID::Series(ferrex_model::SeriesID(Uuid::new_v4()));
+    let mut op = operation(&state, request, &picks[..3]);
     evaluated(&mut op);
     let mut first = considered_page(&op, 0, 40, Some("next".into()));
     for item in &mut first.items {
@@ -78,7 +80,21 @@ async fn completed_results_autoload_alternatives_without_changing_reviewed_membe
         "an automatically skipped page is not a visible Previous destination"
     );
     assert!(e.journal.as_ref().unwrap().additions.is_empty());
-    assert_eq!(current_ids(e), ids()[..3]);
+    assert_eq!(current_ids(e), picks[..3]);
+    use ferrex_player_search::types::SearchMediaTab;
+    assert_eq!(e.alternative_count(SearchMediaTab::Movies), 1);
+    assert_eq!(e.alternative_count(SearchMediaTab::Series), 1);
+    let search = &mut state.domains.search.state;
+    assert_eq!(search.visible_result_indices(), [0, 1, 2]);
+    search.window_scroll_offset = 174.0;
+    search.selected_index = Some(0);
+    search.select_in_media_tab(false);
+    assert_eq!(search.selected_index, Some(1));
+    search.set_media_tab(SearchMediaTab::Series);
+    assert_eq!(search.visible_result_indices(), [0, 1, 2]);
+    assert_eq!(search.selected_index, Some(1));
+    assert_eq!(search.window_scroll_offset, 174.0);
+    search.set_media_tab(SearchMediaTab::Movies);
     assert_eq!(api.discovery_considered_requests().len(), 2);
     act(&mut state, Message::Resume).await;
     assert_eq!(
@@ -100,10 +116,10 @@ async fn completed_results_autoload_alternatives_without_changing_reviewed_membe
             .as_ref()
             .unwrap()
             .reviewed,
-        ids()[..3]
+        picks[..3]
     );
     act(&mut state, Message::AddConsideredPage).await;
-    let expected: Vec<_> = ids()[..3].iter().copied().chain([added]).collect();
+    let expected: Vec<_> = picks[..3].iter().copied().chain([added]).collect();
     let journal = state.domains.ui.state.exploration.journal.as_mut().unwrap();
     assert_eq!(journal.additions, [added]);
     assert_eq!(journal.save.as_ref().unwrap().reviewed, expected);

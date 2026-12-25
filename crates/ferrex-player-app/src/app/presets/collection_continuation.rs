@@ -6,6 +6,9 @@ use crate::infra::{
     },
     preset_stubs::TestApiService,
 };
+use ferrex_core::api::types::collections::{
+    CollectionOwner, CollectionOwnerType,
+};
 
 const SOURCE: &str = include_str!(
     "../../../../../design/fixtures/collection-continuation-catalog-001.json"
@@ -110,7 +113,12 @@ pub(crate) fn fixture_with_posters(
     {
         isolated.server_url = Arc::from("http://127.0.0.1:9");
     }
-    let mut state = authenticated_base_state(&isolated, false);
+    // Search and Save must share the API that owns the authenticated route.
+    // Replacing it after seeding invalidates both callers on the first update.
+    let api = Arc::new(TestApiService::new(isolated.server_url.to_string()));
+    let user = sample_user("demo_admin");
+    let owner = user.id;
+    let mut state = authenticated_fixture(&isolated, false, api.clone(), user);
     let catalog = session();
     let movies_library = seeded_library(
         seed_library_id(0),
@@ -305,7 +313,6 @@ pub(crate) fn fixture_with_posters(
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     state.tab_manager.set_active_tab(TabId::Home);
-    let api = Arc::new(TestApiService::new(state.server_url.clone()));
     let id = collection_id();
     let now = fixed_time(0);
     let members = ["movie-11", "movie-09"]
@@ -326,7 +333,11 @@ pub(crate) fn fixture_with_posters(
         description: None,
         kind: CollectionKind::Manual,
         source: CollectionSource::Manual,
-        owner: Default::default(),
+        owner: CollectionOwner {
+            owner_type: CollectionOwnerType::User,
+            user_id: Some(owner),
+            ..Default::default()
+        },
         scope: CollectionScope::User,
         visibility: CollectionVisibility::Shared,
         presentation: CollectionPresentationMode::Grid,
@@ -391,8 +402,6 @@ pub(crate) fn fixture_with_posters(
             false,
         );
     }
-    state.api_service = api.clone();
-    api.set_content_access_snapshot(state.content_access.as_deref().cloned());
     api.set_global_search_fixture(search_cards);
     state.domains.search.service =
         Arc::new(crate::domains::search::SearchService::new(

@@ -731,6 +731,39 @@ async fn discovery_presentation_why_only_projects_matching_rationale_and_optiona
     let evidence = why::evidence(&state).unwrap();
     assert_eq!(evidence.rationale, Some(&rationale));
     assert_eq!(evidence.estimated_fit, Some(0.72));
+    let inline_has = |state: &State, caption: &str| {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(620., 70.),
+            crate::domains::ui::exploration::view::considered_confidence(
+                state,
+                ids()[0],
+                1.0,
+            ),
+        );
+        ui.find(caption).is_ok()
+    };
+    assert!(inline_has(&state, "Model estimate · 72% fit"));
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .considered_cards
+        .get_mut(&ids()[0])
+        .unwrap()
+        .estimated_match_probability = Some(0.91);
+    assert!(inline_has(&state, "No fit estimate"));
+    assert_eq!(why::evidence(&state).unwrap().estimated_fit, None);
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .considered_cards
+        .get_mut(&ids()[0])
+        .unwrap()
+        .estimated_match_probability = Some(0.72);
     state
         .domains
         .ui

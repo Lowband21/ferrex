@@ -20,14 +20,21 @@ pub fn inline_review(
     }
     let e = &state.domains.ui.state.exploration;
     let journal = e.journal.as_ref()?;
+    if journal.save.is_some() {
+        return None;
+    }
     let mut body = column![].spacing(10.0 * scale).width(Length::Fill);
+    if journal.draft.is_none() && e.can_edit() {
+        body = body.push(text("Lock favorites for the next refinement. Remove any titles you don’t want to save.")
+            .size(14.0 * scale).color(MUTED));
+    }
     if let Some(interpretation) = interpretation_content(state, scale, false) {
         body = body.push(interpretation);
     }
-    if journal.save.is_none() && e.can_edit() {
+    if e.can_edit() {
         if e.current.as_ref()?.rule.steering.len() >= 8 {
             body = body.push(
-                text("Start a new discovery to make more changes.")
+                text("Start a new draft to make more changes.")
                     .size(14.0 * scale)
                     .color(MUTED),
             );
@@ -76,7 +83,7 @@ pub fn inline_review(
             if journal.draft.is_some() {
                 form = form.push(
                     row![
-                        text("Kept titles stay in place.")
+                        text("Locked picks stay in the draft.")
                             .size(13.0 * scale)
                             .color(MUTED),
                         action(

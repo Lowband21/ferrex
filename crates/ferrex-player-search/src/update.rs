@@ -205,7 +205,7 @@ where
             state.is_discovering = false;
             state.is_searching = false;
             state.discovery_id = None;
-            state.error = Some("Discovery cancellation requested".into());
+            state.error = Some("Cancellation requested".into());
             DomainUpdateResult::task(
                 id.map(|id| cancel_discovery_task_reporting(context, id, true))
                     .unwrap_or_else(DomainTask::none),
@@ -267,7 +267,9 @@ where
                 let state = context.search_state_mut();
                 state.is_discovering = false;
                 state.is_searching = false;
-                state.error=Some("Discovery exceeded its deadline. Retry explicitly when connected.".into());
+                state.error = Some(
+                    "The draft timed out. Reconnect and try again.".into(),
+                );
                 return DomainUpdateResult::task(cancel);
             }
             match result {
@@ -295,7 +297,10 @@ where
                             state.error = None;
                             state.discovery = Some(proposal);
                         } else {
-                            state.error=Some("Discovery finished without a readable proposal. Retry explicitly.".into());
+                            state.error = Some(
+                                "Couldn’t read the finished draft. Try again."
+                                    .into(),
+                            );
                         }
                         DomainUpdateResult::task(DomainTask::none())
                     }
@@ -303,7 +308,9 @@ where
                         let state = context.search_state_mut();
                         state.is_discovering = false;
                         state.is_searching = false;
-                        state.error=Some(record.error.unwrap_or_else(||"Discovery did not produce a proposal. Retry explicitly.".into()));
+                        state.error = Some(record.error.unwrap_or_else(|| {
+                            "Couldn’t finish the draft. Try again.".into()
+                        }));
                         DomainUpdateResult::task(DomainTask::none())
                     }
                 },
@@ -324,7 +331,7 @@ where
         } => {
             if report && is_current(context, &identity) {
                 context.search_state_mut().error = Some(match result {
-                    Ok(()) => "Discovery cancelled".into(),
+                    Ok(()) => "Draft cancelled.".into(),
                     Err(error) => format!(
                         "{error}. The server run may continue until its deadline. Reconnect to check its status."
                     ),

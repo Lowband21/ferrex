@@ -62,8 +62,8 @@ fn failure_phase(stage: DiscoveryFailureStage) -> &'static str {
         DiscoveryFailureStage::Planning => "Interpreting your request",
         DiscoveryFailureStage::Research => "Researching candidate titles",
         DiscoveryFailureStage::Classification => "Checking candidate evidence",
-        DiscoveryFailureStage::Selection => "Choosing suggestions",
-        DiscoveryFailureStage::Execution => "Running discovery",
+        DiscoveryFailureStage::Selection => "Choosing titles",
+        DiscoveryFailureStage::Execution => "Building the draft",
     }
 }
 fn input_style(
@@ -144,7 +144,6 @@ fn action_key(message: &Message, label: &str) -> String {
         ),
         Message::ConsideredSort(order) => format!("considered-sort:{order:?}"),
         Message::SelectionScope(value) => format!("selection-scope:{value}"),
-        Message::Interval(value) => format!("interval:{value}"),
         Message::BrowseConsidered(cursor) => {
             use sha2::Digest;
             format!(
@@ -173,6 +172,7 @@ fn action_key(message: &Message, label: &str) -> String {
         Message::RetryRestore => "retry-restore".into(),
         Message::EditInterpretation => "edit-interpretation".into(),
         Message::Start => "start".into(),
+        Message::BuildOptions => "build-options".into(),
         Message::DiscoverPrimary => "discover-primary".into(),
         Message::CompareLocal => "compare-local".into(),
         Message::CompareHosted => "compare-hosted".into(),
@@ -232,9 +232,11 @@ fn action_named<'a>(
                 button::Status::Hovered | button::Status::Pressed
             );
             button::Style {
-                background: Some(if primary { COPPER } else { TEAL }.into()),
+                background: Some(
+                    if primary && enabled { COPPER } else { TEAL }.into(),
+                ),
                 text_color: if !enabled {
-                    MUTED.scale_alpha(0.45)
+                    MUTED.scale_alpha(0.72)
                 } else if primary {
                     INK
                 } else {
@@ -284,7 +286,7 @@ fn choice_title(state: &State, id: MediaID) -> String {
         .unwrap_or_else(|| "Title unavailable".into())
 }
 
-/// These preferences only affect the next explicitly invoked Discover request.
+/// Preferences apply to the next explicitly requested build.
 pub fn controls(
     state: &State,
     scale: f32,
@@ -298,6 +300,47 @@ pub fn controls(
     let primary = e.primary_profile();
     let available = enabled && primary.is_some();
     let primary_mode = Some(journal.pipeline.selector_profile) == primary;
+    if e.pending().is_some()
+        || e.preview.is_some()
+        || journal.save.is_some()
+        || journal.draft.is_some()
+    {
+        return None;
+    }
+    let label = if e.build_options_open {
+        "Hide build options".to_owned()
+    } else {
+        format!("Build options · {} titles", journal.requested_count)
+    };
+    let toggle = action(label, Message::BuildOptions, true, false, scale);
+    if !e.build_options_open {
+        if !e.unavailable() {
+            return Some(toggle);
+        }
+        let notice = if e.capabilities_loading {
+            "Checking builder availability…"
+        } else if e.capabilities_error.is_some() {
+            "Couldn’t check builder availability."
+        } else {
+            "This server has no collection builder available."
+        };
+        return Some(
+            row![
+                text(notice).size(14.0 * scale).color(MUTED),
+                action(
+                    "Check again",
+                    Message::RefreshModels,
+                    !e.capabilities_loading,
+                    false,
+                    scale
+                )
+            ]
+            .align_y(Alignment::Center)
+            .spacing(10.0 * scale)
+            .wrap()
+            .into(),
+        );
+    }
     let mut controls = row![action(
         discovery_label(primary),
         Message::DiscoverPrimary,
@@ -364,11 +407,18 @@ pub fn controls(
             scale,
         ));
     }
-    let mut content = column![controls.wrap()].spacing(6.0 * scale);
+    let mut content = column![
+        toggle,
+        text("These settings apply to the next build.")
+            .size(13.0 * scale)
+            .color(MUTED),
+        controls.wrap()
+    ]
+    .spacing(6.0 * scale);
     if let Some(error) = &e.capabilities_error {
         content = content.push(text(error).size(13.0 * scale).color(COPPER));
     } else if primary.is_none() {
-        content = content.push(text("Discovery is unavailable on this server. Refresh models to check again.")
+        content = content.push(text("The builder is unavailable on this server. Refresh models to check again.")
             .size(13.0 * scale).color(MUTED));
     }
     if primary == Some(DiscoveryPipelineProfile::Hosted)
@@ -616,7 +666,7 @@ fn plan_logic_label(
             .iter()
             .find(|criterion| &criterion.id == id)
             .map(|criterion| criterion.question.clone())
-            .unwrap_or_else(|| "Semantic condition".into()),
+            .unwrap_or_else(|| "Title requirement".into()),
         Expression::Filter { id } => plan
             .logic
             .as_ref()
@@ -748,12 +798,14 @@ pub fn considered_confidence(
         .state
         .exploration
         .displayed_considered_card(id);
-    let probability = item
-        .filter(|item| !item.deterministic_match)
-        .and_then(|item| item.estimated_match_probability)
-        .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
-    let mut label = if let Some(item) =
-        item.filter(|item| item.deterministic_match)
+    use super::presentation::why as explanation;
+    // The numeric estimate must agree with the explanation for this exact
+    // proposal, plan, evidence revision and title, including in a preview.
+    let probability =
+        explanation::target(state, id).as_ref().and_then(|target| {
+            explanation::evidence_for_target(state, target)?.estimated_fit
+        });
+    let label = if let Some(item) = item.filter(|item| item.deterministic_match)
     {
         if item.matched_filter_facts.is_empty() {
             "Matches catalog conditions".into()
@@ -762,12 +814,9 @@ pub fn considered_confidence(
         }
     } else {
         probability
-            .map(|p| format!("Estimated fit · {:.0}%", p * 100.0))
-            .unwrap_or_else(|| "Fit estimate unavailable".into())
+            .map(|p| format!("Model estimate · {:.0}% fit", p * 100.0))
+            .unwrap_or_else(|| "No fit estimate".into())
     };
-    if probability.is_some() {
-        label.push_str(" · model estimate");
-    }
 
     container(text(label).size(13.0 * scale).color(FOCUS))
         .id(iced::widget::Id::from(format!(
@@ -861,9 +910,9 @@ fn pending_heading(
         "Cancelling…"
     } else {
         match &pending.command {
-            Command::Discover(_) => "Finding suggestions…",
+            Command::Discover(_) => "Building your draft…",
             Command::Refine(request) if request.continue_evaluation => {
-                "Continuing evaluation…"
+                "Reviewing more titles…"
             }
             Command::Refine(_) => "Refining…",
             Command::Compare(request) => match request.profile {
@@ -963,7 +1012,7 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     } else if let Some(failed) = e.failed_attempt() {
         content = content.push(
             text(if matches!(failed.command, Command::Discover(_)) {
-                "Discovery stopped"
+                "Build stopped"
             } else {
                 "Update stopped"
             })
@@ -1216,21 +1265,24 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     } else if e.preview.is_some() && is_showing(state) {
         content = content.push(
             row![
-                text("Review updated suggestions").size(16.0 * scale),
+                text("Review updated picks").size(16.0 * scale),
                 action("Apply", Message::Apply, true, true, scale),
                 action("Cancel", Message::Cancel, true, false, scale)
             ]
             .spacing(10.0 * scale)
             .align_y(Alignment::Center),
         );
-        content = content
-            .push(text("Preview not applied.").size(13.0 * scale).color(MUTED));
+        content = content.push(
+            text("Apply these picks to update the draft.")
+                .size(13.0 * scale)
+                .color(MUTED),
+        );
     } else if e.current.is_some() && !is_showing(state) {
         content = content.push(action(
             if e.preview.is_some() {
                 "Review refinement"
             } else {
-                "Resume Discover"
+                "Resume draft"
             },
             Message::Resume,
             true,
@@ -1274,9 +1326,25 @@ pub fn card_actions(
 ) -> Element<'_, DomainMessage> {
     let e = &state.domains.ui.state.exploration;
     let enabled = e.can_edit();
+    if let Some(save) =
+        e.journal.as_ref().and_then(|journal| journal.save.as_ref())
+    {
+        let included = save.reviewed.contains(&id);
+        return action(
+            if included {
+                "✓ Included in save"
+            } else {
+                "Include in save"
+            },
+            Message::SaveMember(id),
+            enabled && !e.is_excluded(id),
+            included,
+            scale,
+        );
+    }
     let mut actions = row![
         container(action(
-            if e.is_kept(id) { "✓ Kept" } else { "Keep" },
+            if e.is_kept(id) { "✓ Locked" } else { "Lock" },
             Message::Keep(id),
             enabled,
             e.is_kept(id),
@@ -1285,7 +1353,7 @@ pub fn card_actions(
         .id(iced::widget::Id::from(format!("exploration-keep:{id}"))),
         action("Refine", Message::Refine(Some(id)), enabled, false, scale),
         action(
-            "Exclude",
+            "Remove",
             Message::Exclude(id),
             enabled && !e.is_kept(id),
             false,
@@ -1320,7 +1388,7 @@ pub fn card_actions(
                 "Select"
             },
             Message::Select(id),
-            enabled,
+            enabled && !e.is_kept(id),
             e.is_selected(id),
             scale,
         ));
@@ -1352,9 +1420,14 @@ fn shelf_with_limit(
     }
     let e = &state.domains.ui.state.exploration;
     let journal = e.journal.as_ref()?;
+    // Saving owns its own membership, pins, name and confirmation. A second
+    // Review button could reset edits or obscure the active form on a short screen.
+    if journal.save.is_some() {
+        return None;
+    }
     let mut content = column![].spacing(8.0 * scale);
     let mut kept = row![
-        text(format!("Kept · {}", journal.keeps.len()))
+        text(format!("Locked · {}", journal.keeps.len()))
             .size(15.0 * scale)
             .color(WHITE)
     ]
@@ -1373,16 +1446,17 @@ fn shelf_with_limit(
     if !journal.keeps.is_empty() {
         content = content.push(kept.wrap());
     }
+    let included = super::included_ids(e).count();
     let mut actions = row![
+        text(if included == 0 {
+            "No picks left".to_owned()
+        } else {
+            format!("{included} in draft")
+        })
+        .size(15.0 * scale)
+        .color(if included == 0 { COPPER } else { WHITE }),
         action(
-            "Continue",
-            Message::Continue,
-            e.can_continue(),
-            false,
-            scale
-        ),
-        action(
-            "Refine remaining",
+            "Refine picks",
             Message::Refine(None),
             e.can_edit(),
             false,
@@ -1391,24 +1465,24 @@ fn shelf_with_limit(
         action(
             "Review & save",
             Message::ReviewSave,
-            e.can_edit(),
+            e.can_edit() && included > 0,
             true,
             scale
         )
     ]
-    .spacing(10.0 * scale);
+    .spacing(10.0 * scale)
+    .align_y(Alignment::Center);
     if e.current
         .as_ref()
         .and_then(|op| op.record.proposal.as_ref())
         .is_some_and(|p| p.evaluation.is_some())
+        && !journal.additions.is_empty()
     {
-        if !journal.additions.is_empty() {
-            actions = actions.push(
-                text(format!("{} added", journal.additions.len()))
-                    .size(14.0 * scale)
-                    .color(FOCUS),
-            );
-        }
+        actions = actions.push(
+            text(format!("{} added", journal.additions.len()))
+                .size(14.0 * scale)
+                .color(FOCUS),
+        );
     }
     if e.profiles.iter().any(|p| p.id == "local") {
         actions = actions.push(action(
@@ -1419,14 +1493,16 @@ fn shelf_with_limit(
             scale,
         ));
     }
-    content = content.push(actions.wrap());
-    if e.can_edit() && !e.can_continue() {
-        content = content.push(
-            text("Continue requires a saved evaluation.")
-                .size(13.0 * scale)
-                .color(MUTED),
-        );
+    if e.can_continue() {
+        actions = actions.push(action(
+            "Review more titles",
+            Message::Continue,
+            true,
+            false,
+            scale,
+        ));
     }
+    content = content.push(actions.wrap());
     let current = e
         .current
         .as_ref()
@@ -1442,12 +1518,12 @@ fn shelf_with_limit(
         .collect();
     if !undoable.is_empty() {
         let mut excluded =
-            row![text("Excluded").size(13.0 * scale).color(MUTED)]
+            row![text("Removed").size(13.0 * scale).color(MUTED)]
                 .spacing(8.0 * scale)
                 .align_y(Alignment::Center);
         for id in undoable {
             excluded = excluded.push(action(
-                format!("Undo · {}", choice_title(state, *id)),
+                format!("Restore · {}", choice_title(state, *id)),
                 Message::Exclude(*id),
                 e.can_edit(),
                 false,
@@ -1521,7 +1597,7 @@ fn inspector_content(
     let mut content = column![].spacing(12.0 * scale);
     if let Some(save) = &journal.save {
         content = content
-            .push(text("New live collection").size(20.0 * scale).color(WHITE));
+            .push(text("Save collection").size(20.0 * scale).color(WHITE));
         content = content.push(crate::common::editable_input::editable(
             text_input("Collection name", &save.title)
                 .id(SAVE_TITLE_INPUT)
@@ -1534,9 +1610,17 @@ fn inspector_content(
             iced::widget::Id::from(SAVE_TITLE_INPUT),
         ));
         content = content.push(
-            text(format!("{} titles", save.reviewed.len()))
-                .size(14.0 * scale)
-                .color(MUTED),
+            text(format!(
+                "{} {} · Private collection",
+                save.reviewed.len(),
+                if save.reviewed.len() == 1 {
+                    "title"
+                } else {
+                    "titles"
+                }
+            ))
+            .size(14.0 * scale)
+            .color(MUTED),
         );
         for choice in choices
             .iter()
@@ -1613,7 +1697,11 @@ fn inspector_content(
                 .spacing(5.0 * scale),
             );
         }
-        content = content.push(text("Rule").size(15.0 * scale).color(WHITE));
+        content = content.push(
+            text("How titles are chosen")
+                .size(15.0 * scale)
+                .color(WHITE),
+        );
         content = content
             .push(text(&current.rule.prompt).size(14.0 * scale).color(MUTED));
         for label in ferrex_player_search::types::describe_discovery_filters(
@@ -1626,39 +1714,21 @@ fn inspector_content(
                 text(&steering.instruction).size(14.0 * scale).color(MUTED),
             );
         }
-        content = content.push(
-            check(save.automatic)
-                .label("Refresh automatically")
-                .text_size(14.0 * scale)
-                .on_toggle_maybe(None::<fn(bool) -> DomainMessage>),
-        );
-        {
-            content = content.push(text("Automatic refresh is unavailable for evaluation collections.").size(13.0 * scale).color(MUTED));
-        }
-        if save.automatic {
-            content = content.push(
-                row![
-                    action(
-                        "Daily",
-                        Message::Interval(1440),
-                        enabled,
-                        save.interval_minutes == 1440,
-                        scale
-                    ),
-                    action(
-                        "Weekly",
-                        Message::Interval(10080),
-                        enabled,
-                        save.interval_minutes == 10080,
-                        scale
-                    ),
-                ]
-                .spacing(8.0 * scale)
-                .wrap(),
-            );
+        if !save.automatic {
+            content = content.push(text("Refresh manually from Collections. Pinned titles stay in the collection when you refresh it.").size(13.0 * scale).color(MUTED));
+        } else {
+            // Older drafts can contain a schedule. Current proposals only
+            // support manual refresh.
+            content = content.push(action(
+                "Switch to manual refresh",
+                Message::Automatic(false),
+                enabled,
+                false,
+                scale,
+            ));
         }
         if current.rule.use_watch_history {
-            content = content.push(text("A live collection needs a discovery made without watch history.").size(14.0 * scale).color(MUTED));
+            content = content.push(text("Build a draft without watch history to save a live collection.").size(14.0 * scale).color(MUTED));
         }
         content = content.push(
             row![
@@ -1667,6 +1737,7 @@ fn inspector_content(
                     Message::Create,
                     enabled
                         && !save.title.trim().is_empty()
+                        && !save.automatic
                         && !save.reviewed.is_empty()
                         && !current.rule.use_watch_history,
                     true,
@@ -1748,9 +1819,8 @@ fn inspector_content(
                     ));
             }
         } else {
-            content = content.push(
-                text("Current suggestions").size(16.0 * scale).color(WHITE),
-            );
+            content = content
+                .push(text("Current picks").size(16.0 * scale).color(WHITE));
         }
         content = content.push(
             row![

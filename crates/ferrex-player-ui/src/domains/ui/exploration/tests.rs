@@ -100,6 +100,10 @@ async fn completion_native_discover_and_cancel_shortcuts_use_the_current_journal
         crate::domains::search::types::SearchPresentation::Overlay;
     state.domains.search.state.query = "Current native shortcut intent".into();
     drop(search_update(&mut state, SearchMessage::Discover));
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
+    drop(search_update(&mut state, SearchMessage::Discover));
     let pending = state.domains.ui.state.exploration.pending().unwrap();
     let Command::Discover(request) = &pending.command else {
         panic!()
@@ -127,6 +131,9 @@ async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_c
     let dir = tempfile::tempdir().unwrap();
     let (mut state, api) =
         fixture(&dir.path().join("native-editor.json")).await;
+    // This test seeds a completed run without navigating through Collections.
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
     state.interface_mode = crate::state::InterfaceMode::TenFoot;
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Overlay;
@@ -138,7 +145,7 @@ async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_c
         iced::Size::new(1920.0, 1080.0),
         remote_scope::search(&state, tenfoot::search::view(&state)),
     );
-    opener.click("Refine remaining").unwrap();
+    opener.click("Refine picks").unwrap();
     for message in opener.into_messages().collect::<Vec<_>>() {
         drop(crate::update::update(&mut state, message));
     }
@@ -619,6 +626,52 @@ async fn restart(state: &mut State, path: &Path) {
     let (scope, grant) = authority(state).unwrap();
     let task = restore_from_store(state, scope, grant, Store::at(path.into()));
     drain(state, task).await;
+}
+
+#[tokio::test]
+async fn empty_draft_cannot_open_save_until_a_pick_is_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) = fixture(&dir.path().join("picks.json")).await;
+    start(&mut state, &api).await;
+    let ids = ids();
+    for id in &ids[..3] {
+        act(&mut state, Message::Exclude(*id)).await;
+    }
+    act(&mut state, Message::ReviewSave).await;
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .is_none()
+    );
+    act(&mut state, Message::Exclude(ids[1])).await;
+    act(&mut state, Message::ReviewSave).await;
+    act(&mut state, Message::SaveTitle("One to watch".into())).await;
+    act(&mut state, Message::SavePin(ids[1])).await;
+    // A delayed second activation must not replace the review under the editor.
+    act(&mut state, Message::ReviewSave).await;
+    act(&mut state, Message::Refine(None)).await;
+    let save = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .save
+        .as_ref()
+        .unwrap();
+    assert_eq!(save.reviewed, [ids[1]]);
+    assert_eq!(save.pinned, [ids[1]]);
+    assert_eq!(save.title, "One to watch");
+    assert!(api.live_create_requests().is_empty());
 }
 
 #[tokio::test]

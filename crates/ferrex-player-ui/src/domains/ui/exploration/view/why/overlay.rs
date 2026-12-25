@@ -141,7 +141,9 @@ impl Widget<DomainMessage, Theme, Renderer> for CardWhy<'_> {
             renderer,
             &mut trigger,
         );
-        let anchor = trigger.bounds.filter(|b| {
+        // A scrolled alternative has a content-space trigger and a window-space
+        // viewport. Clip the same position used to place its disclosure.
+        let anchor = trigger.bounds.map(|b| b + translation).filter(|b| {
             b.intersection(viewport)
                 .is_some_and(|v| v.width > 0.0 && v.height > 0.0)
         });
@@ -162,7 +164,7 @@ impl Widget<DomainMessage, Theme, Renderer> for CardWhy<'_> {
             overlays.push(overlay::Element::new(Box::new(AttachedWhy {
                 content,
                 tree: &mut popup_tree[0],
-                anchor: anchor + translation,
+                anchor,
                 scale: self.scale,
                 close: intent(&self.target, WhyAction::Close),
             })));

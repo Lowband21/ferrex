@@ -503,11 +503,16 @@ pub fn update(
         use crate::domains::ui::{exploration, search_sessions};
         tasks.push(search_sessions::initialize(state));
         tasks.push(search_sessions::reconcile(state));
-        let id = state.domains.ui.state.search_sessions.active;
-        tasks.push(
-            exploration::initialize(state)
-                .map(move |m| search_sessions::bind(id, m)),
-        );
+        let sessions = &state.domains.ui.state.search_sessions;
+        // Read the pre-session recovery journal on startup. Fresh lookups
+        // don't need model availability, proposal readback or a draft store.
+        if sessions.legacy || sessions.workspace.builder() {
+            let id = sessions.active;
+            tasks.push(
+                exploration::initialize(state)
+                    .map(move |m| search_sessions::bind(id, m)),
+            );
+        }
     }
 
     let collection_after = match &state.domains.ui.state.view {

@@ -8,7 +8,6 @@ use crate::{
         },
         ui::{
             collection_save::{CollectionSaveFocus, SavePhase},
-            tabs::TabId,
             types::ViewState,
         },
     },
@@ -18,8 +17,12 @@ use crate::{
     },
 };
 use ferrex_core::{
-    api::types::collections::ListCollectionItemsRequest,
-    player_prelude::MediaOps, query::types::SearchField,
+    api::types::collections::{
+        CollectionOwnerType, GetCollectionDetailRequest,
+        ListCollectionItemsRequest, ListCollectionsRequest,
+    },
+    player_prelude::MediaOps,
+    query::types::SearchField,
 };
 use ferrex_model::{MediaID, MovieID};
 use std::sync::Arc;
@@ -146,34 +149,68 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     }
     state.api_service = api.clone();
     api.set_content_access_snapshot(state.content_access.as_deref().cloned());
+    crate::connection::testing::bind(&mut state);
+    // A generic system collection is read-only. Exercise the same owner
+    // admission and the same writable manual destination as a real Save.
+    let account = state.content_access.as_ref().unwrap().account_id;
+    let editable = executor::block_on(async {
+        let id = api
+            .list_collections(ListCollectionsRequest::default())
+            .await
+            .unwrap()
+            .collections[0]
+            .identity
+            .id;
+        let mut detail = api
+            .get_collection_detail(id, GetCollectionDetailRequest::default())
+            .await
+            .unwrap()
+            .collection;
+        let items = api
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest::default(),
+            )
+            .await
+            .unwrap()
+            .items;
+        detail.summary.owner.owner_type = CollectionOwnerType::User;
+        detail.summary.owner.user_id = Some(account);
+        api.upsert_collection(detail, items);
+        id
+    });
     let target = MediaID::Movie(MovieID(uuid::Uuid::from_u128(
         0x2000_0000_0000_7000_8000_0000_0000_0000,
     )));
     let accessor = &state.domains.library.state.repo_accessor;
     let mut media = accessor.get_all_media().unwrap();
-    // Installed series bundles are read by their canonical ID rather than
-    // assuming the top-level all-media overlay includes every bundle.
-    let series_id = ferrex_model::SeriesID(uuid::Uuid::from_u128(
-        0x3000_0000_0000_7000_8000_0000_0000_0000,
-    ));
-    if !media
-        .iter()
-        .any(|m| matches!(m, Media::Series(series) if series.id == series_id))
+    // The home fixture has two films. Add server-only movie cards so the
+    // selected Movies page actually scrolls without counting series episodes.
+    let Media::Movie(template) = accessor.get(&target).unwrap() else {
+        unreachable!()
+    };
+    for (index, title) in [
+        "After the rain",
+        "Second act",
+        "Blue harbour",
+        "Polar lights",
+        "Autumn road",
+        "Red sails",
+        "Last train",
+        "Across the lake",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        media.push(accessor.get(&MediaID::Series(series_id)).unwrap());
-    }
-    let series = [series_id];
-    for series in series {
-        for season in accessor.get_series_seasons(&series).unwrap() {
-            media.extend(
-                accessor
-                    .get_season_episodes(&season.id)
-                    .unwrap()
-                    .into_iter()
-                    .map(|e| Media::Episode(Box::new(e))),
-            );
-            media.push(Media::Season(Box::new(season)));
-        }
+        let mut movie = template.clone();
+        movie.id = MovieID(uuid::Uuid::from_u128(
+            0x2040_0000_0000_7000_8000_0000_0000_0000 + index as u128,
+        ));
+        movie.title = title.into();
+        movie.details.title = title.to_owned();
+        movie.tmdb_id = 70_000 + index as u64;
+        movie.details.id = movie.tmdb_id;
+        media.push(Media::Movie(movie));
     }
     let mut results: Vec<SearchResponse> = media
         .into_iter()
@@ -289,8 +326,6 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     });
     state.domains.search.service =
         Arc::new(SearchService::new(Some(api.clone()), None));
-    state.domains.search.state.search_fields = vec![SearchField::All];
-    state.domains.search.state.fuzzy_matching = false;
     // Search is allowed to return cards that have never arrived in a library
     // batch. Saving one must use that exact returned card, even from cold cache.
     state
@@ -300,21 +335,48 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         .repo_accessor
         .delete(&target)
         .unwrap();
-    let depth = (state.domains.ui.state.navigation.depth() as usize - 1);
+    let origin = state.tab_manager.active_tab_id();
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I, Message as M};
-    let open = if style_reload {
-        M(DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into()))
-    } else {
-        I("click (1105,25)")
-    };
     state = stage(
         state,
-        &[open, I("type \"a\""), W(6)],
+        &[
+            M(DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())),
+            W(2),
+        ],
+        &evidence.join("00-new-search.png"),
+        size,
+    );
+    // Opening Search creates a fresh session. Set the non-default option on
+    // that session before typing so Save and Back must retain it.
+    state.domains.search.state.search_fields = vec![SearchField::All];
+    state.domains.search.state.fuzzy_matching = false;
+    let input = super::collection_save_tests::click_control(
+        &state,
+        size,
+        crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+    );
+    state = stage(
+        state,
+        &[I(&input), I("type \"a\""), I("type enter"), W(6)],
         &evidence.join("01-typed-query.png"),
         size,
     );
-    assert_eq!(state.domains.search.state.query, "a");
+    let depth = state.domains.ui.state.navigation.depth();
+    let session = state.domains.ui.state.search_sessions.active;
+    let same_page = |state: &State| {
+        assert!(matches!(state.domains.ui.state.view,
+            ViewState::Search(crate::domains::ui::search_sessions::Route::Results(id)) if id == session));
+        assert_eq!(state.domains.ui.state.search_sessions.active, session);
+        assert_eq!(
+            state.domains.search.state.presentation,
+            SearchPresentation::Page
+        );
+        assert_eq!(state.domains.ui.state.navigation.depth(), depth);
+        assert_eq!(state.tab_manager.active_tab_id(), origin);
+    };
+    same_page(&state);
+    assert!(!state.domains.search.state.fuzzy_matching);
     assert_eq!(state.domains.search.state.query, "a");
     assert_eq!(state.domains.search.state.results.len(), count);
     assert!(!api.global_search_requests().is_empty());
@@ -365,7 +427,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         assert_eq!(api.collection_add_attempts(), 0);
         fs::write(evidence.join("gutter-render-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
             "scope":"focused final gutter render; full mutation/return journey is recorded separately",
-            "actual_keys":["production header pointer","query typing","Tab result/Save/query traversal","Tab focuses Save"],
+            "actual_keys":["open Search from the header","query typing","Tab result/Save/query traversal","Tab focuses Save"],
             "controller_messages":["SelectNext"],"measured_widget_bounds":[selected_bounds,focused_bounds],"writes":0,
         })).unwrap()).unwrap();
         return;
@@ -386,10 +448,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         state.domains.ui.state.collection_save.title(),
         Some("Aurora Transit")
     );
-    assert_eq!(
-        state.domains.search.state.presentation,
-        SearchPresentation::Hidden
-    );
+    same_page(&state);
     let collection = ferrex_core::api::types::collections::CollectionId(
         state
             .domains
@@ -398,10 +457,13 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
             .collection_save
             .layer()
             .unwrap()
-            .destinations[0]
+            .destinations
+            .first()
+            .expect("the current viewer’s manual collection")
             .key
             .0,
     );
+    assert_eq!(collection, editable);
     assert_eq!(
         state.domains.ui.state.collection_save.focus,
         Some(CollectionSaveFocus::Destination(collection))
@@ -427,10 +489,8 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         size,
     );
     assert!(!state.domains.ui.state.collection_save.visible);
-    assert_eq!(
-        state.domains.search.state.presentation,
-        SearchPresentation::Overlay
-    );
+    same_page(&state);
+    assert!(!state.domains.search.state.fuzzy_matching);
     assert_eq!(state.domains.search.state.query, "a");
     assert_eq!(state.domains.search.state.selected_index, Some(count - 1));
     assert!(state.domains.search.state.save_focused);
@@ -489,14 +549,8 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         &evidence.join("07-exact-search-return.png"),
         size,
     );
-    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
-    assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-    assert_eq!(
-        (state.domains.ui.state.navigation.depth() as usize - 1),
-        depth
-    );
+    same_page(&state);
     let search = &state.domains.search.state;
-    assert_eq!(search.presentation, SearchPresentation::Overlay);
     assert_eq!(search.query, "a");
     assert_eq!(search.search_fields, vec![SearchField::All]);
     assert!(!search.fuzzy_matching);
@@ -517,9 +571,9 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     assert_eq!(state.domains.search.state.query, "az");
     fs::write(evidence.join("proof.json"),serde_json::to_vec_pretty(&serde_json::json!({
         "services":"isolated TestApiService; deterministic server cards through current SearchService; production search widgets/Save/effects",
-        "actual_keys":["production header Search opened by pointer","typed initial query","Tab enters selected results","Tab focuses adjacent Save","Enter opens Save","Escape Cancel restores exact search and Enter reopens same Save target","chooser destination/Submit Tab/Enter","return Tab restores query focus and typed edit"],
+        "actual_keys":["open Search from the header","typed initial query","Tab enters selected results","Tab focuses adjacent Save","Enter opens Save","Escape Cancel restores exact search and Enter reopens same Save target","chooser destination/Submit Tab/Enter","return Tab restores query focus and typed edit"],
         "controller_messages":["SelectNext drives nonzero results scroll because pinned parser lacks arrows","NavigateBack returns from collection"],
-        "verified":["exact canonical media and one accepted membership addition","query, search fields, fuzzy flag, selected result, Save focus and nonzero results scroll retained","Cancel and collection revisit return exact search overlay","restored actual text input accepts query editing","no playback"],
+        "verified":["exact canonical media and one accepted membership addition","query, search fields, fuzzy flag, selected result, Save focus and nonzero results scroll retained","Cancel and collection revisit return to the original Search page","restored actual text input accepts query editing","no playback"],
         "not_established":["physical arrow/Ctrl+S replay","live server","restart","detached search window","phone/TV/ten-foot parity","all browse filter variants"],
         "measured_widget_bounds":[selected_bounds,cancel_bounds,returned_bounds],"search_scroll":offset,"result_count":count,"media_id":target.as_uuid(),"collection_id":collection.0
     })).unwrap()).unwrap();

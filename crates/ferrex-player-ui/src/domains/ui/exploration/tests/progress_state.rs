@@ -14,6 +14,8 @@ use ferrex_core::api::types::semantic_discovery::{
 };
 
 fn begin_observed(state: &mut State) -> (DiscoveryOperation, RunBinding) {
+    state.domains.ui.state.search_sessions.workspace =
+        crate::domains::ui::search_sessions::Workspace::Builder;
     if state.domains.ui.state.search_sessions.active.is_nil() {
         state.domains.ui.state.search_sessions.active = Uuid::new_v4();
     }

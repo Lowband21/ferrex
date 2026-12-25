@@ -760,7 +760,7 @@ async fn scene_target_count_matches_every_detail_and_directory_scene() {
     resize(&mut state, 1440.0, 900.0, 1.0);
     assert_scene_count(&state, "directory");
     let summaries = std::mem::take(&mut tab_mut(&mut state).summaries);
-    assert_eq!(assert_scene_count(&state, "empty directory"), 3);
+    assert_eq!(assert_scene_count(&state, "empty directory"), 4);
     tab_mut(&mut state).summaries = summaries;
 
     // A large collection in roomy Wide registers three targets per title.

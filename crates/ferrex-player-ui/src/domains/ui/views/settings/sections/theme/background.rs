@@ -550,13 +550,25 @@ fn section<'a>(
             .into()
     };
     let mut section = column![
-        column![text("Background").size(20.0 * scale).color(COPY),
-            container(Space::new().width(Length::Fill).height(1.0 * scale)).style(move |_| container::Style {
-                background: Some(Background::Color(Color::from_rgb8(41, 60, 68))), ..Default::default()
-            })].spacing(8.0 * scale),
-        text("One pattern across Home, Browse, Collections, Channels and Discovery.").size(14.0 * scale).color(MUTED),
+        column![
+            text("Background").size(20.0 * scale).color(COPY),
+            container(Space::new().width(Length::Fill).height(1.0 * scale))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(
+                        41, 60, 68
+                    ))),
+                    ..Default::default()
+                })
+        ]
+        .spacing(8.0 * scale),
+        text(
+            "One pattern across Home, Browse, Collections, Channels and Search."
+        )
+        .size(14.0 * scale)
+        .color(MUTED),
         body
-    ].spacing(18.0 * scale);
+    ]
+    .spacing(18.0 * scale);
     if bg.candidate.is_some() {
         section = section.push(text(if unresolved { "The new pattern may already be saved. Try again checks the same pattern." } else { "Keep the current pattern until you choose Use background. Cancel discards only the new pattern." }).size(13.0 * scale).color(MUTED));
     }

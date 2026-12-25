@@ -386,10 +386,15 @@ fn update_shell_ui_inner(
             result
         }
         UiShellMessage::ExecuteSearch => {
-            // Forward directly to search domain
-            DomainUpdateResult::task(Task::done(DomainMessage::Search(
-                crate::domains::search::messages::SearchMessage::ExecuteSearch,
-            )))
+            let sessions = &state.domains.ui.state.search_sessions;
+            DomainUpdateResult::task(Task::done(
+                crate::domains::ui::search_sessions::bind(
+                    sessions.active,
+                    DomainMessage::Search(
+                        crate::domains::search::SearchMessage::ExecuteSearch,
+                    ),
+                ),
+            ))
         }
     }
 }

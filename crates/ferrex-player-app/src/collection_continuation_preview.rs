@@ -953,17 +953,28 @@ pub(crate) fn owns_keyboard(state: &State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domains::search::{SearchMessage, SearchResponse};
+    use crate::domains::search::{
+        SearchMessage, SearchResponse, types::SearchMediaTab,
+    };
+    use crate::domains::ui::shell_ui::navigation;
     use crate::{
         app::{
             AppConfig,
             presets::{PlayerScenario, collection_continuation as fixture},
         },
-        design_preview::{DesignPreviewConfig, boot},
+        design_preview::{DesignPreviewConfig, boot_from_preset},
     };
     fn state() -> State {
-        boot(
-            &AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        // Navigation and selection use the real catalog without the visual preview's local posters.
+        let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+        let (mut state, _) = fixture::fixture_with_posters(&config, false);
+        // Give the detail its real navigation frame so Back can restore it.
+        let detail = state.domains.ui.state.view.clone();
+        state.domains.ui.state.view = ViewState::Library;
+        let _ = navigation::open(&mut state, detail, None)
+            .expect("open the collection frame");
+        boot_from_preset(
+            (state, Task::none()),
             &DesignPreviewConfig {
                 bundle: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../../design/tokens.json"),
@@ -977,6 +988,29 @@ mod tests {
         )
         .0
     }
+    async fn complete(s: &mut State, task: Task<DomainMessage>) {
+        use iced::futures::StreamExt;
+        let mut tasks = vec![task];
+        let mut delivered = 0;
+        while let Some(task) = tasks.pop() {
+            if let Some(mut stream) =
+                iced_test::runtime::task::into_stream(task)
+            {
+                while let Some(action) = stream.next().await {
+                    if let iced_test::runtime::Action::Output(message) = action
+                    {
+                        delivered += 1;
+                        assert!(
+                            delivered < 64,
+                            "bounded production completion chain"
+                        );
+                        tasks.push(crate::update::update(s, message));
+                    }
+                }
+            }
+        }
+    }
+
     fn begin(s: &mut State) {
         let a = Action::Begin {
             reference: fixture::media_id("movie-09"),
@@ -1040,6 +1074,10 @@ mod tests {
         let id = fixture::media_id("series-10");
         let media = s.domains.library.state.repo_accessor.get(&id).unwrap();
         s.domains.search.state.query = "Castle".into();
+        s.domains.search.state.set_media_tab(SearchMediaTab::Series);
+        drop(crate::domains::ui::search_sessions::result_route(
+            &mut s, true,
+        ));
         s.domains.search.state.results = vec![SearchResponse {
             media_ref: Some(media.clone()),
             title: "Castle".into(),
@@ -1059,7 +1097,7 @@ mod tests {
         s.domains.search.state.selected_index = Some(0);
         s.domains.search.state.window_scroll_offset = 37.;
         let members = session(&s).unwrap().membership.len();
-        let _ = crate::update::update(
+        let selection = crate::update::update(
             &mut s,
             DomainMessage::Search(SearchMessage::SelectCurrent),
         );
@@ -1069,19 +1107,26 @@ mod tests {
         let MediaID::Series(series_id) = id else {
             panic!()
         };
-        let _ = crate::update::update(
-            &mut s,
-            DomainMessage::Ui(UiShellMessage::ViewTvShow(series_id).into()),
-        );
-        let _ = crate::update::update(
-            &mut s,
-            DomainMessage::Ui(UiShellMessage::CloseSearch.into()),
-        );
-        let _ = crate::update::update(
+        // Follow the scoped detail task produced by the search result. A
+        // separate CloseSearch here would dismiss the frame Back must restore.
+        rt.block_on(complete(&mut s, selection));
+        assert!(matches!(
+            s.domains.ui.state.view,
+            ViewState::SeriesDetail { series_id: actual } if actual == series_id
+        ));
+        assert!(!s.domains.search.state.presentation.is_open());
+        let back = crate::update::update(
             &mut s,
             DomainMessage::Ui(UiShellMessage::NavigateBack.into()),
         );
-        assert!(s.domains.search.state.presentation.is_open());
+        rt.block_on(complete(&mut s, back));
+        assert!(
+            s.domains.search.state.presentation.is_open(),
+            "Expected the reference search above {:?}, depth {}, route {:?}",
+            s.domains.ui.state.view,
+            s.domains.ui.state.navigation.depth(),
+            session(&s).unwrap().route,
+        );
         assert_eq!(s.domains.search.state.query, "Castle");
         assert_eq!(s.domains.search.state.window_scroll_offset, 37.);
         assert_eq!(s.domains.search.state.selected_index, Some(0));
@@ -1274,29 +1319,6 @@ mod tests {
     #[test]
     fn continuation_canonical_save_revisit_refreshes_loaded_cache_and_resumes_focus()
      {
-        async fn complete(s: &mut State, task: Task<DomainMessage>) {
-            use iced::futures::StreamExt;
-            let mut tasks = vec![task];
-            let mut delivered = 0;
-            while let Some(task) = tasks.pop() {
-                if let Some(mut stream) =
-                    iced_test::runtime::task::into_stream(task)
-                {
-                    while let Some(action) = stream.next().await {
-                        if let iced_test::runtime::Action::Output(message) =
-                            action
-                        {
-                            delivered += 1;
-                            assert!(
-                                delivered < 64,
-                                "bounded production completion chain"
-                            );
-                            tasks.push(crate::update::update(s, message));
-                        }
-                    }
-                }
-            }
-        }
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _cx = rt.enter();
         let mut s = state();

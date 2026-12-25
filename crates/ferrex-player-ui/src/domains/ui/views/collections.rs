@@ -226,7 +226,7 @@ pub fn collection_status_summary(
     let refresh_state = refresh_state.cloned().unwrap_or_default();
     let refresh_available = can_refresh_collection(detail);
     let refresh_label = refresh_available.then(|| match refresh_state {
-        CollectionRefreshState::Idle => "Refresh materialization".to_string(),
+        CollectionRefreshState::Idle => "Refresh collection".to_string(),
         CollectionRefreshState::Refreshing => "Refreshing…".to_string(),
         CollectionRefreshState::Error(_) => "Retry refresh".to_string(),
     });
@@ -295,7 +295,7 @@ pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
         }
         CollectionsLoadState::Empty => body.push(center_panel(
             "No collections yet",
-            "Choose New collection to start a list, or save a title from its details.",
+            "Build from an idea, start an empty list or save a title from its details.",
             Some("Refresh"),
             fonts,
         )),
@@ -411,7 +411,7 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
         .map(|tab| tab.load_state.is_loading())
         .unwrap_or(false);
     let subtitle = if total == 0 {
-        "Saved lists and collections from your library".to_string()
+        "Build from an idea or start with an empty list".to_string()
     } else {
         format!(
             "{total} collection{} available",
@@ -430,13 +430,22 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
     ]
     .spacing(sizes.spacing.xs);
     let mut actions = row![].spacing(sizes.spacing.sm);
+    let (builder_label, builder) =
+        state.domains.ui.state.search_sessions.builder_entry(state);
+    actions = actions.push(text_action(
+        sizes,
+        builder_label,
+        "collection-builder",
+        Some(UiMessage::SearchSession(builder)),
+        ControlRole::Primary,
+    ));
     if !creating {
         actions = actions.push(text_action(
             sizes,
-            "New collection",
+            "New blank list",
             "collection-new",
             Some(UiMessage::from(CollectionsMessage::ToggleCreateForm)),
-            ControlRole::Primary,
+            ControlRole::Quiet,
         ));
     }
     actions = actions.push(text_action(
@@ -446,7 +455,7 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
         Some(UiMessage::from(CollectionsMessage::Refresh)),
         ControlRole::Quiet,
     ));
-    if state.window_size.width < sizes.scale(620.) {
+    if state.window_size.width < sizes.scale(870.) {
         column![description, actions.wrap()]
             .spacing(sizes.spacing.sm)
             .into()

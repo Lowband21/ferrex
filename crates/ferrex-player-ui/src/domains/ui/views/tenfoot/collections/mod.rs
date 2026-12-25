@@ -358,6 +358,17 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let tab = collections::collections_tab(state);
     let summaries = tab.map(|t| t.summaries.as_slice()).unwrap_or(&[]);
+    let builder_key = nav::key("collections-controls", "builder", "activate");
+    let (title, entry) =
+        state.domains.ui.state.search_sessions.builder_entry(state);
+    let builder = action(
+        title,
+        nav::widget_id(&builder_key),
+        UiMessage::SearchSession(entry),
+        true,
+        nav::focused(state, &builder_key),
+        scale,
+    );
     let refresh_key = nav::key("collections-controls", "refresh", "activate");
     let compact = layout::constrained(state);
     let refresh = action(
@@ -369,14 +380,16 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
         scale,
     );
     let heading = if compact {
-        row![Space::new().width(Length::Fill), refresh]
+        row![Space::new().width(Length::Fill), builder, refresh]
     } else {
         row![
             label("Collections", 34.0 * scale),
             Space::new().width(Length::Fill),
+            builder,
             refresh
         ]
     }
+    .spacing(12.0 * scale)
     .align_y(iced::Alignment::Center);
     let mut content = column![
         container(heading)
@@ -1363,11 +1376,20 @@ pub fn scene(state: &State) -> Scene {
             modal_close: None,
         };
     }
-    let mut targets = vec![Target::new(
-        nav::key("collections-controls", "refresh", "activate"),
-        FocusRect::new(0.0, 0.0, 160.0 * scale, 56.0 * scale),
-        M::Refresh.into(),
-    )];
+    let (_, builder) =
+        state.domains.ui.state.search_sessions.builder_entry(state);
+    let mut targets = vec![
+        Target::new(
+            nav::key("collections-controls", "builder", "activate"),
+            FocusRect::new(0.0, 0.0, 272.0 * scale, 56.0 * scale),
+            UiMessage::SearchSession(builder),
+        ),
+        Target::new(
+            nav::key("collections-controls", "refresh", "activate"),
+            FocusRect::new(284.0 * scale, 0.0, 160.0 * scale, 56.0 * scale),
+            M::Refresh.into(),
+        ),
+    ];
     let geometry = directory_geometry(state, content_width(state));
     if tab.is_none_or(|tab| tab.summaries.is_empty()) {
         targets.push(Target::new(
@@ -1476,8 +1498,8 @@ fn scene_target_count(state: &State) -> usize {
         return count;
     }
     let summaries = tab.map_or(0, |tab| tab.summaries.len());
-    // Refresh, the empty-state pair, then one card per summary.
-    1 + if summaries == 0 { 2 } else { 0 } + summaries
+    // The builder and Refresh stay available with or without saved lists.
+    2 + if summaries == 0 { 2 } else { 0 } + summaries
 }
 pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
     let scene = scene(state);

@@ -496,12 +496,18 @@ impl SearchState {
     ) -> bool {
         self.result_media_tab(result).is_none_or(|kind| kind == tab)
     }
+    /// A draft is one ranked set. The media tabs below its picks filter
+    /// only the additional candidates, never the titles being reviewed.
+    pub fn visible_result(&self, result: &SearchResponse) -> bool {
+        self.discovery.is_some() || self.visible_in_tab(result, self.media_tab)
+    }
+
     pub fn visible_result_indices(&self) -> Vec<usize> {
         self.results
             .iter()
             .enumerate()
             .filter_map(|(index, result)| {
-                self.visible_in_tab(result, self.media_tab).then_some(index)
+                self.visible_result(result).then_some(index)
             })
             .collect()
     }
@@ -524,6 +530,10 @@ impl SearchState {
     }
     pub fn set_media_tab(&mut self, tab: SearchMediaTab) {
         if self.media_tab == tab {
+            return;
+        }
+        if self.discovery.is_some() {
+            self.media_tab = tab;
             return;
         }
         self.tab_scroll_offsets[self.media_tab.index()] =

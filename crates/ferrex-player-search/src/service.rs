@@ -39,13 +39,15 @@ impl SearchService {
         SearchError,
     > {
         let api = self.api_service.as_ref().ok_or_else(|| {
-            SearchError::Server("Connect to a server to Discover".into())
+            SearchError::Server(
+                "Connect to a server to build a collection.".into(),
+            )
         })?;
         let filters = effective_filters(filters, library_id)?;
         let hard_filters = discovery_filters(&filters)?;
         if !(1..=10_000).contains(&target_count) {
             return Err(SearchError::Server(
-                "Choose between 1 and 10000 Discovery results".into(),
+                "Choose between 1 and 10,000 titles for the draft.".into(),
             ));
         }
         api.start_discovery(
@@ -69,7 +71,7 @@ impl SearchService {
         )
         .await
         .map_err(|error| {
-            SearchError::Server(format!("Discovery could not start: {error}"))
+            SearchError::Server(format!("Couldn’t start the draft. {error}"))
         })
     }
     pub async fn read_discovery(
@@ -79,7 +81,7 @@ impl SearchService {
         ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
         SearchError,
     > {
-        self.api_service.as_ref().ok_or_else(||SearchError::Server("Connect to a server to read Discovery".into()))?.read_discovery(id).await.map_err(|error|SearchError::Server(format!("Discovery status could not be read: {error}. Retry when connected.")))
+        self.api_service.as_ref().ok_or_else(||SearchError::Server("Reconnect to check the draft.".into()))?.read_discovery(id).await.map_err(|error|SearchError::Server(format!("Couldn’t check the draft. {error}. Reconnect and try again.")))
     }
     pub async fn cancel_discovery(
         &self,
@@ -88,15 +90,13 @@ impl SearchService {
         self.api_service
             .as_ref()
             .ok_or_else(|| {
-                SearchError::Server(
-                    "Connect to a server to cancel Discovery".into(),
-                )
+                SearchError::Server("Reconnect to cancel this draft.".into())
             })?
             .cancel_discovery(id)
             .await
             .map_err(|error| {
                 SearchError::Server(format!(
-                    "Discovery cancellation failed: {error}"
+                    "Couldn’t confirm cancellation. {error}"
                 ))
             })
     }
@@ -128,7 +128,7 @@ impl SearchService {
                         library_id: None,
                     }
                 };
-                result.match_label = "Discovery suggestion".into();
+                result.match_label = "Draft pick".into();
                 result.discovery_facts = choice.facts.clone();
                 result.discovery_interpretation =
                     crate::types::supports_discovery_contract(proposal)
@@ -423,13 +423,13 @@ pub fn discovery_filters(
         || filters.resolution_range.is_some()
         || filters.watch_status.is_some()
     {
-        return Err(SearchError::Server("Discover does not support rating, resolution, or watch-status filters yet. Clear those filters or use Search.".into()));
+        return Err(SearchError::Server("Start a new idea without rating, resolution or watch-status filters.".into()));
     }
     let media_kinds = match filters.media_type {
         None => Vec::new(),
         Some(MediaTypeFilter::Movie) => vec![MediaKind::Movie],
         Some(MediaTypeFilter::Series) => vec![MediaKind::Series],
-        Some(MediaTypeFilter::Episode | MediaTypeFilter::Season) => return Err(SearchError::Server("Discover selects movies and series. Clear the episode or season filter or use Search.".into())),
+        Some(MediaTypeFilter::Episode | MediaTypeFilter::Season) => return Err(SearchError::Server("Collections include movies and series. Clear the episode or season filter.".into())),
     };
     Ok(HardFilters {
         media_kinds,

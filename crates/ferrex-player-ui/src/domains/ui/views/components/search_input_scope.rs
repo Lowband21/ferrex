@@ -549,21 +549,6 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     shell.capture_event();
                     return;
                 }
-                if modifiers.control()
-                    && !modifiers.alt()
-                    && !modifiers.logo()
-                    && matches!(
-                        key,
-                        keyboard::Key::Named(keyboard::key::Named::Enter)
-                    )
-                    && !repeat
-                {
-                    shell.publish(DomainMessage::Search(
-                        crate::domains::search::SearchMessage::Discover,
-                    ));
-                    shell.capture_event();
-                    return;
-                }
                 let mut query_focus = QueryFocus::default();
                 self.content.as_widget_mut().operate(
                     &mut tree.children[0],

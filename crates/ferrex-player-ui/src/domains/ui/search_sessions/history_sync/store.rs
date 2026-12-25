@@ -508,8 +508,7 @@ fn publish(
         hooks
             .hit(Point::AfterRename)
             .map_err(|_| StoreError::AmbiguousCommit)?;
-        File::open(root)
-            .and_then(|f| f.sync_all())
+        super::super::history::finish_publication(&file, root)
             .map_err(|_| StoreError::AmbiguousCommit)?;
         Ok(())
     })();
@@ -518,6 +517,7 @@ fn publish(
         // failure remains ambiguous even if temp cleanup succeeds.
         match fs::remove_file(&temporary) {
             Ok(()) => {
+                #[cfg(not(windows))]
                 let _ = File::open(root).and_then(|f| f.sync_all());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -560,6 +560,7 @@ fn cleanup_owned_temps(root: &Path) -> Result<(), StoreError> {
         fs::remove_file(entry.path()).map_err(|_| StoreError::Io)?;
         removed += 1;
     }
+    #[cfg(not(windows))]
     if removed > 0 {
         File::open(root)
             .and_then(|f| f.sync_all())

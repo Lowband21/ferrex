@@ -1,4 +1,4 @@
-//! Desktop Search/Discover uses the available window, without changing retrieval.
+//! Shared native editor and result cards for library search and collection drafts.
 use crate::domains::ui::views::components::primitives::hint_tooltip;
 use iced::widget::{
     Space, Stack, button, column, container, responsive, row, scrollable,
@@ -135,6 +135,7 @@ fn workspace_button_style(
 /// actions keep their existing IDs and routes while the strip owns its measure.
 pub(crate) fn query_strip<'a>(
     state: &'a State,
+    width: f32,
     leading: Element<'a, Message>,
     actions: Element<'a, Message>,
 ) -> Element<'a, Message> {
@@ -142,12 +143,32 @@ pub(crate) fn query_strip<'a>(
     let surfaces =
         SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let query = &state.domains.search.state.query;
-    let input = text_input("Titles, people, or an idea…", query)
+    let destination = state.domains.ui.state.search_sessions.workspace;
+    let draft = &state.domains.ui.state.exploration;
+    let editable = !destination.builder() || draft.pending().is_none();
+    let compact = width < 670.0 * scale;
+    let prompt = if !compact {
+        destination.prompt()
+    } else if width < 425.0 * scale {
+        if destination.builder() {
+            "Idea…"
+        } else {
+            "Search…"
+        }
+    } else if destination.builder() {
+        "Describe a theme…"
+    } else {
+        "Titles and people…"
+    };
+    let submit = crate::domains::ui::search_sessions::editor_submit(state);
+    let input = text_input(prompt, query)
         .id(SEARCH_WINDOW_INPUT_ID)
-        .on_input(|value| Message::Search(SearchMessage::UpdateQuery(value)))
-        .on_submit(Message::Search(SearchMessage::ExecuteSearch))
+        .on_input_maybe(editable.then_some(|value| {
+            Message::Search(SearchMessage::UpdateQuery(value))
+        }))
+        .on_submit_maybe(submit.map(Message::Search))
         .padding([12.0 * scale, 4.0 * scale])
-        .size(20.0 * scale)
+        .size(if compact { 17.0 * scale } else { 20.0 * scale })
         .font(iced::Font::with_name("Inter"))
         .style(move |theme, status| {
             let mut style = text_input::default(theme, status);
@@ -165,10 +186,13 @@ pub(crate) fn query_strip<'a>(
     );
     container(
         row![leading, input, actions]
-            .spacing(12.0 * scale)
+            .spacing(if compact { 6.0 * scale } else { 12.0 * scale })
             .align_y(Alignment::Center),
     )
-    .padding([12.0 * scale, 24.0 * scale])
+    .padding([
+        12.0 * scale,
+        if compact { 10.0 * scale } else { 24.0 * scale },
+    ])
     .height(74.0 * scale)
     .width(Length::Fill)
     .into()
@@ -196,6 +220,44 @@ pub(crate) fn results_scrolled(
     })
 }
 
+/// An empty tab says nothing about a type the server hasn't looked up yet.
+/// Offer a switch when it could help, without claiming matches we haven't seen.
+pub(crate) fn empty_results(
+    search: &crate::domains::search::SearchState,
+    builder: bool,
+) -> (&'static str, Option<(SearchMediaTab, &'static str)>) {
+    if builder {
+        return ("No picks yet. Try a broader description.", None);
+    }
+    if search.next_cursor.is_some() {
+        return (
+            "No matches on this page. Load more titles to keep looking.",
+            None,
+        );
+    }
+    let (empty, other, lookup, show) = match search.media_tab {
+        SearchMediaTab::Movies => (
+            "No matching movies",
+            SearchMediaTab::Series,
+            "Search series and episodes",
+            "Show series matches",
+        ),
+        SearchMediaTab::Series => (
+            "No matching series or episodes",
+            SearchMediaTab::Movies,
+            "Search movies",
+            "Show movie matches",
+        ),
+    };
+    match search.tab_result_count(other) {
+        Some(0) => {
+            ("No matches. Try a shorter title or a person’s name.", None)
+        }
+        Some(_) => (empty, Some((other, show))),
+        None => (empty, Some((other, lookup))),
+    }
+}
+
 fn workspace(
     state: &State,
     detached: bool,
@@ -206,39 +268,64 @@ fn workspace(
     let surfaces =
         SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let pad = (16.0 * scale).min(bounds.width * 0.04);
-    let discovery = search.discovery.is_some() || search.is_discovering;
-    let mut field_actions = row![
+    let workspace = state.domains.ui.state.search_sessions.workspace;
+    let builder = workspace.builder();
+    let discovery =
+        builder && (search.discovery.is_some() || search.is_discovering);
+    let draft = &state.domains.ui.state.exploration;
+    let saving =
+        builder && draft.journal.as_ref().is_some_and(|j| j.save.is_some());
+    let primary = if builder {
+        let (glyph, label, action) =
+            if draft.pending().is_some() || draft.current.is_some() {
+                (
+                    Icon::Plus,
+                    "New draft",
+                    Some(Message::Ui(UiMessage::SearchSession(
+                        crate::domains::ui::search_sessions::Message::New,
+                    ))),
+                )
+            } else {
+                (
+                    Icon::Sparkles,
+                    "Build draft · Enter",
+                    (!search.query.trim().is_empty() && draft.can_start())
+                        .then_some(Message::Search(SearchMessage::Discover)),
+                )
+            };
+        input_action(
+            glyph,
+            label,
+            "collection-build-action",
+            action,
+            true,
+            scale,
+            surfaces,
+        )
+    } else {
         input_action(
             Icon::Search,
             "Search · Enter",
             "search-lookup-action",
             (!search.query.trim().is_empty())
-                .then_some(Message::Ui(UiShellMessage::ExecuteSearch.into())),
-            false,
-            scale,
-            surfaces,
-        ),
-        input_action(
-            if search.is_discovering {
-                Icon::Square
-            } else {
-                Icon::Sparkles
-            },
-            if search.is_discovering {
-                "Cancel discovery"
-            } else {
-                "Discover · Ctrl+Enter"
-            },
-            "search-discover-action",
-            (search.is_discovering || !search.query.trim().is_empty())
-                .then_some(Message::Search(if search.is_discovering {
-                    SearchMessage::CancelDiscovery
-                } else {
-                    SearchMessage::Discover
-                })),
+                .then_some(Message::Search(SearchMessage::ExecuteSearch)),
             true,
             scale,
             surfaces,
+        )
+    };
+    let mut field_actions = row![
+        primary,
+        input_action(
+            Icon::History,
+            workspace.history_title(true),
+            "search-history-action",
+            Some(Message::Ui(UiMessage::SearchSession(
+                crate::domains::ui::search_sessions::Message::History,
+            ))),
+            false,
+            scale,
+            surfaces
         ),
     ]
     .spacing(4.0 * scale)
@@ -263,8 +350,15 @@ fn workspace(
         scale,
         surfaces,
     ));
-    let entry =
-        query_strip(state, Space::new().width(0).into(), field_actions.into());
+    let leading = if bounds.width >= 760.0 * scale {
+        text(workspace.title())
+            .size(15.0 * scale)
+            .color(surfaces.secondary(MUTED))
+            .into()
+    } else {
+        Space::new().width(0).into()
+    };
+    let entry = query_strip(state, bounds.width, leading, field_actions.into());
     let status = if state
         .domains
         .ui
@@ -274,15 +368,15 @@ fn workspace(
         .is_some()
     {
         Some("Loading title…".to_owned())
-    } else if state.domains.ui.state.exploration.pending().is_some() {
+    } else if builder && draft.pending().is_some() {
         None
-    } else if search.is_discovering {
-        Some("Finding suggestions…".to_owned())
+    } else if builder && search.is_discovering {
+        Some("Building draft…".to_owned())
     } else if search.is_searching {
         Some("Searching…".to_owned())
-    } else if let Some(proposal) = &search.discovery {
+    } else if builder && let Some(proposal) = &search.discovery {
         Some(format!(
-            "{} suggestions · {} considered{}",
+            "{} suggested · {} considered{}",
             proposal.choices.len(),
             proposal.coverage.candidate_works,
             if proposal.coverage.complete {
@@ -291,18 +385,31 @@ fn workspace(
                 " · Partial scan"
             }
         ))
-    } else if search.total_results > 0 {
+    } else if search.total_results > search.loaded_groups {
         Some(format!(
-            "{} of {} matching titles",
+            "Showing {} of {}",
             search.loaded_groups, search.total_results
         ))
+    } else if search.total_results > 0
+        && search.tab_result_count(search.media_tab).is_none()
+    {
+        // An older restored page may not have a per-tab count.
+        Some(match search.total_results {
+            1 => "1 match".to_owned(),
+            total => format!("{total} matches"),
+        })
     } else {
         None
     };
     let mut tabs = row![].spacing(6.0 * scale).align_y(Alignment::Center);
     let controls = ControlStyle::desktop(&state.domains.ui.state.size_provider);
     for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
-        let label = search.tab_result_count(tab).map_or_else(
+        let count = if builder {
+            Some(draft.alternative_count(tab))
+        } else {
+            search.tab_result_count(tab)
+        };
+        let label = count.map_or_else(
             || tab.label().to_owned(),
             |count| format!("{} ({count})", tab.label()),
         );
@@ -344,14 +451,22 @@ fn workspace(
             ))),
         );
     }
-    let mut summary = row![tabs, Space::new().width(Length::Fill)]
+    let (heading, alternatives) = if builder {
+        (
+            row![text("Review picks").size(16.0 * scale).color(WHITE)],
+            Some(tabs),
+        )
+    } else {
+        (row![tabs], None)
+    };
+    let mut summary = row![heading]
         .align_y(Alignment::Center)
         .spacing(12.0 * scale);
     if let Some(status) = status {
         let label = text(status)
             .size(13.0 * scale)
             .color(surfaces.secondary(MUTED));
-        summary = if let Some(proposal) = &search.discovery {
+        summary = if builder && let Some(proposal) = &search.discovery {
             summary.push(hint_tooltip(
                 label,
                 text(format!(
@@ -368,10 +483,12 @@ fn workspace(
             summary.push(label)
         };
     }
-    let control_content = column![
-        entry,
-        container(summary).padding([8.0 * scale, 24.0 * scale])
-    ];
+    let mut control_content = column![entry];
+    if !builder || (search.discovery.is_some() && !saving) {
+        control_content = control_content.push(
+            container(summary.wrap()).padding([8.0 * scale, 24.0 * scale]),
+        );
+    }
     let controls =
         container(control_content)
             .width(Length::Fill)
@@ -390,7 +507,7 @@ fn workspace(
             .journal
             .as_ref()
             .is_some_and(|journal| journal.draft.is_some());
-    let inspector = if inline_draft {
+    let inspector = if inline_draft || !builder {
         None
     } else {
         crate::domains::ui::exploration::view::inspector(state, scale)
@@ -406,13 +523,10 @@ fn workspace(
     // put the artwork beside the copy; taller ones use the vertical reflection.
     let minimum_card = if sideways {
         1000.0
+    } else if discovery || search.media_tab == SearchMediaTab::Series {
+        600.0
     } else {
-        match (search.media_tab, discovery) {
-            (SearchMediaTab::Movies, false) => 480.0,
-            (SearchMediaTab::Movies, true)
-            | (SearchMediaTab::Series, false) => 600.0,
-            (SearchMediaTab::Series, true) => 800.0,
-        }
+        480.0
     } * scale;
     let columns =
         ((available + pad) / (minimum_card + pad)).floor().max(1.0) as usize;
@@ -421,13 +535,15 @@ fn workspace(
         right: 18.0,
         ..Padding::ZERO
     });
-    if let Some(status) =
-        crate::domains::ui::exploration::view::status(state, scale)
+    if builder
+        && let Some(status) =
+            crate::domains::ui::exploration::view::status(state, scale)
     {
         body = body.push(status);
     }
-    if let Some(controls) =
-        crate::domains::ui::exploration::view::controls(state, scale)
+    if builder
+        && let Some(controls) =
+            crate::domains::ui::exploration::view::controls(state, scale)
     {
         body = body.push(controls);
     }
@@ -437,8 +553,9 @@ fn workspace(
         {
             body = body.push(review);
         }
-    } else if let Some(interpretation) =
-        crate::domains::ui::exploration::view::interpretation(state, scale)
+    } else if builder
+        && let Some(interpretation) =
+            crate::domains::ui::exploration::view::interpretation(state, scale)
     {
         body = body.push(interpretation);
     }
@@ -449,11 +566,12 @@ fn workspace(
                 .color(Color::from_rgb8(239, 174, 162)),
         );
     }
-    if let Some(eligibility) = search
-        .discovery
-        .as_ref()
-        .and_then(|p| p.eligibility.as_ref())
-        .filter(|e| matches!(e.version, 1 | 2))
+    if builder
+        && let Some(eligibility) = search
+            .discovery
+            .as_ref()
+            .and_then(|p| p.eligibility.as_ref())
+            .filter(|e| matches!(e.version, 1 | 2))
     {
         let labels = ferrex_player_search::types::describe_discovery_filters(
             &eligibility.filters,
@@ -471,17 +589,20 @@ fn workspace(
             );
         }
     }
-    if let Some(notice) = search.discovery_explanation_notice() {
+    if builder && let Some(notice) = search.discovery_explanation_notice() {
         body = body.push(
             row![
                 text(notice)
                     .size(14.0 * scale)
                     .color(surfaces.secondary(MUTED)),
                 container(
-                    button(text("Run Discover again").size(14.0 * scale))
-                        .on_press_maybe((!search.is_discovering).then_some(
-                            Message::Search(SearchMessage::Discover)
-                        ))
+                    button(text("Rebuild draft").size(14.0 * scale))
+                        .on_press_maybe(
+                            (!search.is_discovering && draft.can_start())
+                                .then_some(Message::Search(
+                                    SearchMessage::Discover
+                                ))
+                        )
                         .style(workspace_button_style(state, false))
                 )
                 .id("search-rerun-discovery"),
@@ -518,42 +639,33 @@ fn workspace(
         && !search.is_searching
         && !search.is_discovering
         && search.error.is_none()
-        && !exploration.loading
-        && !exploration.blocked
-        && exploration.error.is_none()
-        && !stopped_without_results
+        && (!builder
+            || (search.discovery.is_some()
+                && !exploration.loading
+                && !exploration.blocked
+                && exploration.error.is_none()
+                && !stopped_without_results))
     {
+        let (label, alternate) = empty_results(search, builder);
+        let mut empty = column![text(label).size(18.0 * scale).color(MUTED)]
+            .spacing(12.0 * scale);
+        if let Some((tab, action)) = alternate {
+            empty = empty.push(
+                container(
+                    button(text(action).size(16.0 * scale))
+                        .padding([9.0 * scale, 14.0 * scale])
+                        .on_press(Message::Search(SearchMessage::SetMediaTab(
+                            tab,
+                        )))
+                        .style(workspace_button_style(state, false)),
+                )
+                .id("search-empty-switch"),
+            );
+        }
         body = body.push(
-            container(
-                text(if search.discovery.is_some() {
-                    format!(
-                        "No {} suggestions returned",
-                        if search.media_tab == SearchMediaTab::Movies {
-                            "movie"
-                        } else {
-                            "series"
-                        }
-                    )
-                } else if search.next_cursor.is_some() {
-                    format!(
-                        "No {} in loaded matches",
-                        search.media_tab.label().to_lowercase()
-                    )
-                } else {
-                    format!(
-                        "No {} matches",
-                        if search.media_tab == SearchMediaTab::Movies {
-                            "movie"
-                        } else {
-                            "series"
-                        }
-                    )
-                })
-                .size(18.0 * scale)
-                .color(MUTED),
-            )
-            .padding(12.0 * scale)
-            .id("search-empty-results"),
+            container(empty)
+                .padding(12.0 * scale)
+                .id("search-empty-results"),
         );
     }
     // Keep every returned episode attached to its series while retaining the
@@ -569,7 +681,7 @@ fn workspace(
         {
             end += 1;
         }
-        if search.visible_in_tab(&search.results[start], search.media_tab) {
+        if search.visible_result(&search.results[start]) {
             groups.push((start, end));
         }
         start = end;
@@ -613,10 +725,16 @@ fn workspace(
             body = body.push(cards);
         }
     }
-    if let Some(considered) =
-        crate::domains::ui::exploration::view::considered(state, scale)
+    if builder
+        && let Some(considered) =
+            crate::domains::ui::exploration::view::considered(state, scale)
     {
         body = body.push(considered);
+        if let Some(tabs) = alternatives
+            && draft.displayed_considered_page().is_some()
+        {
+            body = body.push(tabs.wrap());
+        }
         let exploration = &state.domains.ui.state.exploration;
         let alternatives: Vec<_> = exploration
             .displayed_considered_results()
@@ -678,7 +796,7 @@ fn workspace(
             .style(workspace_button_style(state, false)),
         );
     }
-    if let Some(proposal) = &search.discovery {
+    if builder && let Some(proposal) = &search.discovery {
         for notice in &proposal.notices {
             body = body.push(text(notice).size(14.0 * scale).color(MUTED));
         }
@@ -712,8 +830,9 @@ fn workspace(
     };
     let mut workspace =
         column![controls, container(main).padding(pad).height(Length::Fill)];
-    if let Some(shelf) =
-        crate::domains::ui::exploration::view::shelf(state, scale)
+    if builder
+        && let Some(shelf) =
+            crate::domains::ui::exploration::view::shelf(state, scale)
     {
         workspace = workspace.push(shelf);
     }
@@ -944,7 +1063,11 @@ pub(crate) fn result_card<'a>(
         .as_deref()
         .filter(|s| s.contains("matching episode"));
     let has_episode_section = has_episodes || episode_count.is_some();
-    let typed_why = discovery && !state.interface_mode.is_tenfoot();
+    let reviewed =
+        discovery && crate::domains::ui::exploration::view::is_showing(state);
+    // A historical result without an active operation has no revision to
+    // bind a popup to. Keep the original inline catalog disclosure for it.
+    let typed_why = reviewed && !state.interface_mode.is_tenfoot();
     let can_explain = !typed_why
         && discovery
         && state.domains.search.state.discovery.is_some();
@@ -1002,6 +1125,28 @@ pub(crate) fn result_card<'a>(
         .into()
     };
     let mut copy = column![heading].spacing(12.0 * scale);
+    // On desktop the decision belongs alongside the title, before a potentially
+    // long synopsis. Keep the full title and its controls reachable together
+    // in the reading scroller at large text sizes.
+    use crate::domains::ui::exploration::{self, view as builder_view};
+    let mut decision = if let Some(id) = considered_id {
+        Some(
+            column![
+                builder_view::considered_confidence(state, id, scale),
+                builder_view::considered_actions(state, id, scale),
+            ]
+            .spacing(8.0 * scale)
+            .into(),
+        )
+    } else if reviewed {
+        exploration::row_id(state, result)
+            .map(|id| builder_view::card_actions(state, id, scale))
+    } else {
+        None
+    };
+    if typed_why && let Some(controls) = decision.take() {
+        copy = copy.push(controls);
+    }
     if !expanded && let Some(credits) = credits(result) {
         copy = copy.push(text(credits).size(14.0 * scale).color(MUTED));
     }
@@ -1052,19 +1197,37 @@ pub(crate) fn result_card<'a>(
         .media_ref
         .as_ref()
         .and_then(search_media_id)
-        .filter(|_| state.is_authenticated)
+        .filter(|_| {
+            state.is_authenticated
+                && !(reviewed
+                    && state
+                        .domains
+                        .ui
+                        .state
+                        .exploration
+                        .journal
+                        .as_ref()
+                        .is_some_and(|j| j.save.is_some()))
+        })
     {
         let event =
             Message::Ui(CollectionSaveMessage::OpenFromSearch(media).into());
         actions = actions.push(
             container(native_result_control(
-                button(text("Save").size(14.0 * scale))
-                    .padding([7.0 * scale, 12.0 * scale])
-                    .on_press(event.clone())
-                    .style(workspace_button_style(
-                        state,
-                        selected && state.domains.search.state.save_focused,
-                    )),
+                button(
+                    text(if discovery {
+                        "Save title separately"
+                    } else {
+                        "Save to collection"
+                    })
+                    .size(14.0 * scale),
+                )
+                .padding([7.0 * scale, 12.0 * scale])
+                .on_press(event.clone())
+                .style(workspace_button_style(
+                    state,
+                    selected && state.domains.search.state.save_focused,
+                )),
                 Some(event),
                 format!("search-save-action:{identity}"),
                 scale,
@@ -1272,19 +1435,25 @@ pub(crate) fn result_card<'a>(
         }
     }
     let art_width = if sideways { width * 0.45 } else { width };
-    let art_height =
-        (width * 0.41).min((height * 0.34).clamp(130.0 * scale, 300.0 * scale));
+    let art_limit = if typed_why { 210.0 } else { 270.0 };
+    let art_height = (width * 0.41)
+        .min((height * 0.34).clamp(130.0 * scale, art_limit * scale));
     // Every group shares one height for this layout and user scale. Content
     // can scroll inside its reading surface instead of stretching the grid.
-    let is_series =
-        state.domains.search.state.media_tab == SearchMediaTab::Series;
-    let reading_height = if is_series { 420.0 } else { 320.0 } * scale;
+    let tall_card = discovery
+        || state.domains.search.state.media_tab == SearchMediaTab::Series;
+    let reading_height = if typed_why {
+        342.0
+    } else if tall_card {
+        420.0
+    } else {
+        288.0
+    } * scale;
     let card_height = if sideways {
-        (if is_series { 450.0 } else { 350.0 }) * scale
+        (if tall_card { 450.0 } else { 350.0 }) * scale
     } else {
         art_height + reading_height
     };
-    let reviewed = crate::domains::ui::exploration::view::is_showing(state);
     let mut reading_content = column![
         container(
             card_scroll(
@@ -1306,24 +1475,9 @@ pub(crate) fn result_card<'a>(
     ]
     .spacing(10.0 * scale)
     .height(Length::Fill);
-    if let Some(id) = considered_id {
-        reading_content = reading_content
-            .push(
-                crate::domains::ui::exploration::view::considered_confidence(
-                    state, id, scale,
-                ),
-            )
-            .push(crate::domains::ui::exploration::view::considered_actions(
-                state, id, scale,
-            ));
-    } else if reviewed
-        && let Some(id) = crate::domains::ui::exploration::row_id(state, result)
-    {
-        reading_content = reading_content.push(
-            crate::domains::ui::exploration::view::card_actions(
-                state, id, scale,
-            ),
-        );
+    if let Some(controls) = decision {
+        // Keep the remote's action row fixed while its reading pane scrolls.
+        reading_content = reading_content.push(controls);
     }
     if has_episode_section {
         let loaded = end - index - 1;
@@ -1766,6 +1920,23 @@ fn reflected_artwork<'a>(
             state.image_service.request_image(request);
             None
         }
+    });
+    // A title may have a poster but no landscape artwork. Reuse only the
+    // authorized poster that the card has already loaded. Never queue another
+    // request or construct an external URL to fill this space.
+    let handle = handle.or_else(|| {
+        let poster = match result.media_ref.as_ref()? {
+            Media::Movie(movie) => movie.details.primary_poster_iid?,
+            Media::Series(series) => series.details.primary_poster_iid?,
+            _ => return None,
+        };
+        let request =
+            ferrex_model::ImageRequest::new(poster, ImageSize::poster())
+                .with_priority(Priority::Visible);
+        state
+            .image_service
+            .take_loaded_entry(&request)
+            .map(|(handle, _, _)| handle)
     });
     if let Some(handle) = handle {
         let mut hash = std::collections::hash_map::DefaultHasher::new();

@@ -62,12 +62,14 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 }),
         );
     }
+    let builder = sessions.workspace.builder();
     let has_results = !search.results.is_empty()
+        || (!builder && search.tab_result_count(search.media_tab).is_some())
         || search.is_searching
         || search.is_discovering
         || search.discovery.is_some()
         || search.error.is_some()
-        || discovery::has_work(state)
+        || (builder && discovery::has_work(state))
         || matches!(
             state.domains.ui.state.view,
             ViewState::Search(Route::Results(_))
@@ -85,15 +87,16 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             controls::action(
                 state,
                 Focus::New.id(),
-                "New search",
-                Some(history::message(Session::Fresh)),
+                sessions.workspace.new_label(),
+                Some(history::message(Session::New)),
                 false
             ),
             controls::action(
                 state,
                 Focus::Clear.id(),
                 "Clear history",
-                (!sessions.rows.is_empty())
+                sessions
+                    .can_clear()
                     .then(|| history::message(Session::AskClear)),
                 false
             )
@@ -102,17 +105,35 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .wrap()
         .into()
     } else {
-        let (discover_label, discover_action) =
-            discovery::primary_action(state);
-        let query = text_input("Titles, people, or an idea…", &search.query)
+        let action = if builder {
+            let (label, command) = discovery::primary_action(state);
+            controls::action(state, Focus::Discover.id(), label, command, false)
+        } else {
+            controls::action(
+                state,
+                Focus::Lookup.id(),
+                "Search",
+                (!search.query.trim().is_empty() && !search.is_searching)
+                    .then_some(DomainMessage::Search(
+                        SearchMessage::ExecuteSearch,
+                    )),
+                false,
+            )
+        };
+        let editable =
+            !builder || state.domains.ui.state.exploration.pending().is_none();
+        let query = text_input(sessions.workspace.prompt(), &search.query)
             .id(SEARCH_WINDOW_INPUT_ID)
             .font(iced::Font::with_name("Inter"))
             .size(sizes.scale_font(28.0))
             .padding(sizes.scale(14.0))
-            .on_input(|value| {
+            .on_input_maybe(editable.then_some(|value| {
                 DomainMessage::Search(SearchMessage::UpdateQuery(value))
-            })
-            .on_submit(DomainMessage::Search(SearchMessage::ExecuteSearch))
+            }))
+            .on_submit_maybe(
+                search_sessions::editor_submit(state)
+                    .map(DomainMessage::Search),
+            )
             .style(move |theme, status| {
                 let mut style = text_input::default(theme, status);
                 style.background = surfaces.surface(controls::PANEL).into();
@@ -131,32 +152,18 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 .spacing(sizes.scale(18.0))
                 .align_y(Alignment::Center),
             row![
-                controls::action(
-                    state,
-                    Focus::Lookup.id(),
-                    "Search",
-                    (!search.query.trim().is_empty() && !search.is_searching)
-                        .then_some(DomainMessage::Search(
-                            SearchMessage::ExecuteSearch
-                        )),
-                    false
-                ),
-                controls::action(
-                    state,
-                    Focus::Discover.id(),
-                    discover_label,
-                    discover_action,
-                    false
-                ),
+                action,
                 controls::action(
                     state,
                     search_keyboard::TOGGLE_ID,
                     if search.tenfoot_keyboard.is_open() {
                         "Hide keyboard"
+                    } else if builder {
+                        "Edit idea"
                     } else {
-                        "Edit query"
+                        "Edit search"
                     },
-                    Some(if search.tenfoot_keyboard.is_open() {
+                    editable.then(|| if search.tenfoot_keyboard.is_open() {
                         search_keyboard::close_message(state)
                     } else {
                         DomainMessage::Search(
@@ -168,7 +175,7 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 controls::action(
                     state,
                     Focus::History.id(),
-                    "History",
+                    sessions.workspace.history_title(true),
                     Some(history::message(Session::History)),
                     false
                 ),
@@ -179,7 +186,9 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .spacing(sizes.scale(14.0))
         .into()
     };
-    let inspector = discovery::inspector(state, sizes.scale);
+    let inspector = builder
+        .then(|| discovery::inspector(state, sizes.scale))
+        .flatten();
     let body: Element<'_, DomainMessage> = if full_history {
         history::view(state)
     } else if search.tenfoot_keyboard.is_open() && inspector.is_none() {

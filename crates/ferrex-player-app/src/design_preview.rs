@@ -314,7 +314,13 @@ pub(crate) fn boot(
 ) -> (State, Task<DomainMessage>) {
     let mut fixture_config = config.clone().with_test_stubs(true);
     fixture_config.server_url = Arc::from("http://127.0.0.1:9");
-    let (mut state, task) = preview.scenario.build_with_task(&fixture_config);
+    boot_from_preset(preview.scenario.build_with_task(&fixture_config), preview)
+}
+
+pub(crate) fn boot_from_preset(
+    (mut state, task): (State, Task<DomainMessage>),
+    preview: &DesignPreviewConfig,
+) -> (State, Task<DomainMessage>) {
     state.window_size = preview.viewport;
     state.design_preview = Some(DesignPreviewState {
         path: preview.bundle.clone(),

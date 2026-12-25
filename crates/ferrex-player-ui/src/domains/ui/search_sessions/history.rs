@@ -1,7 +1,7 @@
 pub(crate) mod source;
 // User-visible history is independent of operation recovery. Immutable
 // checkpoints become visible only after an atomic index publication.
-use super::Checkpoint;
+use super::{Checkpoint, Workspace};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +23,9 @@ pub struct Summary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
     pub discover: bool,
+    /// Keep recovery reachable from Collections even after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<bool>,
     pub updated_at: i64,
     /// First local record time. Older indexes retain their last known timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +34,11 @@ pub struct Summary {
     revision: u64,
 }
 impl Summary {
+    pub fn pending(&self) -> bool {
+        // Keep an unreadable old draft available for recovery.
+        self.discover && self.pending.unwrap_or(true)
+    }
+
     pub fn timestamp(&self) -> i64 {
         self.recorded_at.unwrap_or(self.updated_at)
     }
@@ -103,6 +111,8 @@ struct Index {
     version: u32,
     sequence: u64,
     cleared_at: u64,
+    #[serde(default)]
+    drafts_cleared_at: u64,
     entries: BTreeMap<Uuid, Summary>,
     deleted: BTreeSet<Uuid>,
 }
@@ -170,14 +180,35 @@ impl Store {
             .sequence
             .checked_add(1)
             .ok_or("History sequence exhausted.")?;
-        Ok(Self {
+        let store = Self {
             root,
             source: Arc::new(source::LeaseState::new(index.sequence)),
-            rows: Arc::new(Mutex::new(Self::rows(&index))),
+            rows: Arc::default(),
             index: Arc::new(Mutex::new(index)),
             next: Arc::new(AtomicU64::new(next)),
             active: Arc::new(AtomicBool::new(true)),
-        })
+        };
+        {
+            // Old indexes know the kind but omit the pending bit. Verify
+            // just those draft checkpoints on the blocking store thread.
+            // The next normal publication persists these flags.
+            let mut index = store.index.lock().unwrap();
+            for entry in index
+                .entries
+                .values_mut()
+                .filter(|entry| entry.discover && entry.pending.is_none())
+            {
+                if let Ok(record) = store.read_entry(entry) {
+                    entry.pending = Some(
+                        record
+                            .journal
+                            .is_some_and(|journal| journal.pending.is_some()),
+                    );
+                }
+            }
+            *store.rows.lock().unwrap() = Self::rows(&index);
+        }
+        Ok(store)
     }
     pub fn invalidate(&self) {
         self.source.invalidate(u64::MAX);
@@ -217,7 +248,16 @@ impl Store {
                 "History storage needs to be reopened before saving.".into()
             );
         }
-        if ticket <= index.cleared_at
+        let cutoff = if record.journal.is_some() {
+            index.drafts_cleared_at
+        } else {
+            index.cleared_at
+        };
+        let pending = record
+            .journal
+            .as_ref()
+            .is_some_and(|journal| journal.pending.is_some());
+        if (ticket <= cutoff && !pending)
             || index.deleted.contains(&record.id)
             || index
                 .entries
@@ -231,7 +271,7 @@ impl Store {
         let bytes = serde_json::to_vec(&record)
             .map_err(|_| "Could not encode history.")?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err("This exploration exceeds the history storage limit. Existing history was preserved.".into());
+            return Err("This draft is too large for history. Your other entries are safe.".into());
         }
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let name = format!("{}-{digest}.json", record.id);
@@ -253,6 +293,7 @@ impl Store {
                 title: record.search.query.clone(),
                 display_name,
                 discover: record.journal.is_some(),
+                pending: Some(pending),
                 updated_at: record.updated_at,
                 recorded_at: Some(recorded_at),
                 checkpoint: name.clone(),
@@ -326,8 +367,9 @@ impl Store {
     pub fn remove(
         &self,
         ids: Vec<Uuid>,
-        clear: bool,
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static
+        clear: Option<Workspace>,
+        in_flight: BTreeSet<Uuid>,
+    ) -> impl std::future::Future<Output = Result<Vec<Uuid>, String>> + Send + 'static
     {
         let this = self.clone();
         let ticket = self.ticket();
@@ -340,24 +382,41 @@ impl Store {
                 }
                 this.source.invalidate(ticket);
                 let mut ids = ids;
-                if clear {
+                if let Some(workspace) = clear {
                     ids.extend(
                         index
                             .entries
                             .values()
-                            .filter(|e| e.revision <= ticket)
+                            .filter(|e| {
+                                e.revision <= ticket
+                                    && e.discover == workspace.builder()
+                            })
                             .map(|e| e.id),
                     );
                 }
                 let mut removed = vec![];
+                let mut cleared = vec![];
                 for id in ids {
+                    // Unfinished commands include unconfirmed collection writes.
+                    // Never erase their only route back to status and recovery.
+                    if in_flight.contains(&id)
+                        || index.entries.get(&id).is_some_and(Summary::pending)
+                    {
+                        continue;
+                    }
                     index.deleted.insert(id);
+                    cleared.push(id);
                     if let Some(entry) = index.entries.remove(&id) {
                         removed.push(entry.checkpoint);
                     }
                 }
-                if clear {
-                    index.cleared_at = index.cleared_at.max(ticket);
+                if let Some(workspace) = clear {
+                    let cutoff = if workspace.builder() {
+                        &mut index.drafts_cleared_at
+                    } else {
+                        &mut index.cleared_at
+                    };
+                    *cutoff = (*cutoff).max(ticket);
                 }
                 index.sequence = index.sequence.max(ticket);
                 if let Err(error) = this.publish(&index) {
@@ -369,7 +428,7 @@ impl Store {
                 for name in removed {
                     let _ = fs::remove_file(this.root.join(name));
                 }
-                Ok(())
+                Ok(cleared)
             })
             .await
             .map_err(|_| "History removal was interrupted.".to_owned())?
@@ -422,6 +481,25 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
     Ok(Some(bytes))
 }
+// All three stores flush bytes before publishing. On Windows an ordinary
+// read-only directory handle cannot be opened and flushed like a file.
+// Keep the writable handle through rename and flush it again there.
+#[cfg(windows)]
+pub(crate) fn finish_publication(
+    file: &File,
+    _directory: &Path,
+) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn finish_publication(
+    _file: &File,
+    directory: &Path,
+) -> std::io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let result = (|| {
@@ -440,8 +518,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|_| "Could not finish saving history.")?;
         fs::rename(&temporary, path)
             .map_err(|_| "Could not publish history.")?;
-        File::open(path.parent().unwrap())
-            .and_then(|f| f.sync_all())
+        finish_publication(&file, path.parent().unwrap())
             .map_err(|_| "Could not finish publishing history.")?;
         Ok(())
     })();

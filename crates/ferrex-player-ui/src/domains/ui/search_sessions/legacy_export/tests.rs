@@ -64,7 +64,7 @@ async fn history_b2_actual_source_provenance_delete_clear_and_restart() {
         entry_ids: vec![id],
     };
     assert!(sources.fence(&scope, fence.clone()).await.is_ok());
-    let pending_delete = store.remove(vec![id], false);
+    let pending_delete = store.remove(vec![id], None, Default::default());
     assert!(
         !page.lease.is_current(),
         "revoke before polling filesystem future"
@@ -82,7 +82,11 @@ async fn history_b2_actual_source_provenance_delete_clear_and_restart() {
         .save(store.ticket(), record(&scope, new))
         .await
         .unwrap();
-    let clear = store.remove(vec![], true);
+    let clear = store.remove(
+        vec![],
+        Some(crate::domains::ui::search_sessions::Workspace::Search),
+        Default::default(),
+    );
     let after = Uuid::new_v4();
     store
         .save(store.ticket(), record(&scope, after))

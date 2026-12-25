@@ -77,7 +77,8 @@ pub(crate) fn apply_readback(
     reference: &ferrex_player_api::history::HistoryDiscovery,
     op: DiscoveryOperation,
 ) -> Result<(), String> {
-    let (_, grant) = authority(state).ok_or("Discovery access unavailable.")?;
+    let (_, grant) =
+        authority(state).ok_or("Collection builder access unavailable.")?;
     network::validate_operation(&op, &grant)?;
     if op.request_id != reference.request_id
         || op.record.proposal_id != reference.proposal_id
@@ -87,15 +88,13 @@ pub(crate) fn apply_readback(
             .as_ref()
             .is_some_and(|r| op.proposal_revision.as_ref() != Some(r))
     {
-        return Err("Discovery selection changed.".into());
+        return Err("The draft selection changed.".into());
     }
     if state.domains.ui.state.exploration.pending().is_some() {
         return Err("Recover the pending operation first.".into());
     }
     if op.record.proposal.is_none() || !reviewable_operation(&op) {
-        return Err(
-            "The recorded Discovery has no reviewable result yet.".into()
-        );
+        return Err("The draft has no picks to review yet.".into());
     }
     state.domains.ui.state.exploration.current = Some(op);
     show_results(state, true);
@@ -247,7 +246,8 @@ mod tests {
                     !history_work.is_finished(),
                     "History is still blocked after original dispatch"
                 );
-                let removal = history.remove(vec![legacy], false);
+                let removal =
+                    history.remove(vec![legacy], None, Default::default());
                 assert!(!old.lease.is_current());
                 removal.await.unwrap();
                 assert!(history.load(legacy).await.is_err());
