@@ -46,13 +46,21 @@ pub async fn read(
 
 fn view(state: &AppState) -> SettingsView {
     let store = state.settings_store();
-    SettingsView::new(
+    let mut view = SettingsView::new(
         &store.settings(),
         &state.config().settings,
         store.revision(),
         store.problems(),
         store.home().display().to_string(),
-    )
+    );
+    let unfilled = settings::unfilled(state);
+    for one in view.sections.iter_mut().flat_map(|one| &mut one.settings) {
+        let says = unfilled.iter().find(|(key, _)| *key == one.key);
+        if let Some((_, says)) = says {
+            one.default_says = Some(says.clone());
+        }
+    }
+    view
 }
 
 /// What the changes would do, without making them.

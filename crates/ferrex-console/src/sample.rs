@@ -78,7 +78,22 @@ pub fn settings(set: &[(&str, Value)]) -> SettingsView {
         layer.set(known(key), Some(value.clone()));
     }
     let settings = Settings::new(declared, layer);
-    SettingsView::new(&settings, &settings, 7, vec![], "/var/lib/ferrex".into())
+    let home = "/var/lib/ferrex".to_owned();
+    let mut view = SettingsView::new(&settings, &settings, 7, vec![], home);
+    let all = view.sections.iter_mut().flat_map(|one| &mut one.settings);
+    for one in all {
+        let unfilled = match &*one.key {
+            "folders.cache" => "/var/cache/ferrex",
+            "folders.images" => "/var/cache/ferrex/images",
+            "folders.conversion" => "/var/cache/ferrex/transcode",
+            "backup.folder" => "/var/lib/ferrex/backups",
+            "discovery.model" => "inception/mercury-3",
+            "discovery.provider" => "inception",
+            _ => continue,
+        };
+        one.default_says = Some(unfilled.into());
+    }
+    view
 }
 
 /// The stream with this number.

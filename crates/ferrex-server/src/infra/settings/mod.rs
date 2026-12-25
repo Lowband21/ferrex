@@ -16,7 +16,10 @@ use crate::infra::{
 use described::describe;
 use ferrex_core::{
     api::types::discovery_settings::DiscoveryModelOverride,
-    application::unit_of_work::AppUnitOfWork,
+    application::{
+        intelligence_runtime::IntelligenceRunManager,
+        unit_of_work::AppUnitOfWork,
+    },
     domain::{server_changes, users::user::User},
     infra::{
         intelligence::QwenDiscovery,
@@ -26,10 +29,12 @@ use ferrex_core::{
 use ferrex_model::playback::{conversion::ConversionLimits, plan::Quality};
 use ferrex_settings::{
     AUTOMATIC, Setting, Settings, Value,
-    catalog::{self, conversion, discovery, history, metadata},
+    catalog::{
+        self, backup, conversion, discovery, folders, history, metadata,
+    },
     change::{Change, Checked, check},
 };
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -101,6 +106,41 @@ pub fn discovery_model(settings: &Settings) -> Option<DiscoveryModelOverride> {
         model: settings.get(&discovery::MODEL)?,
         provider: settings.get(&discovery::PROVIDER)?,
     })
+}
+
+/// What counts while a setting is empty, for those of which only the running
+/// server knows it.
+pub fn unfilled(state: &AppState) -> Vec<(&'static str, String)> {
+    let config = state.config();
+    let path = |path: &Path| path.display().to_string();
+    let backups = state.settings_store().home().join("backups");
+    let mut all = vec![
+        (folders::CACHE.name(), path(config.cache_root())),
+        (folders::IMAGES.name(), path(config.image_cache_dir())),
+        (
+            folders::CONVERTED.name(),
+            path(config.transcode_cache_dir()),
+        ),
+        (backup::FOLDER.name(), path(&backups)),
+    ];
+    if let Ok(models) = IntelligenceRunManager::discovery_environment_models() {
+        let models = [models.planning, models.selection, models.research];
+        let named = |name: fn(&DiscoveryModelOverride) -> &str| {
+            let mut names: Vec<_> = models.iter().map(name).collect();
+            names.dedup();
+            names.join(", ")
+        };
+        all.push((discovery::MODEL.name(), named(|one| &one.model)));
+        all.push((discovery::PROVIDER.name(), named(|one| &one.provider)));
+    }
+    // What was chosen at the last start is in use until the next one.
+    let empty = |settings: &Settings, key: &str| {
+        let setting = catalog::find(key);
+        setting.is_some_and(|one| settings.value(one) == Value::from(""))
+    };
+    let now = state.settings();
+    all.retain(|(key, _)| empty(&now, key) && empty(&config.settings, key));
+    all
 }
 
 /// The settings that choose this model, or none.

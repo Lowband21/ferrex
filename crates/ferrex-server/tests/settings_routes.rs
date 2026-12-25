@@ -78,6 +78,20 @@ async fn a_change_is_checked_saved_and_undone(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_empty_setting_says_what_counts_then(pool: PgPool) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let view: SettingsView = console.get(wire::SETTINGS).await;
+    let says = |key| setting(&view, key).default_says.clone();
+    assert_eq!(
+        says("backup.folder"),
+        Some(format!("{}/backups", view.folder))
+    );
+    assert!(says("discovery.model").is_some());
+    assert_eq!(says("metadata.region"), None);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn only_administrators_see_or_change_settings(
     pool: PgPool,
 ) -> Result<()> {

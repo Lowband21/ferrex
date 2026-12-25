@@ -259,7 +259,10 @@ fn control<'a>(
                 "Not set"
             })
         }
-        _ => field::text(kit, text).placeholder("Nothing"),
+        _ => {
+            let unfilled = settings.unfilled(&one.key);
+            field::text(kit, text).placeholder(unfilled)
+        }
     };
     field
         .on_input(typed)

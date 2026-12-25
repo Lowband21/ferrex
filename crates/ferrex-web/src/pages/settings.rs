@@ -256,7 +256,7 @@ fn control(bench: Bench, one: &SettingView) -> Element {
             };
             field.placeholder = words.into();
         }
-        _ => field.placeholder = "Nothing".into(),
+        _ => field.placeholder = settings.unfilled(&one.key).to_owned(),
     }
     let key = one.key.clone();
     let typed = move |text| bench.act(Message::Type(key.clone(), text));

@@ -9,6 +9,9 @@ use ferrex_settings::{
 };
 use std::collections::BTreeMap;
 
+/// What an empty value is called.
+const NOTHING: &str = "Nothing";
+
 /// The settings with what someone wants to change about them.
 #[derive(Debug, Clone, Default)]
 pub struct SettingsDesk {
@@ -261,6 +264,13 @@ impl SettingsDesk {
         self.fields.get(key).map_or("", |field| &field.text)
     }
 
+    /// What to write into a field while it is empty: what counts then.
+    pub fn unfilled(&self, key: &str) -> &str {
+        let setting = self.setting(key);
+        let says = setting.and_then(|one| one.default_says.as_deref());
+        says.unwrap_or(NOTHING)
+    }
+
     /// The unit to write beside a field, such as `minutes`.
     pub fn unit(&self, key: &str) -> Option<&str> {
         self.fields.get(key)?.unit.as_deref()
@@ -339,7 +349,10 @@ impl SettingsDesk {
         let mut layers = Vec::new();
         let mut add = |mark, name: String, value: Option<&Value>| {
             if let Some(value) = value {
-                let value = say(&setting.shape, value);
+                let value = match say(&setting.shape, value) {
+                    none if none == NOTHING => self.unfilled(key).to_owned(),
+                    value => value,
+                };
                 let counts = layers.is_empty();
                 layers.push(Layer {
                     mark,
@@ -690,8 +703,8 @@ pub fn say(shape: &Shape, value: &Value) -> String {
             let entry = of.iter().find(|entry| entry.value == *text);
             entry.map_or_else(|| text.clone(), |entry| entry.title.clone())
         }
-        (_, Value::Text(text)) if text.is_empty() => "Nothing".into(),
-        (_, Value::List(texts)) if texts.is_empty() => "Nothing".into(),
+        (_, Value::Text(text)) if text.is_empty() => NOTHING.into(),
+        (_, Value::List(texts)) if texts.is_empty() => NOTHING.into(),
         (_, Value::Switch(true)) => "On".into(),
         (_, Value::Switch(false)) => "Off".into(),
         (_, value) => {
@@ -880,6 +893,23 @@ mod tests {
         assert_eq!(said(&desk), all[2..]);
         assert_eq!(desk.value(EVERY), text("2m"));
         assert_eq!(desk.apply().unwrap().changes[0].value, None);
+    }
+
+    #[test]
+    fn an_empty_setting_says_what_counts_then() {
+        let mut view = view(&[], 1);
+        let cache = "folders.cache";
+        let mut all =
+            view.sections.iter_mut().flat_map(|one| &mut one.settings);
+        let one = all.find(|one| one.key == cache).unwrap();
+        one.default_says = Some("/var/cache/ferrex".into());
+        let mut desk = SettingsDesk::default();
+        desk.show(view);
+        assert_eq!(desk.text(cache), "");
+        assert_eq!(desk.unfilled(cache), "/var/cache/ferrex");
+        assert_eq!(desk.layers(cache)[0].value, "/var/cache/ferrex");
+        assert_eq!(desk.unfilled("metadata.region"), "Nothing");
+        assert_eq!(desk.layers("metadata.region")[0].value, "Nothing");
     }
 
     #[test]

@@ -132,7 +132,9 @@ pub struct SettingView {
     pub declared: Option<Value>,
     /// What holds when nobody chose anything.
     pub default: Option<Value>,
-    /// Explains a default that depends on the machine.
+    /// What the default comes to, where it does not tell by itself: how one
+    /// that depends on the machine is worked out, or what counts while the
+    /// setting is empty.
     pub default_says: Option<String>,
     /// For a secret: whether there is one, and how it ends.
     pub secret: Option<SecretView>,
