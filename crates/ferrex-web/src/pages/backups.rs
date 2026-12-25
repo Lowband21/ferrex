@@ -1,0 +1,119 @@
+//! Backups: whether they are made, what is in them, and the way back.
+
+use super::{Parts, settings};
+use crate::{
+    bench::Bench,
+    charts::meter,
+    controls::{action, attention, bar, entry, facts, footer, statement},
+    seam::{Seam, details as details_seam},
+};
+use dioxus::prelude::*;
+use ferrex_console::{
+    backup::{BACKUP, Backup, PRIVATE},
+    capital,
+    desk::{Download, Message, Subject},
+    question::Question,
+};
+
+const DETAILS: Seam = details_seam("backups.details");
+
+pub fn view(bench: Bench) -> Parts {
+    let desk = bench.desk.read();
+    let Some(known) = &desk.console.backups else {
+        return Parts::waiting();
+    };
+    let clock = desk.console.clock();
+    let busy = known.busy.is_some() || desk.console.is_busy("backup");
+    let make = action("Back up now").lead().busy(busy);
+    let make = make.on_press(Message::BackUp).view(bench);
+    let next = known.next(clock);
+    let trouble = known.trouble(clock);
+    let rows = known.list.iter().map(|one| row(bench, one));
+    let view = desk.console.settings.view();
+    let section = view.and_then(|view| {
+        view.sections.iter().find(|section| section.id == "backup")
+    });
+    let place = format!("They are in {}.", known.folder);
+    let main = rsx! {
+        div { class: "scroll",
+            {statement(&known.summary(clock), next.as_deref(), Some(make))}
+            if let Some((title, why)) = trouble {
+                {attention(&title, why, None)}
+            }
+            if let Some(busy) = &known.busy {
+                div { class: "making",
+                    p { "Making a backup. The server goes on as usual." }
+                    {meter(busy.done)}
+                }
+            }
+            {rows}
+            if let Some(section) = section {
+                {statement("When and where", Some(&place), None)}
+                {settings::rows(bench, section)}
+            }
+        }
+        {settings::changes(bench)}
+    };
+    let section: Vec<_> = section.into_iter().collect();
+    if let Some(details) = settings::details(bench, &section) {
+        return Parts::new(main).details(settings::EXPLAINED, Some(details));
+    }
+    let chosen = known
+        .list
+        .iter()
+        .find(|one| desk.is_subject(&Subject::Backup(one.name.clone())));
+    Parts::new(main).details(DETAILS, chosen.map(|one| details(bench, one)))
+}
+
+fn row(bench: Bench, one: &Backup) -> Element {
+    let desk = bench.desk.read();
+    let (words, ink) = match &one.problem {
+        Some(problem) => (problem.clone(), "warn"),
+        None => (one.detail(), "dim"),
+    };
+    let subject = Subject::Backup(one.name.clone());
+    entry(capital(&desk.console.clock().say(&one.made_at)))
+        .sign("archive")
+        .detail(words, ink)
+        .aside(one.size(), one.version.as_str())
+        .selected(desk.is_subject(&subject))
+        .on_press(Message::Look(subject))
+        .view(bench)
+}
+
+fn details(bench: Bench, one: &Backup) -> Element {
+    let desk = bench.desk.read();
+    let clock = desk.console.clock();
+    let (name, made) = (one.name.clone(), clock.say(&one.made_at));
+    let restore = Question::Restore {
+        name: name.clone(),
+        made: made.clone(),
+    };
+    let remove = Question::RemoveBackup {
+        name: name.clone(),
+        made,
+    };
+    let busy = desk.console.is_busy(&restore.about());
+    let may = one.problem.is_none();
+    let actions = [
+        action("Delete").danger().on_press(Message::Ask(remove)),
+        action("Download").on_press(Message::Save(Download {
+            path: BACKUP.replace("{name}", &name),
+            name,
+        })),
+        action("Restore")
+            .busy(busy)
+            .on_press_maybe(may.then_some(Message::Ask(restore))),
+    ];
+    rsx! {
+        {bar("Backup", "", vec![])}
+        div { class: "scroll",
+            {facts(one.facts(clock))}
+            if let Some(problem) = &one.problem {
+                p { class: "help warn", "{problem}" }
+            }
+            p { class: "help dim", "{PRIVATE}" }
+        }
+        {footer(bench, actions)}
+    }
+}

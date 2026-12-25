@@ -1,0 +1,204 @@
+//! Draws every page with a sample household, without a browser. How it looks
+//! and works in one is what `trial.py` finds out.
+
+use crate::{bench::Bench, frame::Frame, seam::Panes, sign_in::State};
+use dioxus::prelude::*;
+use ferrex_console::{
+    ask::Ask,
+    browser::Person,
+    desk::{Desk, Message, Place, Subject, Tab},
+    page::{MENU, Page},
+    question::Question,
+    sample::{
+        answer, coverage, devices, history, jobs, key, libraries, news, place,
+    },
+};
+
+/// What happens before the console is drawn.
+#[derive(Clone)]
+struct Happens(Vec<Message>);
+
+/// Draws the console after some more has happened.
+fn draw(happens: Vec<Message>) -> String {
+    let mut dom = VirtualDom::new(stage).with_root_context(Happens(happens));
+    dom.rebuild_in_place();
+    dioxus_ssr::render(&dom)
+}
+
+fn stage() -> Element {
+    use_context_provider(|| {
+        let Happens(happens) = consume_context();
+        let person = Person {
+            name: "Anna".into(),
+            looks_after: true,
+        };
+        let place = Place {
+            server: "attic".into(),
+            person: "Anna".into(),
+        };
+        let mut desk = Desk::new(place);
+        for message in news().into_iter().chain(happens) {
+            desk.update(message);
+        }
+        Bench {
+            state: Signal::new(State::In(person)),
+            desk: Signal::new(desk),
+            panes: Signal::new(Panes::default()),
+            log: Signal::new(true),
+        }
+    });
+    rsx! { Frame {} }
+}
+
+fn shows(page: &str, words: &[&str]) {
+    for one in words {
+        assert!(page.contains(one), "there is no {one:?} in {page}");
+    }
+}
+
+#[test]
+fn every_page_is_drawn_and_none_says_less_than_its_name() {
+    for page in MENU.iter().flat_map(|group| group.pages) {
+        if page.is_ready() {
+            let drawn = draw(vec![Message::Open(*page)]);
+            shows(&drawn, &[page.title(), "Watch over", "attic"]);
+            assert!(!drawn.contains("Asking the server"), "{page:?} waits");
+        }
+    }
+    let overview = draw(vec![]);
+    shows(&overview, &["Spirited Away", "Two things need you"]);
+    shows(&overview, &["Storage", "/mnt/archive", "Last 24 hours"]);
+    shows(&overview, &["Scanning, 25%"]);
+}
+
+#[test]
+fn whatever_is_chosen_is_explained_beside_the_page() {
+    let look = Message::Look;
+    let failed = jobs().failed.remove(0).which;
+    let phone = devices()[1].id.to_string();
+    let covered = Ask::Coverage(phone.clone());
+    let covered = Message::Answered(covered, Ok((200, answer(&coverage()))));
+    let backup = "ferrex-20261224-030000-schedule.tar";
+    for (page, subject, more, words) in [
+        (
+            Page::Activity,
+            Subject::Stream(key(2)),
+            None,
+            "Why it is not the original",
+        ),
+        (Page::Jobs, Subject::Failure(failed), None, "Try again"),
+        (Page::Log, Subject::Line(238), None, "The whole line"),
+        (
+            Page::Backups,
+            Subject::Backup(backup.into()),
+            None,
+            "Restore",
+        ),
+        (
+            Page::Playback,
+            Subject::Device(phone),
+            Some(covered),
+            "Why files are not played as they are",
+        ),
+    ] {
+        let happens = [Message::Open(page), look(subject)];
+        let drawn = draw(happens.into_iter().chain(more).collect());
+        shows(&drawn, &["aria-label=\"Details\"", words]);
+    }
+    let drawn = draw(vec![
+        Message::Open(Page::Libraries),
+        Message::Tab(Tab::Scanning),
+        look(Subject::Setting("scanning.watch.every".into())),
+    ]);
+    shows(&drawn, &["aria-label=\"Details\"", "Keep it in your flake"]);
+}
+
+#[test]
+fn a_library_shows_its_scan_and_is_put_together_from_folders() {
+    let films = libraries().all[1].id;
+    let drawn = draw(vec![Message::Look(Subject::Library(films))]);
+    shows(
+        &drawn,
+        &["Scanning, 312 of 1,204 folders", "Paddington 2 (2017)"],
+    );
+    shows(&drawn, &["Last scans", "/mnt/archive", "Start over"]);
+    let begin = Ask::Folders(String::new());
+    let drawn = draw(vec![
+        Message::Open(Page::Libraries),
+        Message::WriteLibrary(None),
+        Message::Answered(begin, Ok((200, answer(&place())))),
+    ]);
+    shows(&drawn, &["New library", "Concerts", "Take this folder"]);
+}
+
+#[test]
+fn a_question_and_a_change_wait_for_an_answer() {
+    let question = Question::RemoveBackup {
+        name: "a.tar".into(),
+        made: "today".into(),
+    };
+    let drawn = draw(vec![Message::Ask(question)]);
+    shows(&drawn, &["alertdialog", "Delete the backup from today?"]);
+    let drawn = draw(vec![
+        Message::Open(Page::Libraries),
+        Message::Tab(Tab::Scanning),
+        Message::Type("scanning.watch.every".into(), "5".into()),
+    ]);
+    shows(&drawn, &["1 change not applied yet", "Not applied yet"]);
+}
+
+#[test]
+fn what_was_watched_is_listed_and_drawn() {
+    let mut desk = Desk::default();
+    let asked = desk.console.viewing.look_for(None, String::new());
+    let heard =
+        Message::Answered(asked[0].ask.clone(), Ok((200, answer(&history()))));
+    let open = [Message::Open(Page::Activity), Message::Tab(Tab::History)];
+    let drawn = draw(open.into_iter().chain([heard]).collect());
+    shows(&drawn, &["Dark S01E04", "Show older ones", "Everybody"]);
+    let open = [Message::Open(Page::Activity), Message::Tab(Tab::Statistics)];
+    let drawn = draw(open.to_vec());
+    shows(
+        &drawn,
+        &["Every day", "Hours of the week", "Picture converted"],
+    );
+}
+
+/// The kit of the desktop decides about colours, and the style sheet of the
+/// browser repeats them.
+#[test]
+fn the_browser_has_the_colours_of_the_desktop() {
+    let sheet = include_str!("../assets/console.css");
+    let kit = include_str!("../../ferrex-player-kit/src/tokens.rs");
+    let colours = kit.lines().filter_map(|line| {
+        let line = line.trim().trim_start_matches("pub ");
+        let (name, value) = line
+            .strip_prefix("const ")?
+            .split_once(": Color = color!(0x")?;
+        Some((
+            name.to_lowercase().replace('_', "-"),
+            value.strip_suffix(");")?,
+        ))
+    });
+    let colours: Vec<_> = colours.collect();
+    assert!(colours.len() > 20, "the kit writes them in another way now");
+    for (name, value) in colours {
+        let line = format!("--{name}: #{value};");
+        assert!(sheet.contains(&line), "the style sheet lacks {line}");
+    }
+}
+
+/// A console that works in the trial has to work with the rules that the
+/// server sends along.
+#[test]
+fn the_trial_is_as_strict_as_the_server() {
+    let policy = |source: &str| {
+        let from = source.find("default-src").unwrap();
+        let last = "frame-ancestors 'none'";
+        let to = source.find(last).unwrap() + last.len();
+        let plain = source[from..to].replace(['"', '\\'], " ");
+        plain.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let server = include_str!("../../ferrex-server/src/infra/web.rs");
+    assert_eq!(policy(include_str!("../trial.py")), policy(server));
+}

@@ -1,0 +1,139 @@
+//! The desk in this browser, and what it asks the browser to do.
+
+use crate::{frame::ANSWER, pages::settings, seam::Panes, sign_in::State, web};
+use dioxus::{core::spawn_forever, prelude::*};
+use ferrex_console::{
+    ask::{Request, done},
+    browser::{Person, SESSION},
+    desk::{Desk, Effect, Message, Place},
+    page::Page,
+};
+
+/// Everything that is drawn. It lives as long as the page, so that an answer
+/// always finds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bench {
+    /// Who is here.
+    pub state: Signal<State>,
+    /// What the server told, and what is open.
+    pub desk: Signal<Desk>,
+    /// How large the panes are in this browser.
+    pub panes: Signal<Panes>,
+    /// Whether the log is open below every page.
+    pub log: Signal<bool>,
+}
+
+impl Bench {
+    /// What this browser remembers, and nobody signed in yet.
+    pub fn new() -> Self {
+        Self {
+            state: Signal::new(State::Unknown),
+            desk: Signal::new(Desk::default()),
+            panes: Signal::new(Panes::recall()),
+            log: Signal::new(web::recall("log").is_some()),
+        }
+    }
+
+    /// Asks who is signed in here.
+    pub async fn look(self) {
+        self.welcome(crate::sign_in::look().await);
+    }
+
+    /// Somebody came or went. Everybody gets a desk of their own.
+    pub fn welcome(mut self, state: State) {
+        if let State::In(Person { name, .. }) = &state {
+            let person = name.clone();
+            let mut desk = Desk::new(Place {
+                server: web::host(),
+                person,
+            });
+            desk.console.open_log(*self.log.peek());
+            self.desk.set(desk);
+            self.act(Message::Tick(web::now()));
+            self.follow();
+        }
+        self.state.set(state);
+    }
+
+    /// Opens the page that the address names.
+    pub fn follow(self) {
+        let wanted = Page::named(&web::place());
+        let open = self.desk.peek().page();
+        if let Some(page) = wanted.filter(|page| *page != open) {
+            self.act(Message::Open(page));
+        }
+    }
+
+    /// The open page, and whether a question waits on it.
+    fn open(self) -> (Page, bool) {
+        let desk = self.desk.peek();
+        (desk.page(), desk.question.is_some())
+    }
+
+    /// Something happened.
+    pub fn act(mut self, message: Message) {
+        let (before, asked) = self.open();
+        let effects = self.desk.write().update(message);
+        let (page, asks) = self.open();
+        if page != before {
+            web::go(page.name());
+        }
+        // Whoever answers a question goes on where they were.
+        if asks && !asked {
+            spawn_forever(web::lend(ANSWER));
+        } else if asked && !asks {
+            spawn_forever(web::give_back(ANSWER));
+        }
+        for effect in effects {
+            self.carry_out(effect);
+        }
+    }
+
+    fn carry_out(self, effect: Effect) {
+        match effect {
+            // Whoever pressed the button may be gone before the answer comes.
+            Effect::Ask(request) => {
+                spawn_forever(self.ask(request));
+            }
+            Effect::Save(file) => web::download(&file.path, &file.name),
+            Effect::Copy(text) => {
+                spawn_forever(async move { web::copy(&text).await });
+            }
+            Effect::Show(key) => {
+                spawn_forever(web::lead_into(settings::place(&key)));
+            }
+            // The page asks for its pictures itself, and there is nowhere
+            // else to go.
+            Effect::Picture(_) | Effect::Leave => {}
+        }
+    }
+
+    async fn ask(mut self, request: Request) {
+        let answer = web::ask(&request).await;
+        if matches!(answer, Ok((401, _))) {
+            self.state.set(State::Out);
+            return;
+        }
+        self.act(Message::Answered(request.ask, answer));
+    }
+
+    /// Signs out of this browser.
+    pub async fn leave(self) {
+        let answer = web::fetch("DELETE", SESSION, None).await;
+        if answer.is_some_and(|answer| done(Ok(answer)).is_ok()) {
+            self.welcome(State::Out);
+        }
+    }
+
+    /// Opens or closes the log below every page.
+    pub fn flip_log(mut self) {
+        let open = !*self.log.peek();
+        self.log.set(open);
+        self.desk.write().console.open_log(open);
+        if open {
+            web::remember("log", "open");
+        } else {
+            web::forget("log");
+        }
+    }
+}

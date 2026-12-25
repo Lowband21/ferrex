@@ -731,6 +731,12 @@
           # What the server converts films with; `ferrexctl hardware` tries the same.
           ferrexFfmpeg = pkgs.callPackage ./nix/ffmpeg.nix { };
 
+          # The server's console for browsers.
+          ferrexWeb = import ./nix/web.nix {
+            inherit pkgs craneLib;
+            cargoArgs = cargoCommonArgs;
+          };
+
           # The server binary carries no revision, so it is identical across landings that do not
           # change its sources; this wrapper adds the release identity /health reports.
           releaseWrapped = bin: name:
@@ -741,6 +747,7 @@
               mkdir -p "$out/bin"
               makeWrapper "${bin}/bin/ferrex-server" "$out/bin/ferrex-server" \
                 --prefix PATH : ${ferrexFfmpeg}/bin \
+                --set-default FERREX_WEB_DIR ${ferrexWeb} \
                 --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
                 --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             '';
@@ -1108,6 +1115,8 @@
             releaseWrapped ferrexServerDiagnosticsBin "ferrex-server-discovery-diagnostics";
           ferrex-server = releaseWrapped ferrexServerBin "ferrex-server";
           ferrex-server-unwrapped = ferrexServerBin;
+          ferrex-web = ferrexWeb;
+          ferrex-web-trial = ferrexWeb.trial;
           ferrexctl =
             pkgs.runCommand "ferrexctl-${workspaceVersion}" {
               nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -1293,6 +1302,10 @@
               pkg-config
               llvmPackages.clang
               mold
+              # The server console for browsers (nix/web.nix).
+              wasm-bindgen-cli_0_2_117
+              binaryen
+              brotli
               just
               # Node includes Corepack; docs/package.json pins the pnpm version.
               nodejs_24

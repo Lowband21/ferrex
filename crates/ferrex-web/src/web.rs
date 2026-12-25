@@ -1,0 +1,307 @@
+//! What only a browser can do: ask the server, know the time and remember
+//! something on this device.
+
+use ferrex_console::{
+    ask::{Answer, Request, Trouble},
+    browser::{GO_ON, OURS},
+    clock::Clock,
+};
+use js_sys::{Date, Promise};
+use std::cell::RefCell;
+use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    AddEventListenerOptions, Element, HtmlAnchorElement, HtmlElement,
+    HtmlTextAreaElement, KeyboardEvent, RequestCredentials, RequestInit,
+    Response, Storage, VisibilityState,
+};
+
+/// The time, and how far this place is ahead of UTC.
+pub fn now() -> Clock {
+    let date = Date::new_0();
+    Clock::new(date.get_time() as i64, -(date.get_timezone_offset() as i32))
+}
+
+/// Waits for some milliseconds.
+pub async fn sleep(milliseconds: i32) {
+    let later = Promise::new(&mut |done, _| {
+        if let Some(window) = web_sys::window() {
+            let _ = window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    &done,
+                    milliseconds,
+                );
+        }
+    });
+    let _ = JsFuture::from(later).await;
+}
+
+/// Waits until the address changes, as when somebody goes back.
+pub async fn moved() {
+    let next = Promise::new(&mut |done, _| {
+        let once = AddEventListenerOptions::new();
+        once.set_once(true);
+        if let Some(window) = web_sys::window() {
+            let _ = window
+                .add_event_listener_with_callback_and_add_event_listener_options(
+                    "hashchange",
+                    &done,
+                    &once,
+                );
+        }
+    });
+    let _ = JsFuture::from(next).await;
+}
+
+/// Whether somebody can see the page. If not, nothing has to be asked.
+pub fn is_visible() -> bool {
+    let document = web_sys::window().and_then(|window| window.document());
+    document.is_none_or(|document| {
+        document.visibility_state() == VisibilityState::Visible
+    })
+}
+
+/// The address of the server, as people know it.
+pub fn host() -> String {
+    let host = web_sys::window().map(|window| window.location().hostname());
+    host.and_then(Result::ok).unwrap_or_default()
+}
+
+/// The part of the address after `#`, which names a page.
+pub fn place() -> String {
+    let hash = web_sys::window().map(|window| window.location().hash());
+    let hash = hash.and_then(Result::ok).unwrap_or_default();
+    hash.trim_start_matches('#').to_owned()
+}
+
+/// Writes the name of a page into the address.
+pub fn go(place: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().set_hash(place);
+    }
+}
+
+fn storage() -> Option<Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+/// Something that this browser remembers.
+pub fn recall(name: &str) -> Option<String> {
+    storage()?.get_item(&format!("ferrex.{name}")).ok()?
+}
+
+/// Remembers something in this browser.
+pub fn remember(name: &str, value: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(&format!("ferrex.{name}"), value);
+    }
+}
+
+/// Sends a request and waits for the answer. If the sign-in has run out, it
+/// goes on with it first.
+pub async fn ask(request: &Request) -> Answer {
+    let once = async || {
+        let body = request.body.as_deref();
+        fetch(request.method.name(), &request.path, body).await
+    };
+    let (status, body) = once().await.ok_or_else(Trouble::unreachable)?;
+    if status != 401 || !renew().await {
+        return Ok((status, body));
+    }
+    once().await.ok_or_else(Trouble::unreachable)
+}
+
+/// Sends one request with the cookies of this server.
+pub async fn fetch(
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Option<(u16, String)> {
+    let init = RequestInit::new();
+    init.set_method(method);
+    init.set_credentials(RequestCredentials::SameOrigin);
+    let headers = web_sys::Headers::new().ok()?;
+    headers.set(OURS, "1").ok()?;
+    headers.set("accept", "application/json").ok()?;
+    if let Some(body) = body {
+        headers.set("content-type", "application/json").ok()?;
+        init.set_body(&JsValue::from_str(body));
+    }
+    init.set_headers(&headers);
+    let window = web_sys::window()?;
+    let answer = window.fetch_with_str_and_init(path, &init);
+    let answer: Response =
+        JsFuture::from(answer).await.ok()?.dyn_into().ok()?;
+    let status = answer.status();
+    let text = JsFuture::from(answer.text().ok()?).await.ok()?;
+    Some((status, text.as_string()?))
+}
+
+/// Goes on with a sign-in that has run out. Several requests may do so at the
+/// same moment, and the server gives all of them the same.
+async fn renew() -> bool {
+    matches!(fetch("POST", GO_ON, None).await, Some((200, _)))
+}
+
+/// Saves a file that the server makes. The browser asks for it itself, so it
+/// may be larger than the memory.
+pub fn download(path: &str, name: &str) {
+    let click = || -> Option<()> {
+        let document = web_sys::window()?.document()?;
+        let link = document.create_element("a").ok()?;
+        let link: HtmlAnchorElement = link.dyn_into().ok()?;
+        link.set_href(path);
+        link.set_download(name);
+        document.body()?.append_child(&link).ok()?;
+        link.click();
+        link.remove();
+        Some(())
+    };
+    click();
+}
+
+/// Puts text on the clipboard.
+pub async fn copy(text: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    // Over plain HTTP a browser has no clipboard for pages, but still knows
+    // the older way.
+    if window.is_secure_context() {
+        let written = window.navigator().clipboard().write_text(text);
+        if JsFuture::from(written).await.is_ok() {
+            return;
+        }
+    }
+    let older = || -> Option<()> {
+        let document = window.document()?;
+        let field = document.create_element("textarea").ok()?;
+        let field: HtmlTextAreaElement = field.dyn_into().ok()?;
+        field.set_value(text);
+        field.set_class_name("unseen");
+        document.body()?.append_child(&field).ok()?;
+        field.select();
+        let command = js_sys::Reflect::get(&document, &"execCommand".into());
+        let command: js_sys::Function = command.ok()?.dyn_into().ok()?;
+        let _ = command.call1(&document, &"copy".into());
+        field.remove();
+        Some(())
+    };
+    older();
+}
+
+/// Ctrl K leads to the search from everywhere on the page. A browser would
+/// open its own otherwise.
+pub fn listen_for_search() {
+    let pressed = |event: KeyboardEvent| {
+        let held = event.ctrl_key() || event.meta_key();
+        if held && event.key().eq_ignore_ascii_case("k") {
+            event.prevent_default();
+            focus("search");
+        }
+    };
+    let listener = Closure::<dyn Fn(KeyboardEvent)>::new(pressed);
+    if let Some(window) = web_sys::window() {
+        let _ = window.add_event_listener_with_callback(
+            "keydown",
+            listener.as_ref().unchecked_ref(),
+        );
+    }
+    // It listens for as long as the page is there.
+    listener.forget();
+}
+
+fn find(id: &str) -> Option<HtmlElement> {
+    let document = web_sys::window()?.document()?;
+    document.get_element_by_id(id)?.dyn_into().ok()
+}
+
+/// Waits until something is drawn or gone, which happens a little after what
+/// led to it.
+async fn until(is_so: impl Fn() -> bool) {
+    for _ in 0..40 {
+        if is_so() {
+            break;
+        }
+        sleep(25).await;
+    }
+}
+
+/// Sends the keyboard to a control. What stands in a field is selected, so
+/// that typing replaces it.
+pub fn focus(id: &str) {
+    if let Some(control) = find(id) {
+        hold(&control);
+    }
+}
+
+fn hold(control: &HtmlElement) {
+    let _ = control.focus();
+    if let Some(field) = control.dyn_ref::<web_sys::HtmlInputElement>() {
+        field.select();
+    }
+}
+
+/// Leads the keyboard to what can be changed in a row, once it is drawn. The
+/// browser brings it into view.
+pub async fn lead_into(row: String) {
+    until(|| find(&row).is_some()).await;
+    let control = || -> Option<HtmlElement> {
+        let row = find(&row)?;
+        let control = row.query_selector(".control :enabled").ok()?;
+        let control = control.or(row.query_selector(":enabled").ok()?);
+        control?.dyn_into().ok()
+    };
+    if let Some(control) = control() {
+        hold(&control);
+    }
+}
+
+thread_local! {
+    /// What had the keyboard before something else borrowed it.
+    static HOLDER: RefCell<Option<HtmlElement>> = const { RefCell::new(None) };
+}
+
+/// Lends the keyboard to a control that is about to be drawn.
+pub fn lend(id: &'static str) -> impl Future<Output = ()> {
+    let document = web_sys::window().and_then(|window| window.document());
+    let holder = document.and_then(|document| document.active_element());
+    HOLDER.set(holder.and_then(|holder| holder.dyn_into().ok()));
+    async move {
+        until(|| find(id).is_some()).await;
+        focus(id);
+    }
+}
+
+/// Gives it back once that control is gone.
+pub async fn give_back(id: &'static str) {
+    until(|| find(id).is_none()).await;
+    if let Some(holder) = HOLDER.take() {
+        let _ = holder.focus();
+    }
+}
+
+/// What an event is about: the nearest element around the pointer that fits.
+pub fn element(event: &web_sys::Event, wanted: &str) -> Option<Element> {
+    let target = event.target()?.dyn_into::<Element>().ok()?;
+    target.closest(wanted).ok()?
+}
+
+/// Where the pointer is in such an element, from 0 on its left to 1.
+pub fn share(
+    event: &dioxus::events::PointerEvent,
+    wanted: &str,
+) -> Option<f64> {
+    use dioxus::web::WebEventExt;
+    let event = event.as_web_event();
+    let around = element(&event, wanted)?.get_bounding_client_rect();
+    let x = f64::from(event.client_x()) - around.left();
+    (around.width() > 0.0).then(|| (x / around.width()).clamp(0.0, 1.0))
+}
+
+/// Forgets something that this browser remembered.
+pub fn forget(name: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(&format!("ferrex.{name}"));
+    }
+}

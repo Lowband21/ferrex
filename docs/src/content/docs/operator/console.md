@@ -1,0 +1,74 @@
+---
+title: "The console"
+description: "Look after a Ferrex server from the desktop app or a browser: what each page is for, how settings are changed, and what to do when something needs you."
+sidebar:
+  order: 2
+---
+
+The console is where you look after a server: what it is doing, what it needs, and every setting. It is the same in the desktop app and in a browser.
+
+- **Desktop.** Open your settings and choose **Server console**.
+- **Browser.** Open the server's address, such as `http://nas:3000`, and sign in.
+
+On a phone the browser version fits too. Rarely used pages are easier on a larger screen.
+
+## Pages
+
+| Page | What it is for |
+| --- | --- |
+| Overview | Who is watching, what the machine is doing, how full the disks are, what the server did in the last 24 hours, and what needs you. |
+| Activity | Every stream with the reason it is converted, and a way to stop it. What was watched, and what it adds up to. |
+| Jobs | What runs in the background, what failed and why, and what happens every day. |
+| Log | What the server wrote down, as it happens. **Report** saves a text file for someone who helps you. It has no passwords or keys in it. |
+| Libraries | What each library holds, its folders and the disks under them, and its scans: start, pause or stop one. Add a library, or change how it is kept up to date. |
+| Playback, Metadata, Network | The settings of each area, and for Playback also the hardware and how your library plays on each device. |
+| People | Accounts, what they may do and see, and their devices. |
+| Backups | When they are made, what is in them, and the way back. See [Backups](/operator/backups/). |
+| All settings | Every setting, by section. |
+
+Press `Ctrl K` and type a word to find a setting or a page. The lines between two panes can be dragged, and a double-click puts them back. Each device remembers its own.
+
+## A new server
+
+As long as there is no library, the Overview leads through the first steps:
+
+1. **An account.** You have created it when you see the console.
+2. **Titles and artwork.** Films and series get their titles, artwork and cast from [The Movie Database](https://www.themoviedb.org). Create a free account there, copy the API key from its settings, and add it here. The server tries it at once and says if it is refused.
+3. **Films and series.** Choose the folders they are in. Folders are chosen among those that the server can see, so one that is missing in the list is not mounted or may not be read by the server. Ferrex only reads the files.
+
+Give films and series a library each. The names of folders and files decide how well titles are found: `Dune (2021)/Dune (2021).mkv`, and `Dark (2017)/Season 1/Dark S01E01.mkv`.
+
+## Libraries
+
+**Notice new files at once** relies on the system telling Ferrex about them. That works for disks in the server and for many network shares. **Scan regularly** finds the rest, and files that are gone.
+
+**Stop** ends a scan where it is. What it has found so far stays. **Pause** keeps its place, also when the server restarts.
+
+**Start over** forgets everything Ferrex knows about the files of a library and scans it from the start. **Delete** forgets the library. Neither touches a file.
+
+## Change a setting
+
+A change waits at the bottom of the page until you press **Apply**, so you can make several and see what they do first. Beside each setting stands where its value comes from:
+
+| Mark | Meaning |
+| --- | --- |
+| Default | Nobody chose anything. |
+| From NixOS | The system around the server declares it. You can still change it here. |
+| Set here | Somebody chose it in the console. It survives updates and a lost database. |
+| Locked | It cannot be changed here: an environment variable or `services.ferrex.locked` holds it. |
+
+Choose the name of a setting to see every value that could count, who changed it before, and how to write the same into a flake or a container. **Undo** takes back the latest change. **Return to** goes back to what the system or Ferrex would use.
+
+The files behind it are described in [Settings](/operator/settings/).
+
+## When something needs you
+
+The Overview and the sign at the top show what does not go away by itself: a folder that does not answer, a key that is refused, a disk that fills up, a backup that failed, a film that could not be converted. Each says since when, what it means and what to do. It disappears once it is solved. **Check again** looks at once.
+
+If the server itself does not answer, the page says so and keeps showing what it knew last.
+
+## Who may open it
+
+Administrators, and accounts whose role lets them look after a part of the server: its settings, its log and jobs, its libraries or its people. They see the pages that their role allows.
+
+A browser stays signed in for 30 days after its last visit. **Sign out** ends that for this browser, and **People** for any device.
