@@ -120,6 +120,7 @@ fn filters<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
     surface(Paint::none(), line)
+        .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
         .edge(Side::Bottom, tone::SEAM)

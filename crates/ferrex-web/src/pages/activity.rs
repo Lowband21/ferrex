@@ -138,6 +138,7 @@ fn history(bench: Bench) -> Element {
                 columns: HISTORY.to_vec(),
                 count,
                 height: 36.0,
+                measured: true,
                 cells: move |row| cells(bench, row),
             }
         }

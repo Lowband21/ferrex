@@ -49,6 +49,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
     let filters = surface(Paint::none(), filters)
+        .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
         .edge(Side::Bottom, tone::SEAM);
@@ -112,6 +113,7 @@ fn list<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .iter()
         .position(|one| desk.is_subject(&Subject::Change(one.id)));
     table(kit, "changes:all", columns, all.len(), cells)
+        .measured()
         .row_height(36.0)
         .selected(chosen)
         .on_select(|at| Message::Look(Subject::Change(all[at].id)))

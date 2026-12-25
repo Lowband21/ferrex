@@ -1,7 +1,7 @@
 //! A square surface around some content, and the frame it is laid out in.
 
 use crate::paint::{Edges, Paint, Side};
-use crate::tokens::tone;
+use crate::tokens::{Kit, space, tone};
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
@@ -19,6 +19,8 @@ pub(crate) struct Frame {
     pub height: Length,
     pub narrowest: f32,
     pub lowest: f32,
+    /// The most room that the content gets from left to right.
+    pub measure: f32,
     pub padding: Padding,
     pub across: Alignment,
     pub down: Alignment,
@@ -31,6 +33,7 @@ impl Default for Frame {
             height: Length::Shrink,
             narrowest: 0.0,
             lowest: 0.0,
+            measure: f32::INFINITY,
             padding: Padding::ZERO,
             across: Alignment::Start,
             down: Alignment::Start,
@@ -53,7 +56,7 @@ impl Frame {
             self.width,
             self.height,
             self.padding,
-            |limits| content(&limits.loose()),
+            |limits| content(&limits.loose().max_width(self.measure)),
             |node, size| node.align(self.across, self.down, size),
         )
     }
@@ -136,6 +139,14 @@ impl<Message> Surface<'_, Message> {
     #[must_use]
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.frame.padding = padding.into();
+        self
+    }
+
+    /// Keeps its content narrow enough to read, see [`space::MEASURE`]. The
+    /// surface itself still takes all its width.
+    #[must_use]
+    pub fn measured(mut self, kit: &Kit) -> Self {
+        self.frame.measure = kit.px(space::MEASURE);
         self
     }
 

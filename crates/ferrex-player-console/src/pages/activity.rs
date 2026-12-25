@@ -168,6 +168,7 @@ fn history<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
     let filters = surface(Paint::none(), filters)
+        .measured(kit)
         .padding(kit.pad(space::GAP, space::EDGE))
         .width(Length::Fill)
         .edge(Side::Bottom, tone::SEAM);
@@ -201,6 +202,7 @@ fn history<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
             ]
         };
         table(kit, "history:viewings", columns, all.len(), cells)
+            .measured()
             .row_height(36.0)
             .into()
     } else if viewing.is_waiting() {
@@ -284,6 +286,7 @@ fn statistics<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Message> {
         ranks,
     ];
     let content = surface(Paint::none(), content)
+        .measured(kit)
         .padding(kit.pad(0.0, space::EDGE))
         .width(Length::Fill);
     scroll(kit, column![head.trail(spans), content]).into()

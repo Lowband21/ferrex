@@ -84,7 +84,7 @@ fn work<'a>(kit: &Kit, one: &'a Work) -> Element<'a, Message> {
         .extend(one.numbers().map(|(name, count)| number(name, count)))
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    ruled(kit, line).height(56.0).into()
+    ruled(kit, line).measured().height(56.0).into()
 }
 
 fn failure<'a>(
@@ -126,7 +126,7 @@ fn regular<'a>(
         ))
         .spacing(kit.px(space::GAP))
         .align_y(Alignment::Center);
-    ruled(kit, line).height(62.0).into()
+    ruled(kit, line).measured().height(62.0).into()
 }
 
 fn explained<'a>(

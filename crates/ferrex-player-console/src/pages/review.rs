@@ -31,6 +31,8 @@ const GROUPS: Seam = Seam::units("review.groups", 228.0).min(80.0).rest(120.0);
 const NAMES: f32 = 122.0;
 /// The least width in which a title can be read beside others.
 const TITLE: f32 = 150.0;
+/// How wide they get where there is more room than that.
+const WIDEST: f32 = 320.0;
 /// The posters with the names below them.
 const HEAD: f32 = 280.0;
 
@@ -276,6 +278,15 @@ fn compared<'a>(
             .push(names(kit, &lines))
             .push(own(kit, &case.file, &lines))
             .extend(columns);
+        let titles = (1 + beside.len()) as f32;
+        let widest = kit.px(NAMES + WIDEST * titles);
+        let columns =
+            surface(Paint::none(), columns).width(widest.min(size.width));
+        let columns = if widest < size.width {
+            columns.edge(Side::Right, tone::SEAM)
+        } else {
+            columns
+        };
         let more = others.into_iter().map(|title| other(desk, kit, title));
         let content = Column::new()
             .push(columns)
@@ -472,6 +483,7 @@ fn search<'a>(desk: &'a Window, kit: &Kit) -> Element<'a, Do> {
         .spacing(kit.px(10.0))
         .align_y(Alignment::Center);
     surface(Paint::none(), line)
+        .measured(kit)
         .width(Length::Fill)
         .padding(kit.pad(14.0, space::EDGE))
         .edge(Side::Top, tone::SEAM)
@@ -538,7 +550,7 @@ fn together<'a>(desk: &'a Window, kit: &Kit, picked: usize) -> Element<'a, Do> {
             )
             .spacing(kit.px(14.0))
             .align_y(Alignment::Center);
-        ruled(kit, line).height(62.0).into()
+        ruled(kit, line).measured().height(62.0).into()
     });
     let rows = scroll(kit, Column::with_children(rows));
     let rows = surface(Paint::fill(tone::PANEL), rows)

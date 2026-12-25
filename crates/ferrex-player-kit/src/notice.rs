@@ -156,6 +156,7 @@ impl<'a, Message: Clone + 'static> From<Attention<'a, Message>>
         };
         let mark = Mark::new(Side::Left, kit.px(3.0), kit.ink(Ink::Attention));
         surface(Paint::fill(tone::WARM).mark(Some(mark)), line)
+            .measured(&kit)
             .width(Length::Fill)
             .padding(Padding::ZERO.top(1.0))
             .edge(Side::Top, tone::WARM_SEAM)

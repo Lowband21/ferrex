@@ -75,6 +75,10 @@ pub mod space {
     pub const EDGE: f32 = 18.0;
     /// Around what stands on its own, and between blocks.
     pub const WIDE: f32 = 24.0;
+    /// The widest that the content of a row gets. In a larger window the row
+    /// goes on to the edge of its panel, but its two ends stay close enough
+    /// to be read as one.
+    pub const MEASURE: f32 = 1200.0;
 }
 
 /// Type sizes, largest first.

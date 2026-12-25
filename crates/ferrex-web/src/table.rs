@@ -59,12 +59,14 @@ fn widths(
 /// How many rows are drawn above and below what can be seen.
 const SPARE: usize = 12;
 
-/// Rows of one height. `cells` draws the cells of a row.
+/// Rows of one height. `cells` draws the cells of a row. With `measured` they
+/// stay narrow enough to read in a very wide window.
 #[component]
 pub fn Table(
     columns: Vec<Column>,
     count: usize,
     height: f64,
+    #[props(default)] measured: bool,
     chosen: Option<usize>,
     cells: Callback<usize, Element>,
     onchoose: Option<EventHandler<usize>>,
@@ -83,6 +85,7 @@ pub fn Table(
     rsx! {
         div {
             class: "table",
+            class: if measured { "measured" },
             role: "table",
             "aria-rowcount": "{count}",
             onscroll: move |event| {

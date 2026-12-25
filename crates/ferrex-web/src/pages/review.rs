@@ -24,6 +24,8 @@ const GROUPS: Seam = pixels("review.groups", 225.0, 81.0, 420.0);
 /// The names of what is compared, and the least that a title needs.
 const NAMES: usize = 122;
 const TITLE: usize = 150;
+/// How wide they get where there is more room than that.
+const WIDEST: usize = 320;
 
 pub fn view(bench: Bench) -> Parts {
     let desk = bench.desk.read();
@@ -204,7 +206,8 @@ fn compared(bench: Bench, case: &Case) -> Element {
     // What is damaged or without its artwork has the right title already.
     let asks = !matches!(case.item.group, Group::Unreadable | Group::Details)
         && desk.may(&Message::FindTitle);
-    let width = NAMES + TITLE * (titles.len() + 1);
+    let least = NAMES + TITLE * (titles.len() + 1);
+    let most = NAMES + WIDEST * (titles.len() + 1);
     let heads = titles.iter().map(|title| head(bench, title));
     let lines = case.lines(titles.iter());
     let lines = lines.iter().map(|line| {
@@ -251,7 +254,7 @@ fn compared(bench: Bench, case: &Case) -> Element {
         {statement(&case.item.why, case.hint.as_deref(), None)}
         div { class: "scroll compared",
             div { class: "across",
-                table { min_width: "{width}px",
+                table { min_width: "{least}px", max_width: "{most}px",
                     thead {
                         tr {
                             td {}

@@ -326,8 +326,8 @@ fn what_was_watched_is_listed_and_drawn() {
     );
 }
 
-/// The kit of the desktop decides about colours, and the style sheet of the
-/// browser repeats them.
+/// The kit of the desktop decides about colours and the width of a row, and
+/// the style sheet of the browser repeats them.
 #[test]
 fn the_browser_has_the_colours_of_the_desktop() {
     let sheet = include_str!("../assets/console.css");
@@ -348,6 +348,9 @@ fn the_browser_has_the_colours_of_the_desktop() {
         let line = format!("--{name}: #{value};");
         assert!(sheet.contains(&line), "the style sheet lacks {line}");
     }
+    let measure = kit.split_once("MEASURE: f32 = ").unwrap().1;
+    let measure = measure.split_once(".0;").unwrap().0;
+    assert!(sheet.contains(&format!("--measure: {measure}px;")));
 }
 
 /// A console that works in the trial has to work with the rules that the

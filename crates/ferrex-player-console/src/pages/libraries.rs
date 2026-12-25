@@ -143,6 +143,7 @@ fn shelf<'a>(
         .align_y(Alignment::Center);
     let share = one.scan.as_ref().and_then(|scan| scan.share());
     ruled(kit, content)
+        .measured()
         .height(SHELF)
         .selected(selected)
         .progress(share)
@@ -215,6 +216,7 @@ fn disk<'a>(kit: &Kit, all: &'a Libraries, at: usize) -> Element<'a, Message> {
         .push(names)
         .spacing(kit.px(space::GAP));
     surface(Paint::none(), words)
+        .measured(kit)
         .padding(kit.pad(space::EDGE, space::EDGE))
         .width(Length::Fill)
         .edge(Side::Bottom, tone::SEAM)

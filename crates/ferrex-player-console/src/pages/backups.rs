@@ -51,6 +51,7 @@ pub(super) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         ]
         .spacing(kit.px(space::SMALL));
         let words = surface(Paint::none(), words)
+            .measured(kit)
             .padding(kit.pad(space::GAP, space::EDGE))
             .width(Length::Fill);
         all = all.push(words);

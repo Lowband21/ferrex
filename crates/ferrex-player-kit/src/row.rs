@@ -25,6 +25,7 @@ pub fn ruled<'a, Message: 'a>(
         content: content.into(),
         height: height::ROW,
         fills: false,
+        measured: false,
         padding: None,
         selected: false,
         line: Some(tone::SEAM),
@@ -41,6 +42,7 @@ pub struct Ruled<'a, Message> {
     content: Element<'a, Message>,
     height: f32,
     fills: bool,
+    measured: bool,
     padding: Option<Padding>,
     selected: bool,
     line: Option<iced::Color>,
@@ -67,6 +69,16 @@ impl<Message> Ruled<'_, Message> {
     pub fn fill(self) -> Self {
         Self {
             fills: true,
+            ..self
+        }
+    }
+
+    /// Keeps its content narrow enough to read, see [`space::MEASURE`]. For
+    /// rows that go across a page.
+    #[must_use]
+    pub fn measured(self) -> Self {
+        Self {
+            measured: true,
             ..self
         }
     }
@@ -173,13 +185,17 @@ impl<'a, Message: Clone + 'static> From<Ruled<'a, Message>>
             Length::Shrink
         };
         let Some(message) = row.on_press else {
-            return surface(paint(Status::default()), row.content)
+            let surface = surface(paint(Status::default()), row.content)
                 .padding(padding)
                 .width(Length::Fill)
                 .height(height)
                 .at_least(least)
-                .align_y(Alignment::Center)
-                .into();
+                .align_y(Alignment::Center);
+            return if row.measured {
+                surface.measured(&kit).into()
+            } else {
+                surface.into()
+            };
         };
         let press = press(&kit, row.content, paint)
             .padding(padding)
@@ -187,6 +203,11 @@ impl<'a, Message: Clone + 'static> From<Ruled<'a, Message>>
             .height(height)
             .at_least(least)
             .on_press(message);
+        let press = if row.measured {
+            press.measured()
+        } else {
+            press
+        };
         match row.id {
             Some(id) => press.id(id).into(),
             None => press.into(),
@@ -352,6 +373,7 @@ impl<'a, Message: Clone + 'static> From<Entry<'a, Message>>
             .spacing(kit.px(14.0))
             .align_y(Alignment::Center);
         let row = ruled(&kit, content)
+            .measured()
             .height(entry.height)
             .selected(entry.selected)
             .progress(entry.progress)

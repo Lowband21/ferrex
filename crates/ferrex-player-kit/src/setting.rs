@@ -227,11 +227,13 @@ impl<'a, Message: Clone + 'static> From<Setting<'a, Message>>
         };
         let Some(message) = setting.on_press else {
             return surface(paint(Status::default()), cells)
+                .measured(&kit)
                 .padding(padding)
                 .width(Length::Fill)
                 .into();
         };
         let row = press(&kit, cells, paint)
+            .measured()
             .padding(padding)
             .width(Length::Fill)
             .on_press(message);

@@ -3,7 +3,7 @@
 use crate::keyboard::NativeAction;
 use crate::paint::{self, Paint, Side, strip};
 use crate::surface::Frame;
-use crate::tokens::Kit;
+use crate::tokens::{Kit, space};
 use iced::advanced::widget::{Id, Operation, Tree, operation, tree};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
@@ -177,6 +177,14 @@ impl<Message> Press<'_, Message> {
     #[must_use]
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.frame.padding = padding.into();
+        self
+    }
+
+    /// Keeps its content narrow enough to read, see [`space::MEASURE`]. All
+    /// of its width can still be pressed.
+    #[must_use]
+    pub fn measured(mut self) -> Self {
+        self.frame.measure = self.kit.px(space::MEASURE);
         self
     }
 

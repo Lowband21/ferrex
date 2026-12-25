@@ -75,6 +75,7 @@ fn list(bench: Bench) -> Element {
                 columns: COLUMNS.to_vec(),
                 count,
                 height: 36.0,
+                measured: true,
                 chosen,
                 cells: move |row| cells(bench, row),
                 onchoose: move |row: usize| {

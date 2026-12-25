@@ -130,6 +130,7 @@ pub fn table<'a, Message: Clone + 'static>(
         on_open: None,
         on_sort: None,
         row: height::ROW,
+        measured: false,
         head: Vec::new(),
         body: Vec::new(),
     }
@@ -152,6 +153,7 @@ pub struct Table<'a, Message> {
     on_open: Option<Box<dyn Fn(usize) -> Message + 'a>>,
     on_sort: Option<Box<dyn Fn(&'static str) -> Message + 'a>>,
     row: f32,
+    measured: bool,
     head: Cells<'a, Message>,
     body: Vec<(usize, Cells<'a, Message>)>,
 }
@@ -202,6 +204,16 @@ impl<'a, Message: Clone + 'static> Table<'a, Message> {
             ..self
         }
         .written()
+    }
+
+    /// Keeps its columns narrow enough to read, see [`space::MEASURE`]. All
+    /// of its width can still be pressed.
+    #[must_use]
+    pub fn measured(self) -> Self {
+        Self {
+            measured: true,
+            ..self
+        }
     }
 
     /// The height of a row in units.
@@ -519,6 +531,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
         let edge = kit.px(space::EDGE);
         let gap = kit.px(14.0);
         let room = (size.width - 2.0 * edge).max(0.0);
+        let room = if self.measured {
+            room.min(kit.px(space::MEASURE))
+        } else {
+            room
+        };
         let places = plan(&self.columns, room, gap, kit.scale());
         let line = |cells: &mut Cells<'_, Message>,
                     tree: &mut Tree,
