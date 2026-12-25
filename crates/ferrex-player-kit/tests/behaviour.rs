@@ -555,6 +555,36 @@ fn a_selection_from_elsewhere_is_brought_into_view() {
     assert!(said.is_empty(), "the press already selected");
 }
 
+#[test]
+fn the_keyboard_scrolls_a_table_without_a_selection() {
+    let mut stage = Stage::new(500.0, 452.0);
+    let view = |count: usize| -> Element<'static, Said> {
+        let kit = kit();
+        let columns = [column("name", "Name", 100.0).grows(1)];
+        let cells = |index: usize, kit: &Kit| {
+            vec![label(kit, format!("Row {index}")).fill().into()]
+        };
+        let rows = table(&kit, "rows", columns, count, cells);
+        let below = action(&kit, "Below").on_press(Said::Inner);
+        Column::new().push(rows).push(below).into()
+    };
+    // All of a short one is there, and Tab goes past it.
+    stage.operate(view(3), focus::next::<()>());
+    assert_eq!(stage.key(view(3), Named::Enter, NONE), [Said::Inner]);
+    stage.reset(stage.size);
+    stage.operate(view(400), focus::next::<()>());
+    for (key, row) in [
+        (Named::ArrowDown, "Row 10"),
+        (Named::PageDown, "Row 19"),
+        (Named::End, "Row 399"),
+        (Named::PageUp, "Row 382"),
+        (Named::Home, "Row 0"),
+    ] {
+        assert!(stage.key(view(400), key, NONE).is_empty());
+        assert!(stage.find(view(400), row).is_some(), "{key:?}");
+    }
+}
+
 fn asking(open: bool) -> Element<'static, Said> {
     let kit = kit();
     let page = Column::new()

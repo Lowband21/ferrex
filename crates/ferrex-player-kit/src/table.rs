@@ -169,6 +169,7 @@ impl<'a, Message: Clone + 'static> Table<'a, Message> {
     }
 
     /// Hears about the row that was pressed or reached with the arrow keys.
+    /// Without this, the keys only scroll.
     #[must_use]
     pub fn on_select(self, select: impl Fn(usize) -> Message + 'a) -> Self {
         Self {
@@ -591,6 +592,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
         } = tree;
         let state = state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        // Rows that cannot be chosen still have to come into view.
+        let keyed =
+            self.on_select.is_some() || self.measure(bounds).furthest > 0.0;
         operation.container(Some(&self.id), bounds);
         operation.traverse(&mut |operation| {
             let mut lines = layout.children();
@@ -602,7 +606,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
                 renderer,
                 operation,
             );
-            if self.on_select.is_some() {
+            if keyed || state.focus != Focus::None {
                 operation.focusable(Some(&self.id), bounds, &mut state.focus);
             }
             for (((_, cells), tree), line) in
@@ -784,20 +788,27 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
                     }
                     return;
                 }
+                let row = f64::from(measure.row);
                 let page = (measure.body.height / measure.row).floor();
-                let Some(next) = led(
-                    *key,
-                    self.selected,
-                    self.count,
-                    (page as usize).max(1),
-                ) else {
+                // Without a row to choose, the keys move the upper edge.
+                let from = match self.on_select {
+                    Some(_) => self.selected,
+                    None => Some((state.offset / row).round() as usize),
+                };
+                let page = (page as usize).max(1);
+                let Some(next) = led(*key, from, self.count, page) else {
                     return;
                 };
                 shell.capture_event();
-                if self.selected != Some(next)
-                    && let Some(on_select) = &self.on_select
-                {
-                    shell.publish(on_select(next));
+                match &self.on_select {
+                    Some(on_select) if self.selected != Some(next) => {
+                        shell.publish(on_select(next));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let to = next as f64 * row;
+                        Self::scroll(state, to, &measure, shell);
+                    }
                 }
             }
             _ => {}
