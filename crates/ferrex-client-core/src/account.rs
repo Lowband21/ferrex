@@ -26,6 +26,8 @@ pub mod administration;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const SESSIONS: &str = "/api/v1/users/sessions";
+/// The name of the role that makes an administrator.
+const ADMIN: &str = "admin";
 
 /// A verified account. The server remains authoritative for every action.
 #[derive(Debug, Clone)]
@@ -45,16 +47,23 @@ pub struct ProfileInfo {
     pub display_name: String,
 }
 
-/// Only true effective permissions enable an action. The admin role alone
-/// is insufficient for an endpoint with its own permission check.
+/// What this login may do, by the same rule as the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRights {
     /// Role names for the UI.
     pub roles: Vec<String>,
     /// Effective grants, sorted and excluding explicit false overrides.
     pub granted: Vec<String>,
-    /// The login can request administration under the Android policy.
+    /// Administrators may do everything, whatever single grants say. Only
+    /// the role makes one: no set of grants does.
     pub administrator: bool,
+}
+
+impl AccountRights {
+    /// Whether this login may do what the server asks this permission for.
+    pub fn allows(&self, permission: &str) -> bool {
+        self.administrator || self.granted.iter().any(|k| k == permission)
+    }
 }
 
 /// The user's requested subtitle behavior. The final track remains a
@@ -306,16 +315,7 @@ impl AccountClient {
                 administrator: false,
             });
         }
-        let administrator = roles.iter().any(|s| s == "admin")
-            || [
-                "users:read",
-                "users:create",
-                "users:update",
-                "users:delete",
-                "users:manage_roles",
-            ]
-            .iter()
-            .all(|k| reply.permissions.get(*k) == Some(&true));
+        let administrator = roles.iter().any(|s| s == ADMIN);
         let granted = reply
             .permissions
             .into_iter()

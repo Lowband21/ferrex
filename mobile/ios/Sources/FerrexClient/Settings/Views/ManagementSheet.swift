@@ -26,8 +26,9 @@ struct ManagementSheet: View {
                     Text("The account or its access changed. Reopen settings.")
                 } else {
                     if form.busy { ProgressView("Checking with the server…") }
-                    if let message = form.message { Text(message) }
+                    if let message = form.message { Text(message).id(AccountPageNoticeAnchor.id) }
                     if form.ready && !form.finished {
+                        if let reason = form.readOnly { Text(reason) }
                         switch form.target {
                         case .user: account
                         case .library: library
@@ -37,12 +38,17 @@ struct ManagementSheet: View {
                             } else {
                                 Text("The server could not confirm access to this library.")
                             }
-                        case .security: security
+                        case .security: security.disabled(!form.allows("server:update_settings"))
                         }
                     }
                 }
             }
             .disabled(busy)
+            // A refusal leaves the form where it is, so its words have to be found.
+            .accountPageFollowsNotice(form.message.map { AccountPageNotice($0) })
+            .onChange(of: form.message) { _, message in
+                if let message { AccessibilityNotification.Announcement(message).post() }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -53,7 +59,7 @@ struct ManagementSheet: View {
                             Task { await browser.act(.back, shown: visit) }
                         }.disabled(busy)
                     } else {
-                        Button(managing || form.finished ? "Done" : "Cancel") { dismiss() }.disabled(busy)
+                        Button(managing || form.finished || form.readOnly != nil ? "Done" : "Cancel") { dismiss() }.disabled(busy)
                     }
                 }
             }
@@ -91,9 +97,9 @@ struct ManagementSheet: View {
     private var title: String {
         switch form.target {
         case .user(nil): "New account"
-        case .user: "Manage account"
+        case .user: form.readOnly == nil ? "Manage account" : "Account"
         case .library(nil): "New library"
-        case .library, .personalLibrary: "Manage library"
+        case .library, .personalLibrary: form.readOnly == nil ? "Manage library" : "Library"
         case .security: "Security"
         }
     }
@@ -122,7 +128,6 @@ struct ManagementSheet: View {
     @ViewBuilder private var account: some View {
         @Bindable var edit = form
         let creating = form.user == nil
-        let allowed = form.allows(creating ? "users:create" : "users:update")
         Section("Account") {
             if creating {
                 TextField("Username", text: $edit.username).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -135,35 +140,49 @@ struct ManagementSheet: View {
             TextField("Avatar URL", text: optionalString($edit.details.avatarUrl))
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
             Toggle("Active", isOn: $edit.details.active).disabled(form.isSelf)
-            if !form.isSelf && allowed {
+            if form.setsPassword {
                 SecureField(creating ? "Password" : "New password, optional", text: $password)
                     .textContentType(.newPassword)
             }
-            if allowed {
+            if form.edits {
                 Button(creating ? "Create account" : "Save account") { confirmation = .saveUser }
                     .disabled(form.details.displayName.isEmpty || (creating && (password.isEmpty || form.username.isEmpty)))
             }
         }
-        .disabled(!allowed)
-        if !form.roles.isEmpty {
+        .disabled(!form.edits)
+        let roles = form.roles.filter { form.turnable.contains($0.id) || form.selectedRoles.contains($0.id) }
+        if !roles.isEmpty {
             Section("Roles") {
-                ForEach(form.roles, id: \.id) { role in
+                ForEach(roles, id: \.id) { role in
                     Toggle(role.name, isOn: selected(role.id, in: $edit.selectedRoles))
+                        .disabled(!form.turnable.contains(role.id))
                 }
-                if !creating { Button("Save roles") { confirmation = .saveRoles } }
+                if !creating, !form.turnable.isEmpty { Button("Save roles") { confirmation = .saveRoles } }
             }
         }
         if let access = form.access, !form.permissions.isEmpty {
             Section("Permissions") {
                 ForEach(form.permissions, id: \.name) { permission in
-                    Menu {
-                        Button("Grant") { confirmation = .permission(permission.name, true) }
-                        Button("Deny") { confirmation = .permission(permission.name, false) }
-                    } label: {
-                        LabeledContent(permission.name == "users:share_with" ? AdministrationListPage.permissionLabel(permission.name) : permission.name, value: access.granted.contains(permission.name) ? "Granted" :
-                                       (access.denied.contains(permission.name) ? "Denied" : "Not set"))
+                    let label = permission.name == "users:share_with"
+                        ? AdministrationListPage.permissionLabel(permission.name) : permission.name
+                    let row = LabeledContent(label, value: access.granted.contains(permission.name) ? "Granted" :
+                                             (access.denied.contains(permission.name) ? "Denied" : "Not set"))
+                    if form.overrides {
+                        Menu {
+                            // Nobody gives what they do not have.
+                            if form.allows(permission.name) {
+                                Button("Grant") { confirmation = .permission(permission.name, true) }
+                            }
+                            Button("Deny") { confirmation = .permission(permission.name, false) }
+                        } label: { row }
+                    } else {
+                        row
                     }
                 }
+            }
+        } else if form.isAdministrator, form.access?.administrator == true {
+            Section("Permissions") {
+                Text("An administrator may do everything. There are no permissions to allow or deny.")
             }
         }
         if form.policy != nil {
@@ -174,20 +193,30 @@ struct ManagementSheet: View {
                         Toggle(choice.settings.name, isOn: selected(choice.id, in: $edit.selectedLibraries))
                     }
                 }
-                Button("Save library access") { confirmation = .savePolicy }
+                if form.decides { Button("Save library access") { confirmation = .savePolicy } }
+            }
+            .disabled(!form.decides)
+        } else if form.hidesLibraries {
+            Section("Library access") {
+                Text("You do not see every library that this account can use. Somebody who does can change its library access.")
             }
         }
         if !form.signIns.isEmpty {
             Section("Active sign-ins") {
                 ForEach(form.signIns, id: \.id) { row in
-                    Button(role: .destructive) { confirmation = .end(row) } label: {
-                        Text("End sign-in · \(row.deviceName ?? "Unknown device") · \(row.id.suffix(6))")
+                    let device = "\(row.deviceName ?? "Unknown device") · \(row.id.suffix(6))"
+                    if form.endsSignIns {
+                        Button(role: .destructive) { confirmation = .end(row) } label: { Text("End sign-in · \(device)") }
+                    } else {
+                        Text(device)
                     }
                 }
             }
         }
-        if !creating, !form.isSelf, form.allows("users:delete") {
+        if form.deletes {
             Button("Delete account", role: .destructive) { confirmation = .removeUser }
+        } else if form.isAdministrator, !form.isSelf, form.access?.administrator == true {
+            Text("To delete this account, take the administrator role away from it first.")
         }
     }
 
@@ -307,20 +336,32 @@ struct ManagementSheet: View {
             passwordRules("User passwords", settings.userPasswordPolicy)
             let pin = settings.pinPolicy
             Section("Numeric PINs") {
-                Stepper("Minimum digits · \(pin.wrappedValue.minLength)", value: pin.minLength, in: 4...16)
-                Stepper("Maximum digits · \(pin.wrappedValue.maxLength)", value: pin.maxLength, in: 4...16)
+                number("Minimum digits", pin.minLength, in: 4...16)
+                number("Maximum digits", pin.maxLength, in: 4...16)
                 Toggle("Reject repeated digits", isOn: pin.rejectRepeatedDigits)
-                Stepper("Maximum repeats · \(pin.wrappedValue.maxConsecutiveIdentical)", value: pin.maxConsecutiveIdentical, in: 1...15)
+                number("Maximum repeats", pin.maxConsecutiveIdentical, in: 1...15)
                 Toggle("Reject sequential digits", isOn: pin.rejectSequentialDigits)
             }
             let trust = settings.deviceTrustPolicy
             Section("Device trust") {
                 Toggle("Remember by default", isOn: trust.rememberDeviceDefault)
-                Stepper("Days · \(trust.wrappedValue.trustDurationDays)", value: trust.trustDurationDays, in: 1...365)
-                Stepper("PIN attempts · \(trust.wrappedValue.pinMaxAttempts)", value: trust.pinMaxAttempts, in: 1...10)
-                Stepper("Lockout minutes · \(trust.wrappedValue.pinLockoutMinutes)", value: trust.pinLockoutMinutes, in: 1...1440)
+                number("Days", trust.trustDurationDays, in: 1...365)
+                number("PIN attempts", trust.pinMaxAttempts, in: 1...10)
+                number("Lockout minutes", trust.pinLockoutMinutes, in: 1...1440)
             }
-            Button("Save settings") { confirmation = .saveSecurity }
+            if form.allows("server:update_settings") { Button("Save settings") { confirmation = .saveSecurity } }
+        }
+    }
+
+    /// A stepper that is off looks like one that is on, so somebody who may only look gets the number alone.
+    @ViewBuilder
+    private func number<Value: BinaryInteger>(_ title: String, _ value: Binding<Value>, in range: ClosedRange<Value>) -> some View {
+        let now = value.wrappedValue.formatted()
+        if form.allows("server:update_settings") {
+            let label = "\(title) · \(now)"
+            Stepper(label, value: value, in: range)
+        } else {
+            LabeledContent(title, value: now)
         }
     }
 

@@ -929,7 +929,7 @@ async fn administration_reads_and_policy_changes_stay_with_their_accounts(
     admin
         .decode_security(None, a.status, a.retry.as_deref(), &a.body)
         .context("security settings")?;
-    let a = send(&server, &auth, admin.libraries()?).await;
+    let a = send(&server, &auth, admin.libraries()).await;
     let rows = admin
         .decode_libraries(a.status, a.retry.as_deref(), &a.body)
         .context("library settings")?;

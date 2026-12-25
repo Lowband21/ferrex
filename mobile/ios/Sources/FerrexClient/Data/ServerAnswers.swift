@@ -69,19 +69,21 @@ struct ServerNeed: Decodable, Equatable, Sendable {
 /// What a phone can offer to do about a need.
 enum ServerRemedy: Equatable, Sendable {
     case lookAgain
-    /// It is done on this page of the console, in the browser.
-    case console(page: String, word: String)
+    /// It is done on this page of the console, in the browser. One of `rights` opens it there.
+    case console(page: String, word: String, rights: [String])
 
     init?(_ remedy: ServerToken) {
         switch remedy["do"] {
         case "look_again": self = .lookAgain
-        case "open_setting": self = .console(page: "settings", word: "Open setting")
-        case "open_library":
-            self = .console(page: "libraries", word: remedy["id"].isEmpty ? "Add a library" : "Open library")
-        case "open_playback": self = .console(page: "playback", word: "Open playback")
-        case "open_jobs": self = .console(page: "jobs", word: "Open jobs")
-        case "open_review": self = .console(page: "review", word: "Look at them")
-        case "open_connections": self = .console(page: "connections", word: "Open connections")
+        case "open_setting": self = .console(page: "settings", word: "Open setting", rights: ["server:read_settings"])
+        case "open_library" where remedy["id"].isEmpty:
+            self = .console(page: "libraries", word: "Add a library", rights: ["libraries:create"])
+        case "open_library": self = .console(page: "libraries", word: "Open library", rights: AccountPermissions.libraries)
+        case "open_playback": self = .console(page: "playback", word: "Open playback", rights: ["server:read_settings"])
+        case "open_jobs": self = .console(page: "jobs", word: "Open jobs", rights: AccountPermissions.work)
+        case "open_review":
+            self = .console(page: "review", word: "Look at them", rights: ["libraries:scan", "libraries:update"])
+        case "open_connections": self = .console(page: "connections", word: "Open connections", rights: [])
         default: return nil
         }
     }

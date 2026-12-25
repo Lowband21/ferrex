@@ -77,7 +77,7 @@ pub struct SecurityRules {
 
 #[uniffi::export]
 impl AdministrationHandle {
-    pub fn libraries(&self) -> Result<FeatureRequest, FeatureRequestError> {
+    pub fn libraries(&self) -> FeatureRequest {
         self.0.libraries()
     }
 

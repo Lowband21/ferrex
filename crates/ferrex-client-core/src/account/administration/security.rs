@@ -92,9 +92,9 @@ impl SecurityRules {
 }
 
 impl Administration {
-    /// Read current settings with full administrator access.
+    /// Read the current settings.
     pub fn security(&self) -> Result<FeatureRequest, Error> {
-        self.admin()?;
+        self.require("server:read_settings")?;
         Ok(request(FeatureMethod::Get, SECURITY))
     }
 
@@ -107,7 +107,7 @@ impl Administration {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<SecurityRules, Refusal> {
-        self.admin().map_err(|_| Refusal::Forbidden)?;
+        self.security().map_err(|_| Refusal::Forbidden)?;
         let settings: SecurityRules =
             response::decode(status, retry_after, body, MAX_BYTES)?;
         if !settings.valid() || expected.is_some_and(|e| e != &settings) {
@@ -124,7 +124,7 @@ impl Administration {
         current: &SecurityRules,
         desired: &SecurityRules,
     ) -> Result<FeatureRequest, Error> {
-        self.admin()?;
+        self.require("server:update_settings")?;
         if original != current {
             return Err(Error::Stale);
         }

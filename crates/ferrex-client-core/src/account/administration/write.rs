@@ -144,8 +144,14 @@ impl Administration {
         {
             return Err(Error::Unsupported);
         }
-        if new_password.is_some_and(|p| !present(p, 4096)) {
-            return Err(Error::Invalid);
+        if let Some(password) = new_password {
+            // No permission is enough to set the password of somebody else.
+            if !self.rights.administrator {
+                return Err(Error::Unsupported);
+            }
+            if !present(password, 4096) {
+                return Err(Error::Invalid);
+            }
         }
         let input = UpdateUserRequest {
             display_name: Some(fields.display_name.trim().into()),
@@ -241,6 +247,7 @@ impl Administration {
         &self,
         access: LibraryAccess,
     ) -> Result<OperatorAction, Error> {
+        self.require("users:manage_roles")?;
         let path = self.policy(&access.user)?.path;
         if access.revision < 1
             || access.revision == i64::MAX
@@ -277,6 +284,9 @@ impl Administration {
         session: &str,
     ) -> Result<OperatorAction, Error> {
         let list = self.sign_ins(user)?;
+        if id(user)? != self.actor {
+            self.require("users:update")?;
+        }
         id(session)?;
         Ok(OperatorAction {
             request: request(

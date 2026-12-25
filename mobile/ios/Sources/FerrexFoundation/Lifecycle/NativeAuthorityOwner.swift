@@ -1952,7 +1952,8 @@ public final class NativeAuthorityOwner {
     ///   another account, server or session, before any request is sent, and
     ///   when another play, a close or the session's end supersedes it;
     ///   `.proxyIsolationUnavailable` on the direct route while a system proxy
-    ///   is on; `.ticketRefused(status:)` when the server refuses the file's
+    ///   is on; `.notAllowed` when this account may not play films;
+    ///   `.ticketRefused(status:)` when the server refuses the file's
     ///   ticket; `.ticketUnavailable` when the server cannot be reached for
     ///   the ticket or, on the local engine, for the file's bytes; and
     ///   `.streamFailed` when the engine refuses the file before the start,
@@ -2044,6 +2045,7 @@ public final class NativeAuthorityOwner {
             let answer = try await ask(film, at: request.startMS)
             try lease.requireCurrent()
             guard mediaAttempt == attempt else { throw PlaybackTransportError.staleAuthority }
+            if film.notAllowed { throw PlaybackTransportError.notAllowed }
             switch (answer, refused) {
             case (.play, _): break
             case (.unplayable(let message, _), _): throw unplayable(attempt, engine: .local, saying: message)

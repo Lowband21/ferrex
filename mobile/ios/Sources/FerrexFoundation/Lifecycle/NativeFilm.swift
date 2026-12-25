@@ -41,6 +41,8 @@ final class NativeFilm {
     var replaced = false
     /// It has refused the film instead, in these words.
     var refusal: String?
+    /// It lets this account play no films. The shared rules take its answer for that of an older server.
+    private(set) var notAllowed = false
 
     /// `last` was opened before this one from the same server. What it showed about the connection still holds.
     init(file: UUID, after last: NativeFilm? = nil) throws {
@@ -55,6 +57,7 @@ final class NativeFilm {
 
     /// Nil when nothing came back.
     func answered(_ response: NativeResponse?) -> FilmAnswer {
+        notAllowed = response?.status == 403 && response?.header("X-Media-Error") == "playback-not-allowed"
         let answer = response.map {
             playback.answered(status: UInt16(clamping: $0.status), retryAfter: $0.header("Retry-After"), body: $0.body)
         } ?? playback.unanswered()

@@ -82,6 +82,12 @@ enum ServerWords {
         return count == 1 ? "One thing needs you" : "\(count < words.count ? words[count] : "\(count)") things need you"
     }
 
+    /// What the Server page has for somebody with these rights.
+    static func page(_ rights: AccountPermissions) -> String {
+        if rights.allowsAny(AccountPermissions.viewers) { return "How it is, who is watching and what it does" }
+        return rights.allowsAny(AccountPermissions.work) ? "How it is and what it does" : "Which scans are running"
+    }
+
     /// Where the browser finds a page of the console. Nil for a direct connection, which only this
     /// app can use.
     static func console(_ server: String?, page: String? = nil) -> URL? {

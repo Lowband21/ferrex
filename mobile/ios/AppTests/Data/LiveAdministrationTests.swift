@@ -35,7 +35,7 @@ final class LiveAdministrationTests: XCTestCase {
         XCTAssertEqual(page.users.map(\.isActive), [true, false])
         let roles = try await source.roles()
         XCTAssertEqual(roles.first?.permissions, ["media:stream"])
-        fixture.json.answer(permissions, try operatorRights(["users:read"]))
+        fixture.json.answer(permissions, try operatorRights(["users:manage_roles"]))
         await page.reload()
         XCTAssertTrue(page.users.isEmpty)
         XCTAssertEqual(fixture.json.count(users), 1)
@@ -225,6 +225,140 @@ final class LiveAdministrationTests: XCTestCase {
         XCTAssertEqual(draft.rules.deviceTrustPolicy.pinMaxAttempts, 3)
         XCTAssertEqual(draft.rules.userPasswordPolicy, original.userPasswordPolicy)
         XCTAssertEqual(draft.rules.pinPolicy, original.pinPolicy)
+    }
+
+    private let subject = LibraryFixtures.id(1)
+    private var signIns: String { "api/v1/admin/users/\(subject)/sessions" }
+    private var content: String { "api/v1/admin/users/\(subject)/content-access" }
+
+    /// The server's answers for the page of `subject`, who has the role `target`, to somebody with these rights.
+    @MainActor
+    private func prepare(_ fixture: CorpusDataFixture, rights: [String], role: String = "operator",
+                         target: String = "user") async throws {
+        await fixture.ready()
+        let roles: [(name: String, id: String, permissions: [String])] = [
+            ("user", LibraryFixtures.id(0xe2), ["media:stream"]), ("admin", LibraryFixtures.id(0xe3), ["users:manage_roles"]),
+            ("scanner", LibraryFixtures.id(0xe4), ["libraries:scan"]),
+        ]
+        func list(_ rows: [[String: Any]]) throws -> NativeResponse {
+            NativeResponse(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "success", "data": rows] as [String: Any]))
+        }
+        fixture.json.answer(permissions, try answer(ClientCoreCorpus.accountPermissions.body) { body in
+            body["permissions"] = Dictionary(uniqueKeysWithValues: rights.map { ($0, true) })
+            body["roles"] = [["id": LibraryFixtures.id(0xe1), "name": role]]
+        })
+        fixture.json.answer(users, corpus: ClientCoreCorpus.adminUsers)
+        fixture.json.answer("\(users)/\(subject)/permissions", try answer(ClientCoreCorpus.accountPermissions.body) { body in
+            body["user_id"] = subject
+            body["permissions"] = ["media:stream": true]
+            body["roles"] = roles.filter { $0.name == target }.map { ["id": $0.id, "name": $0.name] }
+        })
+        fixture.json.answer("api/v1/roles", try answer(ClientCoreCorpus.adminRoles.body) { body in
+            body["roles"] = roles.map { ["id": $0.id, "name": $0.name, "permissions": $0.permissions] as [String: Any] }
+        })
+        fixture.json.answer("api/v1/permissions", try list([["name": "media:stream", "category": "media"],
+                                                            ["name": "libraries:scan", "category": "libraries"]]))
+        fixture.json.answer(signIns, try list([["id": LibraryFixtures.id(0xafe), "user_id": subject, "device_name": "Tablet",
+                                                "last_active": 1_700_000_000]]))
+        fixture.json.answer(content, corpus: ClientCoreCorpus.adminPolicy)
+        fixture.json.answer("api/v1/libraries", corpus: ClientCoreCorpus.adminLibraries)
+    }
+
+    /// The page of `subject` as they open it.
+    @MainActor
+    private func opened(_ fixture: CorpusDataFixture) async throws -> ManagementForm {
+        let source = fixture.data.features
+        let form = ManagementForm(source: source, session: try XCTUnwrap(source.session), target: .user(subject))
+        await form.load()
+        XCTAssertTrue(form.ready)
+        return form
+    }
+
+    @MainActor
+    private func offers(_ form: ManagementForm) -> [String] {
+        let all = [("edit", form.edits), ("password", form.setsPassword), ("roles and libraries", form.decides),
+                   ("permissions", form.overrides), ("end sign-ins", form.endsSignIns), ("delete", form.deletes)]
+        return all.filter { $0.1 }.map { $0.0 }
+    }
+
+    @MainActor
+    func testWhoeverMayOnlyLookReadsAnAccountAndIsOfferedNothing() async throws {
+        let fixture = CorpusDataFixture()
+        try await prepare(fixture, rights: ["users:read"])
+        let form = try await opened(fixture)
+        XCTAssertEqual(form.readOnly, "You can see this, but not change it.")
+        XCTAssertEqual(offers(form), [])
+        XCTAssertEqual(form.policy?.libraries, [CorpusSession.movies])
+        XCTAssertEqual(form.signIns.map(\.deviceName), ["Tablet"])
+        XCTAssertEqual(fixture.json.count("api/v1/roles") + fixture.json.count("api/v1/permissions"), 0, "The server refuses these")
+    }
+
+    @MainActor
+    func testOnlyAnAdministratorIsOfferedToChangeOne() async throws {
+        let accounts = ["users:read", "users:create", "users:update", "users:delete", "users:manage_roles"]
+        let (manages, touches, administers) = (CorpusDataFixture(), CorpusDataFixture(), CorpusDataFixture())
+        try await prepare(manages, rights: accounts)
+        let ordinary = try await opened(manages)
+        XCTAssertNil(ordinary.readOnly)
+        XCTAssertEqual(offers(ordinary), ["edit", "roles and libraries", "permissions", "end sign-ins", "delete"])
+        XCTAssertEqual(ordinary.turnable, [LibraryFixtures.id(0xe2)], "Nobody gives a right that they do not have")
+        XCTAssertFalse(ordinary.allows("libraries:scan"))
+
+        try await prepare(touches, rights: accounts, target: "admin")
+        let refused = try await opened(touches)
+        XCTAssertEqual(refused.readOnly, "Only an administrator can change an administrator.")
+        XCTAssertEqual(offers(refused), [])
+        XCTAssertEqual(refused.turnable, [])
+
+        try await prepare(administers, rights: [], role: "admin", target: "admin")
+        let administrator = try await opened(administers)
+        XCTAssertNil(administrator.readOnly)
+        XCTAssertEqual(offers(administrator), ["edit", "password", "roles and libraries", "end sign-ins"],
+                       "An administrator has every right, and loses the role before the account")
+        XCTAssertEqual(administrator.turnable.count, 3)
+        XCTAssertEqual(administers.json.count("api/v1/permissions"), 0)
+    }
+
+    /// The account of somebody who sees more than the operator does, and one on a server that shows
+    /// sign-ins and libraries only to administrators.
+    @MainActor
+    func testAnAccountOpensWithoutThePartsThatTheOperatorDoesNotSee() async throws {
+        let (hidden, older) = (CorpusDataFixture(), CorpusDataFixture())
+        try await prepare(hidden, rights: ["users:read", "users:update"])
+        hidden.json.answer(content, try answer(ClientCoreCorpus.adminPolicy.body) { $0["library_ids"] = [LibraryFixtures.id(0xa9)] })
+        let partly = try await opened(hidden)
+        XCTAssertTrue(partly.hidesLibraries)
+        XCTAssertNil(partly.policy)
+        XCTAssertEqual(offers(partly), ["edit", "end sign-ins"])
+
+        try await prepare(older, rights: ["users:read", "users:update"])
+        older.json.answer(signIns, NativeResponse(status: 403))
+        older.json.answer(content, NativeResponse(status: 403))
+        let without = try await opened(older)
+        XCTAssertTrue(without.signIns.isEmpty)
+        XCTAssertNil(without.policy)
+        XCTAssertTrue(without.edits)
+    }
+
+    @MainActor
+    func testARefusedChangeSaysWhyAndKeepsWhatWasWritten() async throws {
+        let fixture = CorpusDataFixture()
+        try await prepare(fixture, rights: ["users:read", "users:update"])
+        let form = try await opened(fixture)
+        let saved = try answer(ClientCoreCorpus.adminUsers.body) { body in
+            guard var person = (body["users"] as? [[String: Any]])?.first else { return XCTFail("Missing user fixture") }
+            person["display_name"] = "Anna"
+            body = person
+        }
+        fixture.json.answer("\(users)/\(subject)", ServerSample.refusal(409, "Email already exists"), saved)
+        form.details.displayName = "Anna"
+        await form.perform(.saveUser)
+        XCTAssertEqual(form.message, "Email already exists.")
+        XCTAssertFalse(form.finished)
+        XCTAssertEqual(form.details.displayName, "Anna")
+        await form.perform(.saveUser)
+        XCTAssertEqual(form.message, "Change confirmed.")
+        XCTAssertTrue(form.finished)
     }
 
     @MainActor

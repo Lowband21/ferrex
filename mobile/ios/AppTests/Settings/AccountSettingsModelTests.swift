@@ -153,13 +153,16 @@ final class AccountSettingsModelTests: XCTestCase {
 
         let cases: [(AccountPermissions, [AdministrationPage])] = [
             (AccountPermissions(), []),
+            (AccountPermissions(granted: ["libraries:read"]), []),
             (AccountPermissions(granted: ["libraries:scan"]), [.libraries]),
-            (AccountPermissions(granted: ["users:update"]), [.users]),
-            (AccountPermissions(granted: ["users:manage_roles"]), [.users, .roles]),
-            (AccountPermissions(roles: ["admin"]), [.users, .security]),
+            (AccountPermissions(granted: ["users:read"]), [.users]),
+            (AccountPermissions(granted: ["users:update"]), []),
+            (AccountPermissions(granted: ["server:read_settings"]), [.security]),
+            (AccountPermissions(roles: ["admin"]), [.users, .roles, .security, .libraries]),
+            // Every right over accounts does not make an administrator.
             (AccountPermissions(granted: ["users:read", "users:create", "users:update", "users:delete",
                                           "users:manage_roles", "libraries:create"]),
-             [.users, .roles, .security, .libraries]),
+             [.users, .roles, .libraries]),
         ]
         for (permissions, pages) in cases {
             account.overviewAnswer = .success(AccountOverview(username: "alice", permissions: permissions))

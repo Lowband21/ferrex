@@ -282,9 +282,18 @@ final class FeatureContractTests: XCTestCase {
         XCTAssertThrowsError(try directory.request())
         XCTAssertEqual(try admin.decodeRoles(status: 200, retryAfter: nil, body: ClientCoreCorpus.adminRoles.body).first?.id,
                        id(0xe2))
-        XCTAssertThrowsError(try admin.policy(user: result.users[0].id))
+        let policy = try admin.decodePolicy(user: result.users[0].id, status: 200, retryAfter: nil,
+                                            body: ClientCoreCorpus.adminPolicy.body)
+        XCTAssertEqual(policy.libraries, [id(0xa1)])
+        let hidden = String(decoding: ClientCoreCorpus.adminPolicy.body, as: UTF8.self)
+            .replacingOccurrences(of: id(0xa1), with: id(42))
         XCTAssertThrowsError(try admin.decodePolicy(user: result.users[0].id, status: 200, retryAfter: nil,
-                                                    body: ClientCoreCorpus.adminPolicy.body))
+                                                    body: Data(hidden.utf8)), "A library that the operator does not see")
+        let unseeing = String(decoding: ClientCoreCorpus.accountPermissions.body, as: UTF8.self)
+            .replacingOccurrences(of: "users:read", with: "users:create")
+        let other = try client.administration(status: 200, retryAfter: nil, body: Data(unseeing.utf8))
+        XCTAssertThrowsError(try other.users())
+        XCTAssertThrowsError(try other.policy(user: result.users[0].id))
     }
 
     func testAnOperatorCanAssignRolesWithoutDeletingUsers() throws {

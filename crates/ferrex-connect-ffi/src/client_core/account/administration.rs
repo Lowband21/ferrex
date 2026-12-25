@@ -52,6 +52,7 @@ pub struct PermissionInfo {
 #[uniffi::remote(Record)]
 pub struct UserAccess {
     pub user: String,
+    pub administrator: bool,
     pub roles: Vec<String>,
     pub granted: Vec<String>,
     pub denied: Vec<String>,
@@ -122,6 +123,18 @@ impl AdministrationHandle {
     }
     pub fn rights(&self) -> AccountRights {
         self.0.rights()
+    }
+
+    pub fn may_touch(&self, target: UserAccess) -> bool {
+        self.0.may_touch(&target)
+    }
+
+    pub fn may_turn(
+        &self,
+        role: ManagedRole,
+        target: Option<UserAccess>,
+    ) -> bool {
+        self.0.may_turn(&role, target.as_ref())
     }
 
     pub fn roles(&self) -> Result<FeatureRequest, FeatureRequestError> {

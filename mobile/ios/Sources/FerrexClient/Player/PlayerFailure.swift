@@ -14,6 +14,8 @@ enum PlayerFailure: Hashable, Sendable {
     case ended(String)
     /// A system proxy or VPN is on while the direct route is in use.
     case proxyIsolation
+    /// This account may see films, but not play them.
+    case notAllowed
     /// The ticket was refused with 401.
     case signInExpired
     /// The ticket was refused with 403.
@@ -42,6 +44,7 @@ enum PlayerFailure: Hashable, Sendable {
         case .refused(let copy), .ended(let copy): copy
         case .proxyIsolation:
             "A proxy or VPN is on, so direct playback can't keep the stream private. Turn it off, or connect over HTTPS."
+        case .notAllowed: "This account may not play films. An administrator of this server can allow it."
         case .signInExpired: "Sign-in expired. Retry playback with a fresh ticket, or sign in again."
         case .accessRefused: "Sign-in expired or access was refused. Retry playback, or sign in again."
         case .missingFile:
@@ -64,7 +67,7 @@ enum PlayerFailure: Hashable, Sendable {
     /// Retry restarts the same item: from where it stopped, or its start.
     var retries: Bool {
         switch self {
-        case .refused, .missingFile, .gone, .unplayable: false
+        case .refused, .notAllowed, .missingFile, .gone, .unplayable: false
         default: true
         }
     }
@@ -75,6 +78,7 @@ enum PlayerFailure: Hashable, Sendable {
     init?(admission error: any Error, detail: String?) {
         switch error {
         case PlaybackTransportError.proxyIsolationUnavailable: self = .proxyIsolation
+        case PlaybackTransportError.notAllowed: self = .notAllowed
         case PlaybackTransportError.ticketRefused(let status):
             switch status {
             case 401: self = .signInExpired

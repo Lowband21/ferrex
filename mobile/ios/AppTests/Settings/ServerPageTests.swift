@@ -6,7 +6,7 @@ import FerrexFoundation
 @testable import FerrexClient
 
 /// The words of the Server page, which are those that the tests of ferrex-console expect, and its
-/// layout for a calm server, one with trouble and an older one.
+/// layout for a calm server, one with trouble, an older one and somebody who may only look.
 final class ServerPageTests: XCTestCase {
     private func clock(_ now: Date, ahead: Int) throws -> ServerClock {
         let zone = try XCTUnwrap(TimeZone(secondsFromGMT: ahead * 3_600))
@@ -83,6 +83,18 @@ final class ServerPageTests: XCTestCase {
         XCTAssertEqual(jobs.failed.first?.about(evening), "Getting details in Films · 14 times, last 18:12")
     }
 
+    func testTheAccountPageSaysWhatSomebodyFindsThere() {
+        let said: [(AccountPermissions, String)] = [
+            (.init(roles: ["admin"]), "How it is, who is watching and what it does"),
+            (.init(granted: ["server:read_settings"]), "How it is, who is watching and what it does"),
+            (.init(granted: ["server:manage_tasks"]), "How it is and what it does"),
+            (.init(granted: ["libraries:scan"]), "Which scans are running"),
+        ]
+        for (rights, words) in said {
+            XCTAssertEqual(ServerWords.page(rights), words)
+        }
+    }
+
     func testOnlyAnAddressThatABrowserUnderstandsIsOffered() {
         XCTAssertEqual(ServerWords.console("https://films.example")?.absoluteString, "https://films.example/")
         XCTAssertEqual(ServerWords.console("http://nas:3000/", page: "settings")?.absoluteString, "http://nas:3000/#settings")
@@ -108,24 +120,27 @@ final class ServerPageTests: XCTestCase {
         trouble.answers(playback: ServerSample.playback(ServerSample.anna, ServerSample.ben, ServerSample.clara))
         let older = ServerFakeSource()
         older.answers(health: nil, playback: #"{"watching":[]}"#, libraries: nil, jobs: nil)
-        let pages: [(String, ServerFakeSource, DynamicTypeSize)] = [
-            ("calm", calm, .large), ("trouble", trouble, .large), ("largest-text", trouble, .accessibility5), ("older", older, .large),
+        let administrator = AccountPermissions(roles: ["admin"])
+        let pages: [(String, ServerFakeSource, DynamicTypeSize, AccountPermissions)] = [
+            ("calm", calm, .large, administrator), ("trouble", trouble, .large, administrator),
+            ("largest-text", trouble, .accessibility5, administrator), ("older", older, .large, administrator),
+            ("looks", trouble, .large, AccountPermissions(granted: ["server:read_settings"])),
         ]
-        for (name, source, text) in pages {
+        for (name, source, text, rights) in pages {
             let status = name == "older" ? 404 : 200
             let watch = ServerWatch(source: source, visit: { _ in status }, now: { ServerSample.now })
-            try await draw(watch, name, text: text)
+            try await draw(watch, name, text: text, rights: rights)
             XCTAssertEqual(watch.hasNoConsole, name == "older", name)
             XCTAssertEqual(Set(source.json.paths()).count, 4, name)
         }
     }
 
     @MainActor
-    private func draw(_ watch: ServerWatch, _ name: String, text: DynamicTypeSize) async throws {
+    private func draw(_ watch: ServerWatch, _ name: String, text: DynamicTypeSize, rights: AccountPermissions) async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let page = NavigationStack { ServerPageView(watch: watch, address: "http://nas:3000") }
+        let page = NavigationStack { ServerPageView(watch: watch, rights: rights, address: "http://nas:3000") }
             .environment(\.scenePhase, .active)
             .environment(\.dynamicTypeSize, text)
             .preferredColorScheme(.dark)

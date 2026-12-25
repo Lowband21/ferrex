@@ -40,9 +40,11 @@ final class ServerWatchTests: XCTestCase {
                                            #"{"do":"open_jobs"}"#, #"{"do":"open_review"}"#,
                                            #"{"do":"open_connections","one":["program","7"]}"#].map { try ServerSample.read($0) }
         XCTAssertEqual(remedies.map { ServerRemedy($0) },
-                       [.console(page: "libraries", word: "Add a library"), .console(page: "libraries", word: "Open library"),
-                        .console(page: "jobs", word: "Open jobs"), .console(page: "review", word: "Look at them"),
-                        .console(page: "connections", word: "Open connections")])
+                       [.console(page: "libraries", word: "Add a library", rights: ["libraries:create"]),
+                        .console(page: "libraries", word: "Open library", rights: AccountPermissions.libraries),
+                        .console(page: "jobs", word: "Open jobs", rights: AccountPermissions.work),
+                        .console(page: "review", word: "Look at them", rights: ["libraries:scan", "libraries:update"]),
+                        .console(page: "connections", word: "Open connections", rights: [])])
         let libraries: ServerLibraries = try ServerSample.read(ServerSample.libraries(ServerSample.scan("stopping")))
         XCTAssertEqual(libraries.all[1].scan?.status, "312 of 1,204 folders")
         XCTAssertEqual(libraries.all[1].scan?.orders, [], "Nobody knows what it can do")
@@ -305,10 +307,10 @@ final class ServerWatchTests: XCTestCase {
         XCTAssertNil(watch.loss)
     }
 
-    /// Only a password login has a watch, only administrators see the page, and another login starts
-    /// over.
+    /// Only a password login has a watch, only somebody who may see a part of the page sees it, and
+    /// another login starts over.
     @MainActor
-    func testThePageBelongsToOneAdministratorsLogin() async throws {
+    func testThePageBelongsToOneLogin() async throws {
         let (store, suite) = makeSettingsStore()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let view = try settingsReadyConnectionView()
@@ -326,9 +328,13 @@ final class ServerWatchTests: XCTestCase {
         model.open(.server)
         XCTAssertEqual(model.path, [])
 
-        account.overviewAnswer = .success(AccountOverview(username: "alice", permissions: .init(roles: ["admin"])))
-        await model.loadOverview()
-        XCTAssertTrue(model.showsServer)
+        let people: [(AccountPermissions, Bool)] = [(.init(granted: ["users:read"]), false), (.init(granted: ["libraries:scan"]), true),
+                                                    (.init(roles: ["admin"]), true)]
+        for (permissions, shows) in people {
+            account.overviewAnswer = .success(AccountOverview(username: "alice", permissions: permissions))
+            await model.loadOverview()
+            XCTAssertEqual(model.showsServer, shows, "\(permissions)")
+        }
         model.open(.server)
         XCTAssertEqual(model.path, [.server])
         let first = try XCTUnwrap(model.server)

@@ -84,9 +84,9 @@ impl Administration {
     }
 
     /// Request the JSON metadata directory, never a snapshot of all media.
-    pub fn libraries(&self) -> Result<FeatureRequest, Error> {
-        self.require("libraries:read")?;
-        Ok(request(FeatureMethod::Get, libraries::COLLECTION))
+    /// Everybody may ask for the libraries that they see.
+    pub fn libraries(&self) -> FeatureRequest {
+        request(FeatureMethod::Get, libraries::COLLECTION)
     }
 
     /// Reject mixed grants and duplicate libraries. Catalog data and
@@ -97,7 +97,6 @@ impl Administration {
         retry_after: Option<&str>,
         body: &[u8],
     ) -> Result<Vec<ManagedLibrary>, Refusal> {
-        self.libraries().map_err(|_| Refusal::Forbidden)?;
         let rows: Vec<Library> =
             response::decode(status, retry_after, body, MAX_BYTES)?;
         if rows.len() > WINDOW_MAX {
@@ -154,7 +153,6 @@ impl Administration {
         operation: LibraryOperation,
         library: Option<&str>,
     ) -> Result<String, Error> {
-        self.require("libraries:read")?;
         match (operation, library) {
             (LibraryOperation::Create, None) => {
                 self.require("libraries:create")?;

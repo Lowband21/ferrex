@@ -66,7 +66,7 @@ struct AccountHubView: View {
             } header: {
                 SettingsSectionHeader("Account")
             }
-            if !model.administrationPages.isEmpty {
+            if model.showsServer || !model.administrationPages.isEmpty {
                 Section {
                     if model.showsServer { serverLink }
                     ForEach(model.administrationPages, id: \.self) { page in
@@ -93,7 +93,7 @@ struct AccountHubView: View {
         return NavigationLink(value: SettingsRoute.server) {
             HStack(spacing: 8) {
                 SettingsRowLabel(title: SettingsRoute.server.settingsTitle,
-                                 detail: calls > 0 ? ServerWords.needsYou(calls) : SettingsRoute.server.settingsDetail,
+                                 detail: calls > 0 ? ServerWords.needsYou(calls) : model.permissions.map(ServerWords.page),
                                  symbol: SettingsRoute.server.settingsSymbol)
                 ServerSign(calls: calls)
             }
@@ -199,8 +199,8 @@ struct SettingsRouteView: View {
                 unavailable
             }
         case .server:
-            if model.showsServer, let watch = model.server {
-                ServerPageView(watch: watch, address: model.session?.state.server)
+            if model.showsServer, let watch = model.server, let rights = model.permissions {
+                ServerPageView(watch: watch, rights: rights, address: model.session?.state.server)
             } else {
                 unavailable
             }

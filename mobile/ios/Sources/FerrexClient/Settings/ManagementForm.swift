@@ -51,7 +51,8 @@ enum ManagementAction: Identifiable {
 }
 
 /// An editor lives for one explicit action. A terminal or ambiguous result
-/// forces a refresh before a second submission. Credentials are never part of
+/// forces a refresh before a second submission. A refusal changed nothing, so
+/// it leaves the form open with what was written. Credentials are never part of
 /// the view's navigation state or an error message.
 @Observable @MainActor
 final class ManagementForm: Identifiable {
@@ -67,8 +68,12 @@ final class ManagementForm: Identifiable {
     private(set) var access: UserAccess?
     private(set) var library: ManagedLibrary?
     private(set) var policy: LibraryAccess?
+    /// This login does not see every library that the account can use.
+    private(set) var hidesLibraries = false
     private(set) var originalRules: SecurityRules?
     private(set) var roles: [ManagedRole] = []
+    /// The roles that this login may give to the account or take from it.
+    private(set) var turnable: Set<String> = []
     private(set) var permissions: [PermissionInfo] = []
     private(set) var choices: [ManagedLibrary] = []
     private(set) var signIns: [SignInRecord] = []
@@ -81,6 +86,8 @@ final class ManagementForm: Identifiable {
     var allLibraries = false
     var rules: SecurityDraft?
     var configuration = LibraryDraft()
+    /// Only administrators touch an administrator.
+    private var touches = false
 
     init(source: LiveFeatureData, session: FeatureSession, target: ManagementTarget) {
         self.source = source
@@ -88,8 +95,34 @@ final class ManagementForm: Identifiable {
         self.target = target
     }
 
-    func allows(_ right: String) -> Bool { rights?.granted.contains(right) == true }
+    private var operatorRights: AccountPermissions { rights.map { AccountPermissions($0) } ?? AccountPermissions() }
+    var isAdministrator: Bool { operatorRights.isAdministrator }
+    func allows(_ right: String) -> Bool { operatorRights.allows(right) }
     var isSelf: Bool { user?.id == session.scope.grant.accountID }
+
+    /// The name, the contact fields and whether the account can sign in.
+    var edits: Bool { user == nil ? allows("users:create") : touches && allows("users:update") }
+    /// The roles and the libraries.
+    var decides: Bool { touches && allows("users:manage_roles") }
+    /// Single permissions. Administrators have them all, and nobody takes one from themselves.
+    var overrides: Bool { decides && !isSelf && access?.administrator == false }
+    var setsPassword: Bool { user == nil ? edits : isAdministrator && !isSelf }
+    var endsSignIns: Bool { isSelf || touches && allows("users:update") }
+    /// An administrator has to lose that role first, whoever wants to delete the account.
+    var deletes: Bool { allows("users:delete") && !isSelf && access?.administrator == false }
+
+    /// Why nothing here can be changed, for somebody who may only look.
+    var readOnly: String? {
+        let locked = switch target {
+        case .user: !edits && !decides
+        case .library(let key): key != nil && !allows("libraries:update")
+        case .personalLibrary: false
+        case .security: !allows("server:update_settings")
+        }
+        guard ready, locked else { return nil }
+        return access?.administrator == true
+            ? "Only an administrator can change an administrator." : "You can see this, but not change it."
+    }
 
     func load() async {
         guard !busy, !finished, !ready, source.session == session else { return }
@@ -100,52 +133,23 @@ final class ManagementForm: Identifiable {
             let context = try await AdministrationContext(features: source, expected: session)
             rights = context.api.rights()
             switch target {
-            case .user(let key):
-                if let key {
-                    guard let person = try await context.users().first(where: { $0.id == key }) else {
-                        throw FeatureRequestError.Stale
-                    }
-                    user = person
-                    username = person.username
-                    details = UserDraft(displayName: person.displayName, email: person.email, avatarUrl: person.avatarUrl,
-                                         active: person.active)
-                    if allows("users:manage_roles") {
-                        roles = try await context.roles()
-                        let assigned = try await context.permissions(of: key)
-                        guard Set(assigned.roles).isSubset(of: roles.map(\.id)) else { throw FeatureRequestError.Stale }
-                        access = assigned
-                        selectedRoles = Set(assigned.roles)
-                        permissions = try await context.catalog()
-                    }
-                    if rights?.administrator == true {
-                        signIns = try await context.sessions(of: key)
-                        if allows("libraries:read") {
-                            let policy = try await context.policy(of: key)
-                            choices = try await context.libraries()
-                            guard Set(policy.libraries).isSubset(of: choices.map(\.id)) else { throw FeatureRequestError.Stale }
-                            self.policy = policy
-                            allLibraries = policy.all
-                            selectedLibraries = Set(policy.libraries)
-                        }
-                    }
-                } else {
-                    guard allows("users:create"), allows("users:read") else { throw AccountServiceError.denied }
-                    if allows("users:manage_roles") { roles = try await context.roles() }
-                }
+            case .user(let key?):
+                try await loadUser(key, from: context)
+            case .user(nil):
+                guard allows("users:create"), allows("users:read") else { throw AccountServiceError.denied }
+                if allows("users:manage_roles") { try await loadRoles(from: context) }
             case .personalLibrary:
                 // The verified directory supplies this row's ownership and
                 // capabilities. It has no movie/series settings to decode.
-                guard allows("libraries:read") else { throw AccountServiceError.denied }
-            case .library(let key):
-                if let key {
-                    guard let row = try await context.libraries().first(where: { $0.id == key }) else {
-                        throw FeatureRequestError.Stale
-                    }
-                    library = row
-                    configuration = LibraryDraft(row.settings)
-                } else if !allows("libraries:create") || !allows("libraries:read") {
-                    throw AccountServiceError.denied
+                guard operatorRights.allowsAny(AccountPermissions.libraries) else { throw AccountServiceError.denied }
+            case .library(let key?):
+                guard let row = try await context.libraries().first(where: { $0.id == key }) else {
+                    throw FeatureRequestError.Stale
                 }
+                library = row
+                configuration = LibraryDraft(row.settings)
+            case .library(nil):
+                guard allows("libraries:create") else { throw AccountServiceError.denied }
             case .security:
                 let current = try await context.security()
                 originalRules = current
@@ -157,6 +161,40 @@ final class ManagementForm: Identifiable {
             finished = true
             message = "These settings are unavailable. Close and refresh before continuing."
         }
+    }
+
+    private func loadUser(_ key: String, from context: AdministrationContext) async throws {
+        guard let person = try await context.users().first(where: { $0.id == key }) else { throw FeatureRequestError.Stale }
+        let assigned = try await context.permissions(of: key)
+        user = person
+        username = person.username
+        details = UserDraft(displayName: person.displayName, email: person.email, avatarUrl: person.avatarUrl,
+                            active: person.active)
+        access = assigned
+        selectedRoles = Set(assigned.roles)
+        touches = context.api.mayTouch(target: assigned)
+        if allows("users:manage_roles") {
+            try await loadRoles(from: context)
+            guard selectedRoles.isSubset(of: roles.map(\.id)) else { throw FeatureRequestError.Stale }
+            if !assigned.administrator { permissions = try await context.catalog() }
+        }
+        // An older server shows these two only to administrators.
+        do { signIns = try await context.sessions(of: key) } catch ResponseError.Forbidden {}
+        do {
+            let current = try await context.policy(of: key)
+            choices = try await context.libraries()
+            guard Set(current.libraries).isSubset(of: choices.map(\.id)) else { throw FeatureRequestError.Stale }
+            policy = current
+            allLibraries = current.all
+            selectedLibraries = Set(current.libraries)
+        } catch ResponseError.Forbidden {
+            hidesLibraries = true
+        }
+    }
+
+    private func loadRoles(from context: AdministrationContext) async throws {
+        roles = try await context.roles()
+        turnable = Set(roles.filter { context.api.mayTurn(role: $0, target: access) }.map(\.id))
     }
 
     func checkScans() async {
@@ -222,6 +260,8 @@ final class ManagementForm: Identifiable {
             finished = true
         } catch FeatureRequestError.Invalid {
             message = "Check the fields and try again."
+        } catch AccountPageError.refused(let words) {
+            message = words ?? "The server refused this change."
         } catch AccountPageError.uncertain {
             finished = true
             message = "The result couldn’t be confirmed. Refresh before making another change."

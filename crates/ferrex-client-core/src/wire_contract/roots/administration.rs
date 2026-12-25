@@ -4,7 +4,10 @@
 use super::{STATUS, account::effective, id, references::grant};
 use crate::{
     ResponseError, WINDOW_MAX,
-    account::{AccountClient, administration::Administration},
+    account::{
+        AccountClient,
+        administration::{Administration, ManagedRole, UserAccess},
+    },
     wire_contract::{Fixture, Root},
 };
 use ferrex_api_types::api::types::ApiResponse;
@@ -22,6 +25,17 @@ fn operator(rights: Value) -> Administration {
     client()
         .administration(200, None, &success(rights))
         .unwrap()
+}
+
+/// Somebody who has these permissions and no others.
+fn holder(permissions: &[&str]) -> Administration {
+    let mut rights = effective();
+    rights["permissions"] = permissions
+        .iter()
+        .map(|key| (key.to_string(), json!(true)))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    operator(rights)
 }
 
 fn administrator() -> Administration {
@@ -147,12 +161,121 @@ fn directory_never_uses_a_partial_or_changed_total_as_proof_of_absence() {
 }
 
 #[test]
-fn actor_rights_are_distinct_from_target_rights_and_admin_role() {
+fn only_the_role_makes_an_administrator() {
+    let manager = manager();
+    let subject = id(1).to_string();
+    assert!(!manager.rights().administrator);
+    assert!(manager.security().is_err());
+    assert!(
+        manager
+            .edit_user(&subject, fields(), Some("fixture"))
+            .is_err()
+    );
+    let mut limited = effective();
+    limited["roles"][0]["name"] = json!("admin");
+    limited["permissions"]["users:manage_roles"] = json!(false);
+    let admin = operator(limited);
+    assert!(admin.roles().is_ok(), "nothing is denied to them");
+    assert!(admin.security().is_ok());
+    assert!(admin.edit_user(&subject, fields(), Some("fixture")).is_ok());
+}
+
+#[test]
+fn whoever_may_only_look_changes_nothing() {
+    let subject = id(1).to_string();
+    let session = id(9).to_string();
+    let viewer = holder(&["users:read", "server:read_settings"]);
+    assert!(viewer.users().is_ok());
+    assert!(viewer.sign_ins(&subject).is_ok());
+    assert!(viewer.end_sign_in(&subject, &session).is_err());
+    let access = viewer
+        .decode_policy(&subject, 200, None, &success(policy()))
+        .unwrap();
+    assert!(viewer.set_policy(access.clone()).is_err());
+    let rules = viewer
+        .decode_security(None, 200, None, &success(security()))
+        .unwrap();
+    assert!(viewer.set_security(&rules, &rules, &rules).is_err());
+
+    let decides = holder(&["users:read", "users:manage_roles"]);
+    assert!(decides.set_policy(access).is_ok());
+    let changes = holder(&["users:read", "users:update"]);
+    assert!(changes.end_sign_in(&subject, &session).is_ok());
+    let sets = holder(&["server:read_settings", "server:update_settings"]);
+    assert!(sets.set_security(&rules, &rules, &rules).is_ok());
+}
+
+#[test]
+fn nobody_gives_what_they_do_not_have_or_changes_an_administrator() {
+    let role = |n: u128, name: &str, permissions: &[&str]| ManagedRole {
+        id: id(n).to_string(),
+        name: name.into(),
+        summary: None,
+        permissions: permissions.iter().map(|p| p.to_string()).collect(),
+    };
+    let over_accounts = [
+        "users:read",
+        "users:create",
+        "users:update",
+        "users:delete",
+        "users:manage_roles",
+    ];
+    let offered = [
+        role(0xe1, "user", &["media:stream"]),
+        role(0xe2, "admin", &["users:manage_roles"]),
+        role(0xe3, "scanner", &["libraries:scan"]),
+        role(0xe4, "manager", &over_accounts),
+    ];
+    let account = |n: u128, names: &[&str], alone: &[&str]| {
+        let held = offered.iter().filter(|r| names.contains(&&*r.name));
+        let alone = alone.iter().map(|p| p.to_string());
+        UserAccess {
+            user: id(n).to_string(),
+            administrator: names.contains(&"admin"),
+            roles: held.clone().map(|r| r.id.clone()).collect(),
+            granted: held
+                .flat_map(|r| r.permissions.clone())
+                .chain(alone)
+                .collect(),
+            denied: vec![],
+        }
+    };
+    let turns = |who: &Administration, target: Option<&UserAccess>| {
+        let may = |r: &&ManagedRole| who.may_turn(r, target);
+        let names = offered.iter().filter(may).map(|r| r.name.as_str());
+        names.collect::<Vec<_>>()
+    };
+    let all = ["user", "admin", "scanner", "manager"];
+    let me = 0xacc;
+    let manager = holder(&over_accounts);
+    let admin = administrator();
+
+    let ben = account(1, &["user"], &[]);
+    assert_eq!(turns(&manager, Some(&ben)), ["user", "manager"]);
+    let scanner = account(1, &["user", "scanner"], &[]);
+    let taken = turns(&manager, Some(&scanner));
+    assert_eq!(taken, ["user", "scanner", "manager"], "taking away is fine");
+    let scans = account(1, &["user"], &["libraries:scan"]);
+    let nothing_new = turns(&manager, Some(&scans));
+    assert_eq!(nothing_new, ["user", "scanner", "manager"]);
+    assert_eq!(turns(&manager, None), ["user", "manager"]);
+    assert_eq!(turns(&admin, None), all);
+
+    let clara = account(2, &["user", "admin"], &[]);
+    assert!(!manager.may_touch(&clara) && admin.may_touch(&clara));
+    assert!(turns(&manager, Some(&clara)).is_empty());
+    assert_eq!(turns(&admin, Some(&clara)), all);
+
+    let own = account(me, &["user", "manager"], &[]);
+    assert!(turns(&manager, Some(&own)).is_empty());
+    let own = account(me, &["user", "admin"], &[]);
+    assert_eq!(turns(&admin, Some(&own)), ["scanner", "manager"]);
+}
+
+#[test]
+fn what_a_target_may_do_is_not_what_the_operator_may() {
     let operator = operator(effective());
     let subject = id(1).to_string();
-    assert!(operator.roles().is_ok());
-    assert!(operator.policy(&subject).is_err());
-    assert!(operator.sign_ins(&subject).is_err());
     assert!(
         operator
             .decode_access(&subject, 200, None, &success(effective()))
@@ -165,25 +288,17 @@ fn actor_rights_are_distinct_from_target_rights_and_admin_role() {
         .decode_access(&subject, 200, None, &success(target))
         .unwrap();
     assert_eq!(answer.denied, vec!["users:delete"]);
+    assert!(answer.administrator);
     assert!(!operator.rights().administrator);
-    let mut limited = effective();
-    limited["roles"][0]["name"] = json!("admin");
-    limited["permissions"]["users:manage_roles"] = json!(false);
-    let session = client()
-        .administration(200, None, &success(limited))
-        .unwrap();
-    assert!(session.roles().is_err());
-    assert!(session.catalog().is_err());
-    assert!(session.policy(&subject).is_ok());
-    assert!(session.policy("../").is_err());
+    assert!(operator.policy("../").is_err());
     let mut hidden = policy();
     hidden["library_ids"] = json!([id(42)]);
     assert_eq!(
-        session.decode_policy(&subject, 200, None, &success(hidden)),
+        operator.decode_policy(&subject, 200, None, &success(hidden)),
         Err(ResponseError::Forbidden)
     );
     assert!(
-        session
+        operator
             .decode_policy(&id(2).to_string(), 200, None, &success(policy()))
             .is_err()
     );

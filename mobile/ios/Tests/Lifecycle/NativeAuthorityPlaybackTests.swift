@@ -310,6 +310,28 @@ final class NativeAuthorityPlaybackTests: XCTestCase {
         XCTAssertNotNil(fixture.profile)
     }
 
+    /// A refused ticket would have the server asked again what the account may see.
+    func testAnAccountThatMayPlayNoFilmsIsToldSoBeforeAnyTicket() async throws {
+        let (owner, fixture) = try await signedInOwner(nil)
+        defer { owner.stop() }
+        let identity = try XCTUnwrap(owner.session.state.identity)
+        let lease = try XCTUnwrap(owner.lifetime)
+        fixture.journalAnswer = { path, _, _ in
+            guard path.hasSuffix("/playback") else { return nil }
+            return NativeResponse(status: 403, headers: ["X-Media-Error": "playback-not-allowed"])
+        }
+        let file = try XCTUnwrap(UUID(uuidString: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"))
+        do {
+            try await owner.play(productRequest(file: file, authority: identity.authority, startMS: 0))
+            XCTFail("a film played that the server does not allow")
+        } catch PlaybackTransportError.notAllowed {}
+        XCTAssertEqual(fixture.tickets, 0)
+        XCTAssertNil(owner.player.currentItem)
+        XCTAssertNotEqual(owner.playback.phase, .loading)
+        XCTAssertEqual(owner.session.state.identity, identity)
+        XCTAssertTrue(owner.lifetime === lease, "the refusal withdrew native permits")
+    }
+
     func testATokenRotationWhilePlayingLoadsTheItemAgainAtItsPosition() async throws {
         let origin = try AuthenticatedPlaybackFixture(bytes: await AuthenticatedPlaybackFixture.movie(durationSeconds: 120))
         defer { origin.stop() }

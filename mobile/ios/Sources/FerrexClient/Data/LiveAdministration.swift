@@ -107,7 +107,7 @@ struct AdministrationContext {
     func create(username: String, fields: UserFields, password: String, roles ids: [String] = []) async throws -> String {
         let key = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard try await !users().contains(where: { $0.username.caseInsensitiveCompare(key) == .orderedSame }) else {
-            throw AccountPageError.refused
+            throw AccountPageError.refused("There is already an account with this name.")
         }
         if !ids.isEmpty {
             let available = try await roles()
@@ -195,7 +195,7 @@ struct AdministrationContext {
         } else {
             guard !prior.contains(where: {
                 $0.settings.name == settings.name && $0.settings.kind == settings.kind && $0.settings.paths == settings.paths
-            }) else { throw AccountPageError.refused }
+            }) else { throw AccountPageError.refused("There is already a library with this name and these folders.") }
             request = try api.createLibrary(settings: settings)
             operation = .create
         }

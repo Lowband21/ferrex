@@ -52,8 +52,8 @@ public enum AccountSubtitleMode: String, CaseIterable, Sendable {
     }
 }
 
-/// What the signed-in account may do. The server stays the authority; this
-/// only decides which administration entries are shown (Android `AdminPermissions`).
+/// What the signed-in account may do. The server goes by the same rules, so the
+/// pages offer nothing that it refuses (Android `AdminPermissions`).
 public struct AccountPermissions: Equatable, Sendable {
     public var roles: Set<String>
     public var granted: Set<String>
@@ -63,21 +63,20 @@ public struct AccountPermissions: Equatable, Sendable {
         self.granted = granted
     }
 
-    public func allows(_ permission: String) -> Bool { granted.contains(permission) }
+    /// Administrators may do everything, whatever is decided for them alone.
+    public var isAdministrator: Bool { roles.contains("admin") }
 
-    /// The admin role, or every user-management permission.
-    public var isAdministrator: Bool {
-        roles.contains("admin")
-            || ["users:read", "users:create", "users:update", "users:delete", "users:manage_roles"].allSatisfy(allows)
-    }
+    public func allows(_ permission: String) -> Bool { isAdministrator || granted.contains(permission) }
 
-    var managesUsers: Bool {
-        ["users:create", "users:update", "users:delete", "users:manage_roles"].contains(where: allows)
-    }
+    /// One of `permissions` is enough. Where there is none, only administrators get through.
+    func allowsAny(_ permissions: [String]) -> Bool { isAdministrator || permissions.contains(where: allows) }
 
-    var managesLibraries: Bool {
-        ["libraries:create", "libraries:update", "libraries:delete", "libraries:scan"].contains(where: allows)
-    }
+    // One permission of a list is enough for that part.
+    static let libraries = ["libraries:create", "libraries:update", "libraries:delete", "libraries:scan"]
+    /// How the server is, and its jobs.
+    static let work = ["server:read_settings", "server:manage_tasks"]
+    static let viewers = ["server:read_settings"]
+    static let server = libraries + work
 }
 
 /// The signed-in account as the hub shows it.

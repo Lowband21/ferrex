@@ -23,6 +23,16 @@ public enum SettingsRoute: Hashable, Sendable {
 /// Administration entries, shown only to accounts allowed to use them.
 public enum AdministrationPage: String, Hashable, Sendable, CaseIterable {
     case users, roles, security, libraries
+
+    /// One of these opens the page.
+    var rights: [String] {
+        switch self {
+        case .users: ["users:read"]
+        case .roles: ["users:manage_roles"]
+        case .security: ["server:read_settings"]
+        case .libraries: AccountPermissions.libraries
+        }
+    }
 }
 
 public enum AccountOverviewState: Equatable, Sendable {
@@ -74,7 +84,7 @@ public struct AccountSettingsDependencies {
     public var devices: (any AccountDevicesSource)?
     public var signIns: (any AccountSignInsSource)?
     public var administration: (any AdministrationSource)?
-    /// The server itself, for its administrators.
+    /// The server itself, for those who look after it.
     var server: (any ServerSource)?
     public var diagnostics: any DiagnosticsSource
     public var build: AppBuildInfo
@@ -252,25 +262,23 @@ public final class AccountSettingsModel {
         return session.connection?.status.short ?? DiagnosticsSummaryPresenter.sessionText(session.state)
     }
 
+    /// What this login may do; nil until the server has told it. A PIN login
+    /// manages nothing.
+    public var permissions: AccountPermissions? {
+        guard canManageAccount, case .loaded(let overview) = overview else { return nil }
+        return overview.permissions
+    }
+
     /// The administration entries this account may use (Android
     /// `PhoneAccountWorkspace`'s gating).
     public var administrationPages: [AdministrationPage] {
-        guard canManageAccount, case .loaded(let overview) = overview else { return [] }
-        let permissions = overview.permissions
-        var pages: [AdministrationPage] = []
-        if permissions.managesUsers || permissions.isAdministrator {
-            pages.append(.users)
-            if permissions.allows("users:manage_roles") { pages.append(.roles) }
-            if permissions.isAdministrator { pages.append(.security) }
-        }
-        if permissions.managesLibraries { pages.append(.libraries) }
-        return pages
+        guard let permissions else { return [] }
+        return AdministrationPage.allCases.filter { permissions.allowsAny($0.rights) }
     }
 
-    /// The Server page is there for administrators.
+    /// The Server page is there for whoever may see a part of it.
     public var showsServer: Bool {
-        guard server != nil, canManageAccount, case .loaded(let overview) = overview else { return false }
-        return overview.permissions.isAdministrator
+        server != nil && permissions?.allowsAny(AccountPermissions.server) == true
     }
 
     public var canOpenPINSetup: Bool { openPINSetup != nil && canManageAccount }

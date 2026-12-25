@@ -59,7 +59,7 @@ final class AccountPageTests: XCTestCase {
         page.currentPassword = "wrong"
         page.newPassword = "n"
         page.confirmPassword = "n"
-        source.saveAnswer = .failure(.refused)
+        source.saveAnswer = .failure(.refused())
         await page.save()
         XCTAssertEqual(page.displayName, "Alicia")
         XCTAssertTrue(page.notice?.isError == true)

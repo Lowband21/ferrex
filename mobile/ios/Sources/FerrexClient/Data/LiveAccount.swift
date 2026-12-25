@@ -34,21 +34,21 @@ struct AccountContext {
 
     /// A transport failure or a malformed success does not establish the
     /// outcome of a write. Reconcile with reads, never replay a password.
+    /// A refusal does: nothing changed, and the server says why.
     func change<T: Sendable>(_ request: FeatureRequest, refreshAccess: Bool = false,
                               _ decode: @escaping @Sendable (AccountClientHandle, ClientCoreAnswer) throws -> T) async throws -> T {
         try data.requireCurrent(session)
         do {
             return try await data.feature(request, in: session, content: false, refreshAccess: refreshAccess) { [client] a in
-                try decode(client, a)
+                do { return try decode(client, a) }
+                catch let error as ResponseError where error.isRefusal {
+                    throw AccountPageError.refused(ServerRefusal.sentence(a.body))
+                }
             }
         } catch {
             guard data.featureSession == session else { throw NativeRequestError.stale }
-            switch error {
-            case ResponseError.Unauthorized, ResponseError.Forbidden, ResponseError.Conflict,
-                 ResponseError.NotFound, ResponseError.Rejected, ResponseError.Preparing:
-                throw AccountPageError.refused
-            default: throw AccountPageError.uncertain
-            }
+            guard case AccountPageError.refused = error else { throw AccountPageError.uncertain }
+            throw error
         }
     }
 
@@ -76,7 +76,7 @@ struct AccountContext {
     func changeDevice(_ id: String, action: DeviceAction, name: String? = nil) async throws {
         guard let row = try await deviceRows().first(where: { $0.id == id }),
               action == .rename || action == .remove || !row.revoked,
-              action != .forgetTrust || row.remembered else { throw AccountPageError.refused }
+              action != .forgetTrust || row.remembered else { throw AccountPageError.refused() }
         let request = try client.changeDevice(action: action, target: id, name: name)
         let allocatedName = try await change(request) { client, a in
             try client.changedDevice(action: action, target: id, name: name,
@@ -121,7 +121,7 @@ extension LiveFeatureData: AccountServiceSource, AccountProfileSource, AccountDe
         }
         try context.data.requireCurrent(context.session)
         return AccountOverview(username: profile.username, displayName: profile.displayName,
-                               permissions: AccountPermissions(roles: Set(rights.roles), granted: Set(rights.granted)))
+                               permissions: AccountPermissions(rights))
     }
 
     func subtitleMode() async throws -> AccountSubtitleMode? {
@@ -196,12 +196,26 @@ extension LiveFeatureData: AccountServiceSource, AccountProfileSource, AccountDe
 
     func signOut(signIn id: String) async throws {
         let context = try AccountContext(features: self)
-        guard try await context.sessions().contains(where: { $0.id == id }) else { throw AccountPageError.refused }
+        guard try await context.sessions().contains(where: { $0.id == id }) else { throw AccountPageError.refused() }
         try await context.change(context.client.endSignIn(session: id)) { client, a in
             try client.endedSignIn(status: a.status, retryAfter: a.retryAfter, body: a.body)
         }
         guard let sessions = try? await context.sessions(), !sessions.contains(where: { $0.id == id }) else {
             throw AccountPageError.uncertain
+        }
+    }
+}
+
+extension AccountPermissions {
+    init(_ rights: AccountRights) { self.init(roles: Set(rights.roles), granted: Set(rights.granted)) }
+}
+
+private extension ResponseError {
+    /// The server has decided, so nothing changed.
+    var isRefusal: Bool {
+        switch self {
+        case .Unauthorized, .Forbidden, .Conflict, .NotFound, .Rejected, .Preparing: true
+        default: false
         }
     }
 }

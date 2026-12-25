@@ -5,6 +5,8 @@ import FerrexDesign
 /// is open and the app is in front.
 struct ServerPageView: View {
     let watch: ServerWatch
+    /// They tell which parts and buttons there are.
+    let rights: AccountPermissions
     /// The server's address as this login has it.
     let address: String?
     @State private var toasts = FerrexToastCenter()
@@ -15,7 +17,7 @@ struct ServerPageView: View {
         @Bindable var binding = watch
         let console = ServerWords.console(address)
         TimelineView(.everyMinute) { _ in
-            ServerList(watch: watch, clock: ServerClock(now: watch.now), address: console) { open($0) }
+            ServerList(watch: watch, rights: rights, clock: ServerClock(now: watch.now), address: console) { open($0) }
         }
         .ferrexToastHost(toasts)
         .settingsPage(SettingsRoute.server.settingsTitle)
@@ -44,10 +46,24 @@ struct ServerPageView: View {
     }
 }
 
+private extension AccountPermissions {
+    /// Stops what somebody watches, has the server look again, and tries failed work again.
+    var runsJobs: Bool { allows("server:manage_tasks") }
+}
+
+private extension ServerPart {
+    /// What this account may not see is not waited for either. The server decides that, `rights` only
+    /// tell it sooner.
+    func isFor(_ rights: AccountPermissions, _ needed: [String]) -> Bool {
+        denied == nil && (known != nil || rights.allowsAny(needed))
+    }
+}
+
 /// What is on the page. It is a view of its own, so that it is drawn again with every answer and not
 /// only when a minute is over.
 private struct ServerList: View {
     let watch: ServerWatch
+    let rights: AccountPermissions
     let clock: ServerClock
     /// Where the browser finds the console, if it can.
     let address: URL?
@@ -81,7 +97,7 @@ private struct ServerList: View {
     @ViewBuilder
     private var health: some View {
         let health = watch.health
-        if health.denied == nil {
+        if health.isFor(rights, AccountPermissions.work) {
             Section {
                 if let known = health.known {
                     VStack(alignment: .leading, spacing: 4) {
@@ -95,7 +111,7 @@ private struct ServerList: View {
                     .accessibilityAddTraits(.isHeader)
                     .settingsRow()
                     ForEach(ServerRow.all(known.needs) { $0.key }) { row in
-                        ServerNeedRow(need: row.value, clock: clock, watch: watch,
+                        ServerNeedRow(need: row.value, clock: clock, watch: watch, rights: rights,
                                       open: address == nil || watch.hasNoConsole ? nil : open)
                     }
                 } else {
@@ -110,14 +126,14 @@ private struct ServerList: View {
     @ViewBuilder
     private var watching: some View {
         let playback = watch.playback
-        if playback.denied == nil {
+        if playback.isFor(rights, AccountPermissions.viewers) {
             Section {
                 if let known = playback.known {
                     ServerLines(known.summary, playback.why).settingsRow()
                     // Without a single picture, as from an older server, the room is better used for words.
                     let pictures = known.watching.contains { $0.backdrop != nil }
                     ForEach(ServerRow.all(known.watching) { $0.key?.written ?? "\($0.user) \($0.device ?? "") \($0.title)" }) { row in
-                        ServerViewerRow(viewer: row.value, watch: watch, pictures: pictures)
+                        ServerViewerRow(viewer: row.value, watch: watch, rights: rights, pictures: pictures)
                     }
                 } else {
                     ServerStatus(why: playback.why)
@@ -132,14 +148,14 @@ private struct ServerList: View {
     private var work: some View {
         let libraries = watch.libraries
         let jobs = watch.jobs
-        if libraries.denied == nil || jobs.denied == nil {
+        if seesLibraries || seesJobs {
             let scanned = (libraries.known?.all ?? []).filter { $0.scan != nil }
             let others = jobs.known?.others(scans: libraries.known != nil) ?? []
             let tasks = (jobs.known?.regular ?? []).filter(\.running)
             Section {
                 workStatus(idle: scanned.isEmpty && others.isEmpty && tasks.isEmpty)
                 ForEach(ServerRow.all(scanned) { $0.id }) { row in
-                    ServerScanRow(library: row.value, watch: watch)
+                    ServerScanRow(library: row.value, watch: watch, rights: rights)
                 }
                 ForEach(ServerRow.all(others) { $0.kind }) { row in
                     LabeledContent(row.value.title, value: row.value.numbers).modifier(ServerWorkLine())
@@ -153,7 +169,7 @@ private struct ServerList: View {
             if let known = jobs.known, let failures = known.failures {
                 Section {
                     ForEach(ServerRow.all(known.failed) { $0.which.written }) { row in
-                        ServerFailureRow(failure: row.value, clock: clock, watch: watch)
+                        ServerFailureRow(failure: row.value, clock: clock, watch: watch, rights: rights)
                     }
                 } header: {
                     SettingsSectionHeader(failures)
@@ -162,13 +178,16 @@ private struct ServerList: View {
         }
     }
 
+    private var seesLibraries: Bool { watch.libraries.isFor(rights, AccountPermissions.libraries) }
+    private var seesJobs: Bool { watch.jobs.isFor(rights, AccountPermissions.work) }
+
     /// An older server has neither scans nor jobs, and it is enough to say so once.
     @ViewBuilder
     private func workStatus(idle: Bool) -> some View {
         let libraries = watch.libraries
         let jobs = watch.jobs
-        let why = [libraries.denied == nil ? libraries.why : nil, jobs.denied == nil ? jobs.why : nil].compactMap { $0 }
-        let waiting = libraries.denied == nil && libraries.known == nil || jobs.denied == nil && jobs.known == nil
+        let why = [seesLibraries ? libraries.why : nil, seesJobs ? jobs.why : nil].compactMap { $0 }
+        let waiting = seesLibraries && libraries.known == nil || seesJobs && jobs.known == nil
         if let first = why.first {
             ServerStatus(why: first)
             if let second = why.last, second != first { ServerStatus(why: second) }
@@ -180,20 +199,20 @@ private struct ServerList: View {
     }
 
     private var console: some View {
-        Section {
+        let more = rights.isAdministrator ? "Settings, backups, people and logs are" : "What else this account may do is"
+        return Section {
             if let address, !watch.hasNoConsole {
                 Button { open(nil) } label: {
                     SettingsRowLabel(title: "Open the whole console",
-                                     detail: "Settings, backups, people and logs are there. It opens in the browser at "
-                                         + address.absoluteString,
+                                     detail: "\(more) there. It opens in the browser at \(address.absoluteString)",
                                      symbol: "safari")
                 }
                 .settingsRow()
             } else if let address {
                 SettingsNote(ServerWords.noConsole(at: address)).settingsRow()
             } else {
-                SettingsNote("Settings, backups, people and logs are in the server's console. This app reaches the server "
-                             + "through a direct connection, which no browser can use. Open the console on a computer in its network.")
+                SettingsNote("\(more) in the server's console. This app reaches the server through a direct connection, "
+                             + "which no browser can use. Open the console on a computer in its network.")
                     .settingsRow()
             }
         }
@@ -228,6 +247,7 @@ private struct ServerNeedRow: View {
     let need: ServerNeed
     let clock: ServerClock
     let watch: ServerWatch
+    let rights: AccountPermissions
     /// Opens a page of the console, if a browser can.
     let open: (@MainActor (String?) -> Void)?
 
@@ -236,11 +256,13 @@ private struct ServerNeedRow: View {
             ServerLines(title: need.title, need.said(clock))
             switch need.remedy {
             case .lookAgain:
-                Button(watch.isLooking ? "Checking…" : "Check again") { watch.lookAgain(at: need) }
-                    .buttonStyle(.bordered)
-                    .disabled(watch.isLooking)
-            case .console(let page, let word):
-                if let open {
+                if rights.runsJobs {
+                    Button(watch.isLooking ? "Checking…" : "Check again") { watch.lookAgain(at: need) }
+                        .buttonStyle(.bordered)
+                        .disabled(watch.isLooking)
+                }
+            case .console(let page, let word, let needed):
+                if let open, rights.allowsAny(needed) {
                     Button(word) { open(page) }.buttonStyle(.bordered)
                 }
             case nil:
@@ -255,14 +277,17 @@ private struct ServerFailureRow: View {
     let failure: ServerFailure
     let clock: ServerClock
     let watch: ServerWatch
+    let rights: AccountPermissions
 
     var body: some View {
         let trying = watch.isTrying(failure)
         ServerBand(calls: true) {
             ServerLines(title: failure.reason, failure.about(clock))
-            Button(trying ? "Trying again…" : "Try again") { watch.tryAgain(failure) }
-                .buttonStyle(.bordered)
-                .disabled(trying)
+            if rights.runsJobs {
+                Button(trying ? "Trying again…" : "Try again") { watch.tryAgain(failure) }
+                    .buttonStyle(.bordered)
+                    .disabled(trying)
+            }
         }
     }
 }
@@ -271,6 +296,7 @@ private struct ServerFailureRow: View {
 private struct ServerViewerRow: View {
     let viewer: ServerViewer
     let watch: ServerWatch
+    let rights: AccountPermissions
     let pictures: Bool
     @Environment(BrowseStore.self) private var store: BrowseStore?
     @Environment(\.dynamicTypeSize) private var textSize
@@ -292,7 +318,7 @@ private struct ServerViewerRow: View {
                     ServerLines(viewer.place)
                 }
                 .accessibilityElement(children: .combine)
-                if viewer.key != nil {
+                if viewer.key != nil, rights.runsJobs {
                     let stopping = watch.isStopping(viewer)
                     ServerStopButton(title: stopping ? "Stopping…" : "Stop",
                                      about: "\(stopping ? "Stopping" : "Stop") \(viewer.title) for \(viewer.user)") {
@@ -311,6 +337,7 @@ private struct ServerViewerRow: View {
 private struct ServerScanRow: View {
     let library: ServerLibrary
     let watch: ServerWatch
+    let rights: AccountPermissions
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
@@ -324,18 +351,20 @@ private struct ServerScanRow: View {
             }
             .accessibilityElement(children: .combine)
             let ordered = watch.isOrdered(library)
-            buttons {
-                ForEach(library.scan?.orders ?? [], id: \.self) { order in
-                    if order == .stop {
-                        ServerStopButton(title: order.word, about: order.about(library)) { watch.order(order, for: library) }
-                    } else {
-                        Button(order.word) { watch.order(order, for: library) }
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel(order.about(library))
+            if rights.allows("libraries:scan") {
+                buttons {
+                    ForEach(library.scan?.orders ?? [], id: \.self) { order in
+                        if order == .stop {
+                            ServerStopButton(title: order.word, about: order.about(library)) { watch.order(order, for: library) }
+                        } else {
+                            Button(order.word) { watch.order(order, for: library) }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel(order.about(library))
+                        }
                     }
+                    .disabled(ordered)
+                    if ordered { ProgressView() }
                 }
-                .disabled(ordered)
-                if ordered { ProgressView() }
             }
         }
         .padding(.vertical, 6)

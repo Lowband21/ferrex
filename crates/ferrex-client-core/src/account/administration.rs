@@ -84,6 +84,8 @@ pub struct PermissionInfo {
 pub struct UserAccess {
     /// The queried user.
     pub user: String,
+    /// The target has the administrator role.
+    pub administrator: bool,
     /// Role assignment, by ID.
     pub roles: Vec<String>,
     /// Sorted explicitly granted permission keys.
@@ -260,39 +262,53 @@ impl Administration {
         self.rights.clone()
     }
 
-    fn allows(&self, key: &str) -> bool {
-        self.rights.granted.iter().any(|k| k == key)
-    }
     fn require(&self, key: &str) -> Result<(), Error> {
-        if self.allows(key) {
-            Ok(())
-        } else {
-            Err(Error::Unsupported)
-        }
-    }
-    fn admin(&self) -> Result<(), Error> {
-        if self.rights.administrator {
+        if self.rights.allows(key) {
             Ok(())
         } else {
             Err(Error::Unsupported)
         }
     }
 
-    /// As on the Android phone, entering user management requires a
-    /// management right as well as the explicit directory read grant.
+    /// Only administrators change, sign out or delete an administrator.
+    pub fn may_touch(&self, target: &UserAccess) -> bool {
+        self.rights.administrator || !target.administrator
+    }
+
+    /// Whether they may give this role to an account, or take it away. There
+    /// is no target before the account is created.
+    pub fn may_turn(
+        &self,
+        role: &ManagedRole,
+        target: Option<&UserAccess>,
+    ) -> bool {
+        if let Some(target) = target {
+            if !self.may_touch(target) {
+                return false;
+            }
+            if target.roles.contains(&role.id) {
+                // Nobody takes a role from themselves.
+                return target.user != self.actor.to_string();
+            }
+        } else if role.name == "user" {
+            // Whoever may create accounts may create ordinary ones.
+            return true;
+        }
+        // Nobody gives a right that they do not have.
+        let gains =
+            |key: &&String| target.is_none_or(|t| !t.granted.contains(*key));
+        self.rights.administrator
+            || role.name != ADMIN
+                && role
+                    .permissions
+                    .iter()
+                    .filter(gains)
+                    .all(|key| self.rights.allows(key))
+    }
+
+    /// Whoever may see accounts sees them all.
     pub fn users(&self) -> Result<UserDirectory, Error> {
         self.require("users:read")?;
-        if ![
-            "users:create",
-            "users:update",
-            "users:delete",
-            "users:manage_roles",
-        ]
-        .iter()
-        .any(|k| self.allows(k))
-        {
-            return Err(Error::Unsupported);
-        }
         Ok(UserDirectory(UsersCursor::default()))
     }
 
@@ -401,6 +417,7 @@ impl Administration {
         let reply: Permissions =
             response::decode(status, retry_after, body, MAX_BYTES)?;
         reply.validate(user)?;
+        let administrator = reply.roles.iter().any(|r| r.name == ADMIN);
         let mut roles = reply
             .roles
             .into_iter()
@@ -418,6 +435,7 @@ impl Administration {
         }
         Ok(UserAccess {
             user: user.into(),
+            administrator,
             roles,
             granted,
             denied,
@@ -426,7 +444,7 @@ impl Administration {
 
     /// Get the current revision before presenting a content policy.
     pub fn policy(&self, user: &str) -> Result<FeatureRequest, Error> {
-        self.admin()?;
+        self.require("users:read")?;
         id(user)?;
         Ok(request(
             FeatureMethod::Get,
@@ -485,7 +503,7 @@ impl Administration {
         let path = if id(user)? == self.actor {
             SESSIONS.into()
         } else {
-            self.admin()?;
+            self.require("users:read")?;
             admin::USER_SESSIONS.replace("{id}", user)
         };
         Ok(request(FeatureMethod::Get, &path))

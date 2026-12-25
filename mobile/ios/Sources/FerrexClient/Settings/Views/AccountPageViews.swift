@@ -448,10 +448,7 @@ struct AdministrationListView: View {
         }) { form in ManagementSheet(form: form, browser: browser) }
     }
 
-    private func allows(_ key: String) -> Bool {
-        guard case .loaded(let overview) = model.overview else { return false }
-        return overview.permissions.allows(key)
-    }
+    private func allows(_ key: String) -> Bool { model.permissions?.allows(key) == true }
 }
 
 /// User search, only on the Users page.

@@ -6,8 +6,10 @@ import Foundation
 
 /// Why a page request did not succeed.
 public enum AccountPageError: Error, Equatable, Sendable {
-    /// The server refused it (for example a wrong current password).
-    case refused
+    /// Nothing changed: the server refused it (for example a wrong current
+    /// password), with what it said about that. The words can name people and
+    /// libraries, so they are for the screen and never for a log.
+    case refused(String? = nil)
     /// No usable answer arrived; the change may or may not have happened.
     case uncertain
     case failed

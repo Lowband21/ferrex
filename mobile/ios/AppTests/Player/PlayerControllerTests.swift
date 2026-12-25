@@ -508,6 +508,7 @@ final class PlayerFailureTests: XCTestCase {
     func testAdmissionErrorsMapToAndroidsCopy() {
         let cases: [(PlaybackTransportError, PlayerFailure)] = [
             (.proxyIsolationUnavailable, .proxyIsolation),
+            (.notAllowed, .notAllowed),
             (.ticketRefused(status: 401), .signInExpired),
             (.ticketRefused(status: 403), .accessRefused),
             (.ticketRefused(status: 404), .missingFile),
@@ -526,11 +527,14 @@ final class PlayerFailureTests: XCTestCase {
         XCTAssertNil(PlayerFailure(admission: PlaybackTransportError.staleAuthority, detail: nil), "superseded is no failure")
         XCTAssertNil(PlayerFailure(admission: CancellationError(), detail: nil))
         XCTAssertEqual(PlayerFailure.accessRefused.message, "Sign-in expired or access was refused. Retry playback, or sign in again.")
+        XCTAssertEqual(PlayerFailure.notAllowed.message,
+                       "This account may not play films. An administrator of this server can allow it.")
         XCTAssertEqual(PlayerFailure.missingFile.message,
                        "The media file is missing on the server. Retry after the library is available, change server, or sign out.")
         XCTAssertEqual(PlayerFailure.network.message, "Network unavailable while preparing playback.")
         XCTAssertTrue(PlayerFailure.network.retries)
         XCTAssertFalse(PlayerFailure.missingFile.retries)
+        XCTAssertFalse(PlayerFailure.notAllowed.retries, "it would be refused again")
         XCTAssertFalse(PlayerFailure.unplayable(detail: nil).retries)
     }
 

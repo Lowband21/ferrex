@@ -391,6 +391,17 @@ final class ChannelPlayerTests: XCTestCase {
         h.controller.close()
     }
 
+    func testAChannelSaysThatTheAccountMayPlayNoFilms() async throws {
+        let port = ChannelPortDouble()
+        let h = start(port)
+        h.owner.playError = PlaybackTransportError.notAllowed
+        try await playerEventually { !port.finished.isEmpty }
+        XCTAssertEqual(port.writes.map(\.0), [.loadFailed])
+        XCTAssertEqual(h.controller.status, .failed(.refused(PlayerFailure.notAllowed.message)))
+        XCTAssertFalse(h.controller.canRetry)
+        h.controller.close()
+    }
+
     func testLostCheckpointStopsInsteadOfSendingAnUnboundNextOrRetry() async throws {
         let port = ChannelPortDouble()
         port.checkpointLost = true

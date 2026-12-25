@@ -315,8 +315,7 @@ final class ServerLine {
         do {
             let response = try await source.ask(NativeRequest(.post, path: path, body: .json(Data(body.written.utf8))))
             if response.isSuccess { return nil }
-            let words = Self.words(of: response) ?? "The server answered with error \(response.status)"
-            return words.hasSuffix(".") ? words : words + "."
+            return ServerRefusal.sentence(response.body) ?? "The server answered with error \(response.status)."
         } catch {
             return "The server did not answer. This page shows whether it was done."
         }
@@ -350,26 +349,32 @@ final class ServerLine {
 
     /// Off the main actor, since a list can be long.
     private nonisolated static func read<Known: Decodable & Sendable>(_ response: NativeResponse) async -> ServerAnswer<Known> {
-        guard response.isSuccess else { return .refused(status: response.status, words: words(of: response)) }
+        guard response.isSuccess else {
+            return .refused(status: response.status, words: ServerRefusal.words(response.body))
+        }
         guard let known = try? response.decodeEnvelope(Known.self) else { return .notUnderstood }
         return .known(known)
     }
+}
 
-    /// What the server says about a refusal.
-    private nonisolated static func words(of response: NativeResponse) -> String? {
-        let detailed = try? response.decodeJSON(DetailedRefusal.self).error.message
-        let words = detailed ?? (try? response.decodeJSON(ShortRefusal.self).error)
+/// What the server says about a refusal, from the body of its answer.
+enum ServerRefusal {
+    private struct Detailed: Decodable {
+        struct Detail: Decodable { let message: String }
+        let error: Detail
+    }
+    private struct Short: Decodable { let error: String }
+
+    static func words(_ body: Data) -> String? {
+        let detailed = try? JSONDecoder().decode(Detailed.self, from: body).error.message
+        let words = detailed ?? (try? JSONDecoder().decode(Short.self, from: body).error)
         return words.flatMap { $0.isEmpty ? nil : $0 }
     }
-}
 
-private struct DetailedRefusal: Decodable {
-    struct Detail: Decodable { let message: String }
-    let error: Detail
-}
-
-private struct ShortRefusal: Decodable {
-    let error: String
+    /// The same, to stand alone.
+    static func sentence(_ body: Data) -> String? {
+        words(body).map { $0.hasSuffix(".") ? $0 : $0 + "." }
+    }
 }
 
 /// What a browser gets at an address before anybody signs in. Nothing of the login goes along, and
