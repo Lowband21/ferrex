@@ -428,16 +428,22 @@ async fn what_cannot_be_played_is_explained(pool: PgPool) -> Result<()> {
     let server = server(&pool).await?;
     let token = server.login("viewer").await?;
 
-    // A player that only opens files, and not with this sound.
-    let refused = server.open(&token, media, &television("aac", false)).await;
+    // A player that only opens files, and says that it lacks this sound. It
+    // may be wrong.
+    let mut request = television("aac", false);
+    let playback = opened(&server.open(&token, media, &request).await);
+    assert_eq!(playback.method, Method::Original);
+    request["failed"] = json!([{"player": "player", "method": "original"}]);
+    let refused = server.open(&token, media, &request).await;
     refused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(media_error(&refused), "unplayable");
     let body = refused.json::<Value>();
     assert_eq!(
         body["error"],
-        "This device cannot play this video: Dolby Digital 5.1 cannot be played here"
+        "This device cannot play this video: the original did not play, \
+         Dolby Digital 5.1 cannot be played here"
     );
-    assert_eq!(body["data"]["reasons"][0]["kind"], "audio_codec");
+    assert_eq!(body["data"]["reasons"][1]["kind"], "audio_codec");
 
     // A file nothing is known about is worth a try, but only one.
     let damaged = films.path().join("damaged.mkv");
@@ -565,12 +571,15 @@ async fn the_owner_sees_who_watches_what_and_sets_limits(
     again["replaces"] = json!(playback.session);
     let goes_on = opened(&second.open(&viewer, media, &again).await);
     assert!(goes_on.stream.is_some());
-    let refused = second.open(&viewer, media, &stream).await;
+    let mut tried = stream;
+    tried["failed"] = json!([{"player": "player", "method": "original"}]);
+    let refused = second.open(&viewer, media, &tried).await;
     refused.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         refused.json::<Value>()["error"],
-        "This device cannot play this video: Dolby Digital 5.1 cannot be \
-         played here, and the server does not convert films"
+        "This device cannot play this video: the original did not play, \
+         Dolby Digital 5.1 cannot be played here, and the server does not \
+         convert films"
     );
     Ok(())
 }

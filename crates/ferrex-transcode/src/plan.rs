@@ -436,6 +436,37 @@ pub fn plan(
     Ok(plan)
 }
 
+/// The same for a film that someone wants to see now. A device may play more
+/// than it says, so what only its own words rule out is worth one try.
+pub fn plan_or_try(
+    situation: &Situation<'_>,
+    server: &dyn Converter,
+) -> Result<Plan, Unplayable> {
+    let refused = match plan(situation, server) {
+        Err(refused) => refused,
+        planned => return planned,
+    };
+    // One would cost the viewer money, and the other passes.
+    let waits = [ReasonKind::DataLimit, ReasonKind::ServerBusy];
+    if refused.reasons.iter().any(|one| waits.contains(&one.kind)) {
+        return Err(refused);
+    }
+    let request = PlaybackRequest {
+        quality: Quality::Original,
+        ..situation.request.clone()
+    };
+    let insists = Situation {
+        request: &request,
+        ..*situation
+    };
+    let Ok(mut plan) = plan(&insists, server) else {
+        return Err(refused);
+    };
+    // The viewer did not ask for it.
+    plan.reasons.retain(|one| one.kind != ReasonKind::Quality);
+    Ok(plan)
+}
+
 /// The same server with nothing else to do.
 struct Alone<'a>(&'a dyn Converter);
 

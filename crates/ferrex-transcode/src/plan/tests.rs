@@ -261,6 +261,17 @@ fn answer_from(
     facts: &MediaFacts,
     request: &PlaybackRequest,
 ) -> Result<Plan, Unplayable> {
+    decide(plan, server, facts, request)
+}
+
+type Decision = fn(&Situation<'_>, &dyn Converter) -> Result<Plan, Unplayable>;
+
+fn decide(
+    decision: Decision,
+    server: &Server,
+    facts: &MediaFacts,
+    request: &PlaybackRequest,
+) -> Result<Plan, Unplayable> {
     let keyframes = keyframes();
     let situation = Situation {
         facts,
@@ -269,7 +280,7 @@ fn answer_from(
         defaults: &german(),
         request,
     };
-    plan(&situation, server)
+    decision(&situation, server)
 }
 
 fn kinds(plan: &Plan) -> Vec<ReasonKind> {
@@ -1190,6 +1201,45 @@ fn a_refusal_says_what_the_server_has_to_do_with_it() {
     }
     device.players[0].stream = None;
     assert_eq!(why(Server::Idle, device), [codec]);
+}
+
+#[test]
+fn whatever_only_the_device_rules_out_is_tried_once() {
+    let av1 = film(|facts| facts.video[0].codec = "av1".into());
+    let opens = |server, request: &PlaybackRequest| {
+        let opened = decide(plan_or_try, &server, &av1, request);
+        let method = opened.as_ref().ok().map(|plan| plan.method);
+        let refused = |refused: Unplayable| refused.reasons;
+        let reasons = opened.map_or_else(refused, |plan| plan.reasons);
+        let kinds = reasons.into_iter().map(|one| one.kind);
+        (method, kinds.collect::<Vec<_>>())
+    };
+    use ReasonKind::{
+        DataLimit, Failed, ServerBusy, ServerOff, ServerSpeed, VideoCodec,
+    };
+    let mut request = asks(basic());
+    let tried = (Some(Method::Original), vec![VideoCodec]);
+    assert_eq!(opens(Server::Idle, &request), tried);
+    assert_eq!(opens(Server::Off, &request), tried);
+    // In a while it can be converted.
+    let refused = (None, vec![VideoCodec, ServerBusy]);
+    assert_eq!(opens(Server::Busy(0), &request), refused);
+
+    request.limit = Some(4_000_000);
+    let refused = (None, vec![DataLimit, VideoCodec, ServerSpeed]);
+    assert_eq!(opens(Server::Idle, &request), refused);
+    request.limit = None;
+    request.failed.push(Attempt {
+        player: "media3".into(),
+        method: Method::Original,
+        part: None,
+    });
+    let refused = (None, vec![Failed, VideoCodec, ServerOff]);
+    assert_eq!(opens(Server::Off, &request), refused);
+    assert_eq!(
+        opens(Server::Fast, &request).0,
+        Some(Method::VideoConverted)
+    );
 }
 
 #[test]

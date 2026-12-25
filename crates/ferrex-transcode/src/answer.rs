@@ -158,7 +158,8 @@ fn note(plan: &Plan, video: Option<&VideoOutput>) -> Option<String> {
         // Nothing tells a viewer that a picture with other colors is wrong.
         Method::Original => {
             let colors = |one: &&Reason| one.kind == ReasonKind::Hdr;
-            return plan.reasons.iter().find(colors).and_then(doubt);
+            let colors = plan.reasons.iter().find(colors)?;
+            return doubt(colors, Listener::Viewer);
         }
         Method::Repackaged => "Original picture and sound".into(),
         Method::AudioConverted => "Sound converted".into(),
@@ -210,7 +211,8 @@ fn details(
     });
     let doubts = plan.reasons.iter();
     let doubts = doubts.filter(|_| plan.method == Method::Original);
-    let doubts = doubts.filter_map(doubt).collect::<Vec<_>>();
+    let doubts = doubts.filter_map(|one| doubt(one, Listener::Viewer));
+    let doubts = doubts.collect::<Vec<_>>();
     let why = plan.reasons.iter().filter(|_| doubts.is_empty());
     let why = why.filter_map(|one| because(one, Listener::Viewer));
     let why = why.map(|why| capital(&why)).collect::<Vec<_>>();
@@ -293,8 +295,13 @@ pub fn summary(
 ) -> Summary {
     let rate = facts.and_then(|facts| facts.bit_rate);
     let why = plan.and_then(|plan| {
-        let why = plan.reasons.iter();
-        let why = why.filter_map(|one| because(one, Listener::Owner));
+        let why = plan.reasons.iter().filter_map(|one| {
+            let doubt = match plan.method {
+                Method::Original => doubt(one, Listener::Owner),
+                _ => None,
+            };
+            doubt.or_else(|| because(one, Listener::Owner))
+        });
         let why = why.collect::<Vec<_>>().join(", ");
         (!why.is_empty()).then(|| capital(&why))
     });
@@ -459,21 +466,25 @@ fn because(reason: &Reason, to: Listener) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// What may be wrong with an original that the viewer wants although the player
-/// says it cannot play it.
-fn doubt(reason: &Reason) -> Option<String> {
+/// What may be wrong with an original that plays although the player says that
+/// it cannot.
+fn doubt(reason: &Reason, to: Listener) -> Option<String> {
+    let (here, device) = match to {
+        Listener::Viewer => ("here", "this device"),
+        Listener::Owner => ("there", "the device"),
+    };
     let trouble = match reason.kind {
-        ReasonKind::Hdr => "may have the wrong colors here",
+        ReasonKind::Hdr => format!("may have the wrong colors {here}"),
         ReasonKind::Container
         | ReasonKind::VideoCodec
         | ReasonKind::VideoProfile
         | ReasonKind::BitDepth
         | ReasonKind::Chroma
-        | ReasonKind::AudioCodec => "may not play here",
+        | ReasonKind::AudioCodec => format!("may not play well {here}"),
         ReasonKind::VideoSize
         | ReasonKind::FrameRate
         | ReasonKind::BitRate
-        | ReasonKind::AudioChannels => "may be too much for this device",
+        | ReasonKind::AudioChannels => format!("may be too much for {device}"),
         _ => return None,
     };
     let what = reason.detail.as_deref().unwrap_or("This file");
@@ -721,7 +732,7 @@ mod tests {
         let told = tell(&insists);
         let colors = "Dolby Vision may have the wrong colors here";
         assert_eq!(told.note.unwrap(), colors);
-        let doubts = format!("{colors}\nDTS-HD MA may not play here");
+        let doubts = format!("{colors}\nDTS-HD MA may not play well here");
         assert_eq!(
             lines(told.details),
             [
@@ -732,8 +743,8 @@ mod tests {
         );
         assert_eq!(
             short(Some(&insists)).1.unwrap(),
-            "Chosen by the viewer, the device or its screen takes no Dolby \
-             Vision, DTS-HD MA cannot be played there"
+            "Chosen by the viewer, Dolby Vision may have the wrong colors \
+             there, DTS-HD MA may not play well there"
         );
 
         plan.method = Method::VideoConverted;

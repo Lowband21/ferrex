@@ -31,7 +31,7 @@ use ferrex_transcode::{
     engine::{Asset, Saved, Session, Source, TrackError},
     hardware::Routes,
     inspect::InspectError,
-    plan::{Situation, plan},
+    plan::{Situation, plan_or_try},
     subtitles::{self, Beside},
 };
 use sqlx::PgPool;
@@ -256,7 +256,7 @@ impl Playbacks {
         if old.as_ref().is_some_and(|(_, old)| same(old)) {
             now = now.going_on();
         }
-        let plan = plan(&situation, &now)
+        let plan = plan_or_try(&situation, &now)
             .map_err(|refused| OpenError::Unplayable(refused.reasons))?;
         if let (Some(stream), Some((id, old))) = (&plan.stream, &old)
             && request.still_playing
