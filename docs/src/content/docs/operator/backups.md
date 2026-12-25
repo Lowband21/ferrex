@@ -23,7 +23,7 @@ Ferrex makes no backup when it could fill the disk, because a full disk stops th
 
 ## Restore
 
-Choose a backup in the console and press **Restore**. The server first backs up how it is now, starts again, and restores before anything else happens. Either everything is back afterwards or nothing has changed, and the page then says why. That also holds if the power fails in between. Until the restore is complete, the database needs room for both.
+Choose a backup in the console and press **Restore**. The server first backs up how it is now, starts again, and restores before anything else happens. Either everything is back afterwards or nothing has changed, and the page then says why. That also holds if the power fails in between, and the next start then tries again. Until the restore is complete, the database needs room for both.
 
 Everything is as it was then, even what somebody changed since for a good reason: a deleted account is back, an old password works, and so does a [key](/operator/connections/#keys) that was revoked. The [record of changes](/operator/auth-security/#record-of-changes) names the keys that came back, so that you can revoke them again.
 

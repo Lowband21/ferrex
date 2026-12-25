@@ -629,6 +629,67 @@ async fn an_interrupted_restore_counts_as_a_whole_or_not_at_all(
     Ok(())
 }
 
+/// Stops everything else that uses this database, as its own end would.
+async fn cut_off_others(pool: &PgPool) -> Result<()> {
+    let ended = "SELECT count(pg_terminate_backend(pid)) \
+                 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND backend_type = 'client backend' \
+                   AND pid <> pg_backend_pid()";
+    while sqlx::query_scalar::<_, i64>(ended).fetch_one(pool).await? > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_restore_that_was_cut_off_begins_anew(pool: PgPool) -> Result<()> {
+    fill(&pool).await?;
+    let that_day = everything(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    Backups::default()
+        .make(pool.clone(), &store, &NOTHING, Why::Asked)
+        .await?;
+    let name = backups(&store).remove(0).name;
+    sqlx::query("DELETE FROM collection_definitions")
+        .execute(&pool)
+        .await?;
+
+    restore_next(&store, &NOTHING, &name, operator())?;
+    let begun = async {
+        let begun = "SELECT to_regclass('ferrex.restoring') IS NOT NULL";
+        let mut looks = tokio::time::interval(Duration::from_millis(2));
+        while !sqlx::query_scalar::<_, bool>(begun)
+            .fetch_one(&pool)
+            .await?
+        {
+            looks.tick().await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        done = before_start(&pool, &store) => panic!("too soon: {done:?}"),
+        begun = begun => begun?,
+    }
+    cut_off_others(&pool).await?;
+    before_start(&pool, &store).await?;
+    let restored = || Backups::default().view(&store).restored.unwrap();
+    assert_eq!(restored().failed, None);
+    let after = everything(&pool).await?;
+    assert_eq!(differences(&that_day, &after), Vec::<String>::new());
+    let next = home.path().join("restore-next.json");
+    assert!(!next.exists(), "it happens once");
+
+    // A server that dies of it starts normally in the end.
+    let by = json!({ "name": "Anna" });
+    let wanted = json!({ "name": name, "by": by, "tries": 3 });
+    fs::write(&next, wanted.to_string())?;
+    before_start(&pool, &store).await?;
+    let why = restored().failed.unwrap();
+    assert!(why.contains("3 times") && !next.exists(), "{why}");
+    Ok(())
+}
+
 /// The migrations up to one of them, as an earlier version had them.
 fn up_to(version: i64) -> Migrator {
     let some = MIGRATOR.iter().filter(|one| one.version <= version);

@@ -10,6 +10,7 @@ use ferrex_core::api::routes::v1;
 use reqwest::StatusCode;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use sqlx::{ConnectOptions, PgPool};
 use std::{
     env,
     fs::{self, File},
@@ -63,13 +64,16 @@ impl Place {
     }
 
     fn start(&self) -> Result<Server> {
+        self.start_as(self.command())
+    }
+
+    fn start_as(&self, mut command: Command) -> Result<Server> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         drop(listener);
         let output = self.root.path().join(format!("output-{port}"));
         let file = File::create(&output)?;
-        let process = self
-            .command()
+        let process = command
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .stdout(file.try_clone()?)
             .stderr(file)
@@ -371,4 +375,34 @@ fn programs() -> Result<PathBuf> {
     env::split_paths(&path)
         .find(|folder| folder.join("initdb").is_file())
         .context("these tests need PostgreSQL's programs")
+}
+
+/// Nobody waits for a long update, and the system does not have to kill it.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn it_stops_while_it_still_starts(pool: PgPool) -> Result<()> {
+    let place = Place::new()?;
+    let mut command = place.command();
+    let database = pool.connect_options().to_url_lossy();
+    command.env("DATABASE_URL", database.as_str());
+
+    // It cannot find out which updates the database has had.
+    let mut busy = pool.begin().await?;
+    sqlx::query("LOCK TABLE _sqlx_migrations")
+        .execute(&mut *busy)
+        .await?;
+    let server = place.start_as(command)?;
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks \
+                 WHERE relation = '_sqlx_migrations'::regclass \
+                   AND database = (SELECT oid FROM pg_database \
+                                   WHERE datname = current_database()) \
+                   AND NOT granted)";
+    let until = Instant::now() + Duration::from_secs(60);
+    while !sqlx::query_scalar::<_, bool>(waits)
+        .fetch_one(&pool)
+        .await?
+    {
+        ensure!(Instant::now() < until, "{}", server.printed());
+        sleep(Duration::from_millis(50)).await;
+    }
+    server.stop().await
 }

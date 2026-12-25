@@ -52,6 +52,8 @@ const LAST: &str = "restored.json";
 const FAILED: &str = "backup-failed.json";
 /// How many to keep of those that were made before something else.
 const KEPT_BEFORE: usize = 5;
+/// How often a restore may begin.
+const TRIES: u32 = 3;
 /// What a backup leaves free on its disk. Often the database is on the same
 /// one, and it stops when nothing is left.
 const SPARE: u64 = 1 << 30;
@@ -413,6 +415,9 @@ pub fn take_in(
 struct Wanted {
     name: String,
     by: Author,
+    /// How often it has begun.
+    #[serde(default)]
+    tries: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -445,6 +450,7 @@ pub fn restore_next(
     let wanted = Wanted {
         name: name.into(),
         by,
+        tries: 0,
     };
     write_json(&store.home().join(NEXT), &wanted)?;
     Ok(())
@@ -519,10 +525,18 @@ pub async fn before_start(
     let next = places.home.join(NEXT);
     copy::settle(pool, &places.home).await?;
     let version = copy::version(pool).await?;
-    if let Some(Wanted { name, by }) = read_json(&next) {
-        // Forgotten first, so that a server that dies of it starts normally.
-        fs::remove_file(&next)?;
+    if let Some(mut wanted) = read_json::<Wanted>(&next) {
+        // Whoever stops the server in the middle of it still wants it. But a
+        // server that dies of it has to start normally some time.
+        wanted.tries += 1;
+        let counted = write_json(&next, &wanted);
+        let Wanted { name, by, tries } = wanted;
         let done = async {
+            counted?;
+            ensure!(
+                tries <= TRIES,
+                "the server ended in the middle of it {TRIES} times"
+            );
             let file = places.folder.join(&name);
             if let Some(why) = objection(&places.home, chosen, &file)? {
                 bail!(why);
@@ -541,6 +555,8 @@ pub async fn before_start(
             }
             news.extend(keys);
         });
+        fs::remove_file(&next)
+            .with_context(|| format!("cannot remove {}", next.display()))?;
         remember(&places.home, &name, done);
     } else if version.is_none()
         && let Some(name) = latest_usable(&places, chosen)?

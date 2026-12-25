@@ -1340,23 +1340,33 @@ where
     #[cfg(feature = "demo")]
     let demo_coordinator = started.demo_coordinator.clone();
 
-    let tuning_statements =
-        resolve_postgres_tuning_statements(database.address()).await;
-
+    let wired = async {
+        let tuning_statements =
+            resolve_postgres_tuning_statements(database.address()).await;
+        wire_app_resources(
+            Arc::clone(&config),
+            Arc::clone(&started.settings),
+            database.address(),
+            tuning_statements,
+            Arc::clone(&started.tmdb_provider),
+            #[cfg(feature = "demo")]
+            demo_coordinator.clone(),
+        )
+        .await
+    };
     let ResourceBootstrap {
         context,
         state,
         keeper,
-    } = wire_app_resources(
-        Arc::clone(&config),
-        Arc::clone(&started.settings),
-        database.address(),
-        tuning_statements,
-        Arc::clone(&started.tmdb_provider),
-        #[cfg(feature = "demo")]
-        demo_coordinator.clone(),
-    )
-    .await?;
+    } = tokio::select! {
+        wired = wired => wired?,
+        // A backup, a restore or an update can take long. Whatever this cuts
+        // off, the next start puts in order and begins anew.
+        () = asked.cancelled() => {
+            info!("stopping before the server has started");
+            return Ok(());
+        }
+    };
 
     if args.claim_reset {
         let setup_claim_service = context.setup_claim_service();
