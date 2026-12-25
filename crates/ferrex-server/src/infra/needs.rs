@@ -5,7 +5,7 @@
 //! has to find it in the log.
 
 use crate::infra::keep::Trouble;
-use crate::infra::{app_state::AppState, folders::PATIENCE};
+use crate::infra::{app_state::AppState, folders::PATIENCE, machine};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
 use ferrex_core::{
@@ -143,6 +143,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
     let needs = state.needs().clone();
     let mut key = KeyCheck::default();
     loop {
+        needs.report("home", home(&state));
         needs.report("settings", settings(&state));
         needs.report("metadata", key.look(&state).await);
         needs.report("folder", library_folders(&state).await);
@@ -163,6 +164,29 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
             }
         }
     }
+}
+
+/// Whether what the server keeps outlives the container it runs in.
+fn home(state: &AppState) -> Vec<Found> {
+    let home = state.settings_store().home();
+    if !machine::goes_with_the_container(home) {
+        return Vec::new();
+    }
+    let home = home.display();
+    vec![Found {
+        key: "home:container".into(),
+        weight: Weight::Trouble,
+        title: "Everything is lost when the container is updated".into(),
+        detail: format!(
+            "No folder of the machine is mapped to {home}, so accounts, \
+             history and settings are inside the container. Make a backup \
+             and download it. Then set the container up again with a folder \
+             for {home}, and put the backup into `backups` in there before \
+             it starts."
+        ),
+        remedy: None,
+        unnamed: None,
+    }]
 }
 
 fn settings(state: &AppState) -> Vec<Found> {
