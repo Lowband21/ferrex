@@ -26,6 +26,9 @@ pub(super) struct Loss {
     incomplete: bool,
     /// Not the quality the viewer asked for.
     unwanted: bool,
+    /// How much of the file the player says it cannot play. The viewer wants
+    /// the original all the same.
+    doubts: usize,
     /// More than the connection carries, so that it stops to load.
     stalls: bool,
     no_subtitles: bool,
@@ -54,6 +57,8 @@ pub(super) struct Candidate {
     player: String,
     stream: Option<Stream>,
     subtitle: Option<Shown>,
+    /// What the player says it cannot play of the original.
+    pub doubts: Vec<Reason>,
     /// Why the server had to settle for a smaller picture.
     settled: Option<ReasonKind>,
 }
@@ -65,22 +70,26 @@ const LONGEST_PIECE_MS: u64 = 30_000;
 const LONGEST_FILM: f64 = 100.0 * 3600.0;
 
 impl Context<'_> {
-    /// Playing the file as it is.
+    /// Playing the file as it is. A viewer who asks for that gets it whatever
+    /// the player says about itself, until it has failed once.
     pub(super) fn original(&self) -> Result<Candidate, Vec<Reason>> {
         let Selection {
             video,
             audio,
             subtitle,
         } = self.selection;
-        let facts = self.situation.facts;
+        let Situation { facts, request, .. } = self.situation;
         let mut reasons = Vec::new();
-        if self.attempts().any(|one| one.method == Method::Original) {
+        let failed = |one: &Attempt| one.method == Method::Original;
+        if self.attempts().any(failed) {
             reasons.push(because(ReasonKind::Failed, None));
         }
         if self.limits.forbids(facts.bit_rate) {
             let rate = facts.bit_rate.map(names::rate);
             reasons.push(because(ReasonKind::DataLimit, rate.as_deref()));
         }
+        let insists = request.quality == Quality::Original
+            && !request.failed.iter().any(failed);
         let mut containers = self.player.containers.iter();
         if !containers.any(|one| fit::names(one, &facts.container)) {
             reasons.push(because(
@@ -89,15 +98,15 @@ impl Context<'_> {
             ));
         }
         let range = fit::shown(self.player, video, false);
+        let range = range.unwrap_or_else(|lacking| {
+            reasons.push(lacking);
+            Range::Standard
+        });
         let sound = audio.map_or(Ok(()), |one| fit::sound(self.player, one));
-        let range = match (range, sound) {
-            (Ok(range), Ok(())) if reasons.is_empty() => range,
-            (range, sound) => {
-                reasons.extend(range.err());
-                reasons.extend(sound.err());
-                return Err(reasons);
-            }
-        };
+        reasons.extend(sound.err());
+        if !reasons.is_empty() && !insists {
+            return Err(reasons);
+        }
         let shown = subtitle.map(|one| Shown {
             choice: one.choice(),
             by: shown_with_original(self.player, &one),
@@ -106,6 +115,7 @@ impl Context<'_> {
             loss: Loss {
                 incomplete: self.is_incomplete(&shown),
                 unwanted: self.limits.quality.is_some(),
+                doubts: reasons.len(),
                 stalls: self.limits.exceeded_by(facts.bit_rate),
                 no_subtitles: by(&shown) == Some(ShownBy::Nobody),
                 hd_lines: 0,
@@ -123,6 +133,7 @@ impl Context<'_> {
             player: self.player.name.clone(),
             stream: None,
             subtitle: shown,
+            doubts: reasons,
             settled: None,
         })
     }
@@ -279,6 +290,7 @@ impl Context<'_> {
                 } else {
                     self.limits.quality.is_some()
                 },
+                doubts: 0,
                 stalls: !encoded && self.limits.exceeded_by(rate),
                 no_subtitles: by(&subtitle) == Some(ShownBy::Nobody),
                 hd_lines,
@@ -305,6 +317,7 @@ impl Context<'_> {
                 one_variant: !support.adaptive,
             }),
             subtitle,
+            doubts: Vec::new(),
             settled: None,
         })
     }
@@ -716,7 +729,7 @@ impl Candidate {
         others: &[Self],
         refused: &[(usize, Vec<Reason>)],
     ) -> Plan {
-        let mut reasons = Vec::new();
+        let mut reasons = self.doubts;
         if self.loss.method != Method::Original {
             if limits.quality.is_some() && !self.loss.unwanted {
                 reasons.push(because(ReasonKind::Quality, None));
@@ -729,9 +742,9 @@ impl Candidate {
                 reasons.push(because(ReasonKind::Connection, carried));
             }
             let originals = || {
-                others
-                    .iter()
-                    .filter(|one| one.loss.method == Method::Original)
+                others.iter().filter(|one| {
+                    one.loss.method == Method::Original && one.doubts.is_empty()
+                })
             };
             if !self.loss.sdr && originals().any(|one| one.loss.sdr) {
                 reasons.push(because(ReasonKind::KeepsHdr, None));
@@ -748,6 +761,8 @@ impl Candidate {
                 .map(|(_, reasons)| reasons.as_slice());
             reasons.extend(own.unwrap_or_default().iter().cloned());
             reasons.extend(self.settled.map(|kind| because(kind, None)));
+        } else if !reasons.is_empty() {
+            reasons.insert(0, because(ReasonKind::Quality, None));
         }
         debug_assert!(situation.request.device.players.len() > self.loss.order);
         Plan {

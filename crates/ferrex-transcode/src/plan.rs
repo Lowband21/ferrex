@@ -3,7 +3,8 @@
 //! Every way in which one of the device's players could play the file is a
 //! candidate, with what the viewer would lose by it. The least loss wins, then
 //! the least work for the server, then the player the app prefers. A file the
-//! device plays without loss is therefore always played as it is.
+//! device plays without loss is therefore always played as it is. So is any
+//! other file that the viewer wants as it is, until that has failed.
 
 mod candidate;
 mod fit;
@@ -401,7 +402,10 @@ pub fn plan(
     };
     for context in players() {
         match context.original() {
-            Ok(candidate) => candidates.push(candidate),
+            Ok(candidate) => {
+                refused.push((context.order, candidate.doubts.clone()));
+                candidates.push(candidate);
+            }
             Err(reasons) => refused.push((context.order, reasons)),
         }
         candidates.extend(context.streams(server));

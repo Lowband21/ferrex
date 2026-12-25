@@ -441,6 +441,61 @@ fn dolby_vision_is_kept_or_replaced_by_what_the_screen_shows() {
 }
 
 #[test]
+fn whoever_wants_the_original_gets_it_until_it_has_failed() {
+    let facts = film(|facts| {
+        uhd(facts);
+        dts(facts);
+        facts.video[0].dolby_vision =
+            Some(ferrex_model::playback::facts::DolbyVision {
+                profile: 5,
+                level: 6,
+                compatibility: 0,
+                enhancement_layer: false,
+            });
+    });
+    let wants = |device| {
+        let mut request = asks(device);
+        request.quality = Quality::Original;
+        request
+    };
+    let failed = |plan: Plan| Attempt {
+        player: plan.player,
+        method: plan.method,
+        part: None,
+    };
+    let plan = answer(&facts, &asks(basic()));
+    assert_eq!(plan.method, Method::VideoConverted);
+    let mut request = wants(basic());
+    let plan = answer(&facts, &request);
+    assert_eq!((plan.method, &plan.stream), (Method::Original, &None));
+    use ReasonKind::{AudioCodec, Failed, Hdr, Quality as Chosen, VideoCodec};
+    assert_eq!(kinds(&plan), [Chosen, VideoCodec, AudioCodec]);
+    request.failed.push(failed(plan));
+    let plan = answer(&facts, &request);
+    assert_eq!(plan.method, Method::VideoConverted);
+    assert_eq!(kinds(&plan), [Failed, VideoCodec, AudioCodec]);
+
+    // A copy that is sure to play has the same picture.
+    let plan = answer(&facts, &wants(iphone()));
+    assert_eq!(
+        (plan.player.as_str(), plan.method),
+        ("apple", Method::AudioConverted)
+    );
+    // Without one, it goes to the player that knows most of the file.
+    let mut request = wants(iphone());
+    request.device.players[0].hdr.clear();
+    let plan = answer(&facts, &request);
+    assert_eq!(
+        (plan.player.as_str(), plan.method),
+        ("vlc", Method::Original)
+    );
+    assert_eq!(kinds(&plan), [Chosen, Hdr]);
+    // The other one could not even open it.
+    request.failed.push(failed(plan));
+    assert_eq!(answer(&facts, &request).method, Method::VideoConverted);
+}
+
+#[test]
 fn a_basic_television_gets_a_picture_that_fits_it() {
     let facts = film(|facts| {
         uhd(facts);
@@ -566,13 +621,19 @@ fn needed_subtitles_are_shown_by_the_cheapest_means() {
     let mut request = asks(basic());
     let mut pgs =
         film(|facts| subtitle(facts, "hdmv_pgs_subtitle", SubtitleForm::Image));
-    for (edit, method) in [
-        ((|_| {}) as fn(&mut MediaFacts), Method::Original),
-        (dts, Method::AudioConverted),
-        (uhd, Method::VideoConverted),
+    for (edit, auto, original) in [
+        (
+            (|_| {}) as fn(&mut MediaFacts),
+            Method::Original,
+            Method::Original,
+        ),
+        (dts, Method::AudioConverted, Method::AudioConverted),
+        (uhd, Method::VideoConverted, Method::Original),
     ] {
         edit(&mut pgs);
-        for quality in [Quality::Auto, Quality::Original] {
+        for (quality, method) in
+            [(Quality::Auto, auto), (Quality::Original, original)]
+        {
             request.quality = quality;
             // Whoever asks for the original does not want to miss them.
             let plan = answer(&pgs, &request);
