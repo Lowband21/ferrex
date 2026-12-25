@@ -559,6 +559,9 @@ in
         RemainAfterExit = true;
         User = cfg.user;
         Group = cfg.group;
+        # If the database is gone, the last backup comes back here. Whoever
+        # copied the folder to its place, it has to be the user's by then.
+        StateDirectory = "ferrex";
         EnvironmentFile = [
           envFile
         ] ++ (if cfg.secretsFile != null
