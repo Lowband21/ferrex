@@ -49,6 +49,27 @@ repository result/error types, unit helpers, stable auth/setup policy DTOs,
 generic update/event containers, and dependency-light domain tasks that the UI
 shell translates into concrete runtime tasks.
 
+`ferrex-player-kit` holds the square components that the server console and,
+page by page, the rest of the desktop app are built from: tones and type, seams
+and the workbench, bars, actions, inputs, rows, tables, settings, notices,
+instruments and dialogs. It is generic over the message type and takes the text
+scale and the accent as one value, which `SizeProvider::kit` makes. It builds
+quickly, because it depends on Iced, its icons and nothing else from this
+repository. A page that needs a new part adds it there when another page could
+use it, and passes in what the part has to know.
+
+The kit has a gallery that lays its parts out as console pages. It opens in a
+window, or draws every page in several sizes and at larger text without one:
+
+```bash
+cargo run -p ferrex-player-kit --example gallery
+mkdir -p target/kit
+cargo run -p ferrex-player-kit --example gallery -- --shots target/kit
+cargo run -p ferrex-player-kit --example gallery -- --shots target/kit setting
+```
+
+Without a graphics card, set `VK_DRIVER_FILES` to Mesa's `lvp_icd` file.
+
 ## Crate rules
 
 | Crate/layer | May depend on | Must not depend on |
