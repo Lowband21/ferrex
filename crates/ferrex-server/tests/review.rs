@@ -2,20 +2,32 @@
 
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
+use chrono::{TimeDelta, Utc};
 use console::Console;
 use ferrex_console::{
-    libraries::Kind,
+    libraries::{Kind, Libraries, RESET},
     review::{
         CASE, Case, DECIDE, Decided, Decision, EFFECT, Effect, Evidence, Fits,
         Group, Item, REVIEW, Review, SEARCH, Verdict,
     },
 };
-use ferrex_core::database::repositories::reviews::Reviews;
+use ferrex_core::{
+    database::repositories::{
+        media::PostgresMediaRepository, reviews::Reviews,
+    },
+    domain::scan::orchestration::{
+        MaintenanceLibrary, MaintenancePlanningLimits,
+        PostgresCursorRepository, missing::MissingMediaSettler,
+        plan_maintenance_sweep,
+    },
+};
+use ferrex_server::infra::matches;
 use scanned::{Scanned, film};
 use serde_json::json;
 use sqlx::PgPool;
-use std::{fs, slice, time::Duration};
+use std::{fs, slice, sync::Arc, time::Duration};
 use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod common;
@@ -120,6 +132,28 @@ impl Scanned {
     fn searched(&self, name: &str) -> usize {
         let asked = self.tmdb.asked.lock().unwrap();
         asked.iter().filter(|one| one.ends_with(name)).count()
+    }
+
+    /// Looks at every folder that was there, as the server does by itself some
+    /// time later. A scan only looks at those that are still there.
+    async fn sweep(&self) -> Result<()> {
+        let state = &self.console.state;
+        let scans = state.scan_control().orchestrator();
+        let cursors = PostgresCursorRepository::new(self.pool.clone());
+        let later = Utc::now() + TimeDelta::hours(2);
+        let limits = MaintenancePlanningLimits::new(50, 50);
+        for library in state.unit_of_work().libraries.list_libraries().await? {
+            let library = MaintenanceLibrary {
+                auto_scan: true,
+                ..MaintenanceLibrary::from_library(&library)
+            };
+            let plan =
+                plan_maintenance_sweep(&library, &cursors, limits, later);
+            for look in plan.await?.requests {
+                scans.enqueue(look).await?;
+            }
+        }
+        self.rest().await
     }
 }
 
@@ -254,6 +288,140 @@ async fn nobody_asks_again_about_an_ignored_file(pool: PgPool) -> Result<()> {
             "anna library.undo_title: Stopped ignoring The Fall/The Fall.mkv",
         ]
     );
+    Ok(())
+}
+
+/// Whoever ignores a doubtful title does not want it to go.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_ignored_title_comes_back_whatever_happens(
+    pool: PgPool,
+) -> Result<()> {
+    let films = [
+        "1917 (2019)/1917 (2019).mkv",
+        "Dune/Dune.mkv",
+        "Rocky/Rocky.mkv",
+        "The Fall/The Fall.mkv",
+    ];
+    let series = [
+        "Harbour Lights (1974)/Season 1/Harbour Lights S01E01.mkv",
+        "Lantern Street/Season 1/Lantern Street S01E01.mkv",
+        "The Office/Season 1/The Office S01E01.mkv",
+    ];
+    let libraries = [(Kind::Films, &films[..]), (Kind::Series, &series[..])];
+    let desk = Scanned::open(&pool, &libraries).await?;
+
+    // An older server took one of the two films without a word.
+    let unknown = desk.wait(Group::Unmatched, 3).await?;
+    let mut dune = unknown.iter().filter(|one| one.name == "Dune");
+    let dune = dune.next().context("Dune")?;
+    desk.decide(slice::from_ref(dune), Verdict::Choose { tmdb: 841 })
+        .await?;
+    sqlx::raw_sql(
+        "DELETE FROM match_verdicts;
+         UPDATE match_decisions
+         SET how = 'title_only', grade = 'doubtful',
+             reasons = '{title_only}', waits_since = now()
+         WHERE chosen = 841",
+    )
+    .execute(&pool)
+    .await?;
+    for (group, count) in [(Group::Doubtful, 3), (Group::Unmatched, 2)] {
+        let items = desk.wait(group, count).await?;
+        desk.decide(&items, Verdict::Ignore).await?;
+    }
+    desk.rest().await?;
+
+    let searches =
+        || ["The Fall", "The Office"].map(|name| desk.searched(name));
+    let before = searches();
+    let files = async || -> Result<Vec<String>> {
+        let files =
+            "SELECT filename FROM media_files WHERE is_available ORDER BY 1";
+        Ok(sqlx::query_scalar(files).fetch_all(&pool).await?)
+    };
+    let titles = [841, 1366, 91974, 91975, 530915];
+    let is_as_before = async || -> Result<()> {
+        let expected = [
+            "1917 (2019).mkv",
+            "Dune.mkv",
+            "Harbour Lights S01E01.mkv",
+            "Lantern Street S01E01.mkv",
+            "Rocky.mkv",
+        ];
+        assert_eq!(files().await?, expected);
+        assert_eq!(desk.numbers().await?, titles);
+        // Nobody asks what the others are.
+        assert_eq!(searches(), before);
+        desk.wait(Group::Doubtful, 0).await?;
+        desk.wait(Group::Unmatched, 0).await?;
+        Ok(())
+    };
+    is_as_before().await?;
+
+    // The folders are away until the grace period is over.
+    let away = desk.folder.join("Away");
+    fs::create_dir(&away)?;
+    let folders = [
+        "Films/Dune",
+        "Films/Rocky",
+        "Films/The Fall",
+        "Series/Lantern Street",
+        "Series/The Office",
+    ];
+    let folders = folders.map(|folder| desk.folder.join(folder));
+    for (at, folder) in folders.iter().enumerate() {
+        fs::rename(folder, away.join(at.to_string()))?;
+    }
+    desk.sweep().await?;
+    let media = Arc::new(PostgresMediaRepository::new(pool.clone()));
+    let settler = MissingMediaSettler::new(media, Duration::ZERO);
+    assert_eq!(settler.settle(Utc::now()).await?.tombstoned, 3);
+    let left = ["1917 (2019).mkv", "Harbour Lights S01E01.mkv"];
+    assert_eq!(files().await?, left);
+    // Another title for one of them has to wait, and changes nothing.
+    let ignored = desk.wait(Group::Decided, 5).await?;
+    let mut rocky = ignored.iter().filter(|one| one.name == "Rocky");
+    let choice = Decision {
+        ids: vec![rocky.next().context("Rocky")?.id.clone()],
+        verdict: Verdict::Choose { tmdb: 14784 },
+    };
+    let decided: Decided = desk.post(DECIDE, json!(choice)).await?;
+    let why = &decided.refused[0].why;
+    assert_eq!(why, "The file cannot be read at the moment");
+    for (at, folder) in folders.iter().enumerate() {
+        fs::rename(away.join(at.to_string()), folder)?;
+    }
+    desk.scan().await?;
+    is_as_before().await?;
+
+    // The first servers did not note which of them have a title.
+    sqlx::query("UPDATE match_verdicts SET was = NULL")
+        .execute(&pool)
+        .await?;
+    let stop = CancellationToken::new();
+    let state = desk.console.state.clone();
+    let started = tokio::spawn(matches::watch(state, stop.clone()));
+    let mut noted: i64 = 0;
+    for _ in 0..100 {
+        sleep(Duration::from_millis(100)).await;
+        noted = sqlx::query_scalar("SELECT count(was) FROM match_verdicts")
+            .fetch_one(&pool)
+            .await?;
+        if noted == 3 {
+            break;
+        }
+    }
+    assert_eq!(noted, 3);
+    stop.cancel();
+    started.await?;
+
+    // Both libraries start over.
+    for library in &desk.libraries {
+        let path = RESET.replace("{id}", &library.to_string());
+        let _: Libraries = desk.post(&path, json!(null)).await?;
+    }
+    desk.rest().await?;
+    is_as_before().await?;
     Ok(())
 }
 

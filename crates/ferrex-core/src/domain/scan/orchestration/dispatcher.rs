@@ -990,8 +990,8 @@ where
         self.problems.report(lease, found).await
     }
 
-    /// Whether nobody knows the series of this folder and somebody said that
-    /// it does not matter.
+    /// Whether this folder never got the title of a series and somebody said
+    /// that it does not matter.
     async fn is_unwanted(
         &self,
         context: &FolderScanContext,
@@ -1001,15 +1001,16 @@ where
             return Ok(false);
         };
         let root = &series.series_root_path;
-        if !ignored.contains_key(root.as_str()) {
+        let ignored = ignored.get(root.as_str());
+        if ignored.is_none_or(|ignored| ignored.has_title) {
             return Ok(false);
         }
         let coordinator = &self.series_coordinator;
         Ok(!coordinator.is_resolved(series.library_id, root).await?)
     }
 
-    /// Files that somebody ignored are left alone for as long as they stay as
-    /// they were.
+    /// Files without a title that somebody ignored are left alone for as long
+    /// as they stay as they were.
     async fn leave_out_ignored(
         &self,
         context: &FolderScanContext,
@@ -1019,15 +1020,13 @@ where
         let mut changed = Vec::new();
         let mut wanted = Vec::with_capacity(files.len());
         for file in files {
-            match ignored.get(&file.path_norm) {
-                Some(None) => continue,
-                Some(Some(was))
-                    if *was == FileStamp::from(&file.fingerprint) =>
-                {
+            if let Some(ignored) = ignored.get(&file.path_norm) {
+                let now = FileStamp::from(&file.fingerprint);
+                if ignored.stamp.is_some_and(|was| was != now) {
+                    changed.push(file.path_norm.clone());
+                } else if !ignored.has_title {
                     continue;
                 }
-                Some(Some(_)) => changed.push(file.path_norm.clone()),
-                None => {}
             }
             wanted.push(file);
         }

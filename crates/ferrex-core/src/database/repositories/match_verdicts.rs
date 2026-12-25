@@ -21,7 +21,7 @@ use crate::{
         actors::provider::{
             decision::Decision, evidence::Subject, identity_evidence::name_says,
         },
-        orchestration::problem::{FileStamp, Ignored},
+        orchestration::problem::{FileStamp, Ignored, IgnoredFile},
     },
     error::{MediaError, Result},
     types::LibraryId,
@@ -58,7 +58,7 @@ pub struct KeptVerdict {
     pub path: String,
     pub verdict: Verdict,
     pub title: Option<(Subject, ChosenTitle)>,
-    /// The title at TMDB that it had before.
+    /// The title at TMDB that it had then, also if somebody only ignored it.
     pub was: Option<u64>,
     pub before: Option<Before>,
     pub by: Option<Uuid>,
@@ -421,7 +421,7 @@ impl MatchVerdicts {
     }
 
     /// Notes that nobody wants to hear of a file or a folder, unless the file
-    /// changes. Its title stays as it is.
+    /// changes. Its title stays as it is, and is noted for later scans.
     pub async fn ignore(
         &self,
         library_id: LibraryId,
@@ -496,8 +496,16 @@ impl MatchVerdicts {
         )
         .execute(&mut *tx)
         .await?;
+        note_titles(&mut tx, Some((library, path))).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Notes the titles of everything that somebody has ignored. The first
+    /// servers on which people could do that did not note any.
+    pub async fn note_titles(&self) -> Result<()> {
+        let mut connection = self.pool.acquire().await?;
+        note_titles(&mut connection, None).await
     }
 
     /// Notes that these get back the title that they had before a decision.
@@ -939,6 +947,75 @@ impl Chosen {
     }
 }
 
+/// Notes the title that something ignored has in the library, or does so for
+/// everything. Whoever ignores a file with a title does not want it to go, so
+/// a scan has to know later that there was one.
+async fn note_titles(
+    connection: &mut PgConnection,
+    only: Option<(Uuid, &str)>,
+) -> Result<()> {
+    let (library, path) = only.unzip();
+    sqlx::query!(
+        r#"
+        WITH known AS (
+            SELECT id, library_id, place
+            FROM ferrex.match_verdicts
+            WHERE verdict = 'ignore' AND tmdb_id IS NULL AND was IS NULL
+              AND ($2::text IS NULL OR id = ferrex.place_id($1, $2))
+            ORDER BY id
+            FOR UPDATE
+        )
+        UPDATE ferrex.match_verdicts said
+        SET was = (
+            SELECT COALESCE(
+                film.tmdb_id, episode.tmdb_series_id, series.tmdb_id
+            )
+            FROM ferrex.paths_at(known.library_id, known.place) AS one(path)
+            LEFT JOIN ferrex.media_files file
+              ON file.library_id = known.library_id
+             AND file.file_path = one.path
+            LEFT JOIN ferrex.movie_references film ON film.id = file.media_id
+            LEFT JOIN ferrex.episode_references episode
+              ON episode.id = file.media_id
+            LEFT JOIN ferrex.series_scan_state folder
+              ON folder.library_id = known.library_id
+             AND folder.series_root_path = one.path
+            LEFT JOIN ferrex.series ON series.id = folder.series_id
+            ORDER BY 1
+            LIMIT 1
+        )
+        FROM known
+        WHERE said.id = known.id
+        "#,
+        library,
+        path,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// The title that something had when somebody ignored it.
+pub(super) async fn ignored_title(
+    pool: &PgPool,
+    library: Uuid,
+    path: &str,
+) -> Result<Option<u64>> {
+    let was = sqlx::query_scalar!(
+        r#"
+        SELECT was AS "was!"
+        FROM ferrex.match_verdicts
+        WHERE library_id = $1 AND place = ferrex.place_in($1, $2)
+          AND verdict = 'ignore' AND was IS NOT NULL
+        "#,
+        library,
+        path,
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(was.map(i64::unsigned_abs))
+}
+
 /// What somebody ignored directly in a folder, and the folder itself.
 pub(super) async fn ignored(
     pool: &PgPool,
@@ -951,7 +1028,8 @@ pub(super) async fn ignored(
                           ELSE regexp_replace(said.place, '^(.*/)?', '/')
                      END AS "path!",
                said.file_size, said.file_modified, said.path AS known,
-               said.before IS NULL AS "is_a_guess!"
+               said.before IS NULL AS "is_a_guess!",
+               COALESCE(said.tmdb_id, said.was) IS NOT NULL AS "has_title!"
         FROM (
             -- The folder of a library is not inside of it.
             SELECT CASE WHEN EXISTS (
@@ -982,7 +1060,8 @@ pub(super) async fn ignored(
                     size: size.unsigned_abs(),
                     modified,
                 });
-            (row.path, stamp)
+            let has_title = row.has_title;
+            (row.path, IgnoredFile { stamp, has_title })
         })
         .collect())
 }

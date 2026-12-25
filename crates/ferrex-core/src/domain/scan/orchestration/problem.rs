@@ -521,9 +521,17 @@ impl From<&MediaFingerprint> for FileStamp {
     }
 }
 
-/// Files that nobody wants to hear of, as they were when somebody said so. It
-/// is not known of folders.
-pub type Ignored = HashMap<String, Option<FileStamp>>;
+/// Something that nobody wants to hear of.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IgnoredFile {
+    /// How it was when somebody said so. That is not known of folders.
+    pub stamp: Option<FileStamp>,
+    /// It has a title, so it belongs into the library all the same.
+    pub has_title: bool,
+}
+
+/// What nobody wants to hear of, by path.
+pub type Ignored = HashMap<String, IgnoredFile>;
 
 /// Where the scan jobs keep the problems they meet. A failed job needs nothing
 /// from here: the queue records its problem together with its end.

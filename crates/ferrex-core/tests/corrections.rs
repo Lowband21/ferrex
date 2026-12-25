@@ -1183,6 +1183,66 @@ async fn a_title_that_somebody_else_ignored_keeps_its_author(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_ignored_title_is_not_a_choice(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.store(FILE, WRONG).await.unwrap();
+    shelf.doubt(Subject::Film, FILE, WRONG).await;
+    let ignored = shelf.verdicts.ignore(shelf.library, FILE, None, shelf.ann);
+    ignored.await.unwrap();
+    let (said, all) = shelf.said(Subject::Film, FILE).await;
+    assert_eq!(said.was, Some(WRONG));
+    assert!(all.is_empty());
+    assert_eq!(shelf.chosen(FILE).await, None);
+
+    // It is another film later, and nothing brings the old one back.
+    shelf.store(FILE, RIGHT).await.unwrap();
+    let ago = "UPDATE match_verdicts SET decided_at='2020-01-01'";
+    shelf.run(ago, &[]).await;
+    let there = place(&shelf, Subject::Film, FILE);
+    assert!(!shelf.verdicts.is_behind(&there).await.unwrap());
+    assert!(shelf.verdicts.behind().await.unwrap().is_empty());
+    assert!(shelf.verdicts.half_undone().await.unwrap().is_empty());
+    let again = shelf.verdicts.forget(&said, &all).await.unwrap();
+    assert!(again.is_empty());
+    let now = shelf.verdicts.title_now(&there).await.unwrap();
+    assert_eq!(now.unwrap().tmdb_id, RIGHT);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_scan_knows_which_ignored_files_have_a_title(pool: PgPool) {
+    let shelf = Shelf::of(pool, "tvshows", "/series").await;
+    let problems = MediaProblems::new(shelf.pool.clone());
+    let titled = async || {
+        let mut titled = Vec::new();
+        for folder in ["/series", "/series/The Office/Season 1"] {
+            let ignored = problems.ignored_in_folder(shelf.library, folder);
+            let ignored = ignored.await.unwrap().into_iter();
+            let ignored = ignored.filter(|(_, one)| one.has_title);
+            titled.extend(ignored.map(|(path, _)| path));
+        }
+        titled.sort_unstable();
+        titled
+    };
+    let episode = "/series/The Office/Season 1/S01E01.mkv";
+    let (chosen, unknown) = ("/series/Chosen", "/series/Unknown");
+    shelf.store_series(FOLDER, UK, &[(1, 1)]).await;
+    shelf.choose(Subject::Series, chosen, US).await;
+    for path in [FOLDER, episode, chosen, unknown] {
+        let ignored =
+            shelf.verdicts.ignore(shelf.library, path, None, shelf.ann);
+        ignored.await.unwrap();
+    }
+    let expected = [chosen, FOLDER, episode];
+    assert_eq!(titled().await, expected);
+
+    // Nobody noted that at first.
+    shelf.run("UPDATE match_verdicts SET was=NULL", &[]).await;
+    assert_eq!(titled().await, [chosen]);
+    shelf.verdicts.note_titles().await.unwrap();
+    assert_eq!(titled().await, expected);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_file_waits_only_while_it_is_there(pool: PgPool) {
     let shelf = Shelf::films(pool).await;
     let media = PostgresMediaRepository::new(shelf.pool.clone());

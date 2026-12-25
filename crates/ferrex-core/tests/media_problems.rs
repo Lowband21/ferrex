@@ -24,7 +24,9 @@ use ferrex_core::{
             },
             lease::{DequeueRequest, JobLease},
             persistence::PostgresQueueService,
-            problem::{FileStamp, Ignored, MediaProblemLog, ProblemCode},
+            problem::{
+                FileStamp, Ignored, IgnoredFile, MediaProblemLog, ProblemCode,
+            },
             queue::{
                 FailOutcome, LeaseExpiryScanner, QueueService,
                 QueueTransitionOutcome,
@@ -497,6 +499,12 @@ async fn ann(pool: &PgPool) -> Uuid {
     .unwrap()
 }
 
+/// A file that nothing fitted, as it was when somebody ignored it.
+fn untitled(file: &str, stamp: Option<FileStamp>) -> Ignored {
+    let has_title = false;
+    Ignored::from([(file.into(), IgnoredFile { stamp, has_title })])
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_file_is_ignored_on_every_disk_of_its_library(pool: PgPool) {
     let fixture = Fixture::new(&pool).await;
@@ -533,7 +541,7 @@ async fn a_file_is_ignored_on_every_disk_of_its_library(pool: PgPool) {
     ] {
         let problems = &fixture.problems;
         let ignored = problems.ignored_in_folder(library, &folder).await;
-        assert_eq!(ignored.unwrap(), Ignored::from([(file.clone(), stamp)]));
+        assert_eq!(ignored.unwrap(), untitled(file, stamp));
     }
 
     let there = Place {
@@ -576,10 +584,7 @@ async fn nobody_hears_of_an_ignored_file_until_it_changes(pool: PgPool) {
         .unwrap();
     assert!(fixture.open().await.is_empty());
     assert!(waiting(&pool).await.is_empty());
-    assert_eq!(
-        ignored().await,
-        Ignored::from([(file.clone(), Some(stamp))])
-    );
+    assert_eq!(ignored().await, untitled(&file, Some(stamp)));
     fail().await;
     assert!(fixture.open().await.is_empty());
 
@@ -596,7 +601,7 @@ async fn nobody_hears_of_an_ignored_file_until_it_changes(pool: PgPool) {
 
     // Somebody takes it back.
     verdicts.ignore(library, &file, None, who).await.unwrap();
-    assert_eq!(ignored().await, Ignored::from([(file.clone(), None)]));
+    assert_eq!(ignored().await, untitled(&file, None));
     let id: Uuid = sqlx::query_scalar("SELECT id FROM match_verdicts")
         .fetch_one(&pool)
         .await

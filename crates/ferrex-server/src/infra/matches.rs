@@ -12,8 +12,9 @@ use crate::infra::{
     playback::inspector::Inspector,
 };
 use ferrex_core::{
-    database::repositories::match_decisions::{
-        KeptDecision, MatchDecisions, Undecided,
+    database::repositories::{
+        match_decisions::{KeptDecision, MatchDecisions, Undecided},
+        match_verdicts::MatchVerdicts,
     },
     domain::scan::{
         actors::provider::{
@@ -65,7 +66,11 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         Arc::clone(state.inspector()),
     );
     let corrections = Corrections::of(&state);
+    let verdicts = MatchVerdicts::new(state.postgres().pool().clone());
     let work = async {
+        if let Err(error) = verdicts.note_titles().await {
+            warn!(%error, "ignored files can lose their titles");
+        }
         let mut failed = HashSet::new();
         loop {
             let stored = corrections.catch_up(&mut failed).await;

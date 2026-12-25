@@ -409,9 +409,11 @@ impl TmdbMetadataActor {
             }
             None => {
                 let said = said?;
+                let kept =
+                    self.matches.ignored(library_id, root.as_str()).await?;
                 let region = hint.region.as_deref();
                 let choice =
-                    choose(&*self.tmdb, subject, &said, None, region).await?;
+                    choose(&*self.tmdb, subject, &said, kept, region).await?;
                 (said, choice)
             }
         };
@@ -2230,9 +2232,12 @@ impl TmdbMetadataActor {
                 // A file that already belongs to a movie (rewritten in place,
                 // or a replacement in the movie's folder) keeps that movie
                 // unless its own sidecar or name says otherwise.
-                let known = self
+                let mut known = self
                     .known_movie_tmdb_id(library_id, command.analyzed.media_id)
                     .await?;
+                if known.is_none() {
+                    known = self.matches.ignored(library_id, path_norm).await?;
+                }
                 let choice =
                     choose(&*self.tmdb, subject, &said, known, None).await?;
                 (said, choice)

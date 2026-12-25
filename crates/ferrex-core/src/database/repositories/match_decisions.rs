@@ -8,7 +8,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::match_verdicts::{chosen_on, found};
+use super::match_verdicts::{chosen_on, found, ignored_title};
 use crate::{
     domain::scan::actors::provider::{
         decision::{Decision, MatchLog, Measured},
@@ -555,6 +555,14 @@ impl MatchLog for MatchDecisions {
         let library = library_id.to_uuid();
         let chosen = chosen_on(&mut connection, library, subject, path).await?;
         Ok(chosen.and_then(|chosen| chosen.tmdb_id))
+    }
+
+    async fn ignored(
+        &self,
+        library_id: LibraryId,
+        path: &str,
+    ) -> Result<Option<u64>> {
+        ignored_title(&self.pool, library_id.to_uuid(), path).await
     }
 
     async fn keep(&self, decision: &Decision) -> Result<()> {

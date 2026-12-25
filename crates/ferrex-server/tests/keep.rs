@@ -518,6 +518,57 @@ async fn a_chosen_title_comes_back_with_a_scan(pool: PgPool) -> Result<()> {
     Ok(())
 }
 
+/// TMDB knows two films and two series with the names of the others.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_ignored_title_comes_back_with_a_scan(pool: PgPool) -> Result<()> {
+    let films = ["Rocky/Rocky.mkv", "The Fall/The Fall.mkv"];
+    let shows = [
+        "Lantern Street/Season 1/Lantern Street S01E01.mkv",
+        "The Office/Season 1/The Office S01E01.mkv",
+    ];
+    let scanned =
+        Scanned::open(&pool, &[(Kind::Films, &films), (Kind::Series, &shows)])
+            .await?;
+    scanned.rest().await?;
+    for group in ["doubtful", "unmatched"] {
+        let open = format!("{REVIEW}?group={group}");
+        let open: Review = scanned.console.get(&open).await;
+        assert_eq!(open.items.len(), 2, "{group}: {open:?}");
+        let ignored = Decision {
+            ids: open.items.into_iter().map(|one| one.id).collect(),
+            verdict: Verdict::Ignore,
+        };
+        let decided: Decided = scanned.post(DECIDE, json!(ignored)).await?;
+        assert_eq!((decided.done.len(), decided.refused), (2, vec![]));
+    }
+    scanned.rest().await?;
+    let kept = TempDir::new()?;
+    Keeper::start(&pool, kept.path()).await.write().await?;
+
+    let scans = scanned.console.state.scan_control().orchestrator();
+    scans.shutdown().await?;
+    let pool = new_database(&pool).await?;
+    Keeper::start(&pool, kept.path()).await;
+    let scanned = scanned.again(&pool).await?;
+    scanned.scan().await?;
+    let titles: Vec<i64> = sqlx::query_scalar(
+        "SELECT tmdb_id FROM movie_references
+         UNION ALL SELECT tmdb_id FROM series ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(titles, [1366, 91975]);
+    assert_eq!(count(&pool, "episode_references").await?, 1);
+    let asked = scanned.tmdb.asked.lock().unwrap().clone();
+    for unknown in ["The Fall", "The Office"] {
+        assert!(!asked.iter().any(|one| one.ends_with(unknown)), "{asked:?}");
+    }
+    let review: Review = scanned.console.get(REVIEW).await;
+    let counts: Vec<_> = review.groups.iter().map(|one| one.count).collect();
+    assert_eq!(counts, [0, 0, 0, 0, 4], "{review:?}");
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn what_somebody_cleared_stays_cleared(pool: PgPool) -> Result<()> {
     let folder = TempDir::new()?;

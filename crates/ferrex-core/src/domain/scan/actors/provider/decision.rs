@@ -400,6 +400,14 @@ pub trait MatchLog: Send + Sync {
         path: &str,
     ) -> Result<Option<u64>>;
 
+    /// The title that one of them had when somebody ignored it. It goes on to
+    /// have that one, also after it was away.
+    async fn ignored(
+        &self,
+        library_id: LibraryId,
+        path: &str,
+    ) -> Result<Option<u64>>;
+
     /// Keeps a decision in the place of the last one about the same path.
     async fn keep(&self, decision: &Decision) -> Result<()>;
 }

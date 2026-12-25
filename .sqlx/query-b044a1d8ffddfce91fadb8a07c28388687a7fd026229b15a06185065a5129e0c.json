@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH known AS (\n            SELECT id, library_id, place\n            FROM ferrex.match_verdicts\n            WHERE verdict = 'ignore' AND tmdb_id IS NULL AND was IS NULL\n              AND ($2::text IS NULL OR id = ferrex.place_id($1, $2))\n            ORDER BY id\n            FOR UPDATE\n        )\n        UPDATE ferrex.match_verdicts said\n        SET was = (\n            SELECT COALESCE(\n                film.tmdb_id, episode.tmdb_series_id, series.tmdb_id\n            )\n            FROM ferrex.paths_at(known.library_id, known.place) AS one(path)\n            LEFT JOIN ferrex.media_files file\n              ON file.library_id = known.library_id\n             AND file.file_path = one.path\n            LEFT JOIN ferrex.movie_references film ON film.id = file.media_id\n            LEFT JOIN ferrex.episode_references episode\n              ON episode.id = file.media_id\n            LEFT JOIN ferrex.series_scan_state folder\n              ON folder.library_id = known.library_id\n             AND folder.series_root_path = one.path\n            LEFT JOIN ferrex.series ON series.id = folder.series_id\n            ORDER BY 1\n            LIMIT 1\n        )\n        FROM known\n        WHERE said.id = known.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b044a1d8ffddfce91fadb8a07c28388687a7fd026229b15a06185065a5129e0c"
+}
