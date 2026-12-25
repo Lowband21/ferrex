@@ -1,7 +1,8 @@
 version: '3.9'
 
 # Optional Tailscale sidecar to provide private tailnet access.
-# Use with: docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d
+# It belongs to the development stack: `just start --mode tailscale`, or
+# docker compose -f docker-compose.dev.yml -f docker-compose.tailscale.yml up -d
 # Needs Docker Compose 2.18 or newer for the `!reset` tag below.
 
 services:

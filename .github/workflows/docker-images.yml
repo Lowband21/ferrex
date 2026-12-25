@@ -27,22 +27,10 @@ jobs:
     name: Build & Push (ferrex-server)
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref_name, 'v') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 340
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Docker metadata
         id: meta
@@ -56,20 +44,43 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.prod
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          build-args: |
-            BUILD_PROFILE=release
-            ENABLE_WILD=0
+      # The runner has 14 GB left, and building the server and FFmpeg needs
+      # more. Nothing here uses these.
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+
+      - uses: cachix/install-nix-action@v31
+
+      # The same packages that NixOS machines run (nix/image.nix).
+      - name: Build
+        run: |
+          set -euo pipefail
+          version=""
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          mkdir "$RUNNER_TEMP/build-info"
+          jq -n --arg version "$version" --arg revision "$GITHUB_SHA" \
+            '{schema: "ferrex-build-info/1", code: null, revision: $revision,
+              version: (if $version == "" then null else $version end)}' \
+            > "$RUNNER_TEMP/build-info/build-info.json"
+          nix build .#ferrex-image --print-build-logs \
+            --override-input build-info "path:$RUNNER_TEMP/build-info"
+          ./result > "$RUNNER_TEMP/image.tar"
+
+      - name: Push
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          skopeo login "$REGISTRY" --username "$GITHUB_ACTOR" \
+            --password-stdin <<< "$TOKEN"
+          for tag in $TAGS; do
+            skopeo copy "docker-archive:$RUNNER_TEMP/image.tar" "docker://$tag"
+          done
 
   build-and-push-ferrexctl:
     name: Build & Push (ferrexctl)

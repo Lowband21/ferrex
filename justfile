@@ -41,9 +41,6 @@ clippy_player_file := 'logs/clippy/clippy_player_' + date + '.log'
 
 export SQLX_OFFLINE := 'true'
 
-# Default to local build overlay when using `just`
-export FERREX_COMPOSE_FILES := 'docker-compose.dev.yml'
-
 #######################################
 # Server Configuration and Management #
 #######################################
@@ -103,7 +100,12 @@ alias cpst := copy-setup-token
 [no-cd]
 rebuild-server profile="release" wild="1":
     ferrexctl stack down --clean || true
-    FERREX_BUILD_PROFILE={{ profile }} FERREX_ENABLE_WILD={{ wild }} docker build -f docker/Dockerfile.prod --build-arg BUILD_PROFILE={{ profile }} --build-arg ENABLE_WILD={{ wild }} -t ferrex/server:local .
+    FERREX_BUILD_PROFILE={{ profile }} FERREX_ENABLE_WILD={{ wild }} docker build -f docker/Dockerfile.dev --build-arg BUILD_PROFILE={{ profile }} --build-arg ENABLE_WILD={{ wild }} -t ferrex/server:local .
+
+# The image that people install, with everything in one container
+[no-cd]
+image:
+    nix build .#ferrex-image && ./result | docker load
 
 [no-cd]
 @ensure-env env_file=".env":

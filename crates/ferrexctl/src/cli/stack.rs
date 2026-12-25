@@ -123,7 +123,9 @@ mod tests {
         assert_eq!(spec.program, "docker");
         assert!(spec.args.starts_with(&["compose".into(), "-f".into(),]));
         assert!(
-            spec.args.iter().any(|a| a.ends_with("docker-compose.yml")),
+            spec.args
+                .iter()
+                .any(|a| a.ends_with("docker-compose.dev.yml")),
             "compose file args missing"
         );
         assert!(spec.args.contains(&"up".into()));

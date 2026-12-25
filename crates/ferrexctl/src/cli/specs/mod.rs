@@ -153,7 +153,7 @@ pub fn reset_db_volume_spec(project_name: &str) -> CommandSpec {
 }
 
 pub fn compose_files(mode: StackMode, root: &Path) -> Vec<PathBuf> {
-    let mut files = vec![root.join("docker-compose.yml")];
+    let mut files = vec![root.join("docker-compose.dev.yml")];
     if matches!(mode, StackMode::Tailscale) {
         files.push(root.join("docker-compose.tailscale.yml"));
     }

@@ -737,6 +737,18 @@
             cargoArgs = cargoCommonArgs;
           };
 
+          # For a server that was not given the address of a database. A new major version
+          # cannot read the data of an older one, so it never changes by itself. Its programs
+          # look for `share` and `lib` beside the folder that they are called in. The library
+          # that is copied lends a name to users that have none, which `initdb` insists on.
+          ferrexPostgres = pkgs.runCommand "ferrex-postgres" { } ''
+            mkdir -p $out/bin $out/lib
+            ln -s ${pkgs.postgresql_17}/share $out/
+            ln -s ${pkgs.postgresql_17}/bin/* $out/bin/
+            ln -s ${pkgs.postgresql_17}/lib/* $out/lib/
+            cp ${pkgs.nss_wrapper}/lib/libnss_wrapper.so $out/lib/
+          '';
+
           # The server binary carries no revision, so it is identical across landings that do not
           # change its sources; this wrapper adds the release identity /health reports.
           releaseWrapped = bin: name:
@@ -748,6 +760,7 @@
               makeWrapper "${bin}/bin/ferrex-server" "$out/bin/ferrex-server" \
                 --prefix PATH : ${ferrexFfmpeg}/bin \
                 --set-default FERREX_WEB_DIR ${ferrexWeb} \
+                --set-default FERREX_POSTGRES_BIN ${ferrexPostgres}/bin \
                 --set FERREX_VERSION ${nixpkgs.lib.escapeShellArg releaseVersion} \
                 --set FERREX_BUILD_REVISION ${nixpkgs.lib.escapeShellArg releaseRevision}
             '';
@@ -1129,6 +1142,15 @@
           ferrex-connect-directory = ferrexConnectDirectoryBin;
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # The container for home servers: `./result | docker load`.
+          ferrex-image = pkgs.callPackage ./nix/image.nix {
+            server = self.packages.${system}.ferrex-server;
+            ctl = self.packages.${system}.ferrexctl;
+            ffmpeg = ferrexFfmpeg;
+            version = releaseVersion;
+            revision = releaseRevision;
+          };
+
           # Windows release: ferrex-player-windows-x86_64.zip and its -setup.exe installer.
           ferrex-player-windows = (windowsFor system).release {
             inherit src;

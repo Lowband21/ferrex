@@ -5,7 +5,7 @@
 # machine needs nothing but its kernel. NVIDIA's libraries belong to the
 # kernel's driver and come from the machine.
 #
-# docker/Dockerfile.prod installs the same release.
+# docker/Dockerfile.dev installs the same release.
 {
   lib,
   stdenv,

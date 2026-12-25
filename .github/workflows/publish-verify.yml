@@ -179,8 +179,9 @@ jobs:
             exit 0
           fi
 
+          # Building the server's image from nothing can take hours.
           echo "checking image: $img"
-          for _ in $(seq 1 60); do
+          for _ in $(seq 1 1200); do
             if docker manifest inspect "$img" >/dev/null 2>&1; then
               echo "ok: image exists: $img"
               exit 0

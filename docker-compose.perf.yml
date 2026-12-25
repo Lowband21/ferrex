@@ -1,6 +1,7 @@
 version: '3.9'
 
-# Performance overlay for 64GB+ RAM hosts with io_uring kernel support:
+# Performance overlay of the development stack, docker-compose.dev.yml, for
+# 64GB+ RAM hosts with io_uring kernel support:
 # - Enables io_uring + huge pages and larger memory settings for Postgres.
 # - Uses environment variable interpolation for large preset defaults.
 # - Use only after confirming your host has the RAM/SHM budget and kernel support.

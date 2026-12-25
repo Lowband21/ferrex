@@ -1,4 +1,6 @@
-# Multi-stage build for ferrex-server on Unraid
+# A server from this folder, for development without Nix. It has neither a
+# database nor the console for browsers. What people install is the image that
+# nix/image.nix makes.
 
 # Build stage
 FROM rust:1.95.0-slim-trixie AS builder
@@ -81,24 +83,15 @@ RUN set -eux; \
     rm -rf /tmp/ffmpeg.deb /var/lib/apt/lists/*
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 
-# Non-root user
-RUN useradd -m -u 1000 ferrex
-WORKDIR /app
-
-# Create default cache directories
-RUN mkdir -p /app/cache/transcode /app/cache/thumbnails /app/cache \
-    && chown -R ferrex:ferrex /app
-
-# Copy the compiled binaries
 COPY --from=builder /tmp/bin/ /usr/local/bin/
-COPY docker/ferrex-entrypoint.sh /usr/local/bin/ferrex-entrypoint.sh
-RUN chmod +x /usr/local/bin/ferrex-entrypoint.sh
 
-ENV RUST_LOG=info
+# The server goes on as this user by itself.
+ENV PUID=1000 PGID=1000
+RUN mkdir /config /media
+WORKDIR /config
 EXPOSE 3000
 
-# Health check - server exposes /health
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=5 \
-  CMD curl -fsS http://localhost:3000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=600s --retries=3 \
+  CMD ["ferrex-server", "health"]
 
-ENTRYPOINT ["/usr/local/bin/ferrex-entrypoint.sh"]
+ENTRYPOINT ["ferrex-server"]
