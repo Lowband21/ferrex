@@ -1,12 +1,13 @@
-//! Device picker shared by the desktop and ten-foot players. Only Play on
-//! has one action for an entire row. With two choices, every press is explicit.
+//! Device picker shared by the desktop and ten-foot players, which draw its
+//! parts each in their own way. Only Play on has one action for an entire row.
+//! With two choices, every press is explicit.
 use super::super::surface::{self, semibold};
 use super::*;
 use crate::{
     common::ui_utils::icon_text_with_size as icon,
     domains::ui::{
         shell_ui::remote_scope,
-        theme::MediaServerTheme as Palette,
+        theme::{self, MediaServerTheme as Palette},
         views::{
             components::primitives::{
                 ControlRole, PinnedPanel, form_scrollbar,
@@ -16,20 +17,24 @@ use crate::{
     },
     infra::design_tokens::{SizeProvider, SurfaceTokens},
 };
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, dialog, dialog::Dialog, instrument::meter,
+    label, prose, space,
+};
 use ferrex_remote_core::{devices::DeviceControls, party::PartyHealth};
 use iced::{
-    Alignment, Border, Color,
-    widget::{self, button, column, row, scrollable, text},
+    Alignment, Border, Color, Length,
+    widget::{self, button, column, container, row, scrollable, text},
 };
-use lucide_icons::Icon;
 
 type Body<'a> = widget::Column<'a, DomainMessage>;
 type View<'a> = Element<'a, DomainMessage>;
 
 struct Layout<'s> {
     sizes: &'s SizeProvider,
+    /// The parts of the desktop. Everything else here is the television's.
+    kit: Option<Kit>,
     colors: SurfaceTokens,
-    couch: bool,
     stack: bool,
     tight: bool,
     width: f32,
@@ -51,21 +56,15 @@ impl<'s> Layout<'s> {
             || state.window_size.width < sizes.scale(490.);
         let pad = if tight {
             sizes.spacing.sm
-        } else if couch {
+        } else {
             sizes.spacing.lg
-        } else {
-            sizes.scale(20.)
         };
-        let width = sizes.scale(if couch { 930. } else { 750. });
-        let body = if couch {
-            sizes.font.subtitle
-        } else {
-            sizes.font.body
-        };
+        let width = sizes.scale(930.);
+        let body = sizes.font.subtitle;
         Self {
             sizes,
+            kit: (!couch).then(|| sizes.kit()),
             colors,
-            couch,
             stack: (state.window_size.width - pad * 2.).min(width) - pad * 2.
                 < body * 32.,
             tight,
@@ -77,16 +76,8 @@ impl<'s> Layout<'s> {
                 sizes.spacing.sm
             },
             body,
-            small: if couch {
-                sizes.font.body_lg
-            } else {
-                sizes.font.caption
-            },
-            heading: if couch {
-                sizes.font.display
-            } else {
-                sizes.font.title
-            },
+            small: sizes.font.body_lg,
+            heading: sizes.font.display,
             text: colors.primary(Palette::TEXT_PRIMARY),
             muted: colors.secondary(Palette::TEXT_SECONDARY),
             focus: colors.focus(crate::infra::theme::accent::focus_on_slate(
@@ -104,7 +95,11 @@ impl<'s> Layout<'s> {
         role: ControlRole,
     ) -> View<'a> {
         let message = msg(message);
-        let size = if self.couch { self.body } else { self.small };
+        if let Some(kit) = &self.kit {
+            let glyph = Some(glyph);
+            return surface::step(kit, glyph, label, role, message, id).into();
+        }
+        let size = self.body;
         let content = row![
             icon(glyph, size * 1.12),
             text(label.into()).size(size).font(semibold())
@@ -119,24 +114,66 @@ impl<'s> Layout<'s> {
             })
             .on_press(message.clone());
         let (control, ring) =
-            surface::control(control, role, self.sizes, self.focus, self.couch);
-        surface::action(control, message, id, self.sizes, ring, self.couch)
+            surface::control(control, role, self.sizes, self.focus);
+        surface::action(control, message, id, self.sizes, ring)
+    }
+
+    /// What an ink is on the television.
+    fn color(&self, ink: Ink) -> Color {
+        match ink {
+            Ink::Live => self.focus,
+            Ink::Dim => self.muted,
+            _ => self.text,
+        }
+    }
+
+    /// Words of a row. The television cuts them unless they are asked for in
+    /// full.
+    fn words<'a>(
+        &self,
+        copy: String,
+        size: Type,
+        ink: Ink,
+        in_full: bool,
+    ) -> View<'a> {
+        if let Some(kit) = &self.kit {
+            let words = prose(kit, copy, size, ink);
+            return if size == Type::Body {
+                words.font(Kit::font(iced::font::Weight::Semibold)).into()
+            } else {
+                words.into()
+            };
+        }
+        let size = if size == Type::Small {
+            self.small
+        } else {
+            self.sizes.font.body_lg
+        };
+        if in_full {
+            text(copy).size(size).color(self.color(ink)).into()
+        } else {
+            card_text::bounded_text(None, copy, size, 2, self.color(ink))
+        }
     }
 
     fn label<'a>(&self, copy: impl Into<String>) -> View<'a> {
+        if let Some(kit) = &self.kit {
+            return prose(kit, copy.into(), Type::Small, Ink::Dim).into();
+        }
         text(copy.into()).size(self.small).color(self.muted).into()
     }
 
     fn zone<'a>(&self, content: impl Into<View<'a>>, active: bool) -> View<'a> {
+        if let Some(kit) = &self.kit {
+            return surface::line(kit, content).selected(active).into();
+        }
         let color = surface::card_color(self.colors, self.focus, active);
         let edge = if active {
             self.focus.scale_alpha(0.32)
         } else {
             self.colors.border(Palette::BORDER_COLOR).scale_alpha(0.4)
         };
-        let radius = self
-            .colors
-            .card_radius(surface::corner(self.sizes, 12., self.couch));
+        let radius = self.colors.card_radius(self.sizes.scale(12.));
         container(content.into())
             .width(Length::Fill)
             .padding(if self.tight { self.gap } else { self.gap * 1.5 })
@@ -171,21 +208,51 @@ impl<'s> Layout<'s> {
     }
 
     fn hint<'a>(&self, glyph: Icon, copy: impl Into<String>) -> View<'a> {
+        if let Some(kit) = &self.kit {
+            let words = surface::remark(kit, glyph, copy);
+            return surface::line(kit, words).into();
+        }
         row![icon(glyph, self.body).color(self.focus), self.label(copy)]
             .spacing(self.gap)
             .align_y(Alignment::Center)
             .into()
     }
 
-    fn section<'a>(&self, label: &'static str) -> View<'a> {
-        container(
+    /// The heading of some rows, with what can be done with them.
+    fn section<'a>(
+        &self,
+        label: &'static str,
+        remark: Option<&'static str>,
+    ) -> View<'a> {
+        if let Some(kit) = &self.kit {
+            return surface::group(kit, label, remark.map(Into::into));
+        }
+        let heading = container(
             text(label)
                 .font(semibold())
                 .size(self.small)
                 .color(self.muted),
         )
-        .padding(iced::Padding::new(0.).top(self.gap))
-        .into()
+        .padding(iced::Padding::new(0.).top(self.gap));
+        let Some(remark) = remark else {
+            return heading.into();
+        };
+        if self.tight {
+            self.label(remark)
+        } else if self.stack {
+            column![heading, self.label(remark)]
+                .spacing(self.gap * 0.5)
+                .into()
+        } else {
+            row![
+                heading,
+                widget::Space::new().width(Length::Fill),
+                self.label(remark)
+            ]
+            .spacing(self.gap)
+            .align_y(Alignment::End)
+            .into()
+        }
     }
 }
 
@@ -206,14 +273,20 @@ fn clock(seconds: u64) -> String {
     }
 }
 
-fn device_badge<'a>(ui: &Layout<'_>, device: &Device, tint: Color) -> View<'a> {
+/// The sign of a device, in a column of its own.
+fn device_badge<'a>(ui: &Layout<'_>, device: &Device, ink: Ink) -> View<'a> {
     let glyph = device_type(device).0;
+    if let Some(kit) = &ui.kit {
+        let sign = ferrex_player_kit::icon(kit, glyph).size(22.0).ink(ink);
+        return container(sign).width(kit.px(30.0)).into();
+    }
+    let tint = ui.color(ink);
     let disk = surface::tint(
         ui.colors.surface(Palette::BACKGROUND_DARK),
         tint,
         if tint == ui.focus { 0.25 } else { 0.13 },
     );
-    let radius = surface::corner(ui.sizes, 100., ui.couch);
+    let radius = ui.sizes.scale(100.);
     container(icon(glyph, ui.body * 1.42).color(tint))
         .center_x(ui.body * 2.65)
         .center_y(ui.body * 2.65)
@@ -269,7 +342,7 @@ fn playback<'a>(
         .unwrap_or_else(|| {
             session.is_some_and(|s| s.rendering == Rendering::Playing)
         });
-    let (glyph, label) = if playing {
+    let (glyph, turn) = if playing {
         (Icon::Pause, "Pause")
     } else {
         (Icon::Play, "Play")
@@ -291,29 +364,30 @@ fn playback<'a>(
             _ => "Paused",
         }
     };
-    let mut identity = column![
-        card_text::styled(
-            None,
-            title,
-            if ui.couch {
-                ui.sizes.font.title_lg
-            } else {
-                ui.sizes.font.subtitle
-            },
-            2,
-            ui.text,
-            Treatment::Heading
-        ),
-        card_text::bounded_text(
-            None,
-            format!("{status} · {output}"),
-            ui.small,
-            1,
-            ui.muted
-        ),
-    ]
-    .width(Length::Fill)
-    .spacing(ui.gap * 0.5);
+    let words: [View<'a>; 2] = if let Some(kit) = &ui.kit {
+        let said = label(kit, format!("{status} · {output}"));
+        [
+            prose(kit, title, Type::Heading, Ink::Text).into(),
+            said.size(Type::Small).ink(Ink::Dim).fill().into(),
+        ]
+    } else {
+        let size = ui.sizes.font.title_lg;
+        let said = format!("{status} · {output}");
+        [
+            card_text::styled(
+                None,
+                title,
+                size,
+                2,
+                ui.text,
+                Treatment::Heading,
+            ),
+            card_text::bounded_text(None, said, ui.small, 1, ui.muted),
+        ]
+    };
+    let mut identity = widget::Column::with_children(words)
+        .width(Length::Fill)
+        .spacing(ui.gap * 0.5);
     let mut actions = row![].spacing(ui.gap).align_y(Alignment::Center);
     let mut available = false;
     let timeline = room
@@ -328,14 +402,17 @@ fn playback<'a>(
         .and_then(|r| r.media.as_ref()?.duration_us)
         .or_else(|| session.and_then(|s| s.duration_us));
     if showing && let Some(end) = duration.filter(|end| *end > 0) {
+        let share = (position as f32 / end as f32).min(1.);
+        let far: View<'a> = match &ui.kit {
+            Some(kit) => meter(kit, share),
+            None => widget::progress_bar(0.0..=1.0, share)
+                .girth(ui.sizes.scale(4.))
+                .into(),
+        };
         identity = identity.push(
             row![
                 ui.label(clock(position.min(end) / 1_000_000)),
-                widget::progress_bar(
-                    0.0..=1.0,
-                    (position as f32 / end as f32).min(1.)
-                )
-                .girth(ui.sizes.scale(4.)),
+                far,
                 ui.label(clock(end / 1_000_000))
             ]
             .spacing(ui.gap)
@@ -346,7 +423,7 @@ fn playback<'a>(
         if showing && !busy(state) && room.can_control() {
             actions = actions.push(ui.action(
                 glyph,
-                label,
+                turn,
                 party_action(party::Input::Toggle),
                 "remote-toggle",
                 ControlRole::Primary,
@@ -401,7 +478,7 @@ fn playback<'a>(
             ))
             .push(ui.action(
                 glyph,
-                label,
+                turn,
                 command(if playing { Action::Pause } else { Action::Play }),
                 "remote-toggle",
                 ControlRole::Primary,
@@ -434,10 +511,15 @@ fn playback<'a>(
             ));
         }
     }
-    let identity = row![device_badge(ui, device, ui.focus), identity]
+    let identity = row![device_badge(ui, device, Ink::Live), identity]
         .width(Length::Fill)
         .align_y(Alignment::Center)
         .spacing(ui.gap * 1.5);
+    if let Some(kit) = &ui.kit {
+        let actions = available.then(|| actions.wrap());
+        let content = column![identity, actions].spacing(kit.px(space::GAP));
+        return Some(surface::stage(kit, content));
+    }
     let hero: View<'a> = if !available {
         identity.into()
     } else if ui.stack {
@@ -551,14 +633,14 @@ fn device_row<'a>(
     let active = controls.active && staged.is_none();
     let expanded = state.remote.controller.inspect == Some(key);
     let muted = device.presence != Presence::Online;
-    let tint = if active {
-        ui.focus
+    let ink = if active {
+        Ink::Live
     } else if muted {
-        ui.muted
+        Ink::Dim
     } else {
-        ui.text
+        Ink::Text
     };
-    let badge = device_badge(ui, device, tint);
+    let badge = device_badge(ui, device, ink);
     let mut detail = status(state, device, active);
     if active
         && source.is_some_and(|d| d.key == key)
@@ -582,13 +664,24 @@ fn device_row<'a>(
         .then_some(Message::ChooseDevice(key));
     let mut buttons = Vec::new();
     if let Some(message) = play.clone() {
-        buttons.push(ui.action(
-            Icon::Play,
-            "Play here",
-            message,
-            format!("remote-device:{id}"),
-            ControlRole::Primary,
-        ));
+        buttons.push(if let Some(kit) = &ui.kit {
+            // The row itself is the action there, for the keyboard as well.
+            row![
+                ferrex_player_kit::icon(kit, Icon::Play).ink(Ink::Soft),
+                label(kit, "Play here").size(Type::Small).ink(Ink::Soft),
+            ]
+            .spacing(ui.gap)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            ui.action(
+                Icon::Play,
+                "Play here",
+                message,
+                format!("remote-device:{id}"),
+                ControlRole::Primary,
+            )
+        });
     } else if staged.is_none() && !busy(state) {
         if selectable_group(state, device)
             && source.is_none_or(|d| d.key != device.key)
@@ -666,25 +759,17 @@ fn device_row<'a>(
             ControlRole::Quiet,
         ));
     }
-    let label = |copy: String, size: f32, color: Color| -> View<'a> {
-        if expanded {
-            text(copy).size(size).color(color).into()
-        } else {
-            card_text::bounded_text(None, copy, size, 2, color)
-        }
-    };
+    let named = if muted { Ink::Dim } else { Ink::Text };
+    let said = if active { Ink::Live } else { Ink::Dim };
+    let words = [
+        ui.words(name, Type::Body, named, expanded),
+        ui.words(detail, Type::Small, said, expanded),
+    ];
     let identity = row![
         badge,
-        column![
-            label(
-                name,
-                ui.sizes.font.body_lg,
-                if muted { ui.muted } else { ui.text }
-            ),
-            label(detail, ui.small, if active { ui.focus } else { ui.muted }),
-        ]
-        .width(Length::Fill)
-        .spacing(ui.gap * 0.4),
+        widget::Column::with_children(words)
+            .width(Length::Fill)
+            .spacing(ui.gap * 0.4),
     ]
     .width(Length::Fill)
     .align_y(Alignment::Center)
@@ -692,7 +777,9 @@ fn device_row<'a>(
     let actions = widget::Row::with_children(buttons)
         .spacing(ui.gap)
         .align_y(Alignment::Center);
-    let line: View<'a> = if ui.stack {
+    let line: View<'a> = if let Some(kit) = &ui.kit {
+        surface::apart(kit, identity, actions.wrap()).into()
+    } else if ui.stack {
         column![identity, actions.wrap()].spacing(ui.gap).into()
     } else {
         row![identity, actions]
@@ -728,6 +815,13 @@ fn device_row<'a>(
             "Start a title to see playback actions for this device."
         };
         content = content.push(ui.label(help));
+    }
+    if let Some(kit) = &ui.kit {
+        let line = surface::line(kit, content)
+            .selected(active)
+            .on_press_maybe(play.map(msg))
+            .id(format!("remote-device:{id}"));
+        return container(line).id(card_id(key)).into();
     }
     let card = container(ui.zone(content, active))
         .id(card_id(key))
@@ -806,39 +900,56 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
         )
     });
     if rows.is_empty() {
-        return body.push(ui.zone(
-            ui.hint(
-                Icon::Monitor,
-                if !state.remote.linked {
-                    "Connecting to your devices…"
-                } else {
-                    "Open Ferrex on another device with this account."
-                },
-            ),
-            false,
-        ));
+        let words = if !state.remote.linked {
+            "Connecting to your devices…"
+        } else {
+            "Open Ferrex on another device with this account."
+        };
+        return body.push(match &ui.kit {
+            // Then there is nothing above it.
+            Some(kit) if state.remote.roster.is_none() && !staged => {
+                surface::stage(kit, surface::remark(kit, Icon::Monitor, words))
+            }
+            Some(_) => ui.hint(Icon::Monitor, words),
+            None => ui.zone(ui.hint(Icon::Monitor, words), false),
+        });
     }
     let mut previous = None;
     for (group, device, controls) in rows {
         if previous != Some(group) {
             if group == 3 {
                 let expanded = state.remote.controller.offline;
-                body = body.push(ui.action(
-                    if expanded {
-                        Icon::ChevronUp
-                    } else {
-                        Icon::ChevronDown
-                    },
-                    format!("Offline ({offline})"),
-                    Message::ToggleOffline,
-                    "remote-offline",
-                    ControlRole::Quiet,
-                ));
+                let glyph = if expanded {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                };
+                let words = format!("Offline ({offline})");
+                body = body.push(if let Some(kit) = &ui.kit {
+                    let content = row![
+                        ferrex_player_kit::icon(kit, glyph).ink(Ink::Dim),
+                        label(kit, words).size(Type::Small).ink(Ink::Dim),
+                    ]
+                    .spacing(ui.gap)
+                    .align_y(Alignment::Center);
+                    surface::line(kit, content)
+                        .on_press(msg(Message::ToggleOffline))
+                        .id("remote-offline")
+                        .into()
+                } else {
+                    ui.action(
+                        glyph,
+                        words,
+                        Message::ToggleOffline,
+                        "remote-offline",
+                        ControlRole::Quiet,
+                    )
+                });
                 if !expanded {
                     break;
                 }
             } else {
-                let heading = ui.section(match group {
+                let heading = match group {
                     0 => {
                         if device.group().is_some() || party::active(state) {
                             "Watching together"
@@ -849,13 +960,13 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
                     1 if source.is_some() || staged => "Available devices",
                     1 => "Your devices",
                     _ => "Other devices",
-                });
-                if group == 1
+                };
+                let moves = group == 1
                     && !busy(state)
                     && source.is_some_and(|d| d.group().is_none())
-                    && can_move
-                {
-                    let copy = if choices {
+                    && can_move;
+                let remark = moves.then(|| {
+                    if choices {
                         "Add to watch together. Move to switch screens."
                     } else if source.is_some_and(|d| {
                         d.state
@@ -866,28 +977,9 @@ fn list<'a>(state: &'a State, ui: &Layout<'_>, mut body: Body<'a>) -> Body<'a> {
                         "Move keeps your place in the channel."
                     } else {
                         "Move to switch screens."
-                    };
-                    if ui.tight {
-                        body = body.push(ui.label(copy));
-                    } else if ui.stack {
-                        body = body.push(
-                            column![heading, ui.label(copy)]
-                                .spacing(ui.gap * 0.5),
-                        );
-                    } else {
-                        body = body.push(
-                            row![
-                                heading,
-                                widget::Space::new().width(Length::Fill),
-                                ui.label(copy)
-                            ]
-                            .spacing(ui.gap)
-                            .align_y(Alignment::End),
-                        );
                     }
-                } else {
-                    body = body.push(heading);
-                }
+                });
+                body = body.push(ui.section(heading, remark));
             }
             previous = Some(group);
         }
@@ -941,22 +1033,23 @@ fn operation<'a>(state: &State, ui: &Layout<'_>) -> Option<View<'a>> {
                 }
                 _ => return None,
             };
-            Some(
-                row![
-                    ui.hint(Icon::RefreshCw, label),
-                    ui.action(
-                        Icon::X,
-                        "Cancel",
-                        Message::CancelIntent,
-                        "remote-cancel",
-                        ControlRole::Secondary
-                    )
-                ]
-                .align_y(Alignment::Center)
-                .spacing(ui.gap)
-                .wrap()
-                .into(),
-            )
+            let cancel = ui.action(
+                Icon::X,
+                "Cancel",
+                Message::CancelIntent,
+                "remote-cancel",
+                ControlRole::Secondary,
+            );
+            Some(if let Some(kit) = &ui.kit {
+                let words = surface::remark(kit, Icon::RefreshCw, label);
+                surface::line(kit, surface::apart(kit, words, cancel)).into()
+            } else {
+                row![ui.hint(Icon::RefreshCw, label), cancel]
+                    .align_y(Alignment::Center)
+                    .spacing(ui.gap)
+                    .wrap()
+                    .into()
+            })
         }
         Status::Failed { reason } if *reason != FailedReason::Superseded => {
             Some(ui.hint(Icon::CircleAlert, failure(reason)))
@@ -965,7 +1058,11 @@ fn operation<'a>(state: &State, ui: &Layout<'_>) -> Option<View<'a>> {
     }
 }
 
-fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
+/// The question before something else stops on another device: what stops, the
+/// answer that goes ahead while that is still true, and the one that does not.
+fn replacing(
+    state: &State,
+) -> (String, Option<(&'static str, Message)>, Message) {
     let c = &state.remote.controller;
     let (target, expected, label, confirm, cancel) = if let Some(route) =
         c.confirm_route
@@ -1011,6 +1108,22 @@ fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
         .filter(|d| d.presence == Presence::Online)
         .and_then(|d| d.state.session.as_ref())
         .filter(|s| Some(DeviceSession::from(*s)) == expected);
+    let (Some(session), Some(target)) = (session, target) else {
+        let words = "Playback changed. Choose the device again.";
+        return (words.into(), None, cancel);
+    };
+    let name = device_name(target);
+    let question = if let Some(title) = known_title(state, &session.item) {
+        format!("This will stop “{title}” on {name}.")
+    } else {
+        format!("This will stop what’s playing on {name}.")
+    };
+    (question, Some((label, confirm)), cancel)
+}
+
+/// The same question on the television.
+fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
+    let (question, answer, cancel) = replacing(state);
     let mut actions = row![ui.action(
         Icon::X,
         "Cancel",
@@ -1019,9 +1132,7 @@ fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
         ControlRole::Secondary
     )]
     .spacing(ui.gap);
-    let question = if let Some(s) = session
-        && let Some(target) = target
-    {
+    if let Some((label, confirm)) = answer {
         actions = actions.push(ui.action(
             Icon::Check,
             label,
@@ -1029,15 +1140,7 @@ fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
             "remote-confirm",
             ControlRole::Primary,
         ));
-        let name = device_name(target);
-        if let Some(title) = known_title(state, &s.item) {
-            format!("This will stop “{title}” on {name}.")
-        } else {
-            format!("This will stop what’s playing on {name}.")
-        }
-    } else {
-        "Playback changed. Choose the device again.".into()
-    };
+    }
     column![
         row![
             icon(Icon::CircleAlert, ui.heading).color(ui.focus),
@@ -1054,54 +1157,136 @@ fn replace<'a>(state: &State, ui: &Layout<'_>) -> View<'a> {
     .into()
 }
 
+/// The picker on the desktop.
+fn desktop<'a>(
+    state: &'a State,
+    ui: &Layout<'_>,
+    kit: &Kit,
+) -> Dialog<'a, DomainMessage> {
+    if confirming(state) {
+        let (question, answer, cancel) = replacing(state);
+        let cancel = msg(cancel);
+        let ask = dialog(kit, "Replace what is playing?", cancel.clone())
+            .say(question)
+            .scrolls("remote-replacement-scroll")
+            .action(action(kit, "Cancel").id("remote-close").on_press(cancel));
+        return match answer {
+            Some((word, confirm)) => ask.action(
+                action(kit, word)
+                    .lead()
+                    .id("remote-confirm")
+                    .on_press(msg(confirm)),
+            ),
+            None => ask,
+        };
+    }
+    let staged = state.remote.controller.staged.is_some();
+    let title = if staged { "Play on…" } else { "Devices" };
+    let close = action(kit, "Close")
+        .only_icon(Icon::X)
+        .id("remote-close")
+        .on_press(msg(Message::CloseController));
+    let picker = dialog(kit, title, msg(Message::CloseController))
+        .corner(close)
+        .push(rows(state, ui))
+        .flush()
+        .scrolls("remote-devices-scroll")
+        .width(720.0);
+    if !offers_party(state) {
+        return picker;
+    }
+    picker.action(
+        action(kit, "Watch party")
+            .icon(Icon::Users)
+            .explained(party_hint(state))
+            .id("party-open")
+            .on_press(msg(party_action(party::Input::Open))),
+    )
+}
+
+/// What there is to do about a watch party.
+fn party_hint(state: &State) -> &'static str {
+    if party::view(state).current.is_some() {
+        "Guests, invite code and host controls"
+    } else {
+        "Invite people or join with a code"
+    }
+}
+
+/// A watch party starts from here, unless the title may only play on this
+/// device.
+fn offers_party(state: &State) -> bool {
+    let session = state.remote.state.session.as_ref();
+    state.remote.controller.staged.is_none()
+        && !session.is_some_and(|session| session.control_only)
+}
+
+/// What plays now, what goes on, and the devices.
+fn rows<'a>(state: &'a State, ui: &Layout<'_>) -> Body<'a> {
+    let staged = state.remote.controller.staged.as_ref();
+    let mut body = column![].width(Length::Fill);
+    if ui.kit.is_none() {
+        body = body.spacing(ui.gap).padding(2.);
+    }
+    let source = selected_device(state);
+    if let Some((item, _)) = staged {
+        let name = title(state, item);
+        body = body.push(match &ui.kit {
+            Some(kit) => {
+                let name = prose(kit, name, Type::Heading, Ink::Text);
+                surface::stage(kit, name)
+            }
+            None => card_text::styled(
+                None,
+                name,
+                ui.body,
+                2,
+                ui.text,
+                Treatment::Heading,
+            ),
+        });
+    } else if let Some(now) = source.and_then(|d| playback(state, ui, d)) {
+        body = body.push(now);
+    } else if state.remote.roster.is_some() {
+        let words = "Choose a title to play, or open a watch party.";
+        body = body.push(match &ui.kit {
+            Some(kit) => {
+                surface::stage(kit, surface::remark(kit, Icon::Play, words))
+            }
+            None => ui.hint(Icon::Play, words),
+        });
+    }
+    if let Some(feedback) = operation(state, ui) {
+        body = body.push(feedback);
+    } else if let Some(source) = source.filter(|d| {
+        staged.is_none() && d.group().is_some_and(|g| g.screens > 1)
+    }) {
+        body = body.push(ui.hint(
+            Icon::ArrowRight,
+            format!(
+                "Move switches playback from {}. Other screens keep playing.",
+                device_name(source)
+            ),
+        ));
+    }
+    list(state, ui, body)
+}
+
 pub(super) fn panel<'a>(state: &'a State, content: View<'a>) -> View<'a> {
     let sizes = surface::panel_sizes(state);
     let ui = Layout::new(state, &sizes);
-    let staged = state.remote.controller.staged.as_ref();
-    let room = party::view(state).current.as_ref();
+    if let Some(kit) = &ui.kit {
+        let picker = desktop(state, &ui, kit);
+        return surface::over(state, content, "devices", picker);
+    }
     let inner: View<'a> = if confirming(state) {
         scrollable(replace(state, &ui))
             .id("remote-replacement-scroll")
             .height(Length::Shrink)
             .into()
     } else {
-        let mut body =
-            column![].spacing(ui.gap).padding(2.).width(Length::Fill);
-        let source = selected_device(state);
-        if let Some((item, _)) = staged {
-            body = body.push(card_text::styled(
-                None,
-                title(state, item),
-                ui.body,
-                2,
-                ui.text,
-                Treatment::Heading,
-            ));
-        } else if let Some(now) = source.and_then(|d| playback(state, &ui, d)) {
-            body = body.push(now);
-        } else if state.remote.roster.is_some() {
-            body = body.push(ui.hint(
-                Icon::Play,
-                "Choose a title to play, or open a watch party.",
-            ));
-        }
-        if let Some(feedback) = operation(state, &ui) {
-            body = body.push(feedback);
-        } else if let Some(source) = source.filter(|d| {
-            staged.is_none() && d.group().is_some_and(|g| g.screens > 1)
-        }) {
-            body = body.push(ui.hint(Icon::ArrowRight, format!("Move switches playback from {}. Other screens keep playing.",device_name(source))));
-        }
-        body = list(state, &ui, body);
         let mut footer = row![].spacing(ui.gap).align_y(Alignment::Center);
-        if staged.is_none()
-            && !state
-                .remote
-                .state
-                .session
-                .as_ref()
-                .is_some_and(|s| s.control_only)
-        {
+        if offers_party(state) {
             footer = footer.push(ui.action(
                 Icon::Users,
                 "Watch party",
@@ -1110,30 +1295,22 @@ pub(super) fn panel<'a>(state: &'a State, content: View<'a>) -> View<'a> {
                 ControlRole::Secondary,
             ));
             if !ui.stack && !ui.tight {
-                let hint = if room.is_some() {
-                    "Guests, invite code and host controls"
-                } else {
-                    "Invite people or join with a code"
-                };
-                footer = footer.push(ui.label(hint));
+                footer = footer.push(ui.label(party_hint(state)));
             }
         }
-        let list = scrollable(body)
+        let list = scrollable(rows(state, &ui))
             .id("remote-devices-scroll")
             .direction(form_scrollbar(ui.sizes))
             .height(Length::Shrink);
+        let staged = state.remote.controller.staged.is_some();
         PinnedPanel::new(list, footer.wrap())
-            .header(ui.header(if staged.is_some() {
-                "Play on…"
-            } else {
-                "Devices"
-            }))
+            .header(ui.header(if staged { "Play on…" } else { "Devices" }))
             .spacing(if ui.tight { ui.gap } else { ui.gap * 1.5 })
             .into()
     };
     let dialog = container(inner)
         .width(if confirming(state) {
-            ui.sizes.scale(if ui.couch { 610. } else { 472. })
+            ui.sizes.scale(610.)
         } else {
             ui.width
         })

@@ -1,4 +1,4 @@
-//! Measured Browse header, native horizontal scrolling and detached popups.
+//! Measured Browse header and native horizontal scrolling.
 use crate::domains::ui::messages::UiMessage;
 use iced::advanced::Renderer as _;
 use iced::advanced::{
@@ -214,15 +214,14 @@ struct Scroll {
     content: Rectangle,
     translation: Vector,
 }
+/// What has the keyboard, and the areas around it that scroll.
 struct Target {
-    id: Id,
     bounds: Rectangle,
-    focused: bool,
     path: Vec<Scroll>,
 }
 #[derive(Default)]
 struct Query {
-    targets: Vec<Target>,
+    target: Option<Target>,
     path: Vec<Scroll>,
     pending: Option<Scroll>,
 }
@@ -256,78 +255,19 @@ impl Operation for Query {
     }
     fn focusable(
         &mut self,
-        id: Option<&Id>,
+        _: Option<&Id>,
         bounds: Rectangle,
         state: &mut dyn iced::advanced::widget::operation::Focusable,
     ) {
-        if let Some(id) = id {
-            self.targets.push(Target {
-                id: id.clone(),
+        if self.target.is_none() && state.is_focused() {
+            self.target = Some(Target {
                 bounds,
-                focused: state.is_focused(),
                 path: self.path.clone(),
             });
         }
     }
 }
-fn query(
-    content: &mut Element<'_, UiMessage>,
-    tree: &mut Tree,
-    layout: Layout<'_>,
-    renderer: &Renderer,
-) -> Query {
-    let mut query = Query::default();
-    content
-        .as_widget_mut()
-        .operate(tree, layout, renderer, &mut query);
-    query
-}
-fn focus(
-    content: &mut Element<'_, UiMessage>,
-    tree: &mut Tree,
-    layout: Layout<'_>,
-    renderer: &Renderer,
-    target: Id,
-) {
-    content.as_widget_mut().operate(
-        tree,
-        layout,
-        renderer,
-        &mut iced::advanced::widget::operation::focusable::focus::<()>(target),
-    );
-}
-fn traverse(
-    content: &mut Element<'_, UiMessage>,
-    tree: &mut Tree,
-    layout: Layout<'_>,
-    renderer: &Renderer,
-    backwards: bool,
-) {
-    let query = query(content, tree, layout, renderer);
-    let n = query.targets.len();
-    if n == 0 {
-        return;
-    }
-    let next = query
-        .targets
-        .iter()
-        .position(|target| target.focused)
-        .map_or(if backwards { n - 1 } else { 0 }, |i| {
-            if backwards {
-                (i + n - 1) % n
-            } else {
-                (i + 1) % n
-            }
-        });
-    focus(
-        content,
-        tree,
-        layout,
-        renderer,
-        query.targets[next].id.clone(),
-    );
-}
-struct Reveal(Vec<(Id, f32, Option<f32>)>);
+struct Reveal(Vec<(Id, f32)>);
 impl Operation for Reveal {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
@@ -340,12 +280,11 @@ impl Operation for Reveal {
         _: Vector,
         state: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
-        if let Some((_, x, y)) =
-            self.0.iter().find(|(target, _, _)| Some(target) == id)
-        {
+        let found = self.0.iter().find(|(target, _)| Some(target) == id);
+        if let Some((_, x)) = found {
             state.scroll_to(iced::widget::scrollable::AbsoluteOffset {
                 x: Some(*x),
-                y: *y,
+                y: None,
             });
         }
     }
@@ -355,11 +294,12 @@ fn reveal(
     tree: &mut Tree,
     layout: Layout<'_>,
     renderer: &Renderer,
-    vertical: bool,
 ) {
-    let query = query(content, tree, layout, renderer);
-    let Some(target) = query.targets.into_iter().find(|target| target.focused)
-    else {
+    let mut query = Query::default();
+    content
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut query);
+    let Some(target) = query.target else {
         return;
     };
     let mut bounds = target.bounds;
@@ -376,30 +316,10 @@ fn reveal(
         };
         let x =
             x.clamp(0.0, (scroll.content.width - scroll.bounds.width).max(0.0));
-        let y = if vertical {
-            let y = if bounds.y < scroll.bounds.y + scroll.translation.y {
-                bounds.y - scroll.bounds.y
-            } else if bounds.y + bounds.height
-                > scroll.bounds.y + scroll.bounds.height + scroll.translation.y
-            {
-                bounds.y + bounds.height
-                    - scroll.bounds.y
-                    - scroll.bounds.height
-            } else {
-                scroll.translation.y
-            };
-            Some(y.clamp(
-                0.0,
-                (scroll.content.height - scroll.bounds.height).max(0.0),
-            ))
-        } else {
-            None
-        };
         if let Some(id) = scroll.id {
-            offsets.push((id, x, y));
+            offsets.push((id, x));
         }
         bounds.x -= x;
-        bounds.y -= y.unwrap_or(scroll.translation.y);
     }
     content.as_widget_mut().operate(
         tree,
@@ -408,57 +328,19 @@ fn reveal(
         &mut Reveal(offsets),
     );
 }
-fn tab(event: &Event) -> Option<bool> {
-    match event {
-        Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
-            modifiers,
-            repeat: false,
-            ..
-        }) => Some(modifiers.shift()),
-        _ => None,
-    }
-}
+/// Tells how high the header is, and scrolls what has the keyboard into view.
 pub fn host<'a>(
     content: Element<'a, UiMessage>,
-    popup: Option<Element<'a, UiMessage>>,
-    opener: Option<&'static str>,
-    close: UiMessage,
     measured: impl Fn(f32) -> UiMessage + 'a,
 ) -> Element<'a, UiMessage> {
     Element::new(Host {
         content,
-        popup,
-        opener: opener.map(Id::new),
-        close,
-        measured: Some(Box::new(measured)),
-        vertical: false,
-    })
-}
-/// The same native popup/focus isolation for a page with vertical scroll areas.
-/// Its caller owns transient menu state, messages and current enablement.
-pub(crate) fn popup_host<'a>(
-    content: Element<'a, UiMessage>,
-    popup: Option<Element<'a, UiMessage>>,
-    opener: Option<Id>,
-    close: UiMessage,
-) -> Element<'a, UiMessage> {
-    Element::new(Host {
-        content,
-        popup,
-        opener,
-        close,
-        measured: None,
-        vertical: true,
+        measured: Box::new(measured),
     })
 }
 struct Host<'a> {
     content: Element<'a, UiMessage>,
-    popup: Option<Element<'a, UiMessage>>,
-    opener: Option<Id>,
-    close: UiMessage,
-    measured: Option<Box<dyn Fn(f32) -> UiMessage + 'a>>,
-    vertical: bool,
+    measured: Box<dyn Fn(f32) -> UiMessage + 'a>,
 }
 #[derive(Default)]
 struct HostState {
@@ -472,18 +354,10 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         tree::State::new(HostState::default())
     }
     fn children(&self) -> Vec<Tree> {
-        vec![
-            Tree::new(&self.content),
-            self.popup.as_ref().map_or_else(Tree::empty, Tree::new),
-        ]
+        vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
-        tree.children[0].diff(&self.content);
-        if let Some(popup) = &self.popup {
-            tree.children[1].diff(popup)
-        } else {
-            tree.children[1] = Tree::empty()
-        }
+        tree.diff_children(std::slice::from_ref(&self.content));
     }
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
@@ -504,7 +378,6 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
             &mut tree.children[0],
             Layout::new(&node),
             renderer,
-            self.vertical,
         );
         node
     }
@@ -515,23 +388,13 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        if self.vertical && self.popup.is_some() {
-            // An open popup owns focus operations as well as key events.
-            return;
-        }
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             layout,
             renderer,
             operation,
         );
-        reveal(
-            &mut self.content,
-            &mut tree.children[0],
-            layout,
-            renderer,
-            self.vertical,
-        );
+        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
     }
     fn update(
         &mut self,
@@ -546,19 +409,11 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
     ) {
         let height = layout.bounds().height;
         let state = tree.state.downcast_mut::<HostState>();
-        if (state.published - height).abs() > 0.25
-            && let Some(measured) = &self.measured
-        {
+        if (state.published - height).abs() > 0.25 {
             state.published = height;
-            shell.publish(measured(height));
+            shell.publish((self.measured)(height));
         }
-        reveal(
-            &mut self.content,
-            &mut tree.children[0],
-            layout,
-            renderer,
-            self.vertical,
-        );
+        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -614,173 +469,12 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, Renderer>> {
-        let Some(opener) = self.opener.clone() else {
-            return self.content.as_widget_mut().overlay(
-                &mut tree.children[0],
-                layout,
-                renderer,
-                viewport,
-                translation,
-            );
-        };
-        let query =
-            query(&mut self.content, &mut tree.children[0], layout, renderer);
-        let target = query
-            .targets
-            .into_iter()
-            .find(|target| target.id == opener)?;
-        let mut position =
-            Point::new(target.bounds.x, target.bounds.y + target.bounds.height);
-        for scroll in target.path {
-            position -= scroll.translation;
-        }
-        position += translation;
-        Some(overlay::Element::new(Box::new(Popup {
-            content: self.popup.as_mut()?,
-            tree: &mut tree.children[1],
-            position,
-            close: self.close.clone(),
-        })))
-    }
-}
-struct Popup<'a, 'b> {
-    content: &'a mut Element<'b, UiMessage>,
-    tree: &'a mut Tree,
-    position: Point,
-    close: UiMessage,
-}
-impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
-    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
-        let node = self.content.as_widget_mut().layout(
-            self.tree,
-            renderer,
-            &Limits::new(
-                Size::ZERO,
-                Size::new(
-                    (bounds.width - 16.0).max(1.0),
-                    (bounds.height - 16.0).max(1.0),
-                ),
-            ),
-        );
-        let position = Point::new(
-            self.position
-                .x
-                .clamp(8.0, (bounds.width - node.size().width - 8.0).max(8.0)),
-            self.position.y.clamp(
-                8.0,
-                (bounds.height - node.size().height - 8.0).max(8.0),
-            ),
-        );
-        let node = node.move_to(position);
-        let query =
-            query(self.content, self.tree, Layout::new(&node), renderer);
-        if !query.targets.iter().any(|target| target.focused)
-            && let Some(target) = query.targets.first()
-        {
-            focus(
-                self.content,
-                self.tree,
-                Layout::new(&node),
-                renderer,
-                target.id.clone(),
-            );
-        }
-        node
-    }
-    fn operate(
-        &mut self,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.content
-            .as_widget_mut()
-            .operate(self.tree, layout, renderer, operation);
-    }
-    fn update(
-        &mut self,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, UiMessage>,
-    ) {
-        use iced::keyboard::{Event as KeyEvent, Key, key::Named};
-        if matches!(
-            event,
-            Event::Keyboard(KeyEvent::KeyPressed {
-                key: Key::Named(Named::Escape),
-                ..
-            })
-        ) || matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-        ) && !cursor.is_over(layout.bounds())
-        {
-            shell.publish(self.close.clone());
-            shell.capture_event();
-            return;
-        }
-        let backwards = tab(event).or_else(|| match event {
-            Event::Keyboard(KeyEvent::KeyPressed {
-                key: Key::Named(Named::ArrowUp),
-                ..
-            }) => Some(true),
-            Event::Keyboard(KeyEvent::KeyPressed {
-                key: Key::Named(Named::ArrowDown),
-                ..
-            }) => Some(false),
-            _ => None,
-        });
-        if let Some(backwards) = backwards {
-            traverse(self.content, self.tree, layout, renderer, backwards);
-            reveal(self.content, self.tree, layout, renderer, true);
-            shell.capture_event();
-            shell.request_redraw();
-            return;
-        }
-        self.content.as_widget_mut().update(
-            self.tree,
-            event,
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
             layout,
-            cursor,
             renderer,
-            clipboard,
-            shell,
-            &layout.bounds(),
-        );
-    }
-    fn draw(
-        &self,
-        renderer: &mut Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-    ) {
-        self.content.as_widget().draw(
-            self.tree,
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            &layout.bounds(),
-        );
-    }
-    fn mouse_interaction(
-        &self,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.content.as_widget().mouse_interaction(
-            self.tree,
-            layout,
-            cursor,
-            &layout.bounds(),
-            renderer,
+            viewport,
+            translation,
         )
     }
 }

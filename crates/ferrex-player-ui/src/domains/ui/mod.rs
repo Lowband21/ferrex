@@ -50,7 +50,6 @@ use crate::{
         types::ViewState,
         view_model_ui::ViewModelMessage,
         views::{
-            carousel::CarouselState,
             tenfoot::{detail::TenFootDetailState, home::TenFootHomeState},
             virtual_carousel::{CarouselFocus, CarouselRegistry},
         },
@@ -111,9 +110,6 @@ pub struct UIDomainState {
     pub season_yoke_cache: YokeCache<SeasonYoke>,
     pub episode_yoke_cache: YokeCache<EpisodeYoke>,
 
-    pub movies_carousel: CarouselState,
-    pub tv_carousel: CarouselState,
-
     pub scope: Scope,
     pub sort_by: SortBy,
     pub sort_order: SortOrder,
@@ -158,10 +154,6 @@ pub struct UIDomainState {
     pub selected_decade: Option<UiDecade>,
     pub selected_resolution: UiResolution,
     pub selected_watch_status: UiWatchStatus,
-
-    // Carousel states
-    pub show_seasons_carousel: Option<CarouselState>,
-    pub season_episodes_carousel: Option<CarouselState>,
 
     // Dialog/destructive-operation states
     pub library_maintenance_confirmation: Option<LibraryMaintenanceAction>,

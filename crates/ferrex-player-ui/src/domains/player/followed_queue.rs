@@ -7,13 +7,19 @@ use crate::{
 };
 use ferrex_core::player_prelude::{EpisodeID, MediaID, MediaIDLike, MovieID};
 use ferrex_model::Media;
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, dialog, dialog::Dialog, entry, label,
+    notice::working, prose, space,
+};
 use ferrex_presentation::{
     play_intent::MediaKey,
-    queue::{Queue, QueueFacts, QueueItem, QueueSource, queue_window},
+    queue::{
+        Queue, QueueEntry, QueueFacts, QueueItem, QueueSource, queue_window,
+    },
 };
 use ferrex_remote_core::wire::{ChannelKind, Item, Session};
 use iced::{
-    Element, Length,
+    Alignment, Element, Length,
     widget::{
         Space, button, column, container, progress_bar, row, scrollable, text,
     },
@@ -178,7 +184,128 @@ fn metadata(state: &State, item: &Item) -> (String, String, Option<String>) {
     ("Title unavailable".into(), String::new(), None)
 }
 
-/// D owns open/page/jump messages and the explicit followed leader target.
+/// Whether the lineup of the followed channel is still on its way.
+fn is_reading(state: &State) -> bool {
+    crate::remote::controller::followed_session(state)
+        .and_then(|session| session.channel.as_ref())
+        .is_some_and(|channel| {
+            let reads = &state.domains.ui.state.channels.queue_reads;
+            reads.contains(&channel.channel_id)
+        })
+}
+
+/// The queue on the desktop.
+pub(crate) fn desktop(
+    state: &State,
+    queue: &Queue,
+    close: DomainMessage,
+    refresh: DomainMessage,
+    page: impl Fn(u32) -> DomainMessage,
+    jump: impl Fn(String) -> DomainMessage,
+) -> Dialog<'static, DomainMessage> {
+    let kit = state.domains.ui.state.size_provider.kit();
+    let channel = queue.facts.source == QueueSource::Channel;
+    let word = if channel {
+        "Close lineup"
+    } else {
+        "Close queue"
+    };
+    let mut panel = dialog(&kit, queue.facts.title.clone(), close.clone())
+        .corner(
+            action(&kit, word)
+                .only_icon(Icon::X)
+                .id("remote-queue-close")
+                .on_press(close),
+        )
+        .flush()
+        .scrolls("remote-queue-scroll")
+        .width(620.0);
+    if channel && queue.entries.is_empty() {
+        let reading = is_reading(state);
+        let words = if reading {
+            "Checking the lineup…"
+        } else {
+            "The current lineup is unavailable."
+        };
+        let words = row![
+            reading.then(|| working(&kit)),
+            prose(&kit, words, Type::Body, Ink::Soft).width(Length::Fill)
+        ]
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center);
+        let words = container(words).padding(kit.px(space::EDGE));
+        panel = panel.push(words);
+        if !reading {
+            let again = action(&kit, "Refresh").icon(Icon::RefreshCw);
+            let again = again.id("remote-queue-refresh").on_press(refresh);
+            panel = panel.action(again);
+        }
+        return panel;
+    }
+    for (index, item) in queue.entries.iter().enumerate() {
+        let ordinal = queue.offset + index as u32 + 1;
+        let jump = (!item.locked).then(|| jump(item.item.key.clone()));
+        let row = desktop_row(&kit, queue, item, ordinal, jump);
+        panel = panel.push(if index == 0 { row.first() } else { row });
+    }
+    let shown = queue.entries.len() as u32;
+    let total = queue.facts.total_entries;
+    let (earlier, later) = (queue.offset > 0, queue.offset + shown < total);
+    if !earlier && !later {
+        return panel;
+    }
+    let size = if channel {
+        lineup_page_size(state)
+    } else {
+        256
+    };
+    let turn = |word, id, to: Option<u32>| {
+        action(&kit, word).id(id).on_press_maybe(to.map(&page))
+    };
+    let before = earlier.then(|| queue.offset.saturating_sub(size));
+    let after = later.then(|| queue.offset + size);
+    panel
+        .note(format!(
+            "{}–{} of {total}",
+            queue.offset + 1,
+            queue.offset + shown
+        ))
+        .action(turn("Earlier", "remote-queue-earlier", before))
+        .action(turn("Later", "remote-queue-later", after))
+}
+
+fn desktop_row(
+    kit: &Kit,
+    queue: &Queue,
+    item: &QueueEntry,
+    ordinal: u32,
+    jump: Option<DomainMessage>,
+) -> ferrex_player_kit::row::Entry<'static, DomainMessage> {
+    let caption = ferrex_player_playback::controls::lineup_caption(
+        item,
+        queue.facts.channel_next_turn,
+    );
+    let ink = if item.is_current { Ink::Live } else { Ink::Dim };
+    let ordinal = label(kit, ordinal.to_string())
+        .size(Type::Small)
+        .ink(Ink::Dim)
+        .mono()
+        .width(kit.px(30.0));
+    let far = item.progress_bp.filter(|_| item.is_current);
+    let row = entry(kit, item.item.title.clone())
+        .lead(ordinal)
+        .detail(caption, ink)
+        .selected(item.is_current)
+        .progress(far.map(|far| far as f32 / 10_000.0))
+        .id(format!("remote-queue-item:{}", item.item.key));
+    match jump {
+        Some(jump) => row.on_press(jump),
+        None => row,
+    }
+}
+
+/// The queue on the television. D owns open/page/jump messages and the
+/// explicit followed leader target.
 pub(crate) fn panel(
     state: &State,
     queue: &Queue,
@@ -195,18 +322,7 @@ pub(crate) fn panel(
     };
     let mut entries = column![].spacing(6);
     if channel && queue.entries.is_empty() {
-        let loading = crate::remote::controller::followed_session(state)
-            .and_then(|session| session.channel.as_ref())
-            .is_some_and(|descriptor| {
-                state
-                    .domains
-                    .ui
-                    .state
-                    .channels
-                    .queue_reads
-                    .contains(&descriptor.channel_id)
-            });
-        if loading {
+        if is_reading(state) {
             entries = entries.push(text("Checking the lineup…").size(18));
         } else {
             entries = entries.push(text("The current lineup is unavailable.").size(18))
@@ -365,17 +481,20 @@ mod tests {
         assert!(
             open.entries[1].is_current && open.entries.iter().all(|e| e.locked)
         );
-        let mut sim = iced_test::Simulator::new(panel(
-            &state,
-            &open,
-            DomainMessage::Remote(crate::remote::Message::CloseQueue),
-            DomainMessage::Remote(crate::remote::Message::OpenQueue),
-            |n| DomainMessage::Remote(crate::remote::Message::QueuePage(n)),
-            |_| unreachable!(),
-        ));
-        assert!(sim.find("Visit 256").is_ok());
-        assert!(sim.find("255–256 of 300").is_ok());
-        assert!(sim.find("Close lineup").is_ok());
+        let remote = DomainMessage::Remote;
+        let close = remote(crate::remote::Message::CloseQueue);
+        let again = remote(crate::remote::Message::OpenQueue);
+        let page = |n| remote(crate::remote::Message::QueuePage(n));
+        let none = |_: String| -> DomainMessage { unreachable!() };
+        for shown in [
+            panel(&state, &open, close.clone(), again.clone(), page, none),
+            desktop(&state, &open, close, again, page, none).into(),
+        ] {
+            let mut sim = iced_test::Simulator::new(shown);
+            assert!(sim.find("Visit 256").is_ok());
+            assert!(sim.find("255–256 of 300").is_ok());
+            assert!(sim.find("Close lineup").is_ok());
+        }
         assert_eq!(
             projection(&state, &leader, 0, Some(256)).entries[0]
                 .item

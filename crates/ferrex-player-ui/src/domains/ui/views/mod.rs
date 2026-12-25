@@ -24,7 +24,6 @@ pub use auth::view_auth;
 pub use error::*;
 pub use loading::*;
 
-pub mod carousel;
 pub mod collection_continuation;
 pub mod collection_save;
 pub mod collections;

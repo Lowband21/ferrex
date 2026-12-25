@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use crate::domains::auth::AuthenticationFlow;
 use crate::domains::auth::messages::AuthMessage;
-use crate::domains::auth::types::PinEntryTarget;
+use crate::domains::auth::pin_policy::{
+    PIN_MAX_LENGTH, PIN_MIN_LENGTH, PinPolicyRules, validate_pin_with_policy,
+};
+use crate::domains::auth::{AuthenticationFlow, DeviceError, NetworkError};
 use crate::{
     domains::auth::security::secure_credential::SecureCredential,
     infra::services::auth::AuthService, state::State,
@@ -35,7 +37,13 @@ pub fn handle_users_loaded(
     result: Result<Vec<crate::domains::auth::dto::UserListItemDto>, String>,
 ) -> Task<AuthMessage> {
     let notice = state.connection.notice.take().unwrap_or_default();
+    let status = state.connection.setup_status().cloned().unwrap_or_default();
     match result {
+        // Without an account on the server there is nothing to sign in to,
+        // whatever is remembered here or was said about the last session.
+        _ if status.needs_setup => {
+            super::first_run::handle_setup_status(state, &status);
+        }
         // A retired session needs a fresh password: the password form,
         // whatever accounts the server lists.
         _ if notice.password_form => {
@@ -50,19 +58,16 @@ pub fn handle_users_loaded(
                     error: notice.message,
                 };
         }
-        // No account to pick, or the list could not be read: the setup
-        // wizard or the sign-in form, by the status the connection
-        // lifecycle's probe read (D6). Its probe is the only reachability
-        // check, so the status is never read again here.
+        // No account to pick, or the list could not be read: the sign-in
+        // form, as the status that the connection lifecycle's probe read
+        // names accounts (D6). Its probe is the only reachability check, so
+        // the status is never read again here.
         result => {
             if let Err(error) = result {
                 log::error!("[Auth] Failed to load users: {}", error);
             }
-            let status =
-                state.connection.setup_status().cloned().unwrap_or_default();
             super::first_run::handle_setup_status(state, &status);
-            if let AuthenticationFlow::FirstRunSetup { error, .. }
-            | AuthenticationFlow::PreAuthLogin { error, .. } =
+            if let AuthenticationFlow::PreAuthLogin { error, .. } =
                 &mut state.domains.auth.state.auth_flow
             {
                 *error = notice.message;
@@ -172,7 +177,13 @@ pub fn handle_device_status_checked(
     let user_id = user.id;
 
     match result {
-        Ok(status) => {
+        Ok(mut status) => {
+            // What this device keeps about a person knows no rules, only
+            // their defaults. The question that found the server read them.
+            if let Some(server) = state.connection.setup_status() {
+                status.pin_policy = server.pin_policy.clone();
+                status.device_trust_policy = server.device_trust_policy.clone();
+            }
             state.domains.auth.state.pin_policy = status.pin_policy.clone();
             state.domains.auth.state.device_trust_policy =
                 status.device_trust_policy.clone();
@@ -473,49 +484,107 @@ pub fn handle_watch_status_loaded(
 
 // New device authentication flow handlers
 
+const LOCKED_PIN: &str =
+    "This PIN is locked for a while after too many wrong attempts.";
+const NO_PIN: &str =
+    "This device can no longer sign in with a PIN. Use the password.";
+const TOO_MANY: &str = "Too many attempts. Wait a few minutes, then try again.";
+
+/// Why a server refused a sign-in, as far as it matters for what comes next.
+#[derive(Clone, Copy)]
+enum Refusal {
+    Wrong,
+    Locked,
+    /// Somebody signed this device out, so that no PIN opens it any more.
+    Untrusted,
+    /// It may not have looked at the PIN or the password at all.
+    Other,
+}
+
+impl Refusal {
+    /// The layers below hand up nothing but words.
+    fn of(error: &str) -> Self {
+        let says = |answer: &dyn std::fmt::Display| {
+            error.contains(&answer.to_string())
+        };
+        let forbidden = NetworkError::Status {
+            status: 403,
+            detail: String::new(),
+        };
+        if says(&NetworkError::RateLimited)
+            || error.contains("locked")
+            || error.contains("attempts")
+        {
+            Self::Locked
+        } else if says(&NetworkError::InvalidCredentials) {
+            Self::Wrong
+        } else if says(&forbidden) || says(&DeviceError::NotRegistered) {
+            Self::Untrusted
+        } else {
+            Self::Other
+        }
+    }
+
+    /// How many tries are left at most when it were `before`. A server that
+    /// calls a PIN wrong and does not lock it takes at least one more. If
+    /// none was left, the lock has ended and it counts from the start.
+    fn leaves(self, before: u8, tries: u8) -> u8 {
+        match self {
+            Self::Wrong => {
+                let before = if before == 0 { tries } else { before };
+                before.saturating_sub(1).max(1)
+            }
+            Self::Locked => 0,
+            Self::Untrusted | Self::Other => before,
+        }
+    }
+}
+
+/// Whether a PIN is so long that no digit can follow. Where the longest is
+/// shorter than usual, somebody may have a longer one from before.
+fn complete(pin: &str, rules: PinPolicyRules) -> bool {
+    rules.max_length >= PIN_MAX_LENGTH
+        && pin.len() == rules.max_length
+        && validate_pin_with_policy(pin, rules).is_ok()
+}
+
 /// Handle credential input update
 pub fn handle_auth_flow_update_credential(
     state: &mut State,
     input: String,
 ) -> Task<AuthMessage> {
-    use crate::domains::auth::{
-        pin_policy::{PinPolicyRules, validate_pin_with_policy},
-        types::{AuthenticationFlow, CredentialType},
-    };
+    use crate::domains::auth::types::{AuthenticationFlow, CredentialType};
 
-    let base_policy: PinPolicyRules =
-        (&state.domains.auth.state.pin_policy).into();
+    let server = state.connection.setup_status().map(|server| {
+        let rules = PinPolicyRules::from(&server.pin_policy);
+        (rules, server.device_trust_policy.pin_max_attempts)
+    });
 
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::EnteringCredentials {
             input: current_input,
             input_type,
             error,
+            attempts_remaining,
             ..
         } => {
+            if current_input.as_str() == input {
+                return Task::none();
+            }
+            let longer = input.len() > current_input.len();
             *current_input = SecureCredential::new(input);
             *error = None;
 
-            // Only auto-submit variable-length PINs at the configured maximum;
-            // otherwise a valid minimum-length prefix would prematurely submit
-            // a longer configured PIN. Shorter valid PINs remain
-            // submit-button driven.
-            if let CredentialType::Pin {
-                min_length,
-                max_length,
-            } = input_type
+            // A complete PIN goes without Enter. As long as the server's
+            // rules are not known nobody can tell that it is complete, and
+            // after a refusal the tries are too few to guess.
+            if let Some((rules, tries)) = server
+                && matches!(input_type, CredentialType::Pin { .. })
+                && longer
+                && attempts_remaining.is_none_or(|left| left >= tries)
+                && complete(current_input.as_str(), rules)
             {
-                let policy = PinPolicyRules {
-                    min_length: *min_length,
-                    max_length: *max_length,
-                    ..base_policy
-                };
-                if current_input.len() == *max_length
-                    && validate_pin_with_policy(current_input.as_str(), policy)
-                        .is_ok()
-                {
-                    return Task::done(AuthMessage::SubmitCredential);
-                }
+                return Task::done(AuthMessage::SubmitCredential);
             }
         }
 
@@ -536,13 +605,8 @@ pub fn handle_auth_flow_update_credential(
 pub fn handle_auth_flow_submit_credential(
     state: &mut State,
 ) -> Task<AuthMessage> {
-    use crate::domains::auth::{
-        pin_policy::{PinPolicyRules, validate_pin_with_policy},
-        types::{AuthenticationFlow, CredentialType},
-    };
+    use crate::domains::auth::types::{AuthenticationFlow, CredentialType};
 
-    let base_policy: PinPolicyRules =
-        (&state.domains.auth.state.pin_policy).into();
     let flow = state.domains.auth.state.auth_flow.clone();
 
     // Enter, the max-length PIN auto-submit and Retry still reach here while
@@ -560,36 +624,23 @@ pub fn handle_auth_flow_submit_credential(
         ..
     } = flow
     {
-        if let CredentialType::Pin {
-            min_length,
-            max_length,
-        } = &input_type
+        // The rules of today are for choosing a PIN. This one may be older,
+        // so only one that no server ever allowed is not worth a try.
+        let pin = matches!(input_type, CredentialType::Pin { .. });
+        let short = pin && input.len() < PIN_MIN_LENGTH;
+        if let AuthenticationFlow::EnteringCredentials {
+            error, loading, ..
+        } = &mut state.domains.auth.state.auth_flow
         {
-            let policy = PinPolicyRules {
-                min_length: *min_length,
-                max_length: *max_length,
-                ..base_policy
-            };
-            if let Err(message) =
-                validate_pin_with_policy(input.as_str(), policy)
-            {
-                if let AuthenticationFlow::EnteringCredentials {
-                    error,
-                    loading,
-                    ..
-                } = &mut state.domains.auth.state.auth_flow
-                {
-                    *error = Some(message);
-                    *loading = false;
-                }
-                return Task::none();
+            *loading = !short;
+            if short {
+                *error = Some(format!(
+                    "A PIN has at least {PIN_MIN_LENGTH} digits."
+                ));
             }
         }
-
-        if let AuthenticationFlow::EnteringCredentials { loading, .. } =
-            &mut state.domains.auth.state.auth_flow
-        {
-            *loading = true;
+        if short {
+            return Task::none();
         }
 
         let auth_service = &state.domains.auth.state.auth_service;
@@ -695,11 +746,11 @@ pub fn handle_pre_auth_submit(state: &mut State) -> Task<AuthMessage> {
         }
         *error = None;
         if username.trim().is_empty() {
-            *error = Some("Username is required".to_string());
+            *error = Some("Enter your user name.".to_string());
             return Task::none();
         }
         if password.as_str().is_empty() {
-            *error = Some("Password is required".to_string());
+            *error = Some("Enter your password.".to_string());
             return Task::none();
         }
 
@@ -798,7 +849,6 @@ pub fn handle_auth_flow_auth_result(
                         user: auth_result.user.clone(),
                         pin: SecureCredential::new(String::new()),
                         confirm_pin: SecureCredential::new(String::new()),
-                        pin_entry_target: PinEntryTarget::Pin,
                         error: None,
                     };
                 return Task::none();
@@ -819,34 +869,51 @@ pub fn handle_auth_flow_auth_result(
             ))
         }
         Err(error) => {
-            let mut flow = state.domains.auth.state.auth_flow.clone();
-            match &mut flow {
+            let refusal = Refusal::of(&error);
+            let auth = &mut state.domains.auth.state;
+            let tries = auth.device_trust_policy.pin_max_attempts;
+            match &mut auth.auth_flow {
                 AuthenticationFlow::EnteringCredentials {
+                    input_type,
+                    input,
                     error: view_error,
                     loading,
                     attempts_remaining,
                     ..
                 } => {
-                    let is_lockout =
-                        error.contains("locked") || error.contains("attempts");
-                    *view_error = Some(error);
-                    *loading = false;
-                    if is_lockout && let Some(remaining) = attempts_remaining {
-                        *remaining = remaining.saturating_sub(1);
+                    let pin = matches!(input_type, CredentialType::Pin { .. });
+                    // Whoever types it again starts with empty cells. A PIN
+                    // that the server did not look at may be the right one.
+                    if pin && !matches!(refusal, Refusal::Other) {
+                        *input = SecureCredential::new(String::new());
                     }
+                    if let Some(left) = attempts_remaining {
+                        *left = refusal.leaves(*left, tries);
+                    }
+                    *view_error = Some(match (refusal, pin) {
+                        (Refusal::Wrong, true) => "Wrong PIN.".into(),
+                        (Refusal::Wrong, false) => "Wrong password.".into(),
+                        (Refusal::Locked, true) => LOCKED_PIN.into(),
+                        (Refusal::Locked, false) => TOO_MANY.into(),
+                        (Refusal::Untrusted, true) => NO_PIN.into(),
+                        (Refusal::Untrusted | Refusal::Other, _) => error,
+                    });
+                    *loading = false;
                 }
                 AuthenticationFlow::PreAuthLogin {
                     error: view_error,
                     loading,
                     ..
                 } => {
-                    *view_error = Some(error);
+                    *view_error = Some(match refusal {
+                        Refusal::Wrong => "Wrong user name or password.".into(),
+                        Refusal::Locked => TOO_MANY.into(),
+                        Refusal::Untrusted | Refusal::Other => error,
+                    });
                     *loading = false;
                 }
                 _ => {}
             }
-
-            state.domains.auth.state.auth_flow = flow;
             Task::none()
         }
     }
@@ -854,9 +921,7 @@ pub fn handle_auth_flow_auth_result(
 
 /// Handle PIN setup submission
 pub fn handle_auth_flow_submit_pin(state: &mut State) -> Task<AuthMessage> {
-    use crate::domains::auth::{
-        pin_policy::validate_pin_with_policy, types::AuthenticationFlow,
-    };
+    use crate::domains::auth::types::AuthenticationFlow;
 
     let policy = (&state.domains.auth.state.pin_policy).into();
 
@@ -868,7 +933,7 @@ pub fn handle_auth_flow_submit_pin(state: &mut State) -> Task<AuthMessage> {
     } = &mut state.domains.auth.state.auth_flow
     {
         if pin != confirm_pin {
-            *error = Some("PINs do not match".to_string());
+            *error = Some("The two PINs are not the same.".to_string());
             return Task::none();
         }
 
@@ -1032,7 +1097,6 @@ pub fn handle_auth_flow_setup_pin(state: &mut State) -> Task<AuthMessage> {
             user,
             pin: SecureCredential::new(String::new()),
             confirm_pin: SecureCredential::new(String::new()),
-            pin_entry_target: PinEntryTarget::Pin,
             error: None,
         };
     }
@@ -1051,7 +1115,6 @@ pub fn handle_auth_flow_update_pin(
         AuthenticationFlow::SettingUpPin {
             pin,
             confirm_pin,
-            pin_entry_target,
             error,
             ..
         } => {
@@ -1059,13 +1122,11 @@ pub fn handle_auth_flow_update_pin(
                 *confirm_pin = SecureCredential::new(String::new());
             }
             *pin = SecureCredential::new(raw_value);
-            *pin_entry_target = PinEntryTarget::Pin;
             *error = None;
         }
         AuthenticationFlow::FirstRunSetup {
             pin,
             confirm_pin,
-            pin_entry_target,
             error,
             ..
         } => {
@@ -1073,7 +1134,6 @@ pub fn handle_auth_flow_update_pin(
                 *confirm_pin = SecureCredential::new(String::new());
             }
             *pin = SecureCredential::new(raw_value);
-            *pin_entry_target = PinEntryTarget::Pin;
             *error = None;
         }
         _ => {}
@@ -1091,73 +1151,15 @@ pub fn handle_auth_flow_update_confirm_pin(
 
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::SettingUpPin {
-            confirm_pin,
-            pin_entry_target,
-            error,
-            ..
+            confirm_pin, error, ..
         } => {
             *confirm_pin = SecureCredential::new(raw_value);
-            *pin_entry_target = PinEntryTarget::ConfirmPin;
             *error = None;
         }
         AuthenticationFlow::FirstRunSetup {
-            confirm_pin,
-            pin_entry_target,
-            error,
-            ..
+            confirm_pin, error, ..
         } => {
             *confirm_pin = SecureCredential::new(raw_value);
-            *pin_entry_target = PinEntryTarget::ConfirmPin;
-            *error = None;
-        }
-        _ => {}
-    }
-
-    Task::none()
-}
-
-/// Select which PIN setup field receives typed input.
-pub fn handle_auth_flow_select_pin_entry_target(
-    state: &mut State,
-    target: PinEntryTarget,
-) -> Task<AuthMessage> {
-    use crate::domains::auth::{
-        pin_policy::validate_pin_with_policy, types::AuthenticationFlow,
-    };
-
-    let policy = (&state.domains.auth.state.pin_policy).into();
-
-    match &mut state.domains.auth.state.auth_flow {
-        AuthenticationFlow::SettingUpPin {
-            pin,
-            pin_entry_target,
-            error,
-            ..
-        } => {
-            if target == PinEntryTarget::ConfirmPin
-                && let Err(message) =
-                    validate_pin_with_policy(pin.as_str(), policy)
-            {
-                *error = Some(message);
-                return Task::none();
-            }
-            *pin_entry_target = target;
-            *error = None;
-        }
-        AuthenticationFlow::FirstRunSetup {
-            pin,
-            pin_entry_target,
-            error,
-            ..
-        } => {
-            if target == PinEntryTarget::ConfirmPin
-                && let Err(message) =
-                    validate_pin_with_policy(pin.as_str(), policy)
-            {
-                *error = Some(message);
-                return Task::none();
-            }
-            *pin_entry_target = target;
             *error = None;
         }
         _ => {}
@@ -1186,10 +1188,7 @@ pub fn handle_auth_flow_use_password_login(
                 input: SecureCredential::new(String::new()),
                 show_password: false,
                 remember_device: true,
-                error: Some(
-                    "Sign in with your password to repair this device's trusted login."
-                        .to_string(),
-                ),
+                error: None,
                 attempts_remaining: None,
                 loading: false,
             };
@@ -1238,7 +1237,7 @@ pub fn handle_local_auth_state_reset(
     );
     if let Err(error) = result {
         let error = format!(
-            "Could not clear all local auth state: {}. You can still sign in with your password.",
+            "Some saved sign-ins could not be removed: {}. You can still sign in with your password.",
             error
         );
         // A login flow the lifecycle started is shown: it shows the error
@@ -1607,5 +1606,263 @@ mod repeated_submit_tests {
             state.domains.auth.state.auth_flow,
             AuthenticationFlow::EnteringCredentials { loading: true, .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod pin_sign_in_tests {
+    use super::*;
+    use crate::{
+        common::{
+            focus::{FocusArea, FocusMessage},
+            messages::DomainMessage,
+        },
+        connection::testing,
+        domains::{
+            auth::{
+                PinPolicyResponse,
+                update_handlers::{
+                    handle_setup_next_step, handle_setup_status,
+                },
+            },
+            ui::windows::WindowKind,
+        },
+        testing::stage::Stage,
+        view::view,
+    };
+    use ferrex_player_api::{
+        SetupStatus, services::api::ApiService, testing::TestApiService,
+    };
+    use futures::StreamExt;
+    use iced_runtime::Action;
+    use iced_test::selector;
+
+    const REFUSED: &str = "Query failed: PIN authentication failed: ";
+
+    /// Somebody who was chosen and has a PIN, in front of a server that
+    /// allows `longest` digits. Without that it has not answered yet.
+    async fn chosen(longest: Option<u16>) -> State {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        if let Some(max_length) = longest {
+            let pin_policy = PinPolicyResponse {
+                max_length,
+                ..Default::default()
+            };
+            let status = SetupStatus {
+                pin_policy,
+                ..Default::default()
+            };
+            testing::signed_out_with(&mut state, status);
+        }
+        let user = TestApiService::new("http://127.0.0.1:9")
+            .fetch_current_user()
+            .await
+            .unwrap();
+        let kept = DeviceAuthStatus {
+            device_registered: true,
+            has_pin: true,
+            ..Default::default()
+        };
+        drop(handle_device_status_checked(&mut state, user, Ok(kept)));
+        state
+    }
+
+    fn goes(task: Task<AuthMessage>) -> bool {
+        iced_runtime::task::into_stream(task).is_some()
+    }
+
+    /// Types a PIN and says whether that sent it.
+    fn typed(state: &mut State, pin: &str) -> bool {
+        goes(handle_auth_flow_update_credential(state, pin.into()))
+    }
+
+    /// Sends the PIN, and the server answers with `answer`.
+    fn refused(state: &mut State, answer: &str) {
+        assert!(goes(handle_auth_flow_submit_credential(state)));
+        let error = format!("{REFUSED}{answer}");
+        assert!(!goes(handle_auth_flow_auth_result(state, Err(error))));
+    }
+
+    fn page(state: &State) -> (&str, Option<&str>, Option<u8>) {
+        match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::EnteringCredentials {
+                input,
+                error,
+                attempts_remaining,
+                loading: false,
+                ..
+            } => (input.as_str(), error.as_deref(), *attempts_remaining),
+            other => panic!("the page for a PIN expected, got {other:?}"),
+        }
+    }
+
+    /// Three wrong ones lock a PIN, so a key too many must not send one.
+    #[tokio::test]
+    async fn a_refused_pin_is_not_sent_again() {
+        let mut state = chosen(Some(8)).await;
+        assert!(!typed(&mut state, "2580258"));
+        assert!(typed(&mut state, "25802580"), "no digit can follow");
+        assert!(!typed(&mut state, "25802580"), "nothing was typed");
+
+        refused(&mut state, "Network error: Invalid credentials");
+        assert_eq!(page(&state), ("", Some("Wrong PIN."), Some(2)));
+        assert!(!typed(&mut state, "25802581"), "now it wants Enter");
+        assert_eq!(page(&state), ("25802581", None, Some(2)));
+
+        refused(&mut state, "Network error: Rate limit exceeded");
+        assert_eq!(page(&state), ("", Some(LOCKED_PIN), Some(0)));
+
+        // The lock has ended, and the server counts from the start.
+        assert!(!typed(&mut state, "2581"));
+        refused(&mut state, "Network error: Invalid credentials");
+        assert_eq!(page(&state), ("", Some("Wrong PIN."), Some(2)));
+    }
+
+    #[tokio::test]
+    async fn only_a_pin_that_the_server_looked_at_is_gone() {
+        let mut state = chosen(Some(8)).await;
+        typed(&mut state, "2580");
+        refused(&mut state, "Network error: Request failed: no route");
+        let (pin, error, left) = page(&state);
+        assert_eq!((pin, left), ("2580", Some(3)));
+        assert!(error.unwrap().contains("no route"));
+
+        refused(&mut state, "Network error: Request failed: 403 {}");
+        assert_eq!(page(&state), ("", Some(NO_PIN), Some(3)));
+    }
+
+    #[tokio::test]
+    async fn the_server_says_how_long_a_pin_can_be() {
+        let mut state = chosen(Some(10)).await;
+        assert_eq!(state.domains.auth.state.pin_policy.max_length, 10);
+        assert!(!typed(&mut state, "25802580"), "two may follow");
+        assert!(typed(&mut state, "2580258025"));
+
+        // Somebody may have a longer one from before.
+        let mut state = chosen(Some(4)).await;
+        assert!(!typed(&mut state, "2580"));
+        assert!(!typed(&mut state, "258025"));
+        assert!(goes(handle_auth_flow_submit_credential(&mut state)));
+
+        let mut state = chosen(None).await;
+        assert!(!typed(&mut state, "25802580"), "nobody knows yet");
+        assert!(goes(handle_auth_flow_submit_credential(&mut state)));
+    }
+
+    /// Gives the app a message and does in its window what follows from it.
+    async fn hears(
+        state: &mut State,
+        stage: &mut Stage,
+        message: impl Into<DomainMessage>,
+    ) {
+        let window = state.windows.get(WindowKind::Main).unwrap();
+        let mut tasks = vec![Task::done(message.into())];
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task)
+            else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                match action {
+                    Action::Output(message) => {
+                        tasks.push(crate::update::update(state, message));
+                    }
+                    Action::Widget(asked) => {
+                        stage.operate(view(state, window), asked);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn whoever_sent_a_wrong_pin_with_the_button_can_type_again() {
+        let mut state = chosen(Some(8)).await;
+        // After a refusal the app asks whether the server still has accounts.
+        let server = TestApiService::new("http://127.0.0.1:9");
+        server.set_setup_required(false);
+        state.api_service = Arc::new(server);
+        let window = iced::window::Id::unique();
+        state.windows.set(WindowKind::Main, window);
+        let mut stage = Stage::new(1280.0, 800.0);
+        let cells = FocusMessage::Activate(FocusArea::AuthPinEntry);
+        hears(&mut state, &mut stage, cells).await;
+        typed(&mut state, "2581");
+
+        let button = selector::id("auth-submit-credential");
+        let button = stage.find(view(&state, window), button).unwrap();
+        let (x, y) = (button.center_x(), button.center_y());
+        stage.point(view(&state, window), x, y);
+        let mut said = stage.press(view(&state, window));
+        said.extend(stage.release(view(&state, window)));
+        assert!(matches!(
+            said[..],
+            [DomainMessage::Auth(AuthMessage::SubmitCredential)]
+        ));
+        assert!(goes(handle_auth_flow_submit_credential(&mut state)));
+
+        let error = format!("{REFUSED}Network error: Invalid credentials");
+        let answer = AuthMessage::AuthResult(Err(error));
+        hears(&mut state, &mut stage, answer).await;
+        assert_eq!(page(&state), ("", Some("Wrong PIN."), Some(2)));
+
+        let said = stage.letter(view(&state, window), "2");
+        let [DomainMessage::Auth(AuthMessage::UpdateCredential(pin))] =
+            &said[..]
+        else {
+            panic!("the cells do not have the keyboard: {said:?}");
+        };
+        assert_eq!(pin, "2");
+    }
+
+    /// Somebody can fill in a form with its button and the letters alone.
+    #[tokio::test]
+    async fn a_refused_form_leads_to_the_field_that_is_missing() {
+        let forms = [
+            (false, AuthMessage::PreAuthSubmit, 2),
+            (true, AuthMessage::SetupNextStep, 4),
+        ];
+        for (needs_setup, send, fields) in forms {
+            let status = SetupStatus {
+                needs_setup,
+                ..Default::default()
+            };
+            let mut state = State::new("http://127.0.0.1:9".into());
+            testing::signed_out(&mut state);
+            handle_setup_status(&mut state, &status);
+            if needs_setup {
+                drop(handle_setup_next_step(&mut state));
+            }
+            let window = iced::window::Id::unique();
+            state.windows.set(WindowKind::Main, window);
+            let mut stage = Stage::new(1280.0, 800.0);
+            for _ in 0..fields {
+                hears(&mut state, &mut stage, send.clone()).await;
+                let typed = stage.letter(view(&state, window), "a");
+                for message in typed {
+                    hears(&mut state, &mut stage, message).await;
+                }
+            }
+            let filled = match &state.domains.auth.state.auth_flow {
+                AuthenticationFlow::PreAuthLogin {
+                    username, password, ..
+                } => vec![username.as_str(), password.as_str()],
+                AuthenticationFlow::FirstRunSetup {
+                    username,
+                    display_name,
+                    password,
+                    confirm_password,
+                    ..
+                } => vec![
+                    username.as_str(),
+                    display_name.as_str(),
+                    password.as_str(),
+                    confirm_password.as_str(),
+                ],
+                other => panic!("a form expected, got {other:?}"),
+            };
+            assert_eq!(filled, vec!["a"; fields]);
+        }
     }
 }

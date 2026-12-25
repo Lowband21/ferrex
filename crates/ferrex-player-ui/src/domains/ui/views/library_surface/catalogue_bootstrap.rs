@@ -16,25 +16,20 @@ pub(crate) fn loading(
     let error =
         error(state).or_else(|| card_summaries::capability_error(state));
     if !state.interface_mode.is_tenfoot() && error.is_some() {
-        use crate::domains::ui::{
-            messages::UiMessage,
-            views::components::primitives::{recovery_action, status_panel},
-        };
-        let sizes = &state.domains.ui.state.size_provider;
-        let retry = UiMessage::from(LibraryUiMessage::CatalogueBootstrap(
-            Message::Retry,
-        ));
-        return status_panel(
-            sizes,
-            "Couldn’t load title details",
-            "Check the connection to your server and try again.",
-            Some(recovery_action(
-                sizes,
-                "Retry loading titles",
-                retry,
-                "library-retry-details",
-            )),
-        );
+        use ferrex_player_kit::{action, failed};
+        let kit = &state.domains.ui.state.size_provider.kit();
+        let again = LibraryUiMessage::CatalogueBootstrap(Message::Retry);
+        return failed(
+            kit,
+            "The titles did not load",
+            "Check the connection to the server and try again.",
+        )
+        .action(
+            action(kit, "Try again")
+                .id("library-retry-details")
+                .on_press(again.into()),
+        )
+        .into();
     }
     if let Some(error) = error {
         column![

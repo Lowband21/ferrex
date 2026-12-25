@@ -2,18 +2,14 @@ viewport: 1280x900
 mode: Patient
 preset: FirstRunAuth
 -----
-click "Get Started"
-move (563.99, 219.30)
-type "lowband"
-click (532.40, 272.55)
-move (591.55, 240.76)
-type "Lowband"
-click (570.17, 367.06)
-move (597.10, 362.89)
-type "password"
-type backspace
-type "P11"
-click (597.93, 443.22)
-move (639.18, 462.68)
+click "Get started"
+type tab
+type "anna"
+type tab
+type "Anna"
+type tab
+type "Password11"
+type tab
 type "Password11"
 click "Continue"
+expect "Step 3 of 6"

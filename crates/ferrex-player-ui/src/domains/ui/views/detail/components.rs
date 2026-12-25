@@ -617,7 +617,7 @@ pub fn view_metadata_ribbons(
     )
 }
 
-pub fn view_control_shelf(
+fn view_control_shelf(
     actions: &[DetailAction],
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
@@ -2618,19 +2618,12 @@ fn view_action_menu(
     let height = plan.action_cluster.button_height;
     let paint = detail_action_style(action.role, false, plan, sizes);
     if plan.composition != DetailComposition::TenFoot {
-        use crate::domains::ui::{
-            interaction_ui::InteractionMessage,
-            views::browse_controls::native::popup_host, widgets::dropdown_menu,
-        };
+        use crate::domains::ui::interaction_ui::InteractionMessage;
+        use ferrex_player_kit::{item, menu, popup};
         let more = format!("detail-menu-{}", action.id);
         let open: UiMessage =
             InteractionMessage::DetailMenu(Some(action.id.clone())).into();
-        use crate::domains::ui::widgets::keyboard_action::{
-            Ring, keyboard_action_with_ring,
-        };
-        // Retain the trigger as the focus target for Escape. Only the
-        // active menu item should carry a ring while the popup is open.
-        let trigger = keyboard_action_with_ring(
+        let trigger = keyboard_action_with_id(
             button(container(label_row).center_x(width).center_y(height))
                 .padding(0)
                 .style(paint)
@@ -2638,60 +2631,27 @@ fn view_action_menu(
             open,
             plan.scale,
             more.clone(),
-            if action.menu_open {
-                Ring::Hidden
-            } else {
-                Ring::Inside
-            },
         );
-        let popup = action.menu_open.then(|| {
-            let mut list = Column::new();
-            for (index, item) in action.menu_items.iter().enumerate() {
-                let command = item.on_press.clone().map(|command| {
-                    UiMessage::from(InteractionMessage::DetailMenuSelected(
-                        Box::new(command),
-                    ))
+        let kit = &sizes.kit();
+        let list = action.menu_open.then(|| {
+            let lines = action.menu_items.iter().enumerate();
+            let lines = lines.map(|(index, line)| {
+                let command = line.on_press.clone().map(|command| {
+                    let command = Box::new(command);
+                    InteractionMessage::DetailMenuSelected(command).into()
                 });
-                let row = button(
-                    text(menu_item_label(item))
-                        .size(sizes.font.caption)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .width(Length::Fill)
-                .padding([sizes.scale(10.), sizes.spacing.md])
-                .on_press_maybe(command.clone())
-                .style(
-                    ControlStyle::desktop(sizes)
-                        .button(ControlRole::Quiet, ControlState::default()),
-                );
-                let entry: Element<'static, UiMessage> =
-                    if let Some(command) = command {
-                        keyboard_action_with_id(
-                            row,
-                            command,
-                            plan.scale,
-                            format!("{more}-{index}"),
-                        )
-                    } else {
-                        row.into()
-                    };
-                list = list.push(entry);
-            }
-            let surface = dropdown_menu::panel(
-                scrollable(list).id("detail-menu-scroll"),
-                224. * plan.scale,
-                plan.scale,
-            );
-            container(surface)
-                .padding(iced::Padding::ZERO.top(sizes.spacing.xs))
-                .into()
+                let entry = item(kit, line.label.clone())
+                    .id(format!("{more}-{index}"))
+                    .on_press_maybe(command);
+                match &line.reason {
+                    Some(reason) => entry.remark(reason.clone()),
+                    None => entry,
+                }
+            });
+            menu(kit, lines).id("detail-menu-scroll").into()
         });
-        return popup_host(
-            trigger,
-            popup,
-            action.menu_open.then(|| more.into()),
-            InteractionMessage::DetailMenu(None).into(),
-        );
+        let close = InteractionMessage::DetailMenu(None).into();
+        return popup(kit, trigger, list, close).into();
     }
 
     // Keep the established controller popup and inert label for TV.

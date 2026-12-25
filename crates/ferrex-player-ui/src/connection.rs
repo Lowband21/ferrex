@@ -72,6 +72,9 @@ pub const RESUME_GAP_US: u64 = 2_000_000;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The longest interval between samples while awake.
 const TICK: Duration = Duration::from_secs(1);
+/// While the setup is open, how often the server is asked whether somebody
+/// finished it elsewhere.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
 
 /// A server stream outside the lifecycle (D6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +106,10 @@ pub(crate) struct Run {
     /// It ran again on an answer since the last periodic verification.
     restarted: bool,
 }
+
+/// Said on the page for signing in, after the setup turned out to be over.
+const HAS_ACCOUNT: &str =
+    "This server already has an account. Sign in with it.";
 
 /// What the login flow the next `SignedOut` starts shows first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -160,10 +167,12 @@ pub struct ConnectionHost {
     /// The setup status the last answered probe read. The lifecycle probes
     /// before every `SignedOut` that follows a stored-session read, a server
     /// change or a local reset, so it is the current server's when the login
-    /// flow starts.
+    /// flow starts. After a sign-out or an expired login the host asks for
+    /// it (`look_for_accounts`).
     pub(crate) setup: Option<Box<ferrex_player_api::SetupStatus>>,
     /// What the login flow the next `SignedOut` starts shows: a local reset
-    /// that could not clear everything, or a retired session.
+    /// that could not clear everything, a retired session, or a setup that
+    /// was finished elsewhere.
     pub(crate) notice: Option<LoginNotice>,
     /// Signs in in place of the first login flow; dropped once a session
     /// is restored.
@@ -309,6 +318,8 @@ pub enum Message {
     StreamEnded { stream: Stream, end: StreamEnd },
     /// The platform reports the network available again.
     NetworkAvailable,
+    /// Whether the server has an account (`look_for_accounts`).
+    Accounts { any: bool },
 }
 
 /// A native executor's result, before it is reported.
@@ -456,6 +467,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
             step(state, ConnectionEvent::NetworkAvailable)
         }
+        Message::Accounts { any } => accounts_known(state, any),
     }
 }
 
@@ -924,13 +936,6 @@ fn clear_session(
     if server_key(&state.server_url).as_ref() != Some(server) {
         return cleared;
     }
-    let rebuild = if state.direct_connection.is_some() {
-        Task::done(DomainMessage::Endpoint(
-            crate::endpoint::Message::RestartCurrent,
-        ))
-    } else {
-        Task::none()
-    };
     let signing_out = matches!(
         state.connection.state(),
         Some(ConnectionState::SignedOut {
@@ -938,14 +943,29 @@ fn clear_session(
             ..
         })
     ) && scope == ClearScope::Session;
+    let expired = matches!(
+        state.connection.state(),
+        Some(ConnectionState::LoginExpired { .. })
+    );
+    let next = if state.direct_connection.is_some() {
+        // Opened anew, it probes the server.
+        Task::done(DomainMessage::Endpoint(
+            crate::endpoint::Message::RestartCurrent,
+        ))
+    } else if signing_out || expired {
+        // These two show a login flow without a probe.
+        look_for_accounts(state)
+    } else {
+        Task::none()
+    };
     if signing_out {
         let logout =
             crate::domains::auth::update_handlers::handle_logout(state)
                 .map(DomainMessage::Auth);
         return if state.direct_connection.is_some() {
-            logout.chain(cleared).chain(rebuild)
+            logout.chain(cleared).chain(next)
         } else {
-            Task::batch([logout, cleared])
+            Task::batch([logout.chain(next), cleared])
         };
     }
     let auth = state.domains.auth.state.auth_service.clone();
@@ -956,7 +976,57 @@ fn clear_session(
     })
     .discard()
     .chain(cleared)
-    .chain(rebuild)
+    .chain(next)
+}
+
+/// Ask whether the server has an account, after it refused a sign-in or the
+/// setup, or ended a session. Without any, no password is right. With one,
+/// the setup is over.
+pub(crate) fn look_for_accounts(state: &State) -> Task<DomainMessage> {
+    let api = state.api_service.clone();
+    Task::future(async move { api.probe_server().await }).then(|answer| {
+        match answer {
+            Ok(status) => {
+                let any = !status.needs_setup;
+                Task::done(message(Message::Accounts { any }))
+            }
+            Err(_) => Task::none(),
+        }
+    })
+}
+
+/// If the setup is open: whether it waits for an answer of its own.
+fn setup_waits(state: &State) -> Option<bool> {
+    use crate::domains::auth::types::AuthenticationFlow;
+    match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::FirstRunSetup {
+            loading,
+            claim_loading,
+            ..
+        } => Some(*loading || *claim_loading),
+        _ => None,
+    }
+}
+
+/// With an account on the server its setup is over, wherever it was
+/// finished, and without one there is nothing to sign in to. If the page for
+/// the other case is open, the login flow starts anew from the server's
+/// status. It was asked under the current epoch, so nobody signed in since.
+fn accounts_known(state: &mut State, any: bool) -> DomainUpdateResult {
+    let waits = setup_waits(state);
+    // The account can be the one that the setup just made. The answer to
+    // that request says how it goes on.
+    if any != waits.is_some() || waits == Some(true) {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if any {
+        state.connection.notice = Some(LoginNotice {
+            message: Some(HAS_ACCOUNT.to_owned()),
+            password_form: false,
+            remember_device: false,
+        });
+    }
+    credentials_cleared(state)
 }
 
 /// A new session, or none: bind it and do what it means natively.
@@ -1013,6 +1083,10 @@ fn signed_in(state: &mut State) -> DomainUpdateResult {
     use crate::domains::auth::update_handlers::handle_login_success;
     // A notice for a login flow that did not run is stale once signed in.
     state.connection.notice = None;
+    // So is a status from before the first account was made.
+    if let Some(setup) = &mut state.connection.setup {
+        setup.needs_setup = false;
+    }
     let Some((user, permissions, mode)) = state.connection.identity.clone()
     else {
         return DomainUpdateResult::task(Task::none());
@@ -1363,15 +1437,48 @@ fn clock_samples(
     })
 }
 
-/// The ticker and the outside signals, one subscription each.
+/// The ticker, the outside signals and what the setup waits for, one
+/// subscription each.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     Subscription::batch([
         Subscription::run_with(state.connection.wake_at_us, |wake| {
             clock_samples(*wake)
         }),
         signals(state),
+        setup_elsewhere(state),
         Subscription::run(network),
     ])
+}
+
+/// Somebody can finish the setup elsewhere, such as in a browser, while it
+/// is open here. The app would only hear of it from a step that the server
+/// refuses, and the remote of a television cannot take one.
+fn setup_elsewhere(state: &State) -> Subscription<DomainMessage> {
+    if setup_waits(state) != Some(false) {
+        return Subscription::none();
+    }
+    let data = Signals {
+        api: state.api_service.clone(),
+    };
+    Subscription::run_with(data, |data| {
+        first_account(data.api.clone(), LOOK_AGAIN)
+    })
+}
+
+/// Asks the server after every `pause` and tells when it has an account.
+fn first_account(
+    api: std::sync::Arc<dyn ferrex_player_api::services::api::ApiService>,
+    pause: Duration,
+) -> impl futures::Stream<Item = DomainMessage> {
+    futures::stream::unfold(api, move |api| async move {
+        loop {
+            tokio::time::sleep(pause).await;
+            let answer = api.probe_server().await;
+            if answer.is_ok_and(|status| !status.needs_setup) {
+                return Some((message(Message::Accounts { any: true }), api));
+            }
+        }
+    })
 }
 
 /// A Wi-Fi to Ethernet handoff can keep the portal's availability flag

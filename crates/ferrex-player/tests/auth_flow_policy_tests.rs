@@ -197,37 +197,32 @@ async fn setup_status_threads_configured_policy_into_first_run_pin_entry() {
         other => panic!("unexpected flow: {:?}", other),
     }
 
-    let _ = auth_updates::handle_auth_flow_update_pin(
-        &mut state,
-        "2580987".to_string(),
-    );
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::FirstRunSetup { pin, .. } => {
-            assert_eq!(pin.as_str(), "258098");
-        }
-        other => panic!("unexpected flow: {:?}", other),
-    }
+    // The input takes no more digits than that, and the step does not either.
+    for (pin, refusal) in [
+        ("2580987", "PIN must be no more than 6 digits"),
+        ("2580", "PIN must be at least 5 digits"),
+    ] {
+        let _ = auth_updates::handle_auth_flow_update_pin(
+            &mut state,
+            pin.to_string(),
+        );
+        let _ = auth_updates::handle_auth_flow_update_confirm_pin(
+            &mut state,
+            pin.to_string(),
+        );
+        let _ = auth_updates::handle_setup_next_step(&mut state);
 
-    let _ = auth_updates::handle_auth_flow_update_pin(
-        &mut state,
-        "2580".to_string(),
-    );
-    let _ = auth_updates::handle_auth_flow_update_confirm_pin(
-        &mut state,
-        "2580".to_string(),
-    );
-    let _ = auth_updates::handle_setup_next_step(&mut state);
-
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::FirstRunSetup {
-            current_step,
-            error,
-            ..
-        } => {
-            assert!(matches!(current_step, SetupStep::Pin));
-            assert_eq!(error.as_deref(), Some("PIN must be at least 5 digits"));
+        match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::FirstRunSetup {
+                current_step,
+                error,
+                ..
+            } => {
+                assert!(matches!(current_step, SetupStep::Pin));
+                assert_eq!(error.as_deref(), Some(refusal));
+            }
+            other => panic!("unexpected flow: {:?}", other),
         }
-        other => panic!("unexpected flow: {:?}", other),
     }
 }
 
@@ -425,12 +420,8 @@ async fn pin_entry_can_fall_back_to_password_for_recovery() {
             assert!(input.is_empty());
             assert!(*remember_device);
             assert!(attempts_remaining.is_none());
-            assert!(
-                error
-                    .as_deref()
-                    .unwrap_or_default()
-                    .contains("repair this device")
-            );
+            // What was wrong with the PIN says nothing about the password.
+            assert!(error.is_none());
         }
         other => panic!("unexpected flow: {:?}", other),
     }
@@ -612,8 +603,9 @@ async fn sign_in_with_a_pin_does_not_complain_that_it_was_not_saved() {
     assert!(state.domains.ui.state.error_message.is_none());
 }
 
+/// The rules are for choosing a PIN. One that somebody has may be older.
 #[tokio::test]
-async fn pin_credential_update_and_submit_use_configured_policy_lengths() {
+async fn a_pin_from_before_the_rules_changed_can_still_be_sent() {
     let mut state = State::default();
     state.domains.auth.state.pin_policy = PinPolicyResponse {
         min_length: 5,
@@ -635,27 +627,24 @@ async fn pin_credential_update_and_submit_use_configured_policy_lengths() {
             loading: false,
         };
 
-    let _ = auth_updates::handle_auth_flow_update_credential(
-        &mut state,
-        "2580987".to_string(),
-    );
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::EnteringCredentials { input, .. } => {
-            assert_eq!(input.as_str(), "258098");
+    // No server ever allowed fewer than four digits.
+    for (pin, refusal) in [
+        ("258", Some("A PIN has at least 4 digits.")),
+        ("2580", None),
+    ] {
+        let _ = auth_updates::handle_auth_flow_update_credential(
+            &mut state,
+            pin.to_string(),
+        );
+        let _ = auth_updates::handle_auth_flow_submit_credential(&mut state);
+        match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::EnteringCredentials {
+                error, loading, ..
+            } => {
+                assert_eq!(error.as_deref(), refusal);
+                assert_eq!(*loading, refusal.is_none(), "{pin} was sent");
+            }
+            other => panic!("unexpected flow: {:?}", other),
         }
-        other => panic!("unexpected flow: {:?}", other),
-    }
-
-    let _ = auth_updates::handle_auth_flow_update_credential(
-        &mut state,
-        "2580".to_string(),
-    );
-    let _ = auth_updates::handle_auth_flow_submit_credential(&mut state);
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::EnteringCredentials { error, loading, .. } => {
-            assert_eq!(error.as_deref(), Some("PIN must be at least 5 digits"));
-            assert!(!loading);
-        }
-        other => panic!("unexpected flow: {:?}", other),
     }
 }

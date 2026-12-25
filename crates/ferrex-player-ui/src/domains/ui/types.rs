@@ -77,6 +77,7 @@ impl ViewState {
             self,
             ViewState::Player
                 | ViewState::LoadingVideo { .. }
+                | ViewState::VideoError { .. }
                 | ViewState::Console
         )
     }

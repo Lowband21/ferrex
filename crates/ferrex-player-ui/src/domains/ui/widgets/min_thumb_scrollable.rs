@@ -29,6 +29,19 @@ struct Metrics {
     translation: Vector,
 }
 
+impl Metrics {
+    /// The same at another place. A layout does not know yet where it lies in
+    /// the window, so what is estimated from it begins in the corner.
+    fn at(self, place: Point) -> Self {
+        let by = place - self.bounds.position();
+        Self {
+            bounds: self.bounds + by,
+            content_bounds: self.content_bounds + by,
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     drag_y: DragState,
@@ -617,6 +630,7 @@ where
                 .map_or_else(|| layout.bounds(), |child| child.bounds()),
             translation: Vector::ZERO,
         });
+        let metrics = metrics.at(layout.position());
 
         let Some(geom) = compute_scrollbar_geometry(
             metrics,

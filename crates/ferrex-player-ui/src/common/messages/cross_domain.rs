@@ -643,10 +643,6 @@ fn reset_content(state: &mut State, keep_frame: bool) {
     ui.expanded_shows.clear();
     ui.poster_menu_states.clear();
     ui.poster_menu_open = None;
-    ui.show_seasons_carousel = None;
-    ui.season_episodes_carousel = None;
-    ui.movies_carousel = Default::default();
-    ui.tv_carousel = Default::default();
     ui.background_shader_state = Default::default();
     ui.tenfoot_home = Default::default();
     ui.tenfoot_detail = Default::default();

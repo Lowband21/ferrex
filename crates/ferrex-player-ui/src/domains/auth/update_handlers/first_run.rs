@@ -3,8 +3,7 @@
 use crate::domains::auth::messages as auth;
 use crate::domains::auth::security::secure_credential::SecureCredential;
 use crate::domains::auth::types::{
-    AuthenticationFlow, PinEntryTarget, SetupClaimStatus, SetupStep,
-    TransitionDirection,
+    AuthenticationFlow, SetupClaimStatus, SetupStep,
 };
 use crate::state::State;
 use ferrex_core::{
@@ -44,12 +43,9 @@ pub fn handle_setup_status(state: &mut State, status: &SetupStatus) {
             claim_loading: false,
             pin: SecureCredential::new(String::new()),
             confirm_pin: SecureCredential::new(String::new()),
-            pin_entry_target: PinEntryTarget::Pin,
             error: None,
             loading: false,
             setup_token_required: status.requires_setup_token,
-            transition_direction: TransitionDirection::None,
-            transition_progress: 0.0,
         }
     } else {
         AuthenticationFlow::PreAuthLogin {
@@ -115,6 +111,33 @@ pub fn handle_toggle_setup_password_visibility(
     Task::none()
 }
 
+const NOT_YET: &str = "This device may not set the server up yet.";
+
+fn asking_failed(why: &str) -> String {
+    format!("Asking the server did not work: {why}")
+}
+
+/// What the fields of the first account still lack.
+fn account_lacks(
+    username: &str,
+    display_name: &str,
+    password: &SecureCredential,
+    again: &SecureCredential,
+) -> Option<String> {
+    let words = if username.trim().is_empty() {
+        "Enter a user name."
+    } else if display_name.trim().is_empty() {
+        "Enter the name that others see."
+    } else if password.is_empty() {
+        "Enter a password."
+    } else if password.as_str() != again.as_str() {
+        "The two passwords are not the same."
+    } else {
+        return None;
+    };
+    Some(words.to_owned())
+}
+
 /// Navigate to the next step in the setup wizard
 pub fn handle_setup_next_step(state: &mut State) -> Task<auth::AuthMessage> {
     use crate::domains::auth::pin_policy::validate_pin_with_policy;
@@ -130,50 +153,34 @@ pub fn handle_setup_next_step(state: &mut State) -> Task<auth::AuthMessage> {
         setup_token,
         setup_token_required,
         claim_token,
+        claim_loading,
         pin,
         confirm_pin,
         error,
-        transition_direction,
-        transition_progress,
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
         // Validate current step before proceeding
         let validation_error: Option<String> = match current_step {
             SetupStep::Welcome => None,
-            SetupStep::Account => {
-                if username.trim().is_empty() {
-                    Some("Username is required".to_string())
-                } else if display_name.trim().is_empty() {
-                    Some("Display name is required".to_string())
-                } else if password.as_str().is_empty() {
-                    Some("Password is required".to_string())
-                } else if password.as_str() != confirm_password.as_str() {
-                    Some("Passwords do not match".to_string())
-                } else {
-                    None
-                }
-            }
-            SetupStep::SetupToken => {
-                if setup_token.trim().is_empty() {
-                    Some("Setup token is required".to_string())
-                } else {
-                    None
-                }
-            }
+            SetupStep::Account => account_lacks(
+                username,
+                display_name,
+                password,
+                confirm_password,
+            ),
+            SetupStep::SetupToken => setup_token
+                .trim()
+                .is_empty()
+                .then(|| "Enter the setup code.".to_owned()),
             SetupStep::DeviceClaim => {
-                // Must have a confirmed claim token to proceed
-                if claim_token.is_none() {
-                    Some("Please verify your device first".to_string())
-                } else {
-                    None
-                }
+                claim_token.is_none().then(|| NOT_YET.to_owned())
             }
             SetupStep::Pin => {
                 if pin.is_empty() && confirm_pin.is_empty() {
                     None
                 } else if pin.as_str() != confirm_pin.as_str() {
-                    Some("PINs do not match".to_string())
+                    Some("The two PINs are not the same.".to_owned())
                 } else {
                     validate_pin_with_policy(pin.as_str(), pin_policy).err()
                 }
@@ -192,11 +199,10 @@ pub fn handle_setup_next_step(state: &mut State) -> Task<auth::AuthMessage> {
         if let Some(next) = current_step.next(*setup_token_required) {
             let entering_claim = matches!(next, SetupStep::DeviceClaim);
             *current_step = next;
-            *transition_direction = TransitionDirection::Forward;
-            *transition_progress = 0.0;
 
-            // Auto-start claim when entering DeviceClaim step
+            // The app asks the server by itself.
             if entering_claim {
+                *claim_loading = true;
                 return Task::done(auth::AuthMessage::StartSetupClaim);
             }
         }
@@ -214,8 +220,6 @@ pub fn handle_setup_previous_step(
         loading,
         setup_token_required,
         error,
-        transition_direction,
-        transition_progress,
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
@@ -226,8 +230,6 @@ pub fn handle_setup_previous_step(
 
         if let Some(prev) = current_step.previous(*setup_token_required) {
             *current_step = prev;
-            *transition_direction = TransitionDirection::Backward;
-            *transition_progress = 0.0;
         }
     }
 
@@ -240,10 +242,7 @@ pub fn handle_skip_pin_setup(state: &mut State) -> Task<auth::AuthMessage> {
         current_step,
         pin,
         confirm_pin,
-        pin_entry_target,
         error,
-        transition_direction,
-        transition_progress,
         ..
     } = &mut state.domains.auth.state.auth_flow
         && matches!(current_step, SetupStep::Pin)
@@ -251,34 +250,9 @@ pub fn handle_skip_pin_setup(state: &mut State) -> Task<auth::AuthMessage> {
         // Clear any partial PIN entry
         *pin = SecureCredential::new(String::new());
         *confirm_pin = SecureCredential::new(String::new());
-        *pin_entry_target = PinEntryTarget::Pin;
         *error = None;
         // Move to complete
         *current_step = SetupStep::Complete;
-        *transition_direction = TransitionDirection::Forward;
-        *transition_progress = 0.0;
-    }
-
-    Task::none()
-}
-
-/// Handle animation tick for carousel transitions
-pub fn handle_setup_animation_tick(
-    state: &mut State,
-    delta: f32,
-) -> Task<auth::AuthMessage> {
-    if let AuthenticationFlow::FirstRunSetup {
-        transition_progress,
-        transition_direction,
-        ..
-    } = &mut state.domains.auth.state.auth_flow
-        && !matches!(transition_direction, TransitionDirection::None)
-    {
-        *transition_progress = (*transition_progress + delta).min(1.0);
-        if *transition_progress >= 1.0 {
-            *transition_direction = TransitionDirection::None;
-            *transition_progress = 0.0;
-        }
     }
 
     Task::none()
@@ -317,35 +291,22 @@ pub fn handle_submit_setup(state: &mut State) -> Task<auth::AuthMessage> {
         }
         *error = None;
 
-        if username.trim().is_empty() {
-            *error = Some("Username is required".to_string());
-            return Task::none();
-        }
-
-        if display_name.trim().is_empty() {
-            *error = Some("Display name is required".to_string());
-            return Task::none();
-        }
-
-        if password.as_str().is_empty() {
-            *error = Some("Password is required".to_string());
-            return Task::none();
-        }
-
-        if password.as_str() != confirm_password.as_str() {
-            *error = Some("Passwords do not match".to_string());
+        if let Some(lacks) =
+            account_lacks(username, display_name, password, confirm_password)
+        {
+            *error = Some(lacks);
             return Task::none();
         }
 
         if claim_token.is_none() {
-            *error = Some("Device verification is required".to_string());
+            *error = Some(NOT_YET.to_owned());
             return Task::none();
         }
 
         let pin_to_set = if pin.is_empty() && confirm_pin.is_empty() {
             None
         } else if pin.as_str() != confirm_pin.as_str() {
-            *error = Some("PINs do not match".to_string());
+            *error = Some("The two PINs are not the same.".to_owned());
             return Task::none();
         } else if let Err(message) =
             validate_pin_with_policy(pin.as_str(), pin_policy)
@@ -592,22 +553,21 @@ pub fn handle_claim_started(
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
-        *claim_loading = false;
-
         match result {
             Ok(response) => {
-                info!(
-                    "[Auth] Claim started successfully, code: {}",
-                    response.claim_code
-                );
+                info!("[Auth] The server lets this device ask for the setup");
                 *claim_code = Some(response.claim_code);
                 *claim_status = SetupClaimStatus::Pending;
                 *error = None;
+                // The server has seen that this device is in the home
+                // network. Nobody has anything to compare or to decide.
+                return Task::done(auth::AuthMessage::ConfirmSetupClaim);
             }
             Err(e) => {
                 error!("[Auth] Failed to start claim: {}", e);
+                *claim_loading = false;
                 *claim_status = SetupClaimStatus::Idle;
-                *error = Some(format!("Failed to start verification: {}", e));
+                *error = Some(asking_failed(&e));
             }
         }
     }
@@ -615,7 +575,7 @@ pub fn handle_claim_started(
     Task::none()
 }
 
-/// Confirm the setup claim after user verifies on server
+/// Send back the code with which the server lets this device in
 pub fn handle_confirm_setup_claim(
     state: &mut State,
 ) -> Task<auth::AuthMessage> {
@@ -627,7 +587,7 @@ pub fn handle_confirm_setup_claim(
     } = &mut state.domains.auth.state.auth_flow
     {
         if let Some(code) = claim_code.clone() {
-            info!("[Auth] Confirming setup claim with code: {}", code);
+            info!("[Auth] Confirming the claim to the setup");
             *claim_loading = true;
             *error = None;
 
@@ -643,7 +603,7 @@ pub fn handle_confirm_setup_claim(
                 auth::AuthMessage::ClaimConfirmed,
             );
         } else {
-            *error = Some("No claim code available".to_string());
+            *error = Some(NOT_YET.to_owned());
         }
     }
 
@@ -674,8 +634,8 @@ pub fn handle_claim_confirmed(
             }
             Err(e) => {
                 error!("[Auth] Failed to confirm claim: {}", e);
-                // Keep status as pending so user can retry
-                *error = Some("Verification not confirmed yet. Please run the confirm command on your server.".to_string());
+                *claim_status = SetupClaimStatus::Idle;
+                *error = Some(asking_failed(&e));
             }
         }
     }

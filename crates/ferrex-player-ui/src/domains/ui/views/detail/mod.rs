@@ -61,16 +61,15 @@ pub use components::{
     detail_foreground_surface_tokens, detail_stage_section_render_state,
     registered_detail_rail_adapters, view_action_cluster,
     view_backdrop_controls, view_cast_band, view_cast_section,
-    view_control_shelf, view_detail_hero, view_detail_media_rail_card,
-    view_detail_stage, view_detail_stage_with_registered_rails,
-    view_empty_stage, view_empty_state, view_fact_panel, view_fact_ribbon,
-    view_hero_art, view_metadata_pills, view_metadata_ribbons,
-    view_notice_slab, view_overview_section, view_projection_shelf,
-    view_registered_cast_band, view_registered_relationship_rail,
-    view_registered_relationship_rail_deck, view_relationship_rail,
-    view_relationship_rail_deck, view_section, view_sections, view_stage_hero,
-    view_stage_section, view_stage_sections, view_technical_ribbon,
-    view_technical_section,
+    view_detail_hero, view_detail_media_rail_card, view_detail_stage,
+    view_detail_stage_with_registered_rails, view_empty_stage,
+    view_empty_state, view_fact_panel, view_fact_ribbon, view_hero_art,
+    view_metadata_pills, view_metadata_ribbons, view_notice_slab,
+    view_overview_section, view_projection_shelf, view_registered_cast_band,
+    view_registered_relationship_rail, view_registered_relationship_rail_deck,
+    view_relationship_rail, view_relationship_rail_deck, view_section,
+    view_sections, view_stage_hero, view_stage_section, view_stage_sections,
+    view_technical_ribbon, view_technical_section,
 };
 pub use layout::{
     DetailActionClusterLayout, DetailArtAspect, DetailArtLayout,
@@ -105,12 +104,18 @@ pub(crate) fn unavailable(
     state: &crate::state::State,
     heading: &'static str,
 ) -> iced::Element<'static, crate::domains::ui::messages::UiMessage> {
-    let sizes = &state.domains.ui.state.size_provider;
-    let plan = layout_for_state(state, DetailArtAspect::Poster);
-    super::components::primitives::status_panel(
-        sizes,
-        heading,
-        "Go back and try opening this title again once your library has refreshed.",
-        Some(view_control_shelf(&page::recovery_actions(), &plan, sizes)),
-    )
+    use ferrex_player_kit::{Icon, action, empty};
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let words = "It may turn up again once your library is refreshed.";
+    let page = empty(kit, Icon::Film, heading, words);
+    page::recovery_actions()
+        .into_iter()
+        .fold(page, |page, way| {
+            page.action(
+                action(kit, way.label)
+                    .id(way.id)
+                    .on_press_maybe(way.on_press),
+            )
+        })
+        .into()
 }

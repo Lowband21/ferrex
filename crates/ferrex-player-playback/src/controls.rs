@@ -117,6 +117,23 @@ pub fn lineup_status(entry: &QueueEntry, rotation: bool) -> &str {
     }
 }
 
+/// What a row says about its title, from its status to how long it is.
+pub fn lineup_caption(entry: &QueueEntry, rotation: bool) -> String {
+    let mut caption = vec![lineup_status(entry, rotation).to_owned()];
+    if !entry.item.subtitle.trim().is_empty() {
+        caption.push(entry.item.subtitle.clone());
+    }
+    if entry.is_current {
+        caption.push(super::view::format_time(
+            entry.item.position_ms as f64 / 1000.,
+        ));
+    }
+    if let Some(ms) = entry.item.duration_ms {
+        caption.push(super::view::format_time(ms as f64 / 1000.));
+    }
+    caption.join("  ·  ")
+}
+
 /// Shared read-only row for the local player and a followed device.
 pub fn lineup_entry<'a, Message: 'a>(
     entry: &QueueEntry,
@@ -128,23 +145,11 @@ pub fn lineup_entry<'a, Message: 'a>(
     let muted = Color::from_rgb8(184, 201, 206);
     let current = entry.is_current;
     let accent = theme::accent();
-    let mut caption = vec![lineup_status(entry, rotation).to_owned()];
-    if !entry.item.subtitle.trim().is_empty() {
-        caption.push(entry.item.subtitle.clone());
-    }
-    if current {
-        caption.push(super::view::format_time(
-            entry.item.position_ms as f64 / 1000.,
-        ));
-    }
-    if let Some(ms) = entry.item.duration_ms {
-        caption.push(super::view::format_time(ms as f64 / 1000.));
-    }
     let mut details = column![
         text(entry.item.title.clone())
             .size(18. * scale)
             .color(Color::WHITE),
-        text(caption.join("  ·  "))
+        text(lineup_caption(entry, rotation))
             .size(14. * scale)
             .color(if current { accent } else { muted }),
     ]

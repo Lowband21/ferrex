@@ -1,5 +1,6 @@
 use super::update_handlers::*;
-use crate::common::focus::{FocusArea, FocusMessage};
+use crate::common::focus::{FocusArea, FocusMessage, ids};
+use crate::common::input_focus;
 use crate::common::messages::{
     CrossDomainEvent, DomainMessage, DomainUpdateResult,
 };
@@ -46,6 +47,10 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
             ..
         } => Some(FocusArea::AuthFirstRunSetup),
         AuthenticationFlow::FirstRunSetup {
+            current_step: SetupStep::SetupToken,
+            ..
+        } => Some(FocusArea::AuthFirstRunCode),
+        AuthenticationFlow::FirstRunSetup {
             current_step: SetupStep::Pin,
             ..
         } => Some(FocusArea::AuthFirstRunPinSetup),
@@ -81,10 +86,38 @@ fn auth_task_with_current_focus(
     ]))
 }
 
+/// What follows from the server's answer in the setup. It may refuse a step
+/// because somebody made the first account elsewhere, such as in a browser.
+fn setup_answered(
+    state: &State,
+    task: Task<auth::AuthMessage>,
+    refused: bool,
+) -> DomainUpdateResult {
+    let accounts = if refused {
+        crate::connection::look_for_accounts(state)
+    } else {
+        Task::none()
+    };
+    DomainUpdateResult::task(Task::batch(vec![
+        task.map(DomainMessage::Auth),
+        accounts,
+    ]))
+}
+
 fn auth_result_focus_task(state: &State) -> Task<DomainMessage> {
-    use crate::domains::auth::types::AuthenticationFlow;
+    use crate::domains::auth::types::{AuthenticationFlow, CredentialType};
 
     match &state.domains.auth.state.auth_flow {
+        // The cells of a refused PIN are empty. Whoever sent it with the
+        // button can type it again without another click. Their area is
+        // active all the while, so activating it once more would do nothing.
+        AuthenticationFlow::EnteringCredentials {
+            input_type: CredentialType::Pin { .. },
+            input,
+            ..
+        } if input.is_empty() && !state.interface_mode.is_tenfoot() => {
+            input_focus::main(ids::auth_pin_entry())
+        }
         AuthenticationFlow::SettingUpPin { .. } => {
             Task::done(DomainMessage::Focus(FocusMessage::Activate(
                 FocusArea::AuthPinSetup,
@@ -95,6 +128,55 @@ fn auth_result_focus_task(state: &State) -> Task<DomainMessage> {
         }
         _ => Task::none(),
     }
+}
+
+/// A form that lacks something was refused by the app itself. Whoever sent it
+/// with the button goes on typing in the field that is missing.
+fn missing_field_focus_task(state: &State) -> Task<DomainMessage> {
+    use crate::domains::auth::types::{AuthenticationFlow, SetupStep};
+
+    // The television has a keyboard of its own for every field.
+    if state.interface_mode.is_tenfoot() {
+        return Task::none();
+    }
+    let field = match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::PreAuthLogin {
+            username,
+            error: Some(_),
+            ..
+        } => {
+            if username.trim().is_empty() {
+                ids::auth_pre_auth_username()
+            } else {
+                ids::auth_pre_auth_password()
+            }
+        }
+        AuthenticationFlow::FirstRunSetup {
+            current_step: SetupStep::Account,
+            username,
+            display_name,
+            password,
+            error: Some(_),
+            ..
+        } => {
+            if username.trim().is_empty() {
+                ids::auth_first_run_username()
+            } else if display_name.trim().is_empty() {
+                ids::auth_first_run_display_name()
+            } else if password.is_empty() {
+                ids::auth_first_run_password()
+            } else {
+                ids::auth_first_run_confirm_password()
+            }
+        }
+        AuthenticationFlow::FirstRunSetup {
+            current_step: SetupStep::SetupToken,
+            error: Some(_),
+            ..
+        } => ids::auth_first_run_setup_token(),
+        _ => return Task::none(),
+    };
+    input_focus::main(field)
 }
 
 #[cfg_attr(
@@ -134,16 +216,15 @@ pub fn update_auth(
             wrap_task!(handle_pre_auth_toggle_remember_device(state))
         }
         auth::AuthMessage::PreAuthSubmit => {
-            wrap_task!(handle_pre_auth_submit(state))
+            let task = handle_pre_auth_submit(state);
+            DomainUpdateResult::task(Task::batch(vec![
+                task.map(DomainMessage::Auth),
+                missing_field_focus_task(state),
+            ]))
         }
 
         auth::AuthMessage::SelectUser(user_id) => {
             wrap_task!(handle_select_user(state, user_id))
-        }
-
-        // The create-user buttons have no flow behind them.
-        auth::AuthMessage::ShowCreateUser => {
-            DomainUpdateResult::task(Task::none())
         }
 
         auth::AuthMessage::BackToUserSelection => {
@@ -262,10 +343,16 @@ pub fn update_auth(
         }
 
         auth::AuthMessage::AuthResult(result) => {
+            let accounts = if result.is_err() {
+                crate::connection::look_for_accounts(state)
+            } else {
+                Task::none()
+            };
             let task = handle_auth_flow_auth_result(state, result);
             DomainUpdateResult::task(Task::batch(vec![
                 task.map(DomainMessage::Auth),
                 auth_result_focus_task(state),
+                accounts,
             ]))
         }
 
@@ -303,10 +390,6 @@ pub fn update_auth(
 
         auth::AuthMessage::UpdateConfirmPin(pin) => {
             wrap_task!(handle_auth_flow_update_confirm_pin(state, pin))
-        }
-
-        auth::AuthMessage::SelectPinEntryTarget(target) => {
-            wrap_task!(handle_auth_flow_select_pin_entry_target(state, target))
         }
 
         auth::AuthMessage::SubmitPin => {
@@ -391,13 +474,18 @@ pub fn update_auth(
         }
 
         auth::AuthMessage::SetupError(error) => {
-            wrap_task!(handle_setup_error(state, error))
+            let task = handle_setup_error(state, error);
+            setup_answered(state, task, true)
         }
 
         // Setup wizard navigation
         auth::AuthMessage::SetupNextStep => {
             let task = handle_setup_next_step(state);
-            auth_task_with_current_focus(task, state)
+            DomainUpdateResult::task(Task::batch(vec![
+                task.map(DomainMessage::Auth),
+                focus_task_for_current_auth_flow(state),
+                missing_field_focus_task(state),
+            ]))
         }
 
         auth::AuthMessage::SetupPreviousStep => {
@@ -410,17 +498,15 @@ pub fn update_auth(
             auth_task_with_current_focus(task, state)
         }
 
-        auth::AuthMessage::SetupAnimationTick(delta) => {
-            wrap_task!(handle_setup_animation_tick(state, delta))
-        }
-
         // Device claim flow
         auth::AuthMessage::StartSetupClaim => {
             wrap_task!(handle_start_setup_claim(state))
         }
 
         auth::AuthMessage::ClaimStarted(result) => {
-            wrap_task!(handle_claim_started(state, result))
+            let refused = result.is_err();
+            let task = handle_claim_started(state, result);
+            setup_answered(state, task, refused)
         }
 
         auth::AuthMessage::ConfirmSetupClaim => {
@@ -428,7 +514,9 @@ pub fn update_auth(
         }
 
         auth::AuthMessage::ClaimConfirmed(result) => {
-            wrap_task!(handle_claim_confirmed(state, result))
+            let refused = result.is_err();
+            let task = handle_claim_confirmed(state, result);
+            setup_answered(state, task, refused)
         }
 
         // Command execution

@@ -621,6 +621,61 @@ impl Frame {
         }
     }
 
+    /// A narrow window can require scrolling. Use the actual Tab path so a
+    /// clipped, skipped or unreachable choice cannot pass on its layout alone.
+    async fn tab_to(&mut self, target: &Id) {
+        let mut visited = Vec::new();
+        for _ in 0..32 {
+            let focus = self
+                .measurement()
+                .nodes
+                .into_iter()
+                .find(|n| n.focused)
+                .map(|n| n.id);
+            if focus.as_ref() == Some(target) {
+                self.assert_native_action_visible(target);
+                return;
+            }
+            visited.push(focus);
+            self.setup_tab(false).await;
+            self.layout_tick().await;
+        }
+        panic!("Keyboard could not reach {target:?}, visited {visited:?}");
+    }
+
+    async fn tap(&mut self, key: Named) {
+        for event in iced_test::simulator::tap_key(Key::Named(key), None) {
+            self.raw_input(event, mouse::Cursor::Unavailable).await;
+        }
+        self.layout_tick().await;
+    }
+
+    /// Goes to a control with Tab and presses it with Enter.
+    async fn press(&mut self, id: impl Into<Id>) {
+        self.tab_to(&id.into()).await;
+        self.tap(Named::Enter).await;
+    }
+
+    #[track_caller]
+    fn assert_focused(&mut self, id: impl Into<Id>) {
+        let id = id.into();
+        self.assert_native_action_visible(&id);
+        let nodes = self.measurement().nodes;
+        let focused = nodes.iter().find(|n| n.focused).map(|n| &n.id);
+        assert!(
+            nodes.iter().any(|n| n.focused && n.id == id),
+            "{id:?} expected, focused {focused:?}"
+        );
+    }
+
+    /// How far something is scrolled down.
+    fn scrolled_in(&mut self, id: &'static str) -> f32 {
+        let id = Some(Id::from(id));
+        let regions = self.measurement().regions;
+        let region = regions.iter().find(|region| region.id == id);
+        region.unwrap().translation.y
+    }
+
     async fn click_input_control(&mut self, id: Id) {
         let measured = self.measurement();
         let node = measured
@@ -988,9 +1043,8 @@ async fn d6_setup_native_tab_reverse_draft_and_resize_reveal() {
         assert!(body.content.width <= body.bounds.width + 0.1);
         let texts = frame.text_bounds();
         for label in [
-            "Ready to Get Started",
-            "Your setup details are ready.",
-            "Click 'Get Started' to create your admin account and sign in.",
+            "Ferrex creates the account now and signs you in on this device.",
+            "User name",
         ] {
             let bounds =
                 texts.0.iter().find(|(text, _)| text == label).unwrap().1;
@@ -1001,7 +1055,7 @@ async fn d6_setup_native_tab_reverse_draft_and_resize_reveal() {
                 "{mode:?} Review text wraps within its actual scrolling width: {label}, {bounds:?}"
             );
         }
-        for label in ["Back", "Get Started"] {
+        for label in ["Ready", "Back", "Create account"] {
             let bounds =
                 texts.0.iter().find(|(text, _)| text == label).unwrap().1;
             assert!(
@@ -4357,7 +4411,8 @@ async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identi
             let line = if mode.is_tenfoot() {
                 22.
             } else {
-                frame.state.domains.ui.state.size_provider.font.body_lg * 1.2
+                let kit = frame.state.domains.ui.state.size_provider.kit();
+                kit.type_size(ferrex_player_kit::Type::Body).1
             };
             assert!(
                 bounds.height > line && bounds.height <= 2. * line + 0.1,
@@ -4380,8 +4435,19 @@ async fn remote_device_long_names_keep_two_lines_and_aligned_actions_with_identi
                 (a.x - b.x).abs() < 0.1 && (a.width - b.width).abs() < 0.1,
                 "fixed native action column: {a:?}, {b:?}"
             );
+            // On the desktop the row itself is the action. What it does
+            // stands at its end.
+            let action = if mode.is_tenfoot() {
+                a
+            } else {
+                let mut words = texts.0.iter();
+                let words = words.find(|(text, _)| text == "Play here");
+                let words = words.expect("what the row does").1;
+                assert!(words.x + words.width <= a.x + a.width);
+                words
+            };
             assert!(
-                bounds.x + bounds.width <= a.x
+                bounds.x + bounds.width <= action.x
                     && a.x + a.width <= frame.size.width
             );
             frame.assert_native_action_visible(&Id::from(format!(
@@ -5096,34 +5162,23 @@ async fn watch_party_invitation_is_reachable_by_keyboard_and_couch_and_back_rest
     }
 }
 
-#[tokio::test]
-async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_confirmation()
- {
-    use crate::remote::{self, Message as Remote};
+/// Lets this device host a full room, and returns the last one in it.
+///
+/// Hydration and both real players have a separate native exercise. This is a
+/// room in the measured shell with no authority over a local decoder.
+fn host_a_party(state: &mut State) -> uuid::Uuid {
     use ferrex_remote_core::{
         party::{
             PARTY_VERSION, PartyEvent, PartyHealth, PartyMedia, PartyMember,
             PartyRequest, PartySnapshot,
         },
         party_client::PartyInput,
-        wire::{ClientFrame, Intent, PlaybackTimeline, Text},
+        wire::{ClientFrame, PlaybackTimeline, Text},
     };
     use uuid::Uuid;
-
-    load_party_capture_fonts();
-    let mut state =
-        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
-    state.interface_mode = crate::state::InterfaceMode::TenFoot;
-    let mut frame = Frame::new(Box::new(state)).await;
-    frame.size = Size::new(1280., 720.);
-    frame.state.window_size = frame.size;
-    let task = frame.output(DomainMessage::Remote(Remote::Connected));
-    frame.drain(task).await;
-    // Hydration and both real players have a separate native exercise. Use a
-    // full room in the measured shell with no authority over a local decoder.
     let boot = Uuid::new_v4();
     let room = Uuid::new_v4();
-    let client = remote::party::test_client(&mut frame.state);
+    let client = crate::remote::party::test_client(state);
     client.step(
         PartyInput::Welcome {
             boot,
@@ -5201,6 +5256,30 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
         },
         2,
     );
+    last
+}
+
+#[tokio::test]
+async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_confirmation()
+ {
+    use crate::remote::{self, Message as Remote};
+    use ferrex_remote_core::{
+        party::{PartyEvent, PartyHealth, PartyRequest},
+        party_client::PartyInput,
+        wire::{ClientFrame, Intent, Text},
+    };
+    use uuid::Uuid;
+
+    load_party_capture_fonts();
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(1280., 720.);
+    frame.state.window_size = frame.size;
+    let task = frame.output(DomainMessage::Remote(Remote::Connected));
+    frame.drain(task).await;
+    let last = host_a_party(&mut frame.state);
     let task = frame.output(DomainMessage::Remote(Remote::OpenController));
     frame.drain(task).await;
     frame.layout_tick().await;
@@ -5494,6 +5573,149 @@ async fn watch_party_couch_reveals_the_full_roster_and_requires_a_separate_host_
     assert!(protocol.lock().await.try_recv().is_err());
 }
 
+/// Everything that the desktop shows of a party, with the keyboard alone.
+#[tokio::test]
+async fn watch_party_pages_work_by_keyboard_on_the_desktop() {
+    use crate::remote::{self, Message as Remote};
+    use ferrex_remote_core::{
+        party::{
+            PartyCatalog, PartyChoice, PartyEvent, PartyPage, PartyRequest,
+            PartyResult,
+        },
+        wire::{ClientFrame, Intent, ServerFrame, Text},
+    };
+    use uuid::Uuid;
+
+    load_party_capture_fonts();
+    // The text is larger in the smaller window, as if it were 667 by 467.
+    for (name, size, scale) in [
+        ("1440", Size::new(1440., 900.), 1.),
+        ("1000-text-150", Size::new(1000., 700.), 1.5),
+    ] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        let task = frame.output(DomainMessage::Remote(Remote::Connected));
+        frame.drain(task).await;
+        let last = host_a_party(&mut frame.state);
+        let protocol = remote::test_protocol_frames(&frame.state);
+        let task = frame.output(DomainMessage::Remote(Remote::OpenController));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        let capture = |frame: &mut Frame, page: &str| {
+            if let Some(dir) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+                let file = format!("party-desk-{page}-{name}.png");
+                let dir = std::path::PathBuf::from(dir);
+                frame.capture_native_root(&dir.join(file));
+            }
+        };
+        let asked = async || {
+            let mut frames = protocol.lock().await;
+            let mut asked = Vec::new();
+            while let Ok(frame) = frames.try_recv() {
+                if let ClientFrame::Intent {
+                    id,
+                    intent: Intent::Party { request },
+                } = frame
+                {
+                    asked.push((id, request));
+                }
+            }
+            asked
+        };
+
+        frame.press("party-open").await;
+        capture(&mut frame, "people");
+        // The last screen lies far below the others.
+        let host = format!("party-host-{last}");
+        frame.press(host.clone()).await;
+        frame.assert_focused("remote-close");
+        capture(&mut frame, "question");
+        frame.tap(Named::Escape).await;
+        frame.assert_focused(host);
+        assert!(asked().await.is_empty(), "nobody has become the host");
+        frame.press("party-share").await;
+        assert!(matches!(
+            asked().await.as_slice(),
+            [(_, PartyRequest::Share { shared: false, .. })]
+        ));
+
+        assert!(frame.scrolled_in("party-body") > 0.0);
+        frame.press("party-queue").await;
+        frame.assert_focused("party-find");
+        assert_eq!(frame.scrolled_in("party-body"), 0.0, "another page");
+        capture(&mut frame, "queue");
+        frame
+            .press(format!("party-entry-{}", Uuid::from_u128(12)))
+            .await;
+        capture(&mut frame, "queued");
+        // The last one of the queue has nowhere further down to go.
+        let nodes = frame.measurement().nodes;
+        assert!(nodes.iter().any(|n| n.id == Id::from("party-earlier")));
+        assert!(!nodes.iter().any(|n| n.id == Id::from("party-later")));
+        frame.tap(Named::Escape).await;
+
+        frame.press("party-find").await;
+        frame.assert_focused_input_visible();
+        frame.hardware_text("show").await;
+        capture(&mut frame, "find");
+        frame.tap(Named::Enter).await;
+        let requests = asked().await;
+        let Some((id, PartyRequest::Find { catalog, .. })) = requests.last()
+        else {
+            panic!("a search, and not {requests:?}");
+        };
+        let query = Text::new("show").unwrap();
+        assert_eq!(*catalog, PartyCatalog::Titles { query });
+        let found = |choice, title: &str| PartyResult {
+            choice,
+            title: Text::new(title).unwrap(),
+        };
+        let channel = Uuid::new_v4();
+        let results = vec![
+            found(
+                PartyChoice::Channel {
+                    channel,
+                    revision: 1,
+                },
+                "A channel",
+            ),
+            found(PartyChoice::Series { series: channel }, "A show"),
+        ];
+        let event = PartyEvent::Results {
+            request: *id,
+            page: PartyPage {
+                catalog: catalog.clone(),
+                offset: 0,
+                more: true,
+                results,
+            },
+        };
+        let task = frame.output(DomainMessage::Remote(Remote::Wire {
+            received: std::time::Instant::now(),
+            frame: ServerFrame::Party(event),
+        }));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        frame.assert_focused("party-result-0");
+        capture(&mut frame, "results");
+        frame.tap(Named::Enter).await;
+        frame.assert_focused("party-add");
+        capture(&mut frame, "choice");
+        frame.tap(Named::Enter).await;
+        assert!(matches!(
+            asked().await.as_slice(),
+            [(_, PartyRequest::Choose { play: false, .. })]
+        ));
+    }
+}
+
 #[tokio::test]
 async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
     use crate::remote::{self, Message as Remote};
@@ -5505,27 +5727,6 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         wire::*,
     };
     use uuid::Uuid;
-    // A narrow window can require scrolling. Use the actual Tab path so a
-    // clipped, skipped or unreachable choice cannot pass on its layout alone.
-    async fn tab_to(frame: &mut Frame, target: &Id) {
-        let mut visited = Vec::new();
-        for _ in 0..16 {
-            let focus = frame
-                .measurement()
-                .nodes
-                .into_iter()
-                .find(|n| n.focused)
-                .map(|n| n.id);
-            if focus.as_ref() == Some(target) {
-                frame.assert_native_action_visible(target);
-                return;
-            }
-            visited.push(focus);
-            frame.setup_tab(false).await;
-            frame.layout_tick().await;
-        }
-        panic!("Keyboard could not reach {target:?}, visited {visited:?}");
-    }
     load_party_capture_fonts();
     for (mode, width, height, name) in [
         (crate::state::InterfaceMode::Desktop, 1280., 800., "desktop"),
@@ -5616,6 +5817,12 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             }
         };
         capture(&mut frame, "playing");
+        if !mode.is_tenfoot() {
+            frame.press("remote-up-next").await;
+            frame.assert_focused("remote-queue-close");
+            capture(&mut frame, "queue");
+            frame.tap(Named::Escape).await;
+        }
         let add =
             Id::from(format!("remote-add:{}", local.key.client_device_id));
         let move_to =
@@ -5634,7 +5841,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         );
         frame.assert_native_action_visible(&Id::from("party-open"));
         if name == "compact" {
-            tab_to(&mut frame, &add).await;
+            frame.tab_to(&add).await;
             capture(&mut frame, "focus");
         } else {
             frame.assert_native_action_visible(&add);
@@ -5705,7 +5912,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         frame.drain(task).await;
         frame.layout_tick().await;
         if name == "compact" {
-            tab_to(&mut frame, &move_to).await;
+            frame.tab_to(&move_to).await;
         }
         frame.click_input_control(move_to.clone()).await;
         let moves = next().await;
@@ -5732,8 +5939,12 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         frame.drain(task).await;
         frame.layout_tick().await;
         capture(&mut frame, "occupied");
+        // The screen has one action more now, and still room for each.
+        let now = frame.measurement();
+        let last = now.nodes.iter().find(|n| n.id == move_to).unwrap();
+        assert_eq!(last.bounds.width, rect(&move_to).width);
         if name == "compact" {
-            tab_to(&mut frame, &add).await;
+            frame.tab_to(&add).await;
         }
         frame.click_input_control(add.clone()).await;
         frame.layout_tick().await;
@@ -5782,13 +5993,13 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
         let remove =
             Id::from(format!("remote-remove:{}", host.key.client_device_id));
         if !mode.is_tenfoot() {
-            tab_to(&mut frame, &remove).await;
+            frame.tab_to(&remove).await;
         }
         frame.assert_native_action_visible(&remove);
         let alternate =
             Id::from(format!("remote-select:{}", phone.key.client_device_id));
         if !mode.is_tenfoot() {
-            tab_to(&mut frame, &alternate).await;
+            frame.tab_to(&alternate).await;
         }
         frame.assert_native_action_visible(&alternate);
         frame.click_input_control(alternate).await;
@@ -5830,7 +6041,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
                     .any(|n| n.id == move_to && n.focused)
             );
         } else {
-            tab_to(&mut frame, &move_to).await;
+            frame.tab_to(&move_to).await;
         }
         frame.assert_native_action_visible(&move_to);
         capture(&mut frame, "destination");
@@ -5883,7 +6094,7 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
             }
             frame.assert_native_action_visible(&remove);
         } else {
-            tab_to(&mut frame, &remove).await;
+            frame.tab_to(&remove).await;
         }
         frame.click_input_control(remove).await;
         let removal = next().await;
@@ -5920,10 +6131,10 @@ async fn playback_devices_split_add_move_and_remove_and_recheck_busy_screens() {
                 .iter()
                 .any(|n| n.id == last || n.id == add || n.id == move_to)
         );
-        tab_to(&mut frame, &offline).await;
+        frame.tab_to(&offline).await;
         frame.click_input_control(offline).await;
         frame.layout_tick().await;
-        tab_to(&mut frame, &last).await;
+        frame.tab_to(&last).await;
         frame.click_input_control(last.clone()).await;
         frame.layout_tick().await;
         frame.assert_native_action_visible(&last);

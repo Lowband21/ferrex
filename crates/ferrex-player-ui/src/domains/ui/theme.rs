@@ -117,7 +117,6 @@ impl MediaServerTheme {
     // Surfaces. The names are those of this app, the tones those of the kit.
     pub const BACKGROUND: Color = tone::CANVAS;
     pub const BACKGROUND_DARK: Color = tone::PANEL;
-    pub const SURFACE_DIM: Color = tone::PANEL;
     pub const CARD_HOVER: Color = tone::HOVER;
     pub const BORDER_COLOR: Color = tone::SEAM_STRONG;
     pub const SOFT_GREY_DARK: Color = tone::CANVAS;

@@ -20,20 +20,8 @@ pub(crate) fn text_action<'a, M: Clone + 'static>(
     message: Option<M>,
     role: ControlRole,
 ) -> Element<'a, M> {
-    labelled_action(sizes, label, id, message, role, Length::Shrink)
-}
-
-pub(crate) fn labelled_action<'a, M: Clone + 'static>(
-    sizes: &SizeProvider,
-    label: impl text::IntoFragment<'a>,
-    id: impl Into<iced::widget::Id>,
-    message: Option<M>,
-    role: ControlRole,
-    width: Length,
-) -> Element<'a, M> {
     let action = ferrex_player_kit::action(&sizes.kit(), label)
         .id(id)
-        .width(width)
         .on_press_maybe(message);
     match role {
         ControlRole::Primary => action.lead(),

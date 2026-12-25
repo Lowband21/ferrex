@@ -2661,21 +2661,16 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         .map(|message| ChannelsMessage::Personal(message).into());
         let playback = &state.domains.ui.state.channels.personal_playback;
         if playback.error.is_some() && playback.retry_available() {
-            return column![
-                row![
-                    text("The playback action is not confirmed."),
-                    button("Retry original action").on_press(
-                        ChannelsMessage::PersonalPlayback(
-                            personal_playback::Message::Retry
-                        )
-                        .into()
-                    )
-                ]
-                .spacing(12),
-                view,
-            ]
-            .height(Length::Fill)
-            .into();
+            let again = personal_playback::Message::Retry;
+            let again: UiMessage =
+                ChannelsMessage::PersonalPlayback(again).into();
+            let kit = &state.domains.ui.state.size_provider.kit();
+            let notice = super::views::error::unconfirmed_playback(
+                kit,
+                "channel-playback-again",
+                again,
+            );
+            return column![notice, view].height(Length::Fill).into();
         }
         use authoring::personal::model::Route;
         if let Route::Board(id) =

@@ -115,6 +115,12 @@ fn close(state: &mut State) -> Task<DomainMessage> {
     if let Some(area) = return_area {
         state.focus.activate(area);
         input_focus::main(ids::auth_server_change())
+    } else if matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::SelectingUser { .. }
+            | AuthenticationFlow::FirstRunSetup { .. }
+    ) {
+        input_focus::main(ids::auth_server_change())
     } else {
         super::update::focus_task_for_current_auth_flow(state)
     }

@@ -13,13 +13,17 @@ use crate::{
 use ferrex_core::domain::watch::*;
 use ferrex_model::{MediaID, SeasonID};
 use ferrex_player_api::channels::{PersonalDelivery, PersonalResult};
+use ferrex_player_kit::{
+    Ink, Kit, action, attention, decision, dialog, dialog::Dialog, label,
+    notice::working, over, space,
+};
 use ferrex_presentation::{
     selection::MultiSelection,
     watch_actions::{self, WatchScopeKind},
 };
 use iced::{
-    Element, Length, Task, keyboard,
-    widget::{button, column, container, row, text},
+    Alignment, Element, Length, Task, keyboard,
+    widget::{Row, button, column, container, row, text},
 };
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -891,10 +895,11 @@ fn send(state: &mut State, was_unknown: bool) -> DomainUpdateResult {
         },
     ))
 }
-pub fn selection_bar(state: &State) -> Option<Element<'_, UiMessage>> {
-    if state.interface_mode.is_tenfoot() {
-        return None;
-    }
+/// The bar below the titles while some of them are chosen.
+fn selection_bar<'a>(
+    state: &State,
+    kit: &Kit,
+) -> Option<Element<'a, DomainMessage>> {
     let b = &state.domains.ui.state.bulk_watch;
     let selection = b.selection.view();
     if selection.keys.is_empty() {
@@ -902,26 +907,119 @@ pub fn selection_bar(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     let enabled =
         !matches!(b.phase, Phase::Sending | Phase::Resolving | Phase::Unknown);
-    let mut bar = column![
-        row![
-            text(format!("{} selected", selection.keys.len())),
-            button("Mark watched").on_press_maybe(
-                enabled.then(|| Message::MarkSelection(true).into())
-            ),
-            button("Mark unwatched").on_press_maybe(
-                enabled.then(|| Message::MarkSelection(false).into())
-            ),
-            button("Clear").on_press(Message::Clear.into())
-        ]
-        .spacing(12)
-        .wrap()
-    ]
-    .spacing(8);
-    if selection.limit_reached {
-        bar = bar.push(text("Select at most 500 items."));
-    }
-    Some(container(bar).padding(12).width(Length::Fill).into())
+    let mark = |word, watched| {
+        action(kit, word).on_press_maybe(
+            enabled.then(|| msg(Message::MarkSelection(watched))),
+        )
+    };
+    let most = if selection.limit_reached {
+        "That is as many as go together."
+    } else {
+        "Ctrl adds one more, Shift everything up to it."
+    };
+    let bar = decision(
+        kit,
+        most,
+        [
+            action(kit, "Clear").on_press(msg(Message::Clear)),
+            mark("Mark unwatched", false),
+            mark("Mark watched", true).lead(),
+        ],
+    );
+    let count = selection.keys.len();
+    Some(bar.summary(format!("{count} selected")).into())
 }
+
+/// The question before many titles are marked, and what became of it.
+fn question<'a>(
+    state: &'a State,
+    kit: &Kit,
+) -> Option<Dialog<'a, DomainMessage>> {
+    let b = &state.domains.ui.state.bulk_watch;
+    let close = || msg(Message::Close);
+    let leave = |word: &'static str| {
+        action(kit, word).id("bulk-watch-close").on_press(close())
+    };
+    let why = b.error.as_deref();
+    let waits = |words: &'static str| {
+        let line = Row::new()
+            .push(working(kit))
+            .push(label(kit, words).ink(Ink::Soft))
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        dialog(kit, "Watched or not", close()).push(line)
+    };
+    let ask = match &b.phase {
+        Phase::Idle => return None,
+        Phase::Choosing(scope) => {
+            let mark = |watched, id: &'static str| {
+                let word = watch_actions::action_label(kind(scope), watched);
+                action(kit, word)
+                    .id(id)
+                    .on_press(msg(Message::Open(scope.clone(), watched)))
+            };
+            dialog(kit, "Watched or not", close())
+                .say("What do you want to mark all of it as?")
+                .action(leave("Cancel"))
+                .action(mark(false, "bulk-watch-unwatched"))
+                .action(mark(true, "bulk-watch-watched"))
+                .starts_on("bulk-watch-watched")
+                .width(560.0)
+        }
+        Phase::Resolving => waits("Looking for what can be marked…"),
+        Phase::Sending => waits("Marking…"),
+        Phase::Confirm => {
+            let (preview, found) = (b.preview.as_ref()?, b.response.as_ref()?);
+            let words = watch_actions::confirmation(
+                kind(&preview.scope),
+                preview.watched,
+                found.resolved,
+                found.changed,
+            );
+            dialog(kit, words.title, close())
+                .say(words.message)
+                .action(leave("Cancel"))
+                .action(
+                    action(kit, words.confirm_label)
+                        .lead()
+                        .id("bulk-watch-confirm")
+                        .on_press(msg(Message::Confirm)),
+                )
+                .starts_on("bulk-watch-close")
+        }
+        Phase::Unknown | Phase::Retryable => {
+            let words = "The server did not say whether it was done.";
+            dialog(kit, "Not confirmed", close())
+                .say(why.unwrap_or(words))
+                .action(leave("Close"))
+                .action(
+                    action(kit, "Try again")
+                        .lead()
+                        .id("bulk-watch-retry")
+                        .on_press(msg(Message::Retry)),
+                )
+                .starts_on("bulk-watch-retry")
+        }
+        Phase::Result => {
+            let done = b.response.as_ref()?;
+            let words = watch_actions::result_copy(
+                b.request.as_ref()?.watched,
+                done.changed,
+                done.unchanged,
+            );
+            dialog(kit, "Done", close())
+                .say(words)
+                .action(leave("Close"))
+                .starts_on("bulk-watch-close")
+        }
+        Phase::Error => dialog(kit, "That did not work", close())
+            .say(why.unwrap_or("Nothing was marked."))
+            .action(leave("Close"))
+            .starts_on("bulk-watch-close"),
+    };
+    Some(ask)
+}
+
 fn focused_message(b: &BulkWatchState) -> Option<Message> {
     Some(match &b.phase {
         Phase::Choosing(s) => match b.focus {
@@ -985,27 +1083,27 @@ pub fn spatial_input(
         },
     ))
 }
-pub fn dialog(state: &State) -> Option<Element<'_, UiMessage>> {
+/// The same question on the television.
+fn couch_question(state: &State) -> Option<Element<'_, UiMessage>> {
     let b = &state.domains.ui.state.bulk_watch;
     if matches!(b.phase, Phase::Idle) {
         return None;
     }
     if b.hidden {
         let sizes = &state.domains.ui.state.size_provider;
-        let couch = state.interface_mode.is_tenfoot();
         let focused = state.domains.ui.state.tenfoot_shell.header_focus
             == Some(super::shell_ui::tenfoot::HeaderTarget::WatchRecovery);
         let mut retry = button(
             text("Watch update unconfirmed · Retry same action")
-                .size(sizes.scale_font(if couch { 24.0 } else { 16.0 })),
+                .size(sizes.scale_font(24.0)),
         )
-        .padding(sizes.scale(if couch { 16.0 } else { 8.0 }))
+        .padding(sizes.scale(16.0))
         .on_press(Message::Retry.into());
         if focused {
             retry = retry.style(iced::widget::button::primary);
         }
         let mut footer = column![retry].spacing(sizes.scale(8.0));
-        if couch && focused {
+        if focused {
             footer = footer.push(
                 text("Back or Down to return to content")
                     .size(sizes.scale_font(18.0)),
@@ -1110,11 +1208,25 @@ pub fn compose<'a>(
     // Keep the browse tree in the same child slot across selection and modal
     // visibility, preserving widget-owned scroll, focus and poster state.
     let mut background = column![container(background).height(Length::Fill)];
-    if let Some(bar) = selection_bar(state) {
-        background = background.push(bar.map(DomainMessage::Ui));
+    let b = &state.domains.ui.state.bulk_watch;
+    if !state.interface_mode.is_tenfoot() {
+        let kit = &state.domains.ui.state.size_provider.kit();
+        let background = background.push(selection_bar(state, kit));
+        let waits = b.hidden && !matches!(b.phase, Phase::Idle);
+        if !waits {
+            return over(background, question(state, kit));
+        }
+        let again = attention(
+            kit,
+            "The server did not confirm what you marked",
+            "Trying again does the same once more, and never twice.",
+        )
+        .action(action(kit, "Try again").on_press(msg(Message::Retry)));
+        return over(background.push(again), None);
     }
-    let dialog = dialog(state).map(|dialog| dialog.map(DomainMessage::Ui));
-    let dialog = if state.domains.ui.state.bulk_watch.hidden {
+    let dialog = couch_question(state);
+    let dialog = dialog.map(|dialog| dialog.map(DomainMessage::Ui));
+    let dialog = if b.hidden {
         if let Some(footer) = dialog {
             background = background.push(footer);
         }

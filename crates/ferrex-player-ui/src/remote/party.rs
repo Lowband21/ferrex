@@ -12,6 +12,7 @@ use ferrex_remote_core::{
     party_client::{PartyClient, PartyEffect, PartyInput, PartyView},
 };
 
+mod desktop;
 #[cfg(test)]
 mod load_tests;
 #[cfg(all(test, feature = "mpv"))]

@@ -2,6 +2,7 @@ use crate::{
     common::ui_utils::icon_text,
     domains::ui::{messages::UiMessage, shell_ui::UiShellMessage, theme},
 };
+use ferrex_player_kit::{Kit, action, attention, failed};
 use iced::{
     Element, Length,
     widget::{Space, button, column, container, row, text},
@@ -60,25 +61,36 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
         .into()
 }
 
+/// The server did not answer a player that began, went on or stopped.
+pub(crate) fn unconfirmed_playback<'a, Message: Clone + 'static>(
+    kit: &Kit,
+    id: &'static str,
+    again: Message,
+) -> Element<'a, Message> {
+    attention(
+        kit,
+        "The server has not confirmed playback",
+        "It may not have started, or your place in it may not be saved.",
+    )
+    .action(action(kit, "Try again").id(id).on_press(again))
+    .into()
+}
+
 pub(crate) fn desktop_video_error(
     sizes: &crate::infra::design_tokens::SizeProvider,
     message: &str,
 ) -> Element<'static, UiMessage> {
-    use super::components::primitives::{recovery_action, status_panel};
-    let explanation = if message.trim().is_empty() || message.contains("://") {
-        "Return to the title to try again."
+    let why = if message.trim().is_empty() || message.contains("://") {
+        "Go back to the title to try again."
     } else {
         message
     };
-    status_panel(
-        sizes,
-        "Couldn’t play this title",
-        explanation,
-        Some(recovery_action(
-            sizes,
-            "Back",
-            UiMessage::from(UiShellMessage::NavigateBack),
-            "playback-error-back",
-        )),
-    )
+    let kit = &sizes.kit();
+    failed(kit, "This title did not play", why.to_owned())
+        .action(
+            action(kit, "Back")
+                .id("playback-error-back")
+                .on_press(UiShellMessage::NavigateBack.into()),
+        )
+        .into()
 }

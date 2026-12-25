@@ -11,7 +11,7 @@ use super::{
 use crate::{
     domains::ui::theme, infra::design_tokens::surfaces::SurfaceTokens,
 };
-use ferrex_player_kit::{tone, word};
+use ferrex_player_kit::{item, menu, popup, tone, word};
 pub use finite_tenfoot::{finite_tenfoot_preferred_focus, finite_tenfoot_view};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Size, Theme,
@@ -537,14 +537,7 @@ fn finite_control<'a>(
     p: Palette,
     control: &FiniteControl,
 ) -> Element<'a, UiMessage> {
-    finite_control_message(state, p, control, control.message.clone().into())
-}
-fn finite_control_message<'a>(
-    state: &'a State,
-    p: Palette,
-    control: &FiniteControl,
-    message: UiMessage,
-) -> Element<'a, UiMessage> {
+    let message: UiMessage = control.message.clone().into();
     let button = action(
         state,
         p,
@@ -1291,39 +1284,26 @@ fn surface<'a>(
         };
         inventory = controls;
     }
-    let mut popup = None;
-    let mut popup_scene = None;
-    if short && let Some(scene) = menu_scene(state) {
-        if s.finite_review_menu.as_ref() == Some(&scene) {
-            let entries =
-                inventory.iter().filter(|control| !control.primary).fold(
-                    column![].spacing(sizes.scale(2.0)),
-                    |entries, control| {
-                        let message = ChannelsMessage::FiniteReviewMenu(
-                            super::FiniteReviewMenuMessage::Pick(
-                                scene.clone(),
-                                Box::new(control.message.clone()),
-                            ),
-                        )
-                        .into();
-                        entries.push(
-                            container(finite_control_message(
-                                state, p, control, message,
-                            ))
-                            .width(Length::Fill),
-                        )
-                    },
-                );
-            popup = Some(
-                container(scrollable(entries).id("finite-review-menu-scroll"))
-                    .padding(sizes.scale(4.0))
-                    .width(bounds.width.min(sizes.scale(240.0)))
-                    .max_height((bounds.height - sizes.scale(16.0)).max(1.0))
-                    .style(theme::Container::HeaderAccent.style())
-                    .into(),
+    let mut list = None;
+    if short
+        && let Some(scene) = menu_scene(state)
+        && s.finite_review_menu.as_ref() == Some(&scene)
+    {
+        let kit = &sizes.kit();
+        let others = inventory.iter().filter(|control| !control.primary);
+        let lines = others.map(|control| {
+            let message = ChannelsMessage::FiniteReviewMenu(
+                super::FiniteReviewMenuMessage::Pick(
+                    scene.clone(),
+                    Box::new(control.message.clone()),
+                ),
             );
-            popup_scene = Some(scene);
-        }
+            item(kit, control.title)
+                .id(format!("{scene}:{}", control.title))
+                .on_press_maybe(control.enabled.then(|| message.into()))
+        });
+        let lines = menu(kit, lines).id("finite-review-menu-scroll");
+        list = Some(lines.into());
     }
     // A tall title must compete for scroll space, never with essential actions.
     // This hierarchy stays the same at every size, retaining the body offset.
@@ -1377,14 +1357,9 @@ fn surface<'a>(
             super::FiniteReviewMenuMessage::Close(scene),
         )
         .into();
-        crate::domains::ui::views::browse_controls::native::popup_host(
-            page,
-            popup,
-            popup_scene
-                .as_ref()
-                .map(|_| iced::widget::Id::new(REVIEW_ACTIONS)),
-            close,
-        )
+        popup(&sizes.kit(), page, list, close)
+            .below(REVIEW_ACTIONS)
+            .into()
     } else {
         page
     }

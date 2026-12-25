@@ -22,10 +22,7 @@ use crate::{
             scroll_manager::ScrollPositionManager,
             shell_ui::Scope,
             tabs::{TabId, TabManager},
-            views::{
-                carousel::CarouselState,
-                virtual_carousel::{CarouselFocus, CarouselRegistry},
-            },
+            views::virtual_carousel::{CarouselFocus, CarouselRegistry},
             windows::WindowManager,
         },
         user_management::UserManagementDomainState,
@@ -358,9 +355,6 @@ impl State {
             season_yoke_cache: YokeCache::new(512),
             episode_yoke_cache: YokeCache::new(2048),
 
-            movies_carousel: CarouselState::new(0),
-            tv_carousel: CarouselState::new(0),
-
             scope: Scope::Home,
             sort_by: SortBy::Title,
             sort_order: SortOrder::Ascending,
@@ -391,8 +385,6 @@ impl State {
             selected_decade: None,
             selected_resolution: UiResolution::Any,
             selected_watch_status: UiWatchStatus::Any,
-            show_seasons_carousel: None,
-            season_episodes_carousel: None,
             library_maintenance_confirmation: None,
             library_maintenance_in_flight: None,
             navigation: Default::default(),

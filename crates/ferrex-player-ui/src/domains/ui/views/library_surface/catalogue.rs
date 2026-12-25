@@ -18,10 +18,7 @@ fn unavailable_card(
     label: &'static str,
     retry: Option<crate::domains::ui::library_ui::LibraryUiMessage>,
 ) -> Element<'static, UiMessage> {
-    use crate::domains::ui::{
-        theme::{self, MediaServerTheme},
-        views::components::primitives::recovery_action,
-    };
+    use crate::domains::ui::theme::{self, MediaServerTheme};
     use iced::widget::{column, container, text};
     let sizes = &state.domains.ui.state.size_provider;
     let mut body = column![
@@ -33,12 +30,13 @@ fn unavailable_card(
     .align_x(iced::Alignment::Center)
     .spacing(sizes.spacing.sm);
     if let Some(message) = retry {
-        body = body.push(recovery_action(
-            sizes,
-            "Retry",
-            UiMessage::from(message),
-            format!("retry-title:{}:{:?}", media.library_id, media.media_id),
-        ));
+        let id =
+            format!("retry-title:{}:{:?}", media.library_id, media.media_id);
+        body = body.push(
+            ferrex_player_kit::action(&sizes.kit(), "Try again")
+                .id(id)
+                .on_press(UiMessage::from(message)),
+        );
     }
     container(body)
         .padding(sizes.spacing.sm)

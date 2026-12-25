@@ -1,11 +1,11 @@
 //! Roster-only controller. Every target belongs to one explicit press.
 use super::*;
-use crate::domains::ui::theme;
+use crate::domains::ui::shell_ui::remote_scope;
 use ferrex_remote_core::controller::IntentWait;
 use ferrex_remote_core::devices::{
     DeviceOperation, DeviceRoute, DeviceSession, device_controls,
 };
-use iced::{Element, Length, widget::container};
+use iced::Element;
 
 mod devices;
 
@@ -877,48 +877,19 @@ pub fn wrap<'a>(
             position,
             state.remote.controller.queue_offset,
         );
-        let lineup = crate::domains::player::followed_queue::panel(
-            state,
-            &queue,
-            msg(Message::CloseQueue),
-            msg(Message::OpenQueue),
-            |offset| msg(Message::QueuePage(offset)),
-            |key| msg(Message::QueueJump(key)),
-        );
-        return controller_surface(state, lineup);
+        let close = msg(Message::CloseQueue);
+        let again = msg(Message::OpenQueue);
+        let page = |offset| msg(Message::QueuePage(offset));
+        let jump = |key| msg(Message::QueueJump(key));
+        use crate::domains::player::followed_queue::{desktop, panel};
+        if state.interface_mode.is_tenfoot() {
+            let lineup = panel(state, &queue, close, again, page, jump);
+            return remote_scope::controller_scope(state, lineup);
+        }
+        let lineup = desktop(state, &queue, close, again, page, jump);
+        return surface::over(state, content, "queue", lineup);
     }
     devices::panel(state, content)
-}
-
-// The video is composited behind Iced. Replacing the controls alone leaves
-// an unpainted window transparent, even for a modal with exclusive input.
-fn controller_surface<'a>(
-    state: &'a State,
-    panel: Element<'a, DomainMessage>,
-) -> Element<'a, DomainMessage> {
-    let panel = if state.interface_mode.is_tenfoot() {
-        panel
-    } else {
-        let sizes = &state.domains.ui.state.size_provider;
-        let surfaces =
-            crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes);
-        let border = if state.window_size.height < sizes.scale(360.) {
-            sizes.spacing.sm
-        } else {
-            sizes.spacing.lg
-        };
-        let dialog = container(panel)
-            .width(sizes.scale(720.))
-            .max_height((state.window_size.height - border * 2.).max(1.))
-            .style(theme::resolved_modal_style(surfaces));
-        container(dialog)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .padding(sizes.spacing.md.min(border))
-            .style(theme::resolved_modal_backdrop(surfaces))
-            .into()
-    };
-    crate::domains::ui::shell_ui::remote_scope::controller_scope(state, panel)
 }
 
 #[cfg(test)]

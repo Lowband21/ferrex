@@ -17,10 +17,14 @@ use ferrex_player_api::{
     history::{Delivery, HistoryError, HistoryFailure},
     sharing::*,
 };
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, alone, dialog::Dialog, field, notice::working, prose,
+    ruled, segments, space, switch,
+};
 use iced::{
-    Element, Length, Task,
+    Alignment, Element, Length, Task,
     widget::{
-        button, checkbox, column, container, row, scrollable, text, text_input,
+        Column, Row, button, checkbox, column, container, row, scrollable, text,
     },
 };
 use std::collections::BTreeSet;
@@ -503,13 +507,164 @@ fn entry<'a>(
         || "Visibility".to_owned(),
         |value| format!("Visibility · {}", label(value)),
     );
-    action(
-        state,
-        &caption,
-        Message::Open(target, title.to_owned()),
-        enabled,
-        theme::Button::Secondary,
+    let open = Message::Open(target, title.to_owned());
+    if !state.interface_mode.is_tenfoot() {
+        let kit = &state.domains.ui.state.size_provider.kit();
+        let id = format!("sharing-{caption}");
+        return ferrex_player_kit::action(kit, caption)
+            .id(id)
+            .on_press_maybe(enabled.then(|| open.into()))
+            .into();
+    }
+    action(state, &caption, open, enabled, theme::Button::Secondary)
+}
+
+/// Who the choice lets in.
+fn audience(visibility: SharingVisibility) -> &'static str {
+    match visibility {
+        Private => "Only you can access this item.",
+        Public => {
+            "Everyone on this server can access this item, including people who join later."
+        }
+        Shared => "Only the owner and selected users can access this item.",
+    }
+}
+
+/// What sharing does not change.
+fn help(target: SharingTarget) -> &'static str {
+    match target {
+        Collection(_) => {
+            "Library access still applies. Each viewer sees their own watch progress."
+        }
+        Channel(_) => {
+            "Viewers get the lineup and watch independently. Live sources require access to their collections and libraries."
+        }
+    }
+}
+
+const NOT_ALLOWED: &str = "An administrator must allow sharing with specific users before you can choose people.";
+
+/// The editor on the desktop.
+fn desktop<'a>(state: &'a State, editor: &'a Editor) -> Dialog<'a, UiMessage> {
+    use ferrex_player_kit::{action, label as line};
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let idle = editor.pending.is_none();
+    let panel =
+        alone(kit, "Visibility")
+            .note(editor.title.as_str())
+            .scrolls("sharing-body")
+            .width(540.0)
+            .action(action(kit, "Close").id("sharing-Close").on_press_maybe(
+                (!editor.saving).then(|| Message::Close.into()),
+            ));
+    let waiting = |words: &'static str| {
+        Row::new()
+            .push(working(kit))
+            .push(prose(kit, words, Type::Body, Ink::Soft).width(Length::Fill))
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center)
+    };
+    let Some(draft) = &editor.draft else {
+        let Some(error) = editor.error else {
+            return panel.push(waiting("Loading visibility…"));
+        };
+        let again = action(kit, "Reload").id("sharing-Reload");
+        let again = again.on_press_maybe(idle.then(|| Message::Reload.into()));
+        return panel.say(error).action(again);
+    };
+    let owner = draft.settings.is_owner;
+    let with_people = draft.settings.can_share_with_users;
+    let mut panel = if owner {
+        let choices = [Private, Shared, Public].into_iter().filter(|one| {
+            *one != Shared || with_people || draft.visibility == Shared
+        });
+        let choices = choices.map(|one| (one, label(one)));
+        let choose = |one| UiMessage::from(Message::Choose(one));
+        let choices = segments(kit, choices, &draft.visibility, choose);
+        panel.push(choices.id("sharing-visibility").disabled(!idle))
+    } else {
+        let visibility = label(draft.visibility);
+        panel.say(format!("{visibility} · Only the owner can make changes."))
+    };
+    panel = panel.say(audience(draft.visibility));
+    if owner && !with_people {
+        panel = panel.push(prose(kit, NOT_ALLOWED, Type::Small, Ink::Dim));
+    }
+    let chooses = owner && with_people && draft.visibility == Shared;
+    panel = match &draft.users {
+        Some(users) if chooses && users.is_empty() => {
+            panel.say("There are no other active accounts on this server.")
+        }
+        Some(users) if chooses => {
+            let search = field::text(kit, &draft.search)
+                .icon(Icon::Search)
+                .placeholder("Find a user")
+                .id("sharing-search")
+                .width(Length::Fill)
+                .on_input(|words| Message::Search(words).into());
+            let count = format!("{} selected", draft.selected.len());
+            let count = line(kit, count).size(Type::Small).ink(Ink::Dim);
+            let head = Row::new()
+                .push(search)
+                .push(count)
+                .spacing(kit.px(space::GAP))
+                .align_y(Alignment::Center);
+            panel.push(head).push(people(kit, editor, draft, users))
+        }
+        None if chooses => panel.push(waiting("Loading people…")),
+        _ => panel,
+    };
+    panel = panel.push(prose(kit, help(editor.target), Type::Small, Ink::Dim));
+    if !owner {
+        return panel;
+    }
+    let able = idle && draft.request().is_some();
+    panel.action(
+        action(kit, "Save visibility")
+            .lead()
+            .busy(editor.saving)
+            .id("sharing-Save visibility")
+            .on_press_maybe(able.then(|| Message::Save.into())),
     )
+}
+
+/// Everyone on this server whose name fits the search.
+fn people<'a>(
+    kit: &Kit,
+    editor: &Editor,
+    draft: &'a Draft,
+    users: &'a [SharingUser],
+) -> Element<'a, UiMessage> {
+    use ferrex_player_kit::label as line;
+    let idle = editor.pending.is_none();
+    let query = draft.search.trim().to_lowercase();
+    let fits = |user: &SharingUser| {
+        let name = format!("{}  ·  @{}", user.display_name, user.username);
+        name.to_lowercase().contains(&query)
+    };
+    let users = users.iter().enumerate().filter(|(_, user)| fits(user));
+    let rows = users.map(|(index, user)| {
+        let id = user.id;
+        let chosen = draft.selected.contains(&id);
+        let account = line(kit, format!("@{}", user.username));
+        let who = Row::new()
+            .push(line(kit, user.display_name.as_str()).strong())
+            .push(account.size(Type::Small).ink(Ink::Dim).fill())
+            .spacing(kit.px(space::GAP))
+            .align_y(Alignment::Center);
+        // The names and IDs of accounts stay out of what remembers the focus.
+        let turn =
+            switch(kit, chosen, move |on| Message::Toggle(id, on).into())
+                .beside(who)
+                .disabled(!idle)
+                .id(format!("sharing-person-{}-{index}", editor.visit));
+        ruled(kit, turn).padding(0.0).into()
+    });
+    let rows: Vec<Element<'a, UiMessage>> = rows.collect();
+    if rows.is_empty() {
+        return prose(kit, "No matching users", Type::Body, Ink::Soft).into();
+    }
+    Column::with_children(rows).into()
 }
 
 pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
@@ -520,6 +675,9 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
         .sharing
         .as_ref()
         .filter(|e| current(state, e))?;
+    if !state.interface_mode.is_tenfoot() {
+        return Some(desktop(state, editor).into());
+    }
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
     let fonts = &sizes.font;
@@ -560,18 +718,11 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 .size(fonts.body),
             );
         }
-        let audience = match draft.visibility {
-            Private => "Only you can access this item.",
-            Public => {
-                "Everyone on this server can access this item, including people who join later."
-            }
-            Shared => "Only the owner and selected users can access this item.",
-        };
-        content = content.push(text(audience).size(fonts.body));
+        content =
+            content.push(text(audience(draft.visibility)).size(fonts.body));
         if draft.settings.is_owner && !draft.settings.can_share_with_users {
-            let notice = "An administrator must allow sharing with specific users before you can choose people.";
-            content =
-                content.push(text(notice).size(fonts.caption).color(muted));
+            let notice = text(NOT_ALLOWED).size(fonts.caption).color(muted);
+            content = content.push(notice);
         }
         if draft.visibility == Shared
             && draft.settings.is_owner
@@ -583,42 +734,20 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                         "There are no other active accounts on this server.";
                     content = content.push(text(notice).size(fonts.body));
                 } else {
-                    let query = draft.search.trim().to_lowercase();
-                    let mut matches = 0;
                     content = content.push(
                         text(format!("{} selected", draft.selected.len()))
                             .size(fonts.body),
                     );
-                    if !state.interface_mode.is_tenfoot() {
-                        let mut search =
-                            text_input("Find a user", &draft.search)
-                                .size(fonts.body)
-                                .padding(10. * scale)
-                                .style(theme::TextInput::form(false));
-                        if idle {
-                            search =
-                                search.on_input(|s| Message::Search(s).into());
-                        }
-                        content = content.push(search);
-                    }
                     for (index, person) in users.iter().enumerate() {
                         let name = format!(
                             "{}  ·  @{}",
                             person.display_name, person.username
                         );
-                        if !name.to_lowercase().contains(&query) {
-                            continue;
-                        }
-                        matches += 1;
                         let id = person.id;
                         let checked = draft.selected.contains(&id);
                         let mut choice = checkbox(checked)
                             .label(name)
-                            .text_size(if state.interface_mode.is_tenfoot() {
-                                sizes.scale_font(22.)
-                            } else {
-                                fonts.body
-                            })
+                            .text_size(sizes.scale_font(22.))
                             .style(theme::Checkbox::style());
                         if idle {
                             choice = choice.on_toggle(move |v| {
@@ -638,24 +767,13 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                             content = content.push(choice);
                         }
                     }
-                    if matches == 0 {
-                        content = content
-                            .push(text("No matching users").size(fonts.body));
-                    }
                 }
             } else {
                 content =
                     content.push(text("Loading people…").size(fonts.body));
             }
         }
-        let help = match editor.target {
-            Collection(_) => {
-                "Library access still applies. Each viewer sees their own watch progress."
-            }
-            Channel(_) => {
-                "Viewers get the lineup and watch independently. Live sources require access to their collections and libraries."
-            }
-        };
+        let help = help(editor.target);
         content = content.push(text(help).size(fonts.caption).color(muted));
         can_save = idle && draft.request().is_some();
     } else if let Some(error) = editor.error {
@@ -854,6 +972,44 @@ mod tests {
         assert!(editor_view(&state).is_none());
         drop(update(&mut state, Message::Save));
         assert!(state.domains.ui.state.sharing.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_press_on_a_name_chooses_the_person() {
+        let mut state = Box::new(
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await,
+        );
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let item = CollectionId::new();
+        state.domains.ui.state.view = ViewState::CollectionDetail {
+            collection_id: item,
+        };
+        let answer = |state: &mut State, answer: &dyn Fn(Uuid) -> Message| {
+            let editor = state.domains.ui.state.sharing.as_ref().unwrap();
+            let answer = answer(editor.pending.unwrap());
+            drop(update(state, answer));
+        };
+        let open = Message::Open(Collection(item.0), "Watch later".into());
+        drop(update(&mut state, open));
+        answer(&mut state, &|asked| {
+            Message::Loaded(asked, Ok(owner(Shared)))
+        });
+        let users = people();
+        answer(&mut state, &|asked| {
+            Message::Users(asked, Ok(users.clone()))
+        });
+
+        let mut window = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(760.0, 530.0),
+            editor_view(&state).unwrap(),
+        );
+        window.click("@account2").unwrap();
+        let said: Vec<_> = window.into_messages().collect();
+        assert!(
+            matches!(said.as_slice(), [UiMessage::Sharing(Message::Toggle(id, true))] if *id == users[1].id)
+        );
     }
 
     #[test]

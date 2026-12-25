@@ -43,8 +43,9 @@ use ferrex_core::player_prelude::{
     EpisodeSize, ImageRequest, ImageSize, Media, MediaID, TheaterPlateColor,
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
+use ferrex_player_kit::{Icon, action, bar, loading, tone};
 use iced::widget::{
-    Space, Stack, button, column, container, row, scrollable, text,
+    Column, Space, Stack, button, column, container, row, scrollable, text,
 };
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
@@ -74,21 +75,49 @@ pub fn view(
     .into()
 }
 
+/// What lies above a page on the desktop, whichever page it is. It has a place
+/// there without any notice too, so that the page keeps how far it was scrolled
+/// when one comes or goes.
+fn desktop_notices(state: &State) -> Element<'_, DomainMessage> {
+    use crate::domains::ui::{
+        playback_ui::{PlaybackMessage, ordinary},
+        shell_ui::{UiShellMessage, tenfoot::editor_active},
+        views::error::unconfirmed_playback,
+    };
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let couch = editor_active(state).then(|| {
+        let back = UiShellMessage::ReturnFromDesktopEditor.into();
+        bar(kit, "Desktop mode").action(
+            action(kit, "Return to couch view")
+                .icon(Icon::Tv)
+                .id("return-to-couch")
+                .on_press(DomainMessage::Ui(back)),
+        )
+    });
+    let playback = state.ordinary_playback.retry_available().then(|| {
+        let again = PlaybackMessage::Ordinary(ordinary::Message::Retry);
+        let again = DomainMessage::Ui(again.into());
+        unconfirmed_playback(kit, "ordinary-playback-again", again)
+    });
+    Column::new().push(couch).push(playback).into()
+}
+
 fn view_content(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage> {
     if state.endpoint.draining() {
         let sizes = &state.domains.ui.state.size_provider;
+        let error = state.endpoint.error.as_deref();
+        let error = error.filter(|error| !error.trim().is_empty());
+        if !state.interface_mode.is_tenfoot() {
+            let detail = error.unwrap_or("This takes a moment.");
+            return loading(&sizes.kit(), "Changing server", detail).into();
+        }
         let mut content =
             column![text("Changing server…").size(sizes.scale_font(28.0))]
                 .spacing(16.0 * sizes.scale);
-        if let Some(error) = state
-            .endpoint
-            .error
-            .as_deref()
-            .filter(|error| !error.trim().is_empty())
-        {
+        if let Some(error) = error {
             content = content.push(text(error).size(sizes.scale_font(22.0)));
         }
         return container(content)
@@ -156,22 +185,15 @@ fn view_content(
         let auth_content = if state.interface_mode.is_tenfoot() {
             crate::domains::ui::views::tenfoot::access::view(state)
         } else {
-            view_auth(
-                state,
-                &state.domains.auth.state.auth_flow,
-                state.domains.auth.state.user_permissions.as_ref(),
-            )
-            .map(DomainMessage::from)
+            view_auth(state)
         };
 
         let ui = &state.domains.ui.state;
-        let bg_shader = if state.interface_mode.is_tenfoot() {
-            ui.background_shader_state
-                .build_shader(&ui.view)
-                .effect(BackgroundEffect::Gradient)
-        } else {
-            ui.background_shader_state.gradient()
-        };
+        // Dark, so that the panel on it is the first thing to see.
+        let bg_shader = ui
+            .background_shader_state
+            .gradient()
+            .colors(tone::CANVAS, tone::PANEL);
 
         let bg_shader_element: Element<ui::messages::UiMessage> =
             bg_shader.into();
@@ -329,24 +351,6 @@ fn view_content(
         content
     };
 
-    // Pair preview composes below all production search/Save overlays.
-    let content = if !state.interface_mode.is_tenfoot()
-        && state.ordinary_playback.retry_available()
-    {
-        column![
-            container(column![
-                text("The playback action is not confirmed."),
-                button("Retry original action").on_press(DomainMessage::Ui(
-                    crate::domains::ui::playback_ui::PlaybackMessage::Ordinary(
-                        crate::domains::ui::playback_ui::ordinary::Message::Retry,
-                    ).into(),
-                )),
-            ].spacing(8)).padding(12),
-            content,
-        ].into()
-    } else {
-        content
-    };
     let content = if state.interface_mode.is_tenfoot() {
         if let Some(notice) = state
             .domains
@@ -366,6 +370,7 @@ fn view_content(
     } else {
         content
     };
+    // Pair preview composes below all production search/Save overlays.
     let content = crate::domains::ui::views::pair::compose(state, content);
     let content = crate::domains::ui::views::collection_continuation::compose(
         state, content,
@@ -374,17 +379,10 @@ fn view_content(
     let content =
         crate::domains::ui::views::atmosphere::compose(state, content);
 
-    let content = if !state.interface_mode.is_tenfoot()
-        && crate::domains::ui::shell_ui::tenfoot::editor_active(state)
-    {
-        column![
-            container(button("Return to couch view").on_press(DomainMessage::Ui(
-                crate::domains::ui::shell_ui::UiShellMessage::ReturnFromDesktopEditor.into(),
-            ))).padding(12).width(Length::Fill),
-            content,
-        ].into()
-    } else {
+    let content = if state.interface_mode.is_tenfoot() {
         content
+    } else {
+        column![desktop_notices(state), content].into()
     };
 
     let content_with_header = if state.domains.ui.state.view.has_header()
@@ -662,19 +660,16 @@ fn view_content(
         with_collection_save
     };
 
-    // Overlay toast notifications if any are active
-    if state.domains.ui.state.toast_manager.has_toasts() {
-        let toast_overlay =
-            crate::domains::ui::views::toast_overlay::view_toast_overlay(state);
-        Stack::new()
-            .push(with_collection_save)
-            .push(toast_overlay.map(DomainMessage::from))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    } else {
-        with_collection_save
-    }
+    // The layer for notices is always there. If it came and went, the page
+    // below would lose its place and the keyboard each time.
+    let notices =
+        crate::domains::ui::views::toast_overlay::view_toast_overlay(state);
+    Stack::new()
+        .push(with_collection_save)
+        .push(notices.map(DomainMessage::from))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

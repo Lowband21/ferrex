@@ -9,6 +9,7 @@ use once_cell::sync::Lazy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FocusArea {
     AuthFirstRunSetup,
+    AuthFirstRunCode,
     AuthFirstRunPinSetup,
     AuthPreAuthLogin,
     AuthPasswordEntry,
@@ -242,6 +243,7 @@ impl FocusArea {
     fn fields(self) -> &'static [FocusId] {
         match self {
             FocusArea::AuthFirstRunSetup => AUTH_FIRST_RUN_FIELDS,
+            FocusArea::AuthFirstRunCode => AUTH_FIRST_RUN_CODE_FIELDS,
             FocusArea::AuthFirstRunPinSetup => AUTH_FIRST_RUN_PIN_FIELDS,
             FocusArea::AuthPreAuthLogin => AUTH_PRE_AUTH_FIELDS,
             FocusArea::AuthPasswordEntry => AUTH_PASSWORD_ENTRY_FIELDS,
@@ -1205,11 +1207,6 @@ pub mod ids {
         AUTH_FIRST_RUN_SETUP_TOKEN,
         "auth.setup.setup_token"
     );
-    define_focus_id!(
-        auth_first_run_device_name,
-        AUTH_FIRST_RUN_DEVICE_NAME,
-        "auth.setup.device_name"
-    );
 
     define_focus_id!(
         auth_password_entry,
@@ -1289,14 +1286,13 @@ pub mod ids {
 
 use ids::{
     AUTH_FIRST_RUN_CONFIRM_PASSWORD, AUTH_FIRST_RUN_CONFIRM_PIN,
-    AUTH_FIRST_RUN_DEVICE_NAME, AUTH_FIRST_RUN_DISPLAY_NAME,
-    AUTH_FIRST_RUN_PASSWORD, AUTH_FIRST_RUN_PIN, AUTH_FIRST_RUN_SETUP_TOKEN,
-    AUTH_FIRST_RUN_USERNAME, AUTH_PASSWORD_ENTRY, AUTH_PIN_ENTRY,
-    AUTH_PIN_SETUP_CONFIRM_PIN, AUTH_PIN_SETUP_PIN, AUTH_PRE_AUTH_PASSWORD,
-    AUTH_PRE_AUTH_USERNAME, AUTH_SERVER_ADDRESS, AUTH_SERVER_CANCEL,
-    AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT, AUTH_SERVER_QUIT,
-    AUTH_SERVER_RETRY, AUTH_SERVER_SIGN_OUT, LIBRARY_FORM_NAME,
-    LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
+    AUTH_FIRST_RUN_DISPLAY_NAME, AUTH_FIRST_RUN_PASSWORD, AUTH_FIRST_RUN_PIN,
+    AUTH_FIRST_RUN_SETUP_TOKEN, AUTH_FIRST_RUN_USERNAME, AUTH_PASSWORD_ENTRY,
+    AUTH_PIN_ENTRY, AUTH_PIN_SETUP_CONFIRM_PIN, AUTH_PIN_SETUP_PIN,
+    AUTH_PRE_AUTH_PASSWORD, AUTH_PRE_AUTH_USERNAME, AUTH_SERVER_ADDRESS,
+    AUTH_SERVER_CANCEL, AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT,
+    AUTH_SERVER_QUIT, AUTH_SERVER_RETRY, AUTH_SERVER_SIGN_OUT,
+    LIBRARY_FORM_NAME, LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
 };
 
 static AUTH_SERVER_RECOVERY_FIELDS: &[FocusId] = &[
@@ -1317,9 +1313,9 @@ static AUTH_FIRST_RUN_FIELDS: &[FocusId] = &[
     &AUTH_FIRST_RUN_DISPLAY_NAME,
     &AUTH_FIRST_RUN_PASSWORD,
     &AUTH_FIRST_RUN_CONFIRM_PASSWORD,
-    &AUTH_FIRST_RUN_SETUP_TOKEN,
-    &AUTH_FIRST_RUN_DEVICE_NAME,
 ];
+
+static AUTH_FIRST_RUN_CODE_FIELDS: &[FocusId] = &[&AUTH_FIRST_RUN_SETUP_TOKEN];
 
 static AUTH_PASSWORD_ENTRY_FIELDS: &[FocusId] = &[&AUTH_PASSWORD_ENTRY];
 

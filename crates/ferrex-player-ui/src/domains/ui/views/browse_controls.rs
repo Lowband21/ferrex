@@ -21,11 +21,10 @@ use crate::{
     },
     state::State,
 };
+use ferrex_player_kit::{item, menu, popup};
 use iced::{
     Element, Length, Task,
-    widget::{
-        Space, button, column, container, row, scrollable, text, tooltip,
-    },
+    widget::{Space, button, container, row, scrollable, text, tooltip},
 };
 use lucide_icons::Icon;
 
@@ -274,7 +273,6 @@ fn action<'a>(
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let open = library_surface::retained(state).browse_controls.menu;
-    let popup = open.map(|menu| popup(state, menu));
     let bar = iced::widget::responsive(move |bounds| {
         let compact = bounds.width < 820.0 * scale;
         let (navigation, tools) = header::desktop_primary_parts(state, compact);
@@ -299,26 +297,20 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             .into()
     })
     .height(Length::Shrink);
-    native::host(
-        bar.into(),
-        popup,
-        open.map(Menu::opener),
-        message(Message::Close),
-        |height| message(Message::Measured(height)),
-    )
+    let bar =
+        native::host(bar.into(), |height| message(Message::Measured(height)));
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let list = open.map(|open| lines(state, open));
+    let bar = popup(kit, bar, list, message(Message::Close));
+    match open {
+        Some(open) => bar.below(open.opener()).into(),
+        None => bar.into(),
+    }
 }
-fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
-    let scale = state.domains.ui.state.size_provider.scale;
-    let id = library_surface::current_surface(state).unwrap();
-    let mode = catalog::mode(state).unwrap_or_else(|| {
-        library_surface::retained(state).preferences.mode(id)
-    });
-    let summary = crate::domains::ui::widgets::sort_option::sort_summary_label(
-        state.domains.ui.state.sort_by,
-        state.domains.ui.state.sort_order,
-    );
-    let ui = &state.domains.ui.state;
-    let applied_filters = match ui.scope {
+
+/// How many filters hold for the titles that are shown.
+fn filters_in_use(state: &State) -> usize {
+    let applied = match state.domains.ui.state.scope {
         Scope::BrowseAll => {
             crate::domains::ui::library_ui::all_libraries::applied(state)
                 .map(|applied| &applied.filters)
@@ -341,13 +333,26 @@ fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
         }
         _ => None,
     };
-    let n = applied_filters.map_or(0, |filters| {
+    applied.map_or(0, |filters| {
         filters.genres.len()
             + filters.content_ratings.len()
             + usize::from(filters.year_range.is_some())
             + usize::from(filters.resolution_range.is_some())
             + usize::from(filters.watch_status.is_some())
+    })
+}
+
+fn browse_group(state: &State, compact: bool) -> Element<'_, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let id = library_surface::current_surface(state).unwrap();
+    let mode = catalog::mode(state).unwrap_or_else(|| {
+        library_surface::retained(state).preferences.mode(id)
     });
+    let summary = crate::domains::ui::widgets::sort_option::sort_summary_label(
+        state.domains.ui.state.sort_by,
+        state.domains.ui.state.sort_order,
+    );
+    let n = filters_in_use(state);
     let control_label = |label, detail: String| {
         row![
             text(label).size(14.0 * scale),
@@ -600,93 +605,71 @@ fn library_picker(state: &State, compact: bool) -> Element<'_, UiMessage> {
     .into()
 }
 
-fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
-    use crate::domains::ui::widgets::dropdown_menu;
-    let scale = state.domains.ui.state.size_provider.scale;
-    let mut entries = column![].spacing(0).width(Length::Fill);
-    match menu {
+fn lines(state: &State, open: Menu) -> Element<'_, UiMessage> {
+    let kit = &state.domains.ui.state.size_provider.kit();
+    let ui = &state.domains.ui.state;
+    let pick = |pick| message(Message::Pick(Box::new(pick)));
+    let list = match open {
         Menu::Library => {
-            for (index, library) in
-                destinations::browse_libraries(state).enumerate()
-            {
-                let selected =
-                    state.domains.ui.state.scope.lib_id() == Some(library.id);
-                entries = entries.push(dropdown_menu::item(
-                    library.name.clone(),
-                    selected,
-                    format!("browse-library-option-{index}"),
-                    message(Message::SelectLibrary(Destination::Browse(
-                        library.id,
-                    ))),
-                    scale,
-                ));
-            }
+            let libraries = destinations::browse_libraries(state).enumerate();
+            menu(
+                kit,
+                libraries.map(|(index, library)| {
+                    let go = Destination::Browse(library.id);
+                    item(kit, library.name.clone())
+                        .selected(ui.scope.lib_id() == Some(library.id))
+                        .id(format!("browse-library-option-{index}"))
+                        .on_press(message(Message::SelectLibrary(go)))
+                }),
+            )
         }
         Menu::Sort => {
             use crate::domains::ui::widgets::sort_option::{
                 direction_summary, opposite_order,
             };
-            let field = state.domains.ui.state.sort_by;
-            for (i, order) in
-                [field.default_order(), opposite_order(field.default_order())]
-                    .into_iter()
-                    .enumerate()
-            {
-                entries = entries.push(dropdown_menu::item(
-                    direction_summary(field, order),
-                    state.domains.ui.state.sort_order == order,
-                    format!("browse-sort-option-{i}"),
-                    message(Message::Pick(Box::new(
-                        LibraryUiMessage::SetSortOrder(order),
-                    ))),
-                    scale,
-                ));
-            }
-            let series = matches!(state.tab_manager.active_tab(), crate::domains::ui::tabs::TabState::Library(tab)
-                if tab.library_type == ferrex_core::player_prelude::LibraryType::Series);
-            let options = SortOption::OPTIONS.iter().filter(|option| {
+            use ferrex_core::player_prelude::{LibraryType, SortBy};
+            let field = ui.sort_by;
+            let usual = field.default_order();
+            let orders = [usual, opposite_order(usual)].into_iter();
+            let orders = orders.enumerate().map(|(index, order)| {
+                item(kit, direction_summary(field, order))
+                    .selected(ui.sort_order == order)
+                    .id(format!("browse-sort-option-{index}"))
+                    .on_press(pick(LibraryUiMessage::SetSortOrder(order)))
+            });
+            let series = matches!(
+                state.tab_manager.active_tab(),
+                crate::domains::ui::tabs::TabState::Library(tab)
+                    if tab.library_type == LibraryType::Series
+            );
+            let fields = SortOption::OPTIONS.iter().filter(|option| {
                 !series
                     || !matches!(
                         option.value,
-                        ferrex_core::player_prelude::SortBy::Runtime
-                            | ferrex_core::player_prelude::SortBy::CreatedAt
+                        SortBy::Runtime | SortBy::CreatedAt
                     )
             });
-            for (i, option) in options.enumerate() {
-                entries = entries.push(dropdown_menu::item(
-                    option.label,
-                    state.domains.ui.state.sort_by == option.value,
-                    format!("browse-sort-option-{}", i + 2),
-                    message(Message::Pick(Box::new(
-                        LibraryUiMessage::SetSortBy(option.value),
-                    ))),
-                    scale,
-                ));
-            }
+            let fields = fields.enumerate().map(|(index, option)| {
+                item(kit, option.label)
+                    .selected(field == option.value)
+                    .id(format!("browse-sort-option-{}", index + 2))
+                    .on_press(pick(LibraryUiMessage::SetSortBy(option.value)))
+            });
+            menu(kit, orders).then(fields).width(280.0)
         }
         Menu::Filters => {
-            for (i, label) in
-                ["Open filters", "Clear filters"].into_iter().enumerate()
-            {
-                entries = entries.push(dropdown_menu::item(
-                    label,
-                    false,
-                    format!("browse-filter-option-{i}"),
-                    message(Message::Pick(Box::new(if i == 0 {
-                        LibraryUiMessage::ToggleFilterPanel
-                    } else {
-                        LibraryUiMessage::ClearFilters
-                    }))),
-                    scale,
-                ));
-            }
+            let clear = item(kit, "Clear filters").id("browse-filter-option-1");
+            let clear = match filters_in_use(state) {
+                0 => clear,
+                _ => clear.on_press(pick(LibraryUiMessage::ClearFilters)),
+            };
+            let all = item(kit, "Open filters")
+                .id("browse-filter-option-0")
+                .on_press(pick(LibraryUiMessage::ToggleFilterPanel));
+            menu(kit, [all, clear])
         }
-    }
-    dropdown_menu::panel(
-        scrollable(entries).id("browse-menu-scroll"),
-        if menu == Menu::Sort { 300.0 } else { 220.0 } * scale,
-        scale,
-    )
+    };
+    list.id("browse-menu-scroll").into()
 }
 
 /// Ordinary Browse controls participate in the existing whole-window focus order.

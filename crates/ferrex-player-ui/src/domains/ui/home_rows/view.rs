@@ -35,9 +35,12 @@ use ferrex_core::{
     },
     player_prelude::{ImageSize, MediaID, Priority},
 };
+use ferrex_player_kit::{action, attention, failed};
 use iced::{
     Element, Length,
-    widget::{Id, Space, button, column, container, mouse_area, row, text},
+    widget::{
+        Column, Id, Space, button, column, container, mouse_area, row, text,
+    },
 };
 
 pub fn content(state: &State) -> Element<'_, UiMessage> {
@@ -48,23 +51,19 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             return crate::domains::ui::views::placeholders::library(state);
         };
         if !state.interface_mode.is_tenfoot() {
-            use crate::domains::ui::views::components::primitives::{
-                recovery_action, status_panel,
-            };
-            let sizes = &state.domains.ui.state.size_provider;
-            return status_panel(
-                sizes,
-                "Couldn’t load Home",
-                "Check your connection to the server and try again.",
-                Some(recovery_action(
-                    sizes,
-                    "Retry",
-                    UiMessage::from(LibraryUiMessage::HomeRows(
-                        Message::RetryLayout,
-                    )),
-                    "home-retry",
-                )),
-            );
+            let kit = &state.domains.ui.state.size_provider.kit();
+            let again = LibraryUiMessage::HomeRows(Message::RetryLayout);
+            return failed(
+                kit,
+                "Home did not load",
+                "Check the connection to the server and try again.",
+            )
+            .action(
+                action(kit, "Try again")
+                    .id("home-retry")
+                    .on_press(again.into()),
+            )
+            .into();
         }
         return container(
             column![
@@ -79,6 +78,9 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         .into();
     };
     let sizes = &state.domains.ui.state.size_provider;
+    let kit = &sizes.kit();
+    let retry: UiMessage =
+        LibraryUiMessage::HomeRows(Message::RetryLayout).into();
     let layout = &state.domains.ui.state.scaled_layout;
     let specs = runtime::specs(state);
     let sections = geometry::sections(state, &specs);
@@ -243,46 +245,41 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         if let Some(disclosure) = disclosure {
             status = status.push(disclosure);
         }
-        status = status.push(
+        // The height of the row is known before it is drawn, and has no room
+        // for a button below the words.
+        let retry = (display_state == HomeRowState::Unavailable).then(|| {
+            action(kit, "Try again")
+                .id(format!("home-row-retry:{}", section.row_key))
+                .on_press(retry.clone())
+        });
+        let words = row![
             text(label)
                 .size(sizes.font.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(theme::MediaServerTheme::TEXT_SECONDARY)
+        ];
+        status = status.push(
+            words
+                .push(retry)
+                .spacing(sizes.scale(14.0))
+                .align_y(iced::Alignment::Center),
         );
-        if total == 0 && section.kind == HomeRowKind::ContinueWatching {
-            if let Some(destination) =
+        if total == 0
+            && section.kind == HomeRowKind::ContinueWatching
+            && let Some(destination) =
                 shell_ui::destinations::browse_destination(state)
-            {
-                status = status.push(
-                    button(text("Browse library").size(sizes.font.body))
-                        .on_press(
-                            UiShellMessage::SelectDestination(destination)
-                                .into(),
-                        )
-                        .padding([sizes.spacing.sm, sizes.spacing.md])
-                        .style(theme::Button::Primary.style()),
-                );
-            }
-        }
-        if display_state == HomeRowState::Unavailable {
-            status = status.push(button("Retry").on_press(
-                LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
-            ));
+        {
+            let browse = UiShellMessage::SelectDestination(destination);
+            status = status.push(
+                action(kit, "Browse library")
+                    .lead()
+                    .id("home-browse-library")
+                    .on_press(browse.into()),
+            );
         }
         content = content.push(
             container(status)
                 .padding([0.0, page_inset(state)])
                 .height(measured.height),
-        );
-    }
-    if let Some(error) = &state.domains.ui.state.home_rows.layout.error {
-        content = content.push(
-            row![
-                text(error.clone()),
-                button("Retry").on_press(
-                    LibraryUiMessage::HomeRows(Message::RetryLayout).into()
-                )
-            ]
-            .spacing(sizes.scale(12.0)),
         );
     }
     let scroll_id = match state.tab_manager.get_tab(TabId::Home) {
@@ -308,7 +305,21 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
-    geometry::observe_desktop(state, channels, media, scroll)
+    let rows = geometry::observe_desktop(state, channels, media, scroll);
+    let stale = state.domains.ui.state.home_rows.layout.error.is_some();
+    let notice = stale.then(|| {
+        attention(
+            kit,
+            "Home was not refreshed",
+            "What you see may be out of date.",
+        )
+        .action(action(kit, "Try again").id("home-refresh").on_press(retry))
+    });
+    // The notice has its place without an error too, so that the rows keep how
+    // far they were scrolled.
+    column![Column::new().push(notice), rows]
+        .height(Length::Fill)
+        .into()
 }
 pub(super) fn row_geometry(
     state: &State,

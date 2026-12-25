@@ -96,7 +96,6 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
         user: user.clone(),
         pin: "1234".into(),
         confirm_pin: "".into(),
-        pin_entry_target: Default::default(),
         error: Some("PINs do not match".into()),
     };
     state.is_authenticated = false;
@@ -121,7 +120,8 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     else {
         panic!("PIN setup retained")
     };
-    assert_eq!(pin.as_str(), "891234");
+    // A PIN only grows at its end, wherever it is pressed.
+    assert_eq!(pin.as_str(), "123489");
     assert_eq!(error, None);
 
     let mut state = fixture(&config);
@@ -167,7 +167,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     assert_eq!(error, None);
 
     // A delayed PIN-status result may reveal the current-PIN field ahead of
-    // the edited field. The new PIN must keep both focus and cursor.
+    // the edited field. The new PIN must keep the keyboard.
     let mut state = fixture(&config);
     // Settings opens as a frame over the root, as the host's openers do; a
     // view set without its frame is redrawn as the root (D17).
@@ -200,7 +200,7 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
         Step::Message(DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::UserHasPinResult(true))),
         Step::Input("type \"9\""),
     ], &output.join("input-settings-pin-status.png"), size);
-    assert_eq!(state.domains.settings.security.pin_new.as_str(), "891234");
+    assert_eq!(state.domains.settings.security.pin_new.as_str(), "123489");
 }
 
 #[test]

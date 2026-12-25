@@ -473,12 +473,7 @@ fn view_adapter(
     if let Some(id) = state.windows.get(WindowKind::Main) {
         view::view(state, id)
     } else if !state.is_authenticated {
-        crate::domains::ui::views::auth::view_auth(
-            state,
-            &state.domains.auth.state.auth_flow,
-            state.domains.auth.state.user_permissions.as_ref(),
-        )
-        .map(DomainMessage::from)
+        crate::domains::ui::views::auth::view_auth(state)
     } else {
         iced::widget::container(
             iced::widget::Space::new()

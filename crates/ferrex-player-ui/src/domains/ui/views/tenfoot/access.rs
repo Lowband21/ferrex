@@ -1355,11 +1355,7 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 .width(Length::Fill),
             );
         }
-        let wizard = crate::domains::ui::views::auth::view_auth(
-            state,
-            &state.domains.auth.state.auth_flow,
-            state.domains.auth.state.user_permissions.as_ref(),
-        );
+        let wizard = crate::domains::ui::views::auth::view_auth(state);
         return modal_scope(
             Space::new().width(Length::Fill).height(Length::Fill),
             PinnedPanel::new(wizard, exits).spacing(sizes.spacing.xs),

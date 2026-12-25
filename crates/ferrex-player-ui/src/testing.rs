@@ -10,6 +10,11 @@ pub fn preloaded_catalogue(state: &mut crate::state::State) {
     crate::domains::library::startup::fixture_rich_ready(state);
 }
 
+/// The window without a window that the kit's own tests use.
+#[cfg(test)]
+#[path = "../../ferrex-player-kit/tests/stage/mod.rs"]
+pub(crate) mod stage;
+
 /// Connection lifecycle fixtures.
 pub mod connection {
     use crate::connection::*;

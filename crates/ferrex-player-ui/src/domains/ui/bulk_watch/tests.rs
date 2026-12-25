@@ -2,6 +2,15 @@
 use super::*;
 use ferrex_player_api::testing::http::{Http, Reply};
 use futures::StreamExt;
+use iced::{
+    Event,
+    advanced::{clipboard, renderer::Headless},
+    keyboard::key::Named,
+    mouse,
+    widget::{button, text},
+    window,
+};
+use iced_runtime::{UserInterface, user_interface::Cache};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -451,4 +460,93 @@ async fn root_authority_retirement_clears_unknown_bulk_state_before_another_ui_m
     );
     assert!(!recovery_footer_visible(&state));
     assert_eq!(state.domains.ui.state.tenfoot_shell.header_focus, None);
+}
+
+/// The question over a page, whose widgets stay from one step to the next.
+struct Page {
+    renderer: iced::Renderer,
+    cache: Cache,
+}
+
+impl Page {
+    async fn new() -> Self {
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::Font::with_name("Inter"),
+            iced::Pixels(16.0),
+            None,
+        );
+        Self {
+            renderer: renderer.await.expect("a graphics driver"),
+            cache: Cache::default(),
+        }
+    }
+
+    /// Draws the page as it is now, presses the keys one after the other and
+    /// returns what that led to.
+    fn press(&mut self, state: &State, keys: &[Named]) -> Vec<Message> {
+        let mut ui = UserInterface::build(
+            compose(state, text("A season").into()),
+            iced::Size::new(1280.0, 720.0),
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let now = iced::time::Instant::now();
+        let mut events =
+            vec![Event::Window(window::Event::RedrawRequested(now))];
+        for key in keys {
+            events.extend(iced_test::simulator::tap_key(*key, None));
+        }
+        let mut said = Vec::new();
+        ui.update(
+            &events,
+            mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut clipboard::Null,
+            &mut said,
+        );
+        self.cache = ui.into_cache();
+        let said = said.into_iter().map(|said| match said {
+            DomainMessage::Ui(UiMessage::BulkWatch(said)) => said,
+            _ => panic!("only the question can be reached"),
+        });
+        said.collect()
+    }
+}
+
+#[tokio::test]
+async fn the_question_is_answered_with_the_keyboard_alone() {
+    let server = Http::new(|request| {
+        if request.target == "/api/v1/channels/capabilities" {
+            return capabilities(Some(true));
+        }
+        Reply::data(response())
+    });
+    let mut state = signed_in(&server).await;
+    let mut page = Page::new().await;
+    let season = MediaID::Season(SeasonID(Uuid::from_u128(0xaaaa)));
+    drop(update(&mut state, Message::Choose(season)));
+
+    let said = page.press(&state, &[Named::Enter]);
+    assert!(
+        matches!(said.as_slice(), [Message::Open(_, true)]),
+        "{said:?}"
+    );
+    let task = update(&mut state, said[0].clone()).task;
+    let waits = page.press(&state, &[Named::Enter]);
+    assert!(waits.is_empty(), "there is nothing to press meanwhile");
+    deliver(&mut state, task).await;
+
+    // It starts on "Cancel".
+    let said = page.press(&state, &[Named::ArrowRight, Named::Enter]);
+    assert!(matches!(said.as_slice(), [Message::Confirm]), "{said:?}");
+    let task = update(&mut state, Message::Confirm).task;
+    assert!(page.press(&state, &[Named::Enter]).is_empty());
+    deliver(&mut state, task).await;
+
+    assert!(matches!(
+        state.domains.ui.state.bulk_watch.phase,
+        Phase::Result
+    ));
+    let said = page.press(&state, &[Named::Enter]);
+    assert!(matches!(said.as_slice(), [Message::Close]), "{said:?}");
 }

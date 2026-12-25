@@ -1,45 +1,30 @@
-use iced::{
-    Alignment, Element, Length,
-    widget::{
-        Space, button, column, container, pick_list, row, scrollable, text,
-    },
-};
-use lucide_icons::Icon;
+//! The filters above a library.
 
 use crate::{
-    common::ui_utils::icon_text_with_size,
-    domains::ui::{
-        library_ui::LibraryUiMessage,
-        messages::UiMessage,
-        theme::{self, MediaServerTheme},
-    },
+    domains::ui::{library_ui::LibraryUiMessage, messages::UiMessage},
     state::State,
 };
-use ferrex_core::player_prelude::{
-    UiDecade, UiGenre, UiResolution, UiWatchStatus,
+use ferrex_core::{
+    api::types::filters::PARENTAL_RATINGS,
+    player_prelude::{UiDecade, UiGenre, UiResolution, UiWatchStatus},
+};
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action, bar, choice, footer, label,
+    paint::{Edges, Paint},
+    scroll, space, surface, toggle, tone,
+};
+use iced::{
+    Element, Length,
+    widget::{Column, Row, container},
 };
 
-pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
+/// The band with the filters. It reaches across the library, so that it takes
+/// as little of its height as it can.
+pub fn library_filter_panel(state: &State) -> Element<'_, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    let fonts = &sizes.font;
-    let gap = sizes.spacing.sm;
-    let inset = super::library_surface::view::content_inset(
-        state.window_size.width,
-        sizes.scale,
-    );
-    let viewport = sizes.viewport(
-        (state.window_size.width - inset * 2.0).max(1.0),
-        (state.window_size.height - super::header::actual_height(state))
-            .max(1.0),
-    );
-    let panel_width = sizes.scale(520.0).min(viewport.width);
-    let panel_height = sizes.scale(520.0).min(viewport.height * 0.82);
-    let field_width = sizes
-        .scale(150.0)
-        .min((panel_width - sizes.spacing.md * 2.0).max(1.0));
-    let ui_state = &state.domains.ui.state;
-
-    let mut genre_groups = row![].spacing(gap).align_y(Alignment::Center);
+    let kit = &sizes.kit();
+    let ui = &state.domains.ui.state;
+    let send = |message: LibraryUiMessage| UiMessage::from(message);
 
     let genres = match state.tab_manager.active_tab() {
         crate::domains::ui::tabs::TabState::Library(tab) => {
@@ -47,171 +32,133 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         }
         _ => UiGenre::all(),
     };
-    for genre in genres {
-        let is_selected = ui_state.selected_genres.iter().any(|x| x == genre);
-        let chip = button(text(genre.to_string()).size(fonts.caption).color(
-            if is_selected {
-                MediaServerTheme::TEXT_PRIMARY
-            } else {
-                MediaServerTheme::TEXT_SECONDARY
-            },
-        ))
-        .padding([sizes.scale(6.0), sizes.spacing.sm])
-        .style(filter_chip_style(is_selected))
-        .on_press(LibraryUiMessage::ToggleFilterGenre(*genre).into());
-        genre_groups = genre_groups.push(chip);
-    }
-    let genre_groups = genre_groups.wrap();
+    let genres = genres.iter().map(|genre| {
+        let on = ui.selected_genres.contains(genre);
+        let turn = send(LibraryUiMessage::ToggleFilterGenre(*genre));
+        toggle(kit, genre.to_string(), on, turn)
+            .id(format!("browse-genre-{genre}"))
+            .into()
+    });
+    let ratings = PARENTAL_RATINGS.iter().copied();
+    let ratings = ratings.chain(["OTHER", "UNRATED"]).map(|rating| {
+        let on = ui.selected_content_ratings.iter().any(|one| one == rating);
+        let turn = send(LibraryUiMessage::ToggleFilterContentRating(rating));
+        let word = match rating {
+            "OTHER" => "Other",
+            "UNRATED" => "Not rated",
+            rating => rating,
+        };
+        toggle(kit, word, on, turn)
+            .id(format!("browse-rating-{rating}"))
+            .into()
+    });
 
-    let mut ratings = row![].spacing(gap).align_y(Alignment::Center);
-    for label in ferrex_core::api::types::filters::PARENTAL_RATINGS
-        .iter()
-        .copied()
-        .chain(["OTHER", "UNRATED"])
-    {
-        let selected =
-            ui_state.selected_content_ratings.iter().any(|r| r == label);
-        ratings = ratings.push(
-            button(text(label).size(fonts.caption))
-                .padding([sizes.scale(6.0), sizes.spacing.sm])
-                .style(filter_chip_style(selected))
-                .on_press(
-                    LibraryUiMessage::ToggleFilterContentRating(label).into(),
-                ),
-        );
-    }
-
-    // Decade dropdown
-    let decades = UiDecade::all();
-    let selected_decade = ui_state.selected_decade;
-    let decade_pick = pick_list(decades, selected_decade, |opt| {
-        LibraryUiMessage::SetFilterDecade(opt).into()
-    })
-    .style(theme::PickList::style())
-    .menu_style(theme::PickList::menu())
-    .placeholder("Decade")
-    .text_size(fonts.caption)
-    .width(Length::Fixed(field_width));
-
-    // Resolution dropdown
-    let resolutions = UiResolution::all();
-    let res_pick =
-        pick_list(resolutions, Some(ui_state.selected_resolution), |opt| {
-            LibraryUiMessage::SetFilterResolution(opt).into()
-        })
-        .style(theme::PickList::style())
-        .menu_style(theme::PickList::menu())
-        .placeholder("Resolution")
-        .text_size(fonts.caption)
-        .width(Length::Fixed(field_width));
-
-    // Watch status dropdown
-    let watch_statuses = UiWatchStatus::all();
-    let ws_pick = pick_list(
-        watch_statuses,
-        Some(ui_state.selected_watch_status),
-        |opt| LibraryUiMessage::SetFilterWatchStatus(opt).into(),
+    let any = std::iter::once((None, "Any"));
+    let decades = UiDecade::all().iter().map(|one| (Some(*one), one.label()));
+    let decade = choice(
+        kit,
+        any.chain(decades),
+        Some(&ui.selected_decade),
+        move |decade| {
+            send(match decade {
+                Some(decade) => LibraryUiMessage::SetFilterDecade(decade),
+                None => LibraryUiMessage::ClearFilterDecade,
+            })
+        },
     )
-    .style(theme::PickList::style())
-    .menu_style(theme::PickList::menu())
-    .placeholder("Watch Status")
-    .text_size(fonts.caption)
-    .width(Length::Fixed(field_width));
+    .id("browse-decade")
+    .width(Length::Fill);
+    let sharp = UiResolution::all().iter().map(|one| (*one, one.label()));
+    let sharp = choice(kit, sharp, Some(&ui.selected_resolution), move |one| {
+        send(LibraryUiMessage::SetFilterResolution(one))
+    })
+    .id("browse-resolution")
+    .width(Length::Fill);
+    let seen = UiWatchStatus::all().iter().map(|one| (*one, one.label()));
+    let seen = choice(kit, seen, Some(&ui.selected_watch_status), move |one| {
+        send(LibraryUiMessage::SetFilterWatchStatus(one))
+    })
+    .id("browse-watched")
+    .width(Length::Fill);
 
-    let selects = row![
-        column![
-            text("Decade")
-                .size(fonts.small)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            decade_pick,
-        ]
-        .spacing(4),
-        column![
-            text("Resolution")
-                .size(fonts.small)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            res_pick,
-        ]
-        .spacing(4),
-        column![
-            text("Watch Status")
-                .size(fonts.small)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            ws_pick,
-        ]
-        .spacing(4),
-    ]
-    .spacing(gap)
-    .align_y(Alignment::Start)
-    .wrap();
+    let genres = group(kit, "Genre", words(kit, genres));
+    let ratings = group(kit, "Parental rating", words(kit, ratings));
+    let rest = Column::new()
+        .push(group(kit, "Decade", decade))
+        .push(group(kit, "Resolution", sharp))
+        .push(group(kit, "Watched", seen))
+        .spacing(kit.px(space::GAP));
+    // Side by side where the words still have room for a few in a row.
+    let wide = state.window_size.width >= kit.px(1000.0);
+    let body: Element<'_, UiMessage> = if wide {
+        Row::new()
+            .push(container(genres).width(Length::FillPortion(3)))
+            .push(container(ratings).width(Length::FillPortion(2)))
+            .push(container(rest).width(kit.px(260.0)))
+            .spacing(kit.px(28.0))
+            .into()
+    } else {
+        Column::new()
+            .push(genres)
+            .push(ratings)
+            .push(rest)
+            .spacing(kit.px(space::EDGE))
+            .into()
+    };
+    let body = surface(Paint::none(), body)
+        .padding(kit.pad(16.0, space::EDGE))
+        .width(Length::Fill);
 
-    let actions = row![
-        button(text("Clear").size(fonts.caption))
-            .on_press(LibraryUiMessage::ClearFilters.into())
-            .style(theme::Button::Text.style()),
-        button(text("Apply").size(fonts.caption))
-            .on_press(LibraryUiMessage::ApplyFilters.into())
-            .style(theme::Button::Primary.style()),
-    ]
-    .spacing(12);
-
-    let header = row![
-        text("Filters")
-            .size(fonts.body_lg)
-            .color(MediaServerTheme::TEXT_PRIMARY),
-        Space::new().width(Length::Fill),
-        button(icon_text_with_size(Icon::X, sizes.icon.sm))
-            .padding([6, 8])
-            .style(theme::Button::Icon.style())
-            .on_press(LibraryUiMessage::ToggleFilterPanel.into()),
-    ]
-    .align_y(Alignment::Center);
-
-    let body = column![
-        column![
-            text("Genres")
-                .size(fonts.small)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            genre_groups,
-        ]
-        .spacing(gap),
-        column![
-            text("Parental rating")
-                .size(fonts.small)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            ratings.wrap(),
-        ]
-        .spacing(gap),
-        selects,
-    ]
-    .spacing(sizes.spacing.md);
+    let close = action(kit, "Close")
+        .only_icon(Icon::X)
+        .id("browse-filter-close")
+        .on_press(send(LibraryUiMessage::ToggleFilterPanel));
+    let steps = [
+        action(kit, "Clear")
+            .id("browse-filter-clear")
+            .on_press(send(LibraryUiMessage::ClearFilters)),
+        action(kit, "Apply")
+            .lead()
+            .id("browse-filter-apply")
+            .on_press(send(LibraryUiMessage::ApplyFilters)),
+    ];
     let panel = super::components::primitives::PinnedPanel::new(
-        scrollable(body)
+        scroll(kit, body)
             .id("browse-filter-body")
             .height(Length::Shrink),
-        row![Space::new().width(Length::Fill), actions]
-            .align_y(Alignment::Center),
+        footer(kit, steps),
     )
-    .header(header)
-    .spacing(sizes.spacing.md);
-    container(
-        container(panel)
-            .padding(sizes.spacing.md)
-            .width(Length::Fixed(panel_width))
-            .max_height(panel_height)
-            .style(theme::Container::Raised.style()),
-    )
-    .align_x(iced::alignment::Horizontal::Right)
-    .width(Length::Fill)
-    .into()
+    .header(bar(kit, "Filters").action(close));
+    let frame = Paint::fill(tone::RAISED).edges(Edges::all(tone::SEAM_STRONG));
+    // Some of the library stays in view below it.
+    let most =
+        (state.window_size.height - super::header::actual_height(state)) * 0.8;
+    container(surface(frame, panel).padding(1.0).width(Length::Fill))
+        .max_height(most.max(1.0))
+        .into()
 }
 
-fn filter_chip_style(
-    is_selected: bool,
-) -> fn(&iced::Theme, button::Status) -> button::Style {
-    if is_selected {
-        theme::Button::Chosen.style()
-    } else {
-        theme::Button::Secondary.style()
-    }
+/// What some of the filters are about, above them.
+fn group<'a>(
+    kit: &Kit,
+    name: &'static str,
+    content: impl Into<Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    Column::new()
+        .push(label(kit, name).size(Type::Small).ink(Ink::Dim))
+        .push(content)
+        .spacing(kit.px(space::SMALL))
+        .into()
+}
+
+fn words<'a>(
+    kit: &Kit,
+    words: impl IntoIterator<Item = Element<'a, UiMessage>>,
+) -> Element<'a, UiMessage> {
+    let gap = kit.px(space::SMALL);
+    Row::with_children(words)
+        .spacing(gap)
+        .wrap()
+        .vertical_spacing(gap)
+        .into()
 }

@@ -149,11 +149,7 @@ fn click(state: &State, label: &str) -> AuthMessage {
 }
 
 fn click_domain(state: &State, label: &str) -> DomainMessage {
-    let mut ui = iced_test::simulator(view_auth(
-        state,
-        &state.domains.auth.state.auth_flow,
-        None,
-    ));
+    let mut ui = iced_test::simulator(view_auth(state));
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(messages.len(), 1);
@@ -188,12 +184,8 @@ async fn healthy_login_server_selection_preserves_cancel_draft_and_fences_visits
     };
 
     let mut state = login_state();
-    let mut ui = iced_test::simulator(view_auth(
-        &state,
-        &state.domains.auth.state.auth_flow,
-        None,
-    ));
-    ui.find(format!("Server: {}", state.server_url).as_str())
+    let mut ui = iced_test::simulator(view_auth(&state));
+    ui.find(state.server_url.as_str())
         .expect("healthy Sign in identifies the current server");
     assert!(ui.find("Retry").is_err());
     drop(ui);
@@ -304,17 +296,16 @@ async fn server_selection_short_login_scroll_reaches_every_control_without_submi
             ..Default::default()
         },
         iced::Size::new(480.0, 270.0),
-        view_auth(&state, &state.domains.auth.state.auth_flow, None),
+        view_auth(&state),
     );
     let labels = [
         "Sign in to Ferrex",
         "Change server",
-        "Show password",
-        "Remember this device",
+        "Stay signed in on this device",
         "Sign in",
-        "Clear sign-in data on this device",
+        "Forget saved sign-ins",
     ];
-    let mut seen = [false; 6];
+    let mut seen = [false; 5];
     let mut username_seen = false;
     let mut password_seen = false;
     for _ in 0..20 {
@@ -350,8 +341,8 @@ async fn server_selection_short_login_scroll_reaches_every_control_without_submi
         username_seen && password_seen,
         "both complete inputs remain reachable"
     );
-    ui.click("Clear sign-in data on this device")
-        .expect("bottom action is reachable after scrolling");
+    ui.click("Forget saved sign-ins")
+        .expect("the actions are reachable in every place of the form");
     assert!(matches!(
         ui.into_messages().collect::<Vec<_>>().as_slice(),
         [DomainMessage::Auth(AuthMessage::ResetLocalAuthState)]
@@ -376,11 +367,7 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
     let api = state.api_service.clone();
     let auth = state.domains.auth.state.auth_service.clone();
     let epoch = state.connection.epoch();
-    let mut ui = iced_test::simulator(view_auth(
-        &state,
-        &state.domains.auth.state.auth_flow,
-        None,
-    ));
+    let mut ui = iced_test::simulator(view_auth(&state));
     ui.click(original.as_str())
         .expect("the failed address is visible");
     drop(ui);
@@ -421,11 +408,7 @@ async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
     );
 
     state.endpoint.error = Some("Invalid server address".into());
-    let mut ui = iced_test::simulator(view_auth(
-        &state,
-        &state.domains.auth.state.auth_flow,
-        None,
-    ));
+    let mut ui = iced_test::simulator(view_auth(&state));
     ui.click("Invalid server address")
         .expect("authoritative selection error stays visible");
     drop(ui);
@@ -478,11 +461,7 @@ async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
             value: "http://draft.invalid".into(),
         }),
     ));
-    let mut ui = iced_test::simulator(view_auth(
-        &state,
-        &state.domains.auth.state.auth_flow,
-        None,
-    ));
+    let mut ui = iced_test::simulator(view_auth(&state));
     ui.tap_key(iced::keyboard::key::Named::Escape);
     let mut messages = ui.into_messages();
     let DomainMessage::Auth(cancel) =
@@ -547,7 +526,7 @@ async fn rejected_setup_is_visible_and_retryable_without_losing_account_fields()
         let (url, server) = rejecting_server(status, error_text);
         let mut state = ready_state(url);
         assert!(matches!(
-            click(&state, "Get Started"),
+            click(&state, "Create account"),
             AuthMessage::SubmitSetup
         ));
         let task = handlers::handle_submit_setup(&mut state);
@@ -600,18 +579,14 @@ async fn rejected_setup_is_visible_and_retryable_without_losing_account_fields()
             }
             _ => panic!("rejection must preserve setup form"),
         }
-        let mut ui = iced_test::simulator(view_auth(
-            &state,
-            &state.domains.auth.state.auth_flow,
-            None,
-        ));
+        let mut ui = iced_test::simulator(view_auth(&state));
         assert!(
             ui.find(error.as_str()).is_ok(),
             "Complete must render the server rejection"
         );
         drop(ui);
         assert!(matches!(
-            click(&state, "Get Started"),
+            click(&state, "Create account"),
             AuthMessage::SubmitSetup
         ));
         assert!(matches!(
@@ -635,9 +610,8 @@ async fn rejected_setup_is_visible_and_retryable_without_losing_account_fields()
             }
         ));
         assert!(iced_runtime::task::into_stream(claim_task).is_none());
-        let _ = handlers::handle_setup_animation_tick(&mut state, 1.0);
         assert!(matches!(
-            click(&state, "Restart verification"),
+            click(&state, "Start again"),
             AuthMessage::StartSetupClaim
         ));
         // Construct, but deliberately do not poll, the fresh claim network task.

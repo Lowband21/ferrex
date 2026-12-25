@@ -65,8 +65,6 @@ pub fn handle_database_cleared(
             state.domains.media.state.current_season_details = None;
 
             state.domains.ui.state.expanded_shows.clear();
-            state.domains.ui.state.show_seasons_carousel = None;
-            state.domains.ui.state.season_episodes_carousel = None;
 
             // Clear UI state
             state.domains.ui.state.hovered_media_id = None;

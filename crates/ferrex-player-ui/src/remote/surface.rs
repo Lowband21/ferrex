@@ -1,7 +1,9 @@
-//! Shared scale and contrast for the device picker and the guest pages.
+//! What the device picker and the guest pages share: on the desktop the kit's
+//! parts, and on the television its own scale and contrast.
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{
+        shell_ui::remote_scope,
         theme::MediaServerTheme as Palette,
         views::components::primitives::{
             ControlRole, ControlState, ControlStyle,
@@ -13,9 +15,150 @@ use crate::{
     infra::design_tokens::{SizeProvider, SurfaceTokens},
     state::State,
 };
-use ferrex_player_kit::word;
-use iced::{Color, Element, Font};
+use ferrex_player_kit::{
+    Icon, Ink, Kit, Type, action as kit_action,
+    action::Action,
+    arrange::Ends,
+    ends, icon, keyed, label,
+    paint::{Paint, Side},
+    panel, prose,
+    row::Ruled,
+    ruled, space, surface, tone, word,
+};
+use iced::{
+    Alignment, Color, Element, Font, Length,
+    advanced::text::IntoFragment,
+    widget::{Column, Id, Row, opaque, stack},
+};
 use std::borrow::Cow;
+
+/// An action as the desktop has it.
+pub(super) fn step<'a>(
+    kit: &Kit,
+    glyph: Option<Icon>,
+    words: impl Into<String>,
+    role: ControlRole,
+    message: DomainMessage,
+    id: impl Into<Id>,
+) -> Action<'a, DomainMessage> {
+    let step = kit_action(kit, words.into()).id(id).on_press(message);
+    let step = match glyph {
+        Some(glyph) => step.icon(glyph),
+        None => step,
+    };
+    match role {
+        ControlRole::Primary => step.lead(),
+        ControlRole::Secondary => step,
+        ControlRole::Quiet => step.quiet(),
+    }
+}
+
+/// One row of a panel on the desktop.
+pub(super) fn line<'a>(
+    kit: &Kit,
+    content: impl Into<Element<'a, DomainMessage>>,
+) -> Ruled<'a, DomainMessage> {
+    ruled(kit, content).padding(kit.pad(10.0, space::EDGE))
+}
+
+/// A name and what there is to say about it, with a control at the end.
+pub(super) fn fact<'a>(
+    kit: &Kit,
+    name: impl IntoFragment<'a>,
+    words: impl IntoFragment<'a>,
+    control: impl Into<Element<'a, DomainMessage>>,
+) -> Element<'a, DomainMessage> {
+    let words = Column::new()
+        .push(label(kit, name).strong().fill())
+        .push(prose(kit, words, Type::Small, Ink::Dim))
+        .width(Length::Fill);
+    line(kit, apart(kit, words, control)).into()
+}
+
+/// Two things at the ends of a row. The second one goes below the first where
+/// it would crowd it.
+pub(super) fn apart<'a>(
+    kit: &Kit,
+    lead: impl Into<Element<'a, DomainMessage>>,
+    trail: impl Into<Element<'a, DomainMessage>>,
+) -> Ends<'a, DomainMessage> {
+    ends(lead, trail)
+        .gap(kit.px(space::GAP))
+        .keep(kit.px(190.0))
+        .wraps()
+}
+
+/// The part of a panel on the desktop that everything below it is about. It
+/// comes first.
+pub(super) fn stage<'a>(
+    kit: &Kit,
+    content: impl Into<Element<'a, DomainMessage>>,
+) -> Element<'a, DomainMessage> {
+    panel(content)
+        .width(Length::Fill)
+        .padding(kit.px(space::EDGE))
+        .into()
+}
+
+/// What the rows below it have in common, with a remark at the right.
+pub(super) fn group<'a>(
+    kit: &Kit,
+    name: &'static str,
+    remark: Option<String>,
+) -> Element<'a, DomainMessage> {
+    let name = label(kit, name).size(Type::Small).ink(Ink::Dim).strong();
+    let remark = remark.map(|remark| {
+        label(kit, remark)
+            .size(Type::Small)
+            .ink(Ink::Dim)
+            .right()
+            .fill()
+    });
+    let words = Row::new()
+        .push(name)
+        .push(remark)
+        .spacing(kit.px(space::WIDE))
+        .align_y(Alignment::Center);
+    surface(Paint::fill(tone::TRACK), words)
+        .width(Length::Fill)
+        .height(kit.px(32.0))
+        .padding(kit.pad(0.0, space::EDGE))
+        .align_y(Alignment::Center)
+        .edge(Side::Top, tone::SEAM_STRONG)
+        .into()
+}
+
+/// Words with a sign before them, on the desktop.
+pub(super) fn remark<'a>(
+    kit: &Kit,
+    glyph: Icon,
+    words: impl Into<String>,
+) -> Element<'a, DomainMessage> {
+    let words = prose(kit, words.into(), Type::Small, Ink::Soft);
+    Row::new()
+        .push(icon(kit, glyph).ink(Ink::Live))
+        .push(words.width(Length::Fill))
+        .spacing(kit.px(space::GAP))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// Puts a panel of the desktop over what is there, and moves the keyboard
+/// inside it.
+///
+/// A panel with another name starts at its top, however far the one before was
+/// scrolled. A question keeps the name of the panel that it is about, so that
+/// the panel is where it was after the answer.
+pub(super) fn over<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+    name: &'static str,
+    panel: impl Into<Element<'a, DomainMessage>>,
+) -> Element<'a, DomainMessage> {
+    let panel = opaque(keyed(name, panel));
+    let panel = remote_scope::controller_scope(state, panel);
+    stack![content, panel].into()
+}
 
 pub(super) fn panel_sizes(state: &State) -> Cow<'_, SizeProvider> {
     // The couch shell is authored at 720p. Preserve its legible minimum
@@ -62,34 +205,20 @@ pub(super) fn card_color(
     }
 }
 
-/// Which controls these pages have.
-pub(super) fn controls(sizes: &SizeProvider, couch: bool) -> ControlStyle {
-    if couch {
-        ControlStyle::couch(sizes)
-    } else {
-        ControlStyle::desktop(sizes)
-    }
-}
-
-/// Television rounds its corners.
-pub(super) fn corner(sizes: &SizeProvider, radius: f32, couch: bool) -> f32 {
-    if couch { sizes.scale(radius) } else { 0. }
-}
-
 /// Keep the play action visually distinct from a selected tab or TV focus.
 pub(super) fn control<'a>(
     button: iced::widget::Button<'a, DomainMessage>,
     role: ControlRole,
     sizes: &SizeProvider,
     focus: Color,
-    couch: bool,
 ) -> (iced::widget::Button<'a, DomainMessage>, Color) {
     let ring = if matches!(role, ControlRole::Primary) {
         word::ON_LEAD
     } else {
         focus
     };
-    let style = controls(sizes, couch).button(role, ControlState::default());
+    let style =
+        ControlStyle::couch(sizes).button(role, ControlState::default());
     (button.style(style), ring)
 }
 
@@ -99,19 +228,15 @@ pub(super) fn action<'a>(
     id: impl Into<iced::widget::Id>,
     sizes: &SizeProvider,
     color: Color,
-    couch: bool,
 ) -> Element<'a, DomainMessage> {
-    let ring = if couch {
-        Ring::Outline(FocusOutline {
-            color,
-            radius: SurfaceTokens::from_sizes(sizes)
-                .control_radius(sizes.scale(7.))
-                / sizes.scale,
-            width: 3.5,
-            inset: 1.,
-        })
-    } else {
-        Ring::Inside
-    };
+    let radius = SurfaceTokens::from_sizes(sizes)
+        .control_radius(sizes.scale(7.))
+        / sizes.scale;
+    let ring = Ring::Outline(FocusOutline {
+        color,
+        radius,
+        width: 3.5,
+        inset: 1.,
+    });
     keyboard_action_with_ring(content, message, sizes.scale, id, ring)
 }

@@ -5,7 +5,6 @@ use ferrex_core::player_prelude::{
 use iced::Task;
 use rkyv::option::ArchivedOption;
 
-use super::super::views::carousel::CarouselState;
 use crate::domains::ui::shell_ui::Scope;
 use crate::domains::ui::views::{
     detail::{
@@ -425,10 +424,6 @@ pub fn handle_view_series(
             .get_series_seasons(&series_id)
             .map(|v| v.len())
             .unwrap_or(0);
-        let mut cs = CarouselState::new(total_seasons);
-        cs.update_items_per_page(state.window_size.width);
-        state.domains.ui.state.show_seasons_carousel = Some(cs);
-
         let seasons_key = CarouselKey::ShowSeasons(series_id.to_uuid());
         ensure_detail_rail_carousel(
             state,
@@ -573,13 +568,6 @@ pub fn handle_view_season(
             .get_season_episodes(&season.id())
             .map(|v| v.len())
             .unwrap_or(0);
-
-        // Episodes are typically wide (16:9); use a wider item width
-        let mut ep_cs = crate::domains::ui::views::carousel::CarouselState::new_with_dimensions(
-            total_eps, 400.0, 15.0,
-        );
-        ep_cs.update_items_per_page(state.window_size.width);
-        state.domains.ui.state.season_episodes_carousel = Some(ep_cs);
 
         let episodes_key = CarouselKey::SeasonEpisodes(season.id().to_uuid());
         ensure_detail_rail_carousel(

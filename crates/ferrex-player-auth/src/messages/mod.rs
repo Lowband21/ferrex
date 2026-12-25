@@ -10,7 +10,6 @@ use ferrex_core::{
 use uuid::Uuid;
 
 use crate::dto::UserListItemDto;
-use crate::types::PinEntryTarget;
 use ferrex_player_api::auth::{DeviceAuthStatus, PlayerAuthResult};
 
 pub mod commands;
@@ -62,7 +61,6 @@ pub enum AuthMessage {
     LoadUsers,
     UsersLoaded(Result<Vec<UserListItemDto>, String>),
     SelectUser(Uuid),
-    ShowCreateUser,
     BackToUserSelection,
 
     // Pre-auth login
@@ -105,7 +103,6 @@ pub enum AuthMessage {
     SetupPin,
     UpdatePin(String),
     UpdateConfirmPin(String),
-    SelectPinEntryTarget(PinEntryTarget),
     SubmitPin,
     PinSet(Result<(), String>),
     Retry,
@@ -127,7 +124,6 @@ pub enum AuthMessage {
     SetupNextStep,
     SetupPreviousStep,
     SkipPinSetup,
-    SetupAnimationTick(f32), // delta for transition animation
 
     // Device claim flow (secure setup verification)
     StartSetupClaim,
@@ -157,7 +153,6 @@ impl std::fmt::Debug for AuthMessage {
                 write!(f, "UsersLoaded({:?})", result.as_ref().map(|v| v.len()))
             }
             Self::SelectUser(uuid) => write!(f, "SelectUser({})", uuid),
-            Self::ShowCreateUser => write!(f, "ShowCreateUser"),
             Self::BackToUserSelection => write!(f, "BackToUserSelection"),
 
             // Pre-auth login messages
@@ -210,9 +205,6 @@ impl std::fmt::Debug for AuthMessage {
             Self::SetupPin => write!(f, "SetupPin"),
             Self::UpdatePin(_) => write!(f, "UpdatePin(***)"),
             Self::UpdateConfirmPin(_) => write!(f, "UpdateConfirmPin(***)"),
-            Self::SelectPinEntryTarget(target) => {
-                write!(f, "SelectPinEntryTarget({:?})", target)
-            }
             Self::SubmitPin => write!(f, "SubmitPin"),
             Self::PinSet(result) => write!(f, "PinSet({:?})", result),
             Self::Retry => write!(f, "Retry"),
@@ -258,9 +250,6 @@ impl std::fmt::Debug for AuthMessage {
             Self::SetupNextStep => write!(f, "SetupNextStep"),
             Self::SetupPreviousStep => write!(f, "SetupPreviousStep"),
             Self::SkipPinSetup => write!(f, "SkipPinSetup"),
-            Self::SetupAnimationTick(delta) => {
-                write!(f, "SetupAnimationTick({:.2})", delta)
-            }
 
             // Device claim flow
             Self::StartSetupClaim => write!(f, "StartSetupClaim"),
@@ -320,7 +309,6 @@ impl AuthMessage {
             Self::LoadUsers => "Auth::LoadUsers",
             Self::UsersLoaded(_) => "Auth::UsersLoaded",
             Self::SelectUser(_) => "Auth::SelectUser",
-            Self::ShowCreateUser => "Auth::ShowCreateUser",
             Self::BackToUserSelection => "Auth::BackToUserSelection",
             Self::PreAuthUpdateUsername(_) => "Auth::PreAuthUpdateUsername",
             Self::PreAuthTogglePasswordVisibility => {
@@ -355,7 +343,6 @@ impl AuthMessage {
             Self::SetupPin => "Auth::SetupPin",
             Self::UpdatePin(_) => "Auth::UpdatePin",
             Self::UpdateConfirmPin(_) => "Auth::UpdateConfirmPin",
-            Self::SelectPinEntryTarget(_) => "Auth::SelectPinEntryTarget",
             Self::SubmitPin => "Auth::SubmitPin",
             Self::PinSet(_) => "Auth::PinSet",
             Self::Retry => "Auth::Retry",
@@ -380,7 +367,6 @@ impl AuthMessage {
             Self::SetupNextStep => "Auth::SetupNextStep",
             Self::SetupPreviousStep => "Auth::SetupPreviousStep",
             Self::SkipPinSetup => "Auth::SkipPinSetup",
-            Self::SetupAnimationTick(_) => "Auth::SetupAnimationTick",
 
             // Device claim flow
             Self::StartSetupClaim => "Auth::StartSetupClaim",

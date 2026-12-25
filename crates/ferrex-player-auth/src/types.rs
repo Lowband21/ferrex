@@ -78,14 +78,6 @@ pub enum CredentialType {
     },
 }
 
-/// Active field while setting and confirming a PIN.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PinEntryTarget {
-    #[default]
-    Pin,
-    ConfirmPin,
-}
-
 /// Authentication mode for offline support
 #[derive(Debug, Clone)]
 pub enum AuthenticationMode {
@@ -102,7 +94,7 @@ pub enum SetupStep {
     Welcome, // Brief intro
     Account,     // Username, display name, password, confirm (combined)
     SetupToken,  // If required by server (conditional)
-    DeviceClaim, // Secure claim verification (show code, wait for server confirmation)
+    DeviceClaim, // Whether the server lets this device set it up
     Pin,         // Optional secure PIN
     Complete,    // Final review before account creation
 }
@@ -183,26 +175,17 @@ impl SetupStep {
         }
     }
 
-    /// Display label for progress indicator
+    /// Its name in the list of steps
     pub fn label(&self) -> &'static str {
         match self {
             Self::Welcome => "Welcome",
-            Self::Account => "Account",
-            Self::SetupToken => "Token",
-            Self::DeviceClaim => "Verify",
+            Self::Account => "Your account",
+            Self::SetupToken => "Setup code",
+            Self::DeviceClaim => "This device",
             Self::Pin => "PIN",
-            Self::Complete => "Complete",
+            Self::Complete => "Ready",
         }
     }
-}
-
-/// Direction of carousel transition animation
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TransitionDirection {
-    #[default]
-    None,
-    Forward,  // Sliding left (next step)
-    Backward, // Sliding right (previous step)
 }
 
 /// The native login flow's state. Whether the connection is being restored,
@@ -232,16 +215,11 @@ pub enum AuthenticationFlow {
         // PIN fields (embedded in wizard)
         pin: SecureCredential,
         confirm_pin: SecureCredential,
-        pin_entry_target: PinEntryTarget,
 
         // State
         error: Option<String>,
         loading: bool,
         setup_token_required: bool,
-
-        // Animation
-        transition_direction: TransitionDirection,
-        transition_progress: f32,
     },
 
     /// Loading users from server
@@ -284,7 +262,6 @@ pub enum AuthenticationFlow {
         user: User,
         pin: SecureCredential,
         confirm_pin: SecureCredential,
-        pin_entry_target: PinEntryTarget,
         error: Option<String>,
     },
 

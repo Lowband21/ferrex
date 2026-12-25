@@ -18,11 +18,7 @@ fn assert_form_navigation(state: &State, size: Size) {
     let mut simulator = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
-        ferrex_player_ui::domains::ui::views::auth::view_auth(
-            state,
-            &state.domains.auth.state.auth_flow,
-            None,
-        ),
+        ferrex_player_ui::domains::ui::views::auth::view_auth(state),
     );
     for label in ["Back", "Continue"] {
         let bounds = simulator.find(label).unwrap().bounds();
@@ -203,9 +199,18 @@ fn native_desktop_setup_and_sign_in_traversal() {
         }))
     };
     let size = Size::new(960., 540.);
+    let go = |target: iced::widget::Id| {
+        Step::Message(DomainMessage::Focus(FocusMessage::Request {
+            window: WindowKind::Main,
+            action: Action::Focus {
+                target,
+                placement: Placement::Preserve,
+            },
+        }))
+    };
     let account = stage_live(
         PlayerScenario::FirstRunAuth.build(&config),
-        &[tab(false), Step::Input("type enter")],
+        &[go("setup-start".into()), Step::Input("type enter")],
         &output.join("form-keyboard.png"),
         size,
     );
@@ -216,18 +221,23 @@ fn native_desktop_setup_and_sign_in_traversal() {
             ..
         }
     ));
-    // At this height the second profile and recovery commands share
-    // the scrolling form. Enter must address the focused account.
+    // At this height the people share a form that scrolls. Enter must
+    // address the one that Tab reached.
     let profiles = PlayerScenario::UserSelection.build(&config);
     let AuthenticationFlow::SelectingUser { users, .. } =
         &profiles.domains.auth.state.auth_flow
     else {
         panic!("profile picker")
     };
+    let first = format!("auth-profile-{}", users[0].id);
     let second = users[1].id;
     let chosen = stage_live(
         profiles,
-        &[tab(false), tab(false), Step::Input("type enter")],
+        &[
+            go(first.into()),
+            Step::Input("type tab"),
+            Step::Input("type enter"),
+        ],
         &output.join("form-picked-profile.png"),
         Size::new(480., 270.),
     );
@@ -246,13 +256,7 @@ fn native_desktop_setup_and_sign_in_traversal() {
     let login = stage_live(
         login,
         &[
-            Step::Message(DomainMessage::Focus(FocusMessage::Request {
-                window: WindowKind::Main,
-                action: Action::Focus {
-                    target: ids::auth_pre_auth_username(),
-                    placement: Placement::Preserve,
-                },
-            })),
+            go(ids::auth_pre_auth_username()),
             Step::Input("type \"A\""),
             tab(false),
             Step::Input("type \"B\""),
@@ -262,23 +266,16 @@ fn native_desktop_setup_and_sign_in_traversal() {
         &output.join("form-login.png"),
         size,
     );
-    // Navigate through the device field and change a checkbox below the fold.
+    // Past the password and the name of the device to the switch below the
+    // fold. The eye of a password is left out, because a key does the same.
     let login = stage_live(
         login,
         &[
             scale(1.25),
-            Step::Message(DomainMessage::Focus(FocusMessage::Request {
-                window: WindowKind::Main,
-                action: Action::Focus {
-                    target: ids::auth_pre_auth_username(),
-                    placement: Placement::Preserve,
-                },
-            })),
-            tab(false),
-            tab(false),
-            tab(false),
-            Step::Input("type enter"),
-            tab(false),
+            go(ids::auth_pre_auth_username()),
+            Step::Input("type tab"),
+            Step::Input("type tab"),
+            Step::Input("type tab"),
             Step::Input("type enter"),
         ],
         &output.join("form-checkbox.png"),
@@ -287,7 +284,7 @@ fn native_desktop_setup_and_sign_in_traversal() {
     assert!(matches!(
         login.domains.auth.state.auth_flow,
         AuthenticationFlow::PreAuthLogin {
-            show_password: true,
+            show_password: false,
             remember_device: true,
             ..
         }

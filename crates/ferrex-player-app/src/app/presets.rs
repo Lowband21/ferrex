@@ -13,8 +13,8 @@ use crate::{
             dto::UserListItemDto,
             security::secure_credential::SecureCredential,
             types::{
-                AuthenticationFlow, AuthenticationMode, PinEntryTarget,
-                SetupClaimStatus, SetupStep, TransitionDirection,
+                AuthenticationFlow, AuthenticationMode, CredentialType,
+                SetupClaimStatus, SetupStep,
             },
         },
         settings::{
@@ -93,6 +93,14 @@ pub enum PlayerScenario {
     FirstRunAuth,
     /// User picker with deterministic users.
     UserSelection,
+    /// Signing in with a name, on a device that knows nobody.
+    SignIn,
+    /// A PIN that is half typed, after two that were wrong.
+    PinEntry,
+    /// No server is chosen yet.
+    NoServer,
+    /// The chosen server does not answer.
+    ServerGone,
     /// Desktop library home with seeded media and artwork.
     DesktopLibraryHome,
     /// Curated local art and shared authored atmosphere materials.
@@ -194,9 +202,13 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 52] = [
         Self::FirstRunAuth,
         Self::UserSelection,
+        Self::SignIn,
+        Self::PinEntry,
+        Self::NoServer,
+        Self::ServerGone,
         Self::DesktopLibraryHome,
         Self::DesktopAtmosphereLibrary,
         Self::DesktopAssistedCuration,
@@ -250,6 +262,10 @@ impl PlayerScenario {
         match self {
             Self::FirstRunAuth => "FirstRunAuth",
             Self::UserSelection => "UserSelection",
+            Self::SignIn => "SignIn",
+            Self::PinEntry => "PinEntry",
+            Self::NoServer => "NoServer",
+            Self::ServerGone => "ServerGone",
             Self::DesktopAtmosphereLibrary => "DesktopAtmosphereLibrary",
             Self::DesktopLibraryHome => "DesktopLibraryHome",
             Self::DesktopAssistedCuration => "DesktopAssistedCuration",
@@ -331,6 +347,10 @@ impl PlayerScenario {
             Self::UserSelection => {
                 "User picker populated with deterministic admin and guest users"
             }
+            Self::SignIn => "Sign-in by name on a server that answers",
+            Self::PinEntry => "Sign-in with a PIN that is half typed",
+            Self::NoServer => "First start, before a server is chosen",
+            Self::ServerGone => "Sign-in while the server does not answer",
             Self::DesktopAtmosphereLibrary => {
                 "Real curated local artwork, production posters and native atmosphere materials"
             }
@@ -558,6 +578,20 @@ impl PlayerScenario {
         match self {
             Self::FirstRunAuth => first_run_state(config),
             Self::UserSelection => user_selection_state(config),
+            Self::SignIn => sign_in_state(config),
+            Self::PinEntry => pin_entry_state(config),
+            Self::NoServer => {
+                let mut state = scenario_base_state(config, false);
+                bootstrap::reset_to_first_run(&mut state);
+                crate::connection::testing::no_server(&mut state);
+                state
+            }
+            Self::ServerGone => {
+                let mut state = scenario_base_state(config, false);
+                bootstrap::reset_to_first_run(&mut state);
+                crate::connection::testing::unreachable(&mut state);
+                state
+            }
             Self::DesktopAtmosphereLibrary => atmosphere::state(config),
             Self::DesktopLibraryHome => desktop_library_home_state(config),
             Self::DesktopAssistedCuration => assisted_curation_state(config),
@@ -739,12 +773,9 @@ fn first_run_state(config: &AppConfig) -> State {
         claim_loading: false,
         pin: SecureCredential::from(""),
         confirm_pin: SecureCredential::from(""),
-        pin_entry_target: PinEntryTarget::Pin,
         error: None,
         loading: false,
         setup_token_required: true,
-        transition_direction: TransitionDirection::None,
-        transition_progress: 0.0,
     };
     state.loading = false;
 
@@ -761,6 +792,41 @@ fn user_selection_state(config: &AppConfig) -> State {
     };
     state.loading = false;
 
+    state
+}
+
+fn sign_in_state(config: &AppConfig) -> State {
+    let mut state = scenario_base_state(config, false);
+    bootstrap::reset_to_first_run(&mut state);
+    crate::connection::testing::signed_out(&mut state);
+    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: String::new(),
+        password: SecureCredential::from(""),
+        show_password: false,
+        remember_device: true,
+        error: None,
+        loading: false,
+    };
+    state.loading = false;
+    state
+}
+
+fn pin_entry_state(config: &AppConfig) -> State {
+    let mut state = sign_in_state(config);
+    state.domains.auth.state.auth_flow =
+        AuthenticationFlow::EnteringCredentials {
+            user: sample_user("demo_admin"),
+            input_type: CredentialType::Pin {
+                min_length: 4,
+                max_length: 8,
+            },
+            input: SecureCredential::from("25"),
+            show_password: false,
+            remember_device: true,
+            error: None,
+            attempts_remaining: Some(2),
+            loading: false,
+        };
     state
 }
 

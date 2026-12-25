@@ -81,8 +81,6 @@ pub enum Ring {
     Around,
     /// As the control itself wants it.
     Outline(FocusOutline),
-    /// Not at all, while a menu that the control opened shows its own place.
-    Hidden,
 }
 
 /// An action with another ring than the usual one.
@@ -428,7 +426,6 @@ impl<Message: Clone + 'static>
             Ring::Outline(outline) => {
                 outline.draw(renderer, bounds, self.scale)
             }
-            Ring::Hidden => {}
         }
     }
     fn mouse_interaction(

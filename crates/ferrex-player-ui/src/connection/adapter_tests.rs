@@ -82,6 +82,8 @@ struct Script {
     refreshes: usize,
     /// A refresh is refused with 401.
     refuse_refresh: bool,
+    /// The setup status says that the server needs its first account.
+    needs_setup: bool,
     hold_identity:
         Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
     /// The next refresh answer's body is held until the test releases it.
@@ -98,6 +100,15 @@ struct Script {
     /// Each request's method, path and bearer, and its arrival on the boot
     /// clock.
     arrivals: Vec<Arrival>,
+}
+
+impl Script {
+    /// The server starts from nothing: it knows nobody any more.
+    fn lose_the_accounts(&mut self) {
+        self.token = "nobody".into();
+        self.refuse_refresh = true;
+        self.needs_setup = true;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +133,12 @@ fn answer(script: &Mutex<Script>, request: &Request) -> Reply {
     }
     let bearer = format!("Bearer {}", script.token);
     match path.as_str() {
-        v1::setup::STATUS => Reply::data(serde_json::json!({})),
+        v1::setup::STATUS => Reply::data(
+            serde_json::json!({ "needs_setup": script.needs_setup }),
+        ),
+        v1::setup::CLAIM_START if !script.needs_setup => {
+            Reply::error(410, "Setup has already been completed")
+        }
         v1::auth::REFRESH if script.refuse_refresh => {
             Reply::error(401, "refresh refused")
         }
@@ -347,6 +363,29 @@ impl Host {
                 self.state.connection.state()
             );
             self.turn().await;
+        }
+    }
+
+    /// Run as [`Self::until`] does, with the login flow's own messages,
+    /// until that flow is where `done` wants it.
+    async fn until_flow(
+        &mut self,
+        what: &str,
+        done: impl Fn(&AuthenticationFlow) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done(&self.state.domains.auth.state.auth_flow) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{what}: still {:?}",
+                self.state.domains.auth.state.auth_flow
+            );
+            self.turn().await;
+            for message in std::mem::take(&mut self.others) {
+                if matches!(message, DomainMessage::Auth(_)) {
+                    self.send(message);
+                }
+            }
         }
     }
 
@@ -839,6 +878,157 @@ async fn choosing_another_server_keeps_the_login_saved_for_it() {
     host.pump(Duration::from_millis(300)).await;
     let auth = host.state.domains.auth.state.auth_service.clone();
     assert!(auth.load_from_keychain().await.unwrap().is_some());
+}
+
+/// A server without any account refuses everybody. Whatever ended the
+/// session, the setup follows, as it does at the next start, and not a form
+/// for a password that nobody has.
+#[tokio::test]
+async fn a_server_that_lost_its_accounts_leads_to_the_setup() {
+    let setup = |flow: &AuthenticationFlow| {
+        matches!(flow, AuthenticationFlow::FirstRunSetup { .. })
+    };
+    // Its token is refused while somebody uses the app.
+    let mut host = Host::ready(|_| {}).await;
+    host.script().lose_the_accounts();
+    drop(host.outside());
+    host.until_flow("a refused session", setup).await;
+
+    // Somebody signs out of it.
+    let mut host = Host::ready(|_| {}).await;
+    host.script().lose_the_accounts();
+    host.send(DomainMessage::Auth(AuthMessage::Logout));
+    host.until_flow("signing out", setup).await;
+
+    // It happens while the form for the password is open.
+    let mut host = Host::ready(|_| {}).await;
+    host.send(DomainMessage::Auth(AuthMessage::Logout));
+    host.until_flow("signed out", |flow| {
+        matches!(flow, AuthenticationFlow::PreAuthLogin { .. })
+    })
+    .await;
+    // What signing out asked is answered by then.
+    host.pump(Duration::from_millis(200)).await;
+    host.script().lose_the_accounts();
+    host.send(DomainMessage::Auth(AuthMessage::AuthResult(Err(
+        "Wrong user name or password.".into(),
+    ))));
+    host.until_flow("a refused password", setup).await;
+
+    // Whoever is signed in has an account, although the status was read
+    // before the first one was made.
+    let host = Host::ready(|script| script.needs_setup = true).await;
+    let status = host.state.connection.setup_status();
+    assert!(status.is_some_and(|status| !status.needs_setup));
+}
+
+/// The other way round: the setup is open here while somebody finishes it
+/// elsewhere, such as in a browser. Whichever step the server then refuses,
+/// the form for signing in follows and says why.
+#[tokio::test]
+async fn a_setup_that_was_finished_elsewhere_leads_to_the_sign_in() {
+    let wrong = || {
+        let result = Err("Wrong user name or password.".into());
+        DomainMessage::Auth(AuthMessage::AuthResult(result))
+    };
+    let setup = |flow: &AuthenticationFlow| {
+        matches!(flow, AuthenticationFlow::FirstRunSetup { .. })
+    };
+    let mut host = Host::ready(|_| {}).await;
+    host.send(DomainMessage::Auth(AuthMessage::Logout));
+    host.until_flow("signed out", |flow| {
+        matches!(flow, AuthenticationFlow::PreAuthLogin { .. })
+    })
+    .await;
+    host.pump(Duration::from_millis(200)).await;
+    let refused = Err("Setup has already been completed".into());
+    for step in [
+        AuthMessage::StartSetupClaim,
+        AuthMessage::ClaimConfirmed(refused),
+        AuthMessage::SetupError("Admin user already exists.".into()),
+    ] {
+        host.script().lose_the_accounts();
+        host.send(wrong());
+        host.until_flow("no account", setup).await;
+        host.script().needs_setup = false;
+        host.send(DomainMessage::Auth(step));
+        host.until_flow("an account made elsewhere", |flow| {
+            matches!(
+                flow,
+                AuthenticationFlow::PreAuthLogin { error: Some(words), .. }
+                    if words.contains("already has an account")
+            )
+        })
+        .await;
+    }
+
+    // A step that is refused for another reason leaves the setup open.
+    host.script().needs_setup = true;
+    host.send(wrong());
+    host.until_flow("no account", setup).await;
+    let code = AuthMessage::SetupError("This is not the setup code".into());
+    host.send(DomainMessage::Auth(code));
+    host.pump(Duration::from_millis(200)).await;
+    assert!(matches!(
+        &host.state.domains.auth.state.auth_flow,
+        AuthenticationFlow::FirstRunSetup { error: Some(words), .. }
+            if words.contains("setup code")
+    ));
+}
+
+/// The remote of a television cannot take any step of the setup, so no
+/// refusal tells that somebody finished it elsewhere. The app asks from time
+/// to time while the setup is open, but not while the setup waits for an
+/// answer: the account can be the one that it just made.
+#[tokio::test]
+async fn a_setup_that_waits_hears_of_an_account_that_was_made_elsewhere() {
+    let asks = |host: &Host| {
+        let asked = setup_elsewhere(&host.state);
+        iced::advanced::subscription::into_recipes(asked).len()
+    };
+    let sends = |host: &mut Host, sent: bool| {
+        let AuthenticationFlow::FirstRunSetup { loading, .. } =
+            &mut host.state.domains.auth.state.auth_flow
+        else {
+            panic!("the setup is open");
+        };
+        *loading = sent;
+    };
+    let mut host = Host::ready(|_| {}).await;
+    assert_eq!(asks(&host), 0, "somebody is signed in");
+    host.script().lose_the_accounts();
+    host.send(DomainMessage::Auth(AuthMessage::Logout));
+    host.until_flow("no account", |flow| {
+        matches!(flow, AuthenticationFlow::FirstRunSetup { .. })
+    })
+    .await;
+    assert_eq!(asks(&host), 1);
+    let asked = first_account(
+        host.state.api_service.clone(),
+        Duration::from_millis(20),
+    );
+    host.running
+        .push(asked.map(iced_runtime::Action::Output).boxed());
+
+    // As long as there is none, the setup stays open.
+    host.pump(Duration::from_millis(200)).await;
+    assert_eq!(asks(&host), 1);
+
+    // The setup's own request made the account and is not answered yet.
+    sends(&mut host, true);
+    assert_eq!(asks(&host), 0);
+    host.script().needs_setup = false;
+    host.pump(Duration::from_millis(200)).await;
+    sends(&mut host, false);
+    host.until_flow("an account made elsewhere", |flow| {
+        matches!(
+            flow,
+            AuthenticationFlow::PreAuthLogin { error: Some(words), .. }
+                if words.contains("already has an account")
+        )
+    })
+    .await;
+    assert_eq!(asks(&host), 0, "there is something to sign in to");
 }
 
 /// C8: the network returns during the backoff (the network monitor

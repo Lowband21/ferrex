@@ -400,8 +400,8 @@ mod tests {
             let size = Size::new(w as f32, h as f32);
             state.window_size = size;
             for (name, view) in [
-                ("access", super::super::auth::view_connecting(&state)),
-                ("profiles", super::super::auth::view_loading_users(&state)),
+                ("access", super::super::auth::connecting(&state)),
+                ("profiles", super::super::auth::loading_people(&state)),
                 ("home", page_view(&state, Page::Home)),
                 ("wide", page_view(&state, Page::Browse(ViewMode::Wide))),
                 (
