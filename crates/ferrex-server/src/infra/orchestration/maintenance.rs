@@ -286,6 +286,22 @@ impl MaintenanceScheduler {
                 continue;
             }
 
+            if !plan.abandoned_folders.is_empty()
+                && let Err(err) = self
+                    .orchestrator
+                    .forget_folders(
+                        maintenance_library.id,
+                        plan.abandoned_folders.clone(),
+                    )
+                    .await
+            {
+                warn!(
+                    library = %maintenance_library.id,
+                    error = %err,
+                    "failed to forget folders that left their library"
+                );
+            }
+
             if plan.root_discovery_truncated {
                 self.orchestrator.record_root_discovery_truncation(
                     plan.deferred_root_entries,

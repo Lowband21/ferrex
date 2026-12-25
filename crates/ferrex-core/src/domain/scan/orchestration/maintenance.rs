@@ -119,6 +119,9 @@ pub struct MaintenancePlan {
     pub root_discovery_truncated: bool,
     /// Number of eligible root folders deferred to a later planning pass.
     pub deferred_root_entries: usize,
+    /// Folders that were scanned once and are in no folder of the library any
+    /// more. What is remembered about them can go.
+    pub abandoned_folders: Vec<String>,
     pub errors: Vec<PlanningError>,
 }
 
@@ -133,6 +136,7 @@ impl MaintenancePlan {
             skipped_root_entries: 0,
             root_discovery_truncated: false,
             deferred_root_entries: 0,
+            abandoned_folders: Vec::new(),
             errors: Vec::new(),
         }
     }
@@ -218,6 +222,7 @@ pub async fn plan_maintenance_sweep_from_summaries(
     plan.skipped_root_entries += root_discovery.skipped_entries;
     plan.root_discovery_truncated = root_discovery.truncated;
     plan.deferred_root_entries = root_discovery.deferred_entries;
+    let roots_are_there = root_discovery.errors.is_empty();
     plan.errors.extend(root_discovery.errors);
 
     for folder_path_norm in root_discovery.folders {
@@ -250,6 +255,28 @@ pub async fn plan_maintenance_sweep_from_summaries(
         .cloned()
         .collect();
     stale.sort_by_key(|cursor| cursor.last_scan_at);
+
+    let roots: Vec<PathBuf> = input
+        .library
+        .paths
+        .iter()
+        .map(|root| {
+            normalize_path(root).map_or_else(|_| root.clone(), PathBuf::from)
+        })
+        .collect();
+    let (stale, outside): (Vec<_>, Vec<_>) =
+        stale.into_iter().partition(|cursor| {
+            let folder = Path::new(&cursor.folder_path_norm);
+            roots.iter().any(|root| folder.starts_with(root))
+        });
+    // A root can be a link, and cursors name the place it leads to. While its
+    // disk is away that place is unknown, which is no reason to forget it.
+    if roots_are_there {
+        plan.abandoned_folders = outside
+            .into_iter()
+            .map(|cursor| cursor.folder_path_norm)
+            .collect();
+    }
     plan.stale_cursor_count = stale.len();
 
     if plan.requests.len() < input.limits.max_jobs_per_library {
@@ -871,5 +898,41 @@ mod tests {
             panic!("expected folder scan")
         };
         assert!(job.context.folder_path_norm().ends_with("Stale Movie"));
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_left_the_library_is_forgotten_and_fails_no_sweep() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("films");
+        std::fs::create_dir(&root).expect("library dir");
+        let library = test_library(root.clone(), None, false);
+        let elsewhere = "/synthetic/elsewhere/Film".to_string();
+        let now = Utc::now();
+        let cursors = [MaintenanceCursorSummary {
+            folder_path_norm: elsewhere.clone(),
+            last_scan_at: now - Duration::days(1),
+        }];
+        let plan = async || {
+            plan_maintenance_sweep_from_summaries(
+                MaintenanceSweepPlanningInput {
+                    library: &library,
+                    cursor_summaries: &cursors,
+                    limits: MaintenancePlanningLimits::new(16, 16),
+                    now,
+                },
+            )
+            .await
+            .expect("plan")
+        };
+
+        let with_root = plan().await;
+        assert!(with_root.requests.is_empty());
+        assert!(!with_root.has_errors());
+        assert_eq!(with_root.abandoned_folders, vec![elsewhere]);
+
+        std::fs::remove_dir(&root).expect("library dir");
+        let without_root = plan().await;
+        assert_eq!(without_root.errors.len(), 1, "only the root itself");
+        assert!(without_root.abandoned_folders.is_empty());
     }
 }

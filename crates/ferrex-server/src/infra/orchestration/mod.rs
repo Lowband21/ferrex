@@ -55,6 +55,7 @@ use ferrex_core::domain::scan::orchestration::{
         InProcJobEventBus, LibraryActorHandle, LibraryCommandExecutor,
         OrchestratorRuntime, OrchestratorRuntimeBuilder,
     },
+    scan_cursor::ScanCursorRepository,
     scan_run::ScanRunOutcome,
     series::{
         DefaultSeriesResolver, SeriesMetadataProvider, SeriesResolverPort,
@@ -377,6 +378,18 @@ impl ScanOrchestrator {
             .forget_removed_jobs(library_id, correlation_id, &removed)
             .await;
         Ok(true)
+    }
+
+    /// Drop what is remembered about folders that left their library.
+    async fn forget_folders(
+        &self,
+        library_id: LibraryId,
+        folders: Vec<String>,
+    ) -> Result<()> {
+        self.cursors
+            .delete_by_path_prefixes(library_id, folders)
+            .await?;
+        Ok(())
     }
 
     /// Count the ready work again after a library was paused or goes on.
