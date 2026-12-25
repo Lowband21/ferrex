@@ -4,7 +4,10 @@ use axum::http::StatusCode;
 use axum_test::TestServer;
 use ferrex_core::api::routes::utils as route_utils;
 use ferrex_core::api::routes::v1;
-use ferrex_server::infra::startup::NoopStartupHooks;
+use ferrex_server::{
+    handlers::users::{CreateUserParams, UserService},
+    infra::{app_state::AppState, startup::NoopStartupHooks},
+};
 use serde_json::json;
 use sqlx::PgPool;
 use std::net::SocketAddr;
@@ -21,6 +24,35 @@ fn extract_token_field<'a>(body: &'a serde_json::Value, key: &str) -> &'a str {
     body["data"][key]
         .as_str()
         .unwrap_or_else(|| panic!("{} missing", key))
+}
+
+/// Creates an account and signs in: its id, access token and refresh token.
+async fn account(
+    server: &TestServer,
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> Result<(Uuid, String, String)> {
+    let user = UserService::new(state)
+        .create_user(CreateUserParams {
+            username: username.into(),
+            display_name: username.into(),
+            password: password.into(),
+            is_active: true,
+            ..Default::default()
+        })
+        .await?;
+    let login = server
+        .post(v1::auth::LOGIN)
+        .json(&json!({ "username": username, "password": password }))
+        .await;
+    login.assert_status_ok();
+    let body: serde_json::Value = login.json();
+    Ok((
+        user.id,
+        extract_token_field(&body, "access_token").to_string(),
+        extract_token_field(&body, "refresh_token").to_string(),
+    ))
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -41,22 +73,8 @@ async fn user_password_change_revokes_tokens(pool: PgPool) -> Result<()> {
 
     let username = "user_change";
     let initial_password = "Password#123";
-    let response = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": "Change Tester",
-            "password": initial_password
-        }))
-        .await;
-    response.assert_status_ok();
-    let body: serde_json::Value = response.json();
-    let access_token = extract_token_field(&body, "access_token").to_string();
-    let refresh_token = extract_token_field(&body, "refresh_token").to_string();
-    let _user_id = body["data"]["user_id"]
-        .as_str()
-        .expect("user_id present")
-        .to_string();
+    let (_, access_token, refresh_token) =
+        account(&server, &state, username, initial_password).await?;
     let new_password = "NewPassword#456";
     let update = server
         .put(v1::users::CHANGE_PASSWORD)
@@ -121,21 +139,8 @@ async fn admin_password_reset_revokes_user_tokens(pool: PgPool) -> Result<()> {
 
     let admin_username = "admin_reset";
     let admin_password = "AdminPass#123";
-    let admin_register = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": admin_username,
-            "display_name": "Admin",
-            "password": admin_password
-        }))
-        .await;
-    admin_register.assert_status_ok();
-    let admin_body: serde_json::Value = admin_register.json();
-    let admin_access =
-        extract_token_field(&admin_body, "access_token").to_string();
-    let admin_user_id =
-        admin_body["data"]["user_id"].as_str().unwrap().to_string();
-    let admin_uuid = Uuid::parse_str(&admin_user_id)?;
+    let (admin_uuid, admin_access, _) =
+        account(&server, &state, admin_username, admin_password).await?;
     let admin_role_id =
         Uuid::parse_str("00000000-0000-0000-0000-000000000001")?;
     state
@@ -146,25 +151,14 @@ async fn admin_password_reset_revokes_user_tokens(pool: PgPool) -> Result<()> {
 
     let member_username = "member_reset";
     let member_password = "MemberPass#123";
-    let member_register = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": member_username,
-            "display_name": "Member",
-            "password": member_password
-        }))
-        .await;
-    member_register.assert_status_ok();
-    let member_body: serde_json::Value = member_register.json();
-    let member_access =
-        extract_token_field(&member_body, "access_token").to_string();
-    let member_refresh =
-        extract_token_field(&member_body, "refresh_token").to_string();
-    let member_user_id =
-        member_body["data"]["user_id"].as_str().unwrap().to_string();
+    let (member_id, member_access, member_refresh) =
+        account(&server, &state, member_username, member_password).await?;
 
-    let reset_path =
-        route_utils::replace_param(v1::users::ITEM, "{id}", &member_user_id);
+    let reset_path = route_utils::replace_param(
+        v1::users::ITEM,
+        "{id}",
+        member_id.to_string(),
+    );
     let reset_password = "ResetMember#456";
     let reset = server
         .put(&reset_path)
