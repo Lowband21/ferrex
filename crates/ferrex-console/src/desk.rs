@@ -384,6 +384,7 @@ impl Desk {
             Page::Libraries => needs("folder:"),
             Page::Metadata => needs("metadata:"),
             Page::Backups => needs("backup:"),
+            Page::Playback => needs("conversion:"),
             Page::AllSettings => needs("settings:"),
             _ => false,
         };
@@ -482,6 +483,7 @@ impl Desk {
                 requests
             }
             health::Remedy::OpenLibrary { .. } => self.open(Page::Libraries),
+            health::Remedy::OpenPlayback => self.open(Page::Playback),
             health::Remedy::LookAgain => {
                 self.post("look again", health::LOOK_AGAIN, None)
             }

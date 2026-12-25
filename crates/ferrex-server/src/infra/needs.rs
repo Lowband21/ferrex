@@ -120,6 +120,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         needs.report("folder", library_folders(&state, &needs).await);
         needs.report("room", room(&state));
         needs.report("backup", backups(&state));
+        needs.report("conversion", conversions(&state));
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,
@@ -156,6 +157,40 @@ fn backups(state: &AppState) -> Vec<Found> {
         }),
     });
     failed.into_iter().collect()
+}
+
+/// Films that broke while they were converted. Several of them usually have
+/// one cause, so they are told together.
+fn conversions(state: &AppState) -> Vec<Found> {
+    let mut broken = state.playbacks().broken();
+    let count = broken.len();
+    let Some(last) = broken.pop() else {
+        return Vec::new();
+    };
+    let title = match count {
+        1 => "A film could not be converted".into(),
+        _ => format!("{count} films could not be converted"),
+    };
+    let film = if last.title.is_empty() {
+        "It"
+    } else {
+        &last.title
+    };
+    let who = match last.user.as_str() {
+        "" => String::new(),
+        user => format!(" for {user}"),
+    };
+    vec![Found {
+        key: "conversion:broken".into(),
+        weight: Weight::Attention,
+        title,
+        detail: format!(
+            "{film} stopped{who}. {}. If other films stop as well, test the \
+             hardware.",
+            last.why.trim_end_matches('.')
+        ),
+        remedy: Some(Remedy::OpenPlayback),
+    }]
 }
 
 /// What the metadata provider said about the key, and when.

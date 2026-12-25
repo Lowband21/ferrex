@@ -6,7 +6,7 @@ use super::{
     documents::Documents,
     inspector::{Inspector, InspectorError},
 };
-use chrono::{Duration as Interval, Utc};
+use chrono::{DateTime, Duration as Interval, Utc};
 use ferrex_core::{
     api::types::playback::{
         ConversionLimits, PlaybackActivity, PlaybackCoverage, Watching,
@@ -91,6 +91,21 @@ pub struct Playbacks {
     /// A player asks for picture and sound at once. The first of them brings
     /// a stream back after a restart, and the other waits for it.
     restoring: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    /// Films whose conversion broke, by their file.
+    broken: Mutex<BTreeMap<Uuid, Broken>>,
+}
+
+/// A film that stopped because it could not be converted.
+#[derive(Debug, Clone)]
+pub struct Broken {
+    playback: Uuid,
+    at: DateTime<Utc>,
+    pub file: Uuid,
+    pub title: String,
+    /// Who watched it.
+    pub user: String,
+    /// What the converter said.
+    pub why: String,
 }
 
 /// A converted stream with someone watching.
@@ -227,6 +242,7 @@ impl Playbacks {
             originals: Mutex::default(),
             stopped: Mutex::default(),
             restoring: Mutex::default(),
+            broken: Mutex::default(),
         }
     }
 
@@ -494,18 +510,62 @@ impl Playbacks {
         }
         *lock(&live.used) = Instant::now();
         *lock(&live.unplayed) = None;
-        let asset = live
-            .session
-            .asset(name, &|name| Relative(id).asset(name))
-            .await
-            .map_err(|error| match error {
-                TrackError::NoSuchPiece => AssetError::NotFound,
-                error => AssetError::Failed(error),
-            })?;
+        let address = |name: &str| Relative(id).asset(name);
+        let asset = match live.session.asset(name, &address).await {
+            Ok(asset) => asset,
+            Err(TrackError::NoSuchPiece) => return Err(AssetError::NotFound),
+            Err(error) => {
+                self.note_failure(id, live.viewer, &error).await;
+                return Err(AssetError::Failed(error));
+            }
+        };
         if matches!(asset, Asset::Head(_)) {
             self.save(id, &live).await;
+            // Another try works, so nobody has to look at it.
+            lock(&self.broken)
+                .retain(|file, one| *file != media || one.playback == id);
         }
         Ok(asset)
+    }
+
+    /// Remembers a film that broke, for whoever looks after the server.
+    async fn note_failure(&self, id: Uuid, viewer: Viewer, error: &TrackError) {
+        let theirs = matches!(
+            error,
+            // The player went on, or gets a smaller picture instead.
+            TrackError::Abandoned
+                | TrackError::TooSlow
+                | TrackError::NoSuchPiece
+        );
+        let file = viewer.media_file_id;
+        let known = lock(&self.broken).get(&file).map(|one| one.playback);
+        if theirs || known == Some(id) {
+            return;
+        }
+        tracing::warn!(playback = %id, %error, "a film cannot be converted");
+        let watched = self.store.watched(&[(viewer, Some(id))], None).await;
+        let watched = watched.ok().and_then(|mut all| all.pop());
+        let (title, user) = watched
+            .map_or_else(Default::default, |(_, one)| (one.title, one.user));
+        let broken = Broken {
+            playback: id,
+            at: Utc::now(),
+            file,
+            title,
+            user,
+            why: error.to_string(),
+        };
+        lock(&self.broken).insert(file, broken);
+    }
+
+    /// Films that broke in the last day and were not converted since, the
+    /// latest last.
+    pub fn broken(&self) -> Vec<Broken> {
+        let mut broken = lock(&self.broken);
+        broken.retain(|_, one| one.at > Utc::now() - KEEP_FOR);
+        let mut all: Vec<_> = broken.values().cloned().collect();
+        all.sort_by_key(|one| one.at);
+        all
     }
 
     async fn live(&self, id: Uuid) -> Result<Option<Arc<Live>>, MediaError> {

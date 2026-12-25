@@ -669,3 +669,45 @@ async fn an_administrator_ends_what_someone_watches(
     assert_eq!(watching("other").await, None);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_film_that_breaks_is_told_until_it_works_again(
+    pool: PgPool,
+) -> Result<()> {
+    let films = tempfile::tempdir()?;
+    let path = films.path().join("film.mkv");
+    film(&path);
+    let media = add_film(&pool, &path).await;
+    let server = server(&pool).await?;
+    let viewer = server.login("viewer").await?;
+    let request = television("aac", true);
+    let heads = async |playback: Playback| {
+        let main = playback.stream.unwrap();
+        let playlist = server.get(&viewer, media, &main).await;
+        playlist.assert_status_ok();
+        let track = addresses(&playlist.text()).remove(1);
+        let parts = server.get(&viewer, media, &track).await;
+        parts.assert_status_ok();
+        let head = addresses(&parts.text()).remove(0);
+        server.get(&viewer, media, &head).await
+    };
+
+    // The share with the film goes while somebody is about to watch it.
+    let playback = opened(&server.open(&viewer, media, &request).await);
+    let away = films.path().join("away.mkv");
+    std::fs::rename(&path, &away)?;
+    let failed = heads(playback).await;
+    assert!(failed.status_code().is_server_error(), "{}", failed.text());
+    let broken = server.state.playbacks().broken();
+    let [one] = broken.as_slice() else {
+        panic!("{broken:?}")
+    };
+    assert_eq!((one.file, one.user.as_str()), (media, "viewer"));
+    assert!(!one.why.is_empty());
+
+    std::fs::rename(&away, &path)?;
+    let playback = opened(&server.open(&viewer, media, &request).await);
+    heads(playback).await.assert_status_ok();
+    assert!(server.state.playbacks().broken().is_empty());
+    Ok(())
+}

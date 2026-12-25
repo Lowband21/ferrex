@@ -67,6 +67,8 @@ pub enum Remedy {
         /// Its number.
         id: String,
     },
+    /// Show what films are converted with.
+    OpenPlayback,
     /// Look again, once someone did something about it.
     LookAgain,
     /// Something a newer server knows.
@@ -123,6 +125,7 @@ impl Remedy {
         Some(match self {
             Self::OpenSetting { .. } => "Open setting",
             Self::OpenLibrary { .. } => "Open library",
+            Self::OpenPlayback => "Open playback",
             Self::LookAgain => "Check again",
             Self::Unknown => return None,
         })
