@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.server_changes (\n                actor_id, actor_name, address, device, action, target_kind,\n                target_id, target_name, summary, before, after, library_ids,\n                private, operation_id\n            )\n            VALUES (\n                $1,\n                COALESCE(\n                    (SELECT username::text FROM ferrex.users WHERE id = $1),\n                    $14\n                ),\n                $2,\n                COALESCE(\n                    (SELECT device_name FROM ferrex.auth_device_sessions\n                     WHERE id = $3),\n                    $4\n                ),\n                $5, $6, $7, $8, $9, $10, $11, $12,\n                EXISTS (\n                    SELECT 1 FROM ferrex.libraries\n                    WHERE id = ANY($12) AND private_owner_id IS NOT NULL\n                ),\n                $13\n            )\n            ON CONFLICT (action, operation_id) WHERE operation_id IS NOT NULL\n                DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Inet",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "UuidArray",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70766575aacab2888771cf47e20575c147356c5347b473fd89411ede1e1eda1a"
+}

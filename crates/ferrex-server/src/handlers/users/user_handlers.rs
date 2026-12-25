@@ -5,6 +5,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::{
             AuthenticationError, PasswordChangeActor, PasswordChangeRequest,
@@ -154,17 +155,25 @@ pub async fn get_user_handler(
 pub async fn update_current_user_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<UserUpdateRequest>,
 ) -> AppResult<Json<User>> {
     let id = user.id;
-    update_user_handler(State(state), Extension(user), Path(id), Json(request))
-        .await
+    update_user_handler(
+        State(state),
+        Extension(user),
+        Extension(author),
+        Path(id),
+        Json(request),
+    )
+    .await
 }
 
 /// Update user profile
 pub async fn update_user_handler(
     State(state): State<AppState>,
     Extension(current_user): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(user_id): Path<Uuid>,
     Json(request): Json<UserUpdateRequest>,
 ) -> AppResult<Json<User>> {
@@ -207,7 +216,7 @@ pub async fn update_user_handler(
             context: None,
         });
 
-    let user_service = UserService::new(&state);
+    let user_service = UserService::new(&state).by(author);
     let updated_user = user_service
         .update_user(
             user_id,
@@ -257,9 +266,11 @@ pub struct ChangePasswordRequest {
 pub async fn change_password_handler(
     State(state): State<AppState>,
     Extension(current_user): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<ChangePasswordRequest>,
 ) -> AppResult<StatusCode> {
     UserService::new(&state)
+        .by(author)
         .update_user(
             current_user.id,
             UpdateUserParams {

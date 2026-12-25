@@ -5,6 +5,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::{ApiResponse, users_admin::AdminUserInfo},
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::AuthenticationError,
         user::{self, User},
@@ -118,6 +119,7 @@ pub async fn list_all_users(
 pub async fn assign_user_roles(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Path(user_id): Path<Uuid>,
     Json(request): Json<AssignRolesRequest>,
 ) -> AppResult<Json<ApiResponse<()>>> {
@@ -136,6 +138,7 @@ pub async fn assign_user_roles(
         State(handler_state),
         Path(user_id),
         Extension(admin.clone()),
+        Extension(author),
         Json(request.role_ids),
     )
     .await?;

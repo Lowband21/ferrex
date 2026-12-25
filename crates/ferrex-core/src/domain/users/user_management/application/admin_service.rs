@@ -13,6 +13,7 @@ use std::cmp;
 use std::sync::Arc;
 
 use chrono::Utc;
+use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -20,6 +21,7 @@ use crate::database::repository_ports::{
     rbac::RbacRepository, security_settings::SecuritySettingsRepository,
     users::UsersRepository,
 };
+use crate::domain::server_changes::{Author, Change, Target};
 use crate::domain::users::auth::policy::{
     PasswordPolicy, PasswordPolicyCheck, PasswordPolicyRule,
 };
@@ -39,6 +41,7 @@ pub struct UserAdministrationService {
     crypto: Arc<AuthCrypto>,
     auth: Arc<AuthenticationService>,
     pool: sqlx::PgPool,
+    author: Author,
 }
 
 impl std::fmt::Debug for UserAdministrationService {
@@ -67,7 +70,14 @@ impl UserAdministrationService {
             crypto,
             auth,
             pool,
+            author: Author::default(),
         }
+    }
+
+    /// Where the changes come from. Each command names the account itself.
+    pub fn by(mut self, author: Author) -> Self {
+        self.author = author;
+        self
     }
 
     // All account writers take the same role-row lock before the target user
@@ -120,10 +130,39 @@ impl UserAdministrationService {
         &self,
         command: CreateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        let actor = command.created_by;
+        let author = self.author.with_account(command.created_by);
         let (service, tx) = self.begin_operation(None).await?;
         let record = service.create_user_inner(command).await?;
-        Self::audit(&tx, actor, record.user.id, "create").await?;
+        let change = Change::new(
+            "user.create",
+            Target::user(record.user.id, &record.user.username),
+            format!("Created the account {}", record.user.username),
+        )
+        .after(account(&record.user, &record.roles));
+        Self::record(&tx, &author, change).await?;
+        Self::commit(tx).await?;
+        Ok(record)
+    }
+
+    /// Creates the first account. Nobody can sign in before it exists, so the
+    /// record of changes names the new account itself.
+    pub async fn set_up(
+        &self,
+        command: CreateUserCommand,
+    ) -> Result<UserAdminRecord, UserAdminError> {
+        let (service, tx) = self.begin_operation(None).await?;
+        let record = service.create_user_inner(command).await?;
+        let author = self.author.with_account(Some(record.user.id));
+        let change = Change::new(
+            "server.setup",
+            Target::user(record.user.id, &record.user.username),
+            format!(
+                "Set up the server and created the account {}",
+                record.user.username
+            ),
+        )
+        .after(account(&record.user, &record.roles));
+        Self::record(&tx, &author, change).await?;
         Self::commit(tx).await?;
         Ok(record)
     }
@@ -133,16 +172,17 @@ impl UserAdministrationService {
         user_id: Uuid,
         command: UpdateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        let actor = command.updated_by;
+        let author = self.author.with_account(Some(command.updated_by));
         let deactivating = command.is_active == Some(false);
         let (service, tx) = self.begin_operation(Some(user_id)).await?;
-        let record = service.update_user_inner(user_id, command).await?;
+        let (record, change) =
+            service.update_user_inner(user_id, command).await?;
         if deactivating {
             let mut guard = tx.lock().await;
             crate::database::repositories::channels::PostgresChannelRepository::new(self.pool.clone())
                 .release_user_in_transaction(guard.as_mut().expect("active account transaction").transaction_mut(), user_id).await?;
         }
-        Self::audit(&tx, Some(actor), user_id, "update").await?;
+        Self::record(&tx, &author, change).await?;
         Self::commit(tx).await?;
         Ok(record)
     }
@@ -189,30 +229,15 @@ impl UserAdministrationService {
         Ok(())
     }
 
-    async fn audit(
+    async fn record(
         tx: &AuthTransaction,
-        actor: Option<Uuid>,
-        user_id: Uuid,
-        action: &str,
+        author: &Author,
+        change: impl Into<Option<Change>>,
     ) -> Result<(), UserAdminError> {
         let mut guard = tx.lock().await;
         let connection =
             &mut **guard.as_mut().expect("active account transaction");
-        // Only operation identity enters audit records, never credentials.
-        if let Some(actor) = actor {
-            sqlx::query!("INSERT INTO admin_actions (admin_id, action_type, target_type, target_id) VALUES ($1, $2, 'user', $3)",
-                actor, format!("user.{action}"), user_id)
-                .execute(&mut *connection).await.map_err(MediaError::from)?;
-        }
-        let event = match action {
-            "create" => "user_created",
-            "delete" => "user_deleted",
-            _ => "user_updated",
-        };
-        sqlx::query!("INSERT INTO security_audit_log (user_id, event_type, severity, event_data, success) VALUES ($1, $2, 'info', $3, true)",
-            if action == "delete" { None } else { Some(user_id) },
-            event, serde_json::json!({ "actor_id": actor, "target_user_id": user_id }))
-            .execute(&mut *connection).await.map_err(MediaError::from)?;
+        author.record(connection, change).await?;
         Ok(())
     }
 
@@ -375,7 +400,7 @@ impl UserAdministrationService {
         &self,
         user_id: Uuid,
         command: UpdateUserCommand,
-    ) -> Result<UserAdminRecord, UserAdminError> {
+    ) -> Result<(UserAdminRecord, Option<Change>), UserAdminError> {
         let mut user = self
             .users
             .get_user_by_id(user_id)
@@ -385,6 +410,7 @@ impl UserAdministrationService {
 
         let current_permissions =
             self.rbac.get_user_permissions(user_id).await?;
+        let mut before = account(&user, &current_permissions.roles);
         let desired_roles = if let Some(ids) = &command.role_ids {
             Some(self.map_role_ids(ids).await?)
         } else {
@@ -500,6 +526,7 @@ impl UserAdministrationService {
                 .map_err(UserAdminError::from)?;
         }
 
+        let new_password = command.password_change.is_some();
         if let Some(change) = command.password_change {
             self.auth.change_password(change).await?;
         }
@@ -521,11 +548,32 @@ impl UserAdministrationService {
             .map_err(UserAdminError::from)?
             .len();
 
-        Ok(UserAdminRecord {
+        let mut after = account(&user, &current_permissions.roles);
+        if new_password {
+            before["new_password"] = false.into();
+            after["new_password"] = true.into();
+        }
+        let change = Change::edit(
+            "user.update",
+            Target::user(user.id, &user.username),
+            before,
+            after,
+            |fields| match fields {
+                "active" if user.is_active => {
+                    format!("Activated the account {}", user.username)
+                }
+                "active" => {
+                    format!("Deactivated the account {}", user.username)
+                }
+                _ => format!("Changed the account {}: {fields}", user.username),
+            },
+        );
+        let record = UserAdminRecord {
             user,
             roles: current_permissions.roles,
             session_count,
-        })
+        };
+        Ok((record, change))
     }
 
     pub async fn delete_user(
@@ -537,8 +585,16 @@ impl UserAdministrationService {
                 "Cannot delete your own account".into(),
             ));
         }
+        let author = self.author.with_account(Some(command.deleted_by));
         let (service, tx) = self.begin_operation(Some(command.user_id)).await?;
-        if service.rbac.user_has_role(command.user_id, "admin").await? {
+        let user = service
+            .users
+            .get_user_by_id(command.user_id)
+            .await?
+            .ok_or(UserAdminError::UserNotFound)?;
+        let permissions =
+            service.rbac.get_user_permissions(command.user_id).await?;
+        if permissions.has_role("admin") {
             return Err(UserAdminError::PermissionDenied(
                 "Remove the administrator role before deleting this account"
                     .into(),
@@ -548,8 +604,13 @@ impl UserAdministrationService {
             .users
             .delete_user_atomic(command.user_id, false)
             .await?;
-        Self::audit(&tx, Some(command.deleted_by), command.user_id, "delete")
-            .await?;
+        let change = Change::new(
+            "user.delete",
+            Target::user(user.id, &user.username),
+            format!("Deleted the account {}", user.username),
+        )
+        .before(account(&user, &permissions.roles));
+        Self::record(&tx, &author, change).await?;
         Self::commit(tx).await?;
         Ok(())
     }
@@ -733,6 +794,19 @@ impl UserAdministrationService {
         let roles = self.rbac.get_all_roles().await?;
         Ok(roles.into_iter().find(|role| role.name == name))
     }
+}
+
+/// An account as the record of changes shows it.
+fn account(user: &User, roles: &[Role]) -> Value {
+    let mut roles: Vec<_> = roles.iter().map(|role| &role.name).collect();
+    roles.sort();
+    json!({
+        "display_name": user.display_name,
+        "email": user.email,
+        "avatar_url": user.avatar_url,
+        "active": user.is_active,
+        "roles": roles,
+    })
 }
 
 #[derive(Debug, Clone, Default)]

@@ -10,6 +10,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::{PasswordChangeActor, PasswordChangeRequest},
         rbac::UserPermissions,
@@ -30,11 +31,12 @@ use ferrex_core::api::types::users_admin::{
 pub async fn admin_create_user(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     // Admin permissions are enforced by route layer middleware; keep signature to make it explicit.
     Extension(_perms): Extension<UserPermissions>,
     Json(request): Json<CreateUserRequest>,
 ) -> AppResult<Json<ApiResponse<AdminUserInfo>>> {
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     let created = service
         .create_user(CreateUserParams {
             username: request.username,
@@ -79,11 +81,12 @@ pub async fn admin_create_user(
 pub async fn admin_update_user(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Extension(_perms): Extension<UserPermissions>,
     Path(user_id): Path<Uuid>,
     Json(request): Json<UpdateUserRequest>,
 ) -> AppResult<Json<ApiResponse<AdminUserInfo>>> {
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     let user = service
         .update_user(
             user_id,
@@ -138,6 +141,7 @@ pub async fn admin_update_user(
 pub async fn admin_delete_user(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Extension(_perms): Extension<UserPermissions>,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
@@ -155,7 +159,7 @@ pub async fn admin_delete_user(
         return Err(AppError::forbidden("Cannot delete users with admin role"));
     }
 
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     service.delete_user(user_id, admin.id).await?;
 
     Ok(StatusCode::NO_CONTENT)

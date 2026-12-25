@@ -131,9 +131,7 @@ async fn user_management_requires_permissions(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn admin_user_crud_flow_enforces_audit_expectations(
-    pool: PgPool,
-) -> Result<()> {
+async fn admin_user_crud_flow_is_recorded(pool: PgPool) -> Result<()> {
     let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
     let (router, state, tempdir) = app.into_parts();
     assert!(
@@ -155,12 +153,10 @@ async fn admin_user_crud_flow_enforces_audit_expectations(
     let admin_id = Uuid::parse_str(&admin_id_raw)?;
     promote_to_admin(&state, admin_id).await?;
 
-    // Track baseline admin_actions entries; user CRUD should eventually populate this log.
-    let admin_actions_before: i64 =
-        sqlx::query!("SELECT COUNT(*) as \"count!\" FROM admin_actions")
-            .fetch_one(state.postgres().pool())
-            .await?
-            .count;
+    let recorded = "SELECT count(*) FROM server_changes";
+    let changes_before: i64 = sqlx::query_scalar(recorded)
+        .fetch_one(state.postgres().pool())
+        .await?;
 
     // Create a managed user through the admin API.
     let create_response = server
@@ -326,143 +322,14 @@ async fn admin_user_crud_flow_enforces_audit_expectations(
         "all refresh tokens must be removed after deletion"
     );
 
-    // Both API aliases use the same transactional audit trail.
-    let admin_actions_after: i64 =
-        sqlx::query!("SELECT COUNT(*) as \"count!\" FROM admin_actions")
-            .fetch_one(state.postgres().pool())
-            .await?
-            .count;
+    let changes_after: i64 = sqlx::query_scalar(recorded)
+        .fetch_one(state.postgres().pool())
+        .await?;
     assert_eq!(
-        admin_actions_after - admin_actions_before,
+        changes_after - changes_before,
         3,
-        "create, update and delete each commit an audit entry"
+        "create, update and delete are each recorded once"
     );
-
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn admin_endpoints_record_audit_logs(pool: PgPool) -> Result<()> {
-    use ferrex_core::api::routes::v1;
-
-    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
-    let (router, state, tempdir) = app.into_parts();
-    assert!(
-        tempdir.path().join("cache").exists(),
-        "test app should create cache directory structure"
-    );
-
-    let router: Router<()> = router.with_state(state.clone());
-    let make_service =
-        router.into_make_service_with_connect_info::<SocketAddr>();
-    let server = TestServer::builder()
-        .http_transport()
-        .build(make_service)
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-
-    // Create admin and promote
-    let (admin_id_raw, admin_access, _admin_refresh) =
-        register_user(&server, &state, "admin_crud", "Admin#Pass123").await?;
-    let admin_id = Uuid::parse_str(&admin_id_raw)?;
-    promote_to_admin(&state, admin_id).await?;
-
-    // Create a managed user through the admin API
-    let create_response = server
-        .post(v1::admin::USERS)
-        .add_header("Authorization", bearer(&admin_access))
-        .json(&json!({
-            "username": "managed_admin_user",
-            "display_name": "Managed Admin User",
-            "password": "Managed#Pass123",
-            "email": "managed_admin@example.com"
-        }))
-        .await;
-    create_response.assert_status_ok();
-    let created_body: Value = create_response.json();
-    let managed_id_raw = created_body["data"]["id"]
-        .as_str()
-        .expect("id present")
-        .to_string();
-    let managed_id = Uuid::parse_str(&managed_id_raw)?;
-
-    // Verify admin_actions and security_audit_log entries for creation
-    let admin_actions_created: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM admin_actions WHERE action_type = 'user.create' AND target_id = $1",
-        managed_id
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(admin_actions_created, 1, "one admin action for create");
-
-    let security_created: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM security_audit_log WHERE event_type = 'user_created' AND user_id = $1",
-        managed_id
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(security_created, 1, "one security audit for create");
-
-    // Update via admin API
-    let update_path = route_utils::replace_param(
-        v1::admin::USER_ITEM,
-        "{id}",
-        &managed_id_raw,
-    );
-    let update_response = server
-        .put(&update_path)
-        .add_header("Authorization", bearer(&admin_access))
-        .json(&json!({
-            "display_name": "Managed Admin User Updated",
-            "email": "managed_admin_updated@example.com"
-        }))
-        .await;
-    update_response.assert_status_ok();
-
-    let admin_actions_updated: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM admin_actions WHERE action_type = 'user.update' AND target_id = $1",
-        managed_id
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(admin_actions_updated, 1, "one admin action for update");
-
-    let security_updated: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM security_audit_log WHERE event_type = 'user_updated' AND user_id = $1",
-        managed_id
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(security_updated, 1, "one security audit for update");
-
-    // Delete via admin API
-    let delete_response = server
-        .delete(&update_path)
-        .add_header("Authorization", bearer(&admin_access))
-        .await;
-    delete_response.assert_status(StatusCode::NO_CONTENT);
-
-    let admin_actions_deleted: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM admin_actions WHERE action_type = 'user.delete' AND target_id = $1",
-        managed_id
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(admin_actions_deleted, 1, "one admin action for delete");
-
-    let managed_id_str = managed_id.to_string();
-    let security_deleted: i64 = sqlx::query!(
-        "SELECT COUNT(*) as \"count!\" FROM security_audit_log WHERE event_type = 'user_deleted' AND event_data->>'target_user_id' = $1",
-        managed_id_str
-    )
-    .fetch_one(state.postgres().pool())
-    .await?
-    .count;
-    assert_eq!(security_deleted, 1, "one security audit for delete");
 
     Ok(())
 }
@@ -644,7 +511,7 @@ async fn account_mutation_rolls_back_credentials_roles_sessions_and_audit(
         .get_user_permissions(id)
         .await?
         .roles;
-    sqlx::raw_sql("CREATE FUNCTION reject_account_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER reject_account_audit BEFORE INSERT ON admin_actions FOR EACH ROW EXECUTE FUNCTION reject_account_audit();").execute(&pool).await?;
+    sqlx::raw_sql("CREATE FUNCTION reject_account_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER reject_account_audit BEFORE INSERT ON server_changes FOR EACH ROW EXECUTE FUNCTION reject_account_audit();").execute(&pool).await?;
 
     server.post("/api/v1/admin/users").add_header("Authorization", bearer(&admin_access))
         .json(&json!({"username":"failed_create", "display_name":"Uncommitted", "password":"Created#Pass123"}))
@@ -694,7 +561,7 @@ async fn account_mutation_rolls_back_credentials_roles_sessions_and_audit(
         .add_header("Authorization", bearer(&user_access))
         .await
         .assert_status_ok();
-    sqlx::query("DROP TRIGGER reject_account_audit ON admin_actions")
+    sqlx::query("DROP TRIGGER reject_account_audit ON server_changes")
         .execute(&pool)
         .await?;
 

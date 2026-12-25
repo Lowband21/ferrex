@@ -27,6 +27,7 @@ pub mod query_expression;
 pub mod rbac;
 pub mod security_settings;
 pub mod semantic_discovery;
+pub mod server_changes;
 pub mod setup_claims;
 pub mod sharing;
 pub mod sync_sessions;

@@ -8,6 +8,8 @@
 pub mod app_context;
 /// Shared Axum application state.
 pub mod app_state;
+/// Where a request comes from.
+pub mod author;
 pub mod backup;
 /// Server-side cache adapters for media batch payloads.
 pub mod cache;

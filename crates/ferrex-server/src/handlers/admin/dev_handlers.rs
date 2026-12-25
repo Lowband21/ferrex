@@ -308,10 +308,6 @@ async fn prepare_user_reset(
         .execute(&mut *tx)
         .await
         .map_err(AppError::from)?;
-    sqlx::query!("DELETE FROM security_audit_log")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::from)?;
     sqlx::query!("DELETE FROM login_attempts")
         .execute(&mut *tx)
         .await

@@ -2,6 +2,7 @@
 
 use ferrex_core::{
     application::rbac_bootstrap::RbacBootstrapService,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::PasswordChangeRequest,
         user::User,
@@ -74,6 +75,12 @@ impl<'a> UserService<'a> {
         Self { state, admin }
     }
 
+    /// Where the changes come from, for the record of them.
+    pub fn by(mut self, author: Author) -> Self {
+        self.admin = self.admin.by(author);
+        self
+    }
+
     fn admin(&self) -> &UserAdministrationService {
         &self.admin
     }
@@ -111,20 +118,7 @@ impl<'a> UserService<'a> {
         &self,
         params: CreateUserParams,
     ) -> AppResult<User> {
-        Self::validate_username(&params.username)
-            .map_err(AppError::bad_request)?;
-
-        let command = CreateUserCommand {
-            username: params.username,
-            display_name: params.display_name,
-            password: params.password,
-            email: params.email,
-            avatar_url: params.avatar_url,
-            role_ids: params.role_ids,
-            is_active: params.is_active,
-            created_by: params.created_by,
-        };
-
+        let command = Self::creation(params)?;
         let record = self
             .admin()
             .create_user(command)
@@ -138,6 +132,32 @@ impl<'a> UserService<'a> {
             action = "create"
         );
         Ok(record.user)
+    }
+
+    /// Creates the first account of a new server.
+    pub async fn set_up(&self, params: CreateUserParams) -> AppResult<User> {
+        let command = Self::creation(params)?;
+        let record = self
+            .admin()
+            .set_up(command)
+            .await
+            .map_err(map_admin_error)?;
+        Ok(record.user)
+    }
+
+    fn creation(params: CreateUserParams) -> AppResult<CreateUserCommand> {
+        Self::validate_username(&params.username)
+            .map_err(AppError::bad_request)?;
+        Ok(CreateUserCommand {
+            username: params.username,
+            display_name: params.display_name,
+            password: params.password,
+            email: params.email,
+            avatar_url: params.avatar_url,
+            role_ids: params.role_ids,
+            is_active: params.is_active,
+            created_by: params.created_by,
+        })
     }
 
     pub async fn update_user(

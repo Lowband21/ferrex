@@ -98,6 +98,13 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
     let user_id = current_body["data"]["id"]
         .as_str()
         .expect("user id present");
+    let recorded: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT actor_id, summary FROM server_changes ORDER BY changed_at",
+    )
+    .fetch_all(state.postgres().pool())
+    .await?;
+    let summary = "Set up the server and created the account primaryadmin";
+    assert_eq!(recorded, [(user_id.parse()?, summary.into())]);
     let permissions = server
         .get(v1::roles::MY_PERMISSIONS)
         .add_header("Authorization", bearer)

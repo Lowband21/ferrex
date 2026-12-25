@@ -6,11 +6,11 @@
 //! be unreachable. Accounts and PINs have their own locks as well, which
 //! protect one account against many addresses.
 
-use crate::infra::direct_connect::DirectPeer;
+use crate::infra::{author::address_behind, direct_connect::DirectPeer};
 use axum::{
     body::Body,
     extract::{ConnectInfo, MatchedPath},
-    http::{HeaderMap, Request, StatusCode, header::RETRY_AFTER},
+    http::{Request, StatusCode, header::RETRY_AFTER},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -165,20 +165,14 @@ fn is_failure(status: StatusCode) -> bool {
     )
 }
 
-/// The address that a request comes from.
-///
-/// The last address in the header is the one a trusted proxy added itself.
-/// Those before it are what the visitor claims.
+/// The address that a request counts for.
 fn visitor(request: &Request<Body>, trusted_proxy: bool) -> IpAddr {
     let direct = request.extensions().get::<DirectPeer>().is_some();
-    let forwarded = (trusted_proxy && !direct)
-        .then(|| last_forwarded(request.headers()))
-        .flatten();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    let address = forwarded
-        .or_else(|| peer.map(|ConnectInfo(peer)| peer.ip()))
-        .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
-    match address.to_canonical() {
+    let peer = peer.map(|ConnectInfo(peer)| peer.ip());
+    let address =
+        address_behind(peer, request.headers(), trusted_proxy && !direct);
+    match address.unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED)) {
         // One visitor usually has a whole network of these.
         IpAddr::V6(address) => {
             let network = u128::from(address) & (u128::MAX << 64);
@@ -186,11 +180,6 @@ fn visitor(request: &Request<Body>, trusted_proxy: bool) -> IpAddr {
         }
         address => address,
     }
-}
-
-fn last_forwarded(headers: &HeaderMap) -> Option<IpAddr> {
-    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
-    last.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
 }
 
 #[cfg(test)]

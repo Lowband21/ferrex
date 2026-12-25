@@ -22,7 +22,7 @@
 
 pub mod claim;
 
-use axum::{Json, extract::State, response::Response};
+use axum::{Json, extract::State, http::HeaderMap, response::Response};
 use chrono::{DateTime, Duration, Utc};
 use ferrex_core::{
     api::types::ApiResponse,
@@ -50,6 +50,7 @@ use crate::handlers::users::{
 };
 use crate::infra::{
     app_state::AppState,
+    author::author_at,
     content_negotiation::{AcceptedFormat, json_or_flatbuffers},
     demo_mode,
     errors::{AppError, AppResult},
@@ -297,6 +298,7 @@ fn require_setup_code(
 pub async fn create_initial_admin(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<CreateAdminRequest>,
 ) -> AppResult<Json<ApiResponse<AuthToken>>> {
     // Extract client IP for rate limiting (fallback to localhost if not available)
@@ -372,39 +374,41 @@ pub async fn create_initial_admin(
     }
 
     // Create user using UserService
-    let user_service = UserService::new(&state);
+    let author = author_at(&state, &headers, Some(addr.ip()));
+    let user_service = UserService::new(&state).by(author);
     // Ensure the built-in 'admin' role exists before assignment
     user_service.ensure_admin_role_exists().await?;
     let password_clone = request.password.clone();
+    let known = state
+        .unit_of_work()
+        .rbac
+        .get_all_roles()
+        .await
+        .map_err(|e| AppError::internal_logged("Failed to load roles", e))?;
+    let role = |name: &str| {
+        known
+            .iter()
+            .find(|role| role.name == name)
+            .map(|role| role.id)
+            .ok_or_else(|| {
+                AppError::internal(format!(
+                    "The {name} role is missing after initialization"
+                ))
+            })
+    };
 
+    // The roles come with the account, so that a failure leaves neither.
     let user = user_service
-        .create_user(CreateUserParams {
+        .set_up(CreateUserParams {
             username: request.username,
             display_name: request.display_name,
             password: request.password,
             email: None,
             avatar_url: None,
-            role_ids: Vec::new(),
+            role_ids: vec![role(roles::USER)?, role(roles::ADMIN)?],
             is_active: true,
-            created_by: None, // First admin creates themselves
+            created_by: None,
         })
-        .await?;
-
-    // Assign admin role
-    let admin_role = state
-        .unit_of_work()
-        .rbac
-        .get_all_roles()
-        .await
-        .map_err(|e| AppError::internal_logged("Failed to load roles", e))?
-        .into_iter()
-        .find(|role| role.name == roles::ADMIN)
-        .ok_or_else(|| {
-            AppError::internal("Admin role missing after initialization")
-        })?;
-
-    user_service
-        .assign_role(user.id, admin_role.id, user.id)
         .await?;
 
     // Generate tokens via authentication service

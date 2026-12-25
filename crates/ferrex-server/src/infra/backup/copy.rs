@@ -4,6 +4,9 @@
 //! the day its migration lands. Rows go back into the schema they came from,
 //! which the migrations build first. Those that came later run afterwards, as
 //! they would have in an update.
+//!
+//! Only the record of administrative changes does not go back in time. It has
+//! what was done since the backup, and who had it restored.
 
 use crate::infra::keep;
 use anyhow::{Context, ensure};
@@ -336,6 +339,9 @@ impl Restore {
             .fetch_one(&mut self.0)
             .await?;
         }
+        sqlx::query_file!("src/infra/backup/sql/return_changes.sql")
+            .execute(&mut self.0)
+            .await?;
         sqlx::query_file!("src/infra/backup/sql/close.sql")
             .execute(&mut self.0)
             .await

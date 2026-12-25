@@ -7,6 +7,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::services::{
             AuthenticationError, DeviceTrustError, PasswordChangeActor,
@@ -107,6 +108,7 @@ pub async fn list_users(
 pub async fn create_user(
     State(state): State<AppState>,
     Extension(current_user): Extension<User>,
+    Extension(author): Extension<Author>,
     Extension(permissions): Extension<UserPermissions>,
     Json(request): Json<CreateUserRequest>,
 ) -> AppResult<Json<ApiResponse<UserResponse>>> {
@@ -115,7 +117,7 @@ pub async fn create_user(
         require_permission(&permissions, &["users:manage_roles"])?;
     }
 
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     let user = service
         .create_user(CreateUserParams {
             username: request.username,
@@ -166,6 +168,7 @@ pub async fn create_user(
 pub async fn update_user(
     State(state): State<AppState>,
     Extension(current_user): Extension<User>,
+    Extension(author): Extension<Author>,
     Extension(permissions): Extension<UserPermissions>,
     Path(user_id): Path<Uuid>,
     Json(request): Json<UpdateUserRequest>,
@@ -175,7 +178,7 @@ pub async fn update_user(
         require_permission(&permissions, &["users:manage_roles"])?;
     }
 
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     let user = service
         .update_user(
             user_id,
@@ -244,6 +247,7 @@ pub async fn update_user(
 pub async fn delete_user(
     State(state): State<AppState>,
     Extension(current_user): Extension<User>,
+    Extension(author): Extension<Author>,
     Extension(permissions): Extension<UserPermissions>,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
@@ -255,7 +259,7 @@ pub async fn delete_user(
         ));
     }
 
-    let service = UserService::new(&state);
+    let service = UserService::new(&state).by(author);
     service.delete_user(user_id, current_user.id).await?;
 
     info!(

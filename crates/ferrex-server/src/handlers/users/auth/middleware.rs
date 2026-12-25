@@ -1,5 +1,5 @@
 use axum::{
-    extract::{MatchedPath, Request, State},
+    extract::{ConnectInfo, MatchedPath, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -7,6 +7,7 @@ use axum::{
 use ferrex_core::{
     api::types::ApiResponse,
     domain::content_access::AuthorizedCorpus,
+    domain::server_changes::Author,
     domain::users::{
         auth::domain::{
             services::{AuthenticationError, ValidatedSession},
@@ -17,7 +18,8 @@ use ferrex_core::{
     },
 };
 
-use crate::infra::app_state::AppState;
+use crate::infra::{app_state::AppState, author::author_at};
+use std::net::SocketAddr;
 
 /// Identity of the already validated login; never supplied by request payloads.
 #[derive(Clone, Copy, Debug)]
@@ -241,7 +243,18 @@ pub async fn auth_middleware(
         }
     }
 
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let author = Author {
+        account: Some(user.id),
+        device: auth.session.device_session_id,
+        ..author_at(
+            &state,
+            request.headers(),
+            peer.map(|ConnectInfo(peer)| peer.ip()),
+        )
+    };
     auth.insert_into(&mut request);
+    request.extensions_mut().insert(author);
     request.extensions_mut().insert(permissions);
 
     Ok(next.run(request).await)

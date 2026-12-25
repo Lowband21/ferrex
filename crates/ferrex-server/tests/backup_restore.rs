@@ -3,7 +3,10 @@
 
 use anyhow::Result;
 use ferrex_console::backup::{Backup, Why};
-use ferrex_core::MIGRATOR;
+use ferrex_core::{
+    MIGRATOR,
+    domain::server_changes::{Author, Change, Target},
+};
 use ferrex_server::infra::{
     backup::{Backups, before_start},
     config::store::Store,
@@ -210,7 +213,7 @@ async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
     fs::write(home.path().join("ferrex.toml"), EVERY_4)?;
     fs::remove_file(home.path().join("accounts.toml"))?;
     // Whoever removes everything by hand meant it.
-    sqlx::query("TRUNCATE users, libraries CASCADE")
+    sqlx::raw_sql("TRUNCATE libraries CASCADE; DELETE FROM users")
         .execute(&pool)
         .await?;
     before_start(&pool, &store).await?;
@@ -344,23 +347,25 @@ fn up_to(version: i64) -> Migrator {
     }
 }
 
-#[sqlx::test(migrations = false)]
-async fn an_older_backup_goes_through_the_updates_since(
-    pool: PgPool,
-) -> Result<()> {
+/// A database that an earlier version made.
+async fn as_of(version: i64, pool: &PgPool) -> Result<PgPool> {
     let mut one = pool.acquire().await?;
     // First of all, so that the ledger of the updates is where it belongs.
     for prepare in ["CREATE SCHEMA ferrex", "SET search_path = ferrex, public"]
     {
         sqlx::query(prepare).execute(&mut *one).await?;
     }
-    up_to(83).run(&mut *one).await?;
-    drop(one);
+    up_to(version).run(&mut *one).await?;
     let options = pool.connect_options().as_ref().clone();
-    let pool = PgPool::connect_with(
-        options.options([("search_path", "ferrex,public")]),
-    )
-    .await?;
+    let options = options.options([("search_path", "ferrex,public")]);
+    Ok(PgPool::connect_with(options).await?)
+}
+
+#[sqlx::test(migrations = false)]
+async fn an_older_backup_goes_through_the_updates_since(
+    pool: PgPool,
+) -> Result<()> {
+    let pool = as_of(83, &pool).await?;
     fill(&pool).await?;
 
     // The update makes a backup first.
@@ -379,6 +384,57 @@ async fn an_older_backup_goes_through_the_updates_since(
     MIGRATOR.run(&pool).await?;
     let again = everything(&pool).await?;
     assert_eq!(differences(&updated, &again), Vec::<String>::new());
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_restore_takes_nothing_out_of_the_record_of_changes(
+    pool: PgPool,
+) -> Result<()> {
+    // One backup is older than the record itself, and one has the first half.
+    let pool = as_of(83, &pool).await?;
+    fill(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    before_start(&pool, &store).await?;
+    MIGRATOR.run(&pool).await?;
+    let did = |what: &str| Change::new("test.done", Target::server(), what);
+    Author::default().record(&pool, did("Before")).await?;
+    Backups::default()
+        .make(pool.clone(), &store, Why::Asked)
+        .await?;
+    let ben = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users(id, username, display_name) VALUES ($1, 'ben', 'Ben')",
+    )
+    .bind(ben)
+    .execute(&pool)
+    .await?;
+    let by_ben = Author::default().with_account(Some(ben));
+    by_ben.record(&pool, did("Afterwards")).await?;
+
+    // The last one was made between a restore and the update that followed.
+    for why in [Why::Asked, Why::Update, Why::Update] {
+        let made = backups(&store);
+        let name = &made.iter().find(|one| one.why == why).unwrap().name;
+        let wanted = json!({ "name": name, "by": { "name": "Anna" } });
+        let next = home.path().join("restore-next.json");
+        fs::write(next, wanted.to_string())?;
+        before_start(&pool, &store).await?;
+        let restored = Backups::default().view(&store).restored.unwrap();
+        assert_eq!((&restored.name, restored.failed), (name, None));
+        // As the server does right after that.
+        MIGRATOR.run(&pool).await?;
+
+        type Row = (String, Option<String>, Option<Uuid>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT summary, actor_name, actor_id FROM server_changes \
+             ORDER BY changed_at",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let afterwards = ("Afterwards".into(), Some("ben".into()), None);
+        assert_eq!(rows, [("Before".into(), None, None), afterwards]);
+    }
     Ok(())
 }
 

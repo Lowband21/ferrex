@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Adds what was recorded since the backup. The restore itself is part of it.\n-- An older backup has no table for that yet. Then the rows wait in a schema of\n-- their own, which no backup has, for the update that makes the table.\nDO $$\nDECLARE\n    shared text;\nBEGIN\n    IF to_regclass('ferrex_replaced.server_changes') IS NOT NULL THEN\n        DROP SCHEMA IF EXISTS ferrex_kept CASCADE;\n        CREATE SCHEMA ferrex_kept;\n        CREATE TABLE ferrex_kept.server_changes AS\n        SELECT * FROM ferrex_replaced.server_changes;\n    END IF;\n    IF to_regclass('ferrex_kept.server_changes') IS NULL THEN\n        RETURN;\n    END IF;\n    -- Whoever joined since then has no account any more.\n    UPDATE ferrex_kept.server_changes SET actor_id = NULL\n    WHERE NOT EXISTS (SELECT FROM ferrex.users WHERE id = actor_id);\n    IF to_regclass('ferrex.server_changes') IS NULL THEN\n        RETURN;\n    END IF;\n    -- One of them can have columns that the other does not know yet.\n    SELECT string_agg(quote_ident(a.attname), ', ') INTO shared\n    FROM pg_attribute a\n    JOIN pg_attribute b USING (attname)\n    WHERE a.attrelid = 'ferrex.server_changes'::regclass\n      AND b.attrelid = 'ferrex_kept.server_changes'::regclass\n      AND a.attnum > 0 AND NOT a.attisdropped;\n    EXECUTE format(\n        'INSERT INTO ferrex.server_changes (%1$s)\n         SELECT %1$s FROM ferrex_kept.server_changes ON CONFLICT DO NOTHING',\n        shared\n    );\n    DROP SCHEMA ferrex_kept CASCADE;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "aaa683cc49cc7e443b95c8d309973cf4b04b63f1c44caa6eba75d42f029d6b3f"
+}

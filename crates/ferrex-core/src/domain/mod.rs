@@ -10,6 +10,8 @@ pub mod media;
 #[cfg(feature = "scan-runtime")]
 #[cfg_attr(docsrs, doc(cfg(feature = "scan-runtime")))]
 pub mod scan;
+/// Who changed what on this server.
+pub mod server_changes;
 /// First-run setup flows (claim codes, binding)
 #[cfg(feature = "database")]
 pub mod setup;

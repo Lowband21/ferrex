@@ -9,6 +9,7 @@ use axum::{
 };
 use ferrex_core::{
     api::types::ApiResponse,
+    domain::server_changes::Author,
     domain::users::{
         rbac::{OverridePermissionRequest, Permission, Role, UserPermissions},
         user::User,
@@ -105,10 +106,12 @@ pub async fn assign_user_roles_handler(
     State(state): State<AppState>,
     Path(user_id): Path<Uuid>,
     Extension(admin): Extension<User>,
+    Extension(author): Extension<Author>,
     Json(request): Json<Vec<Uuid>>,
 ) -> AppResult<Json<ApiResponse<()>>> {
     require_permission(&state, admin.id, "users:manage_roles").await?;
     crate::handlers::users::UserService::new(&state)
+        .by(author)
         .update_user(
             user_id,
             crate::handlers::users::UpdateUserParams {
