@@ -44,7 +44,7 @@ Give films and series a library each. The names of folders and files decide how 
 
 ## Libraries
 
-**Notice new files at once** relies on the system telling Ferrex about them. That works for disks in the server and for many network shares. **Scan regularly** finds the rest, and files that are gone.
+**Notice new files at once** works right away for disks in the server. Network shares report nothing, so Ferrex looks through them every 30 seconds. Mount them before Ferrex starts. One that comes later is noticed only by the regular scan, and in a container only after you restart that. A folder that a virtual machine has from its host only reports what is changed inside the machine. **Scan regularly** finds the rest, and files that are gone.
 
 **Stop** ends a scan where it is. What it has found so far stays. **Pause** keeps its place, also when the server restarts.
 

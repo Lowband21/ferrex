@@ -132,7 +132,7 @@ just start --mode tailscale
 
 ## Scanner / Incremental Scans
 
-Scanner settings can be supplied in `scanner.toml`, `scanner.json`, `config/scanner.toml`, `config/scanner.json`, `SCANNER_CONFIG_PATH`, or inline JSON via `SCANNER_CONFIG_JSON`. New libraries default to bounded automatic maintenance every 15 minutes, filesystem watching is enabled per library, and the watcher uses `auto` strategy. Watch events remain the primary low-latency path; the shorter maintenance interval is the fallback for missed notifications and newly added top-level media folders. Existing libraries keep their persisted interval until an operator updates them. On Linux, `auto` selects polling immediately for CIFS/SMB3 and NFS mounts; other filesystems use native notifications with polling fallback.
+Scanner settings can be supplied in `scanner.toml`, `scanner.json`, `config/scanner.toml`, `config/scanner.json`, `SCANNER_CONFIG_PATH`, or inline JSON via `SCANNER_CONFIG_JSON`. New libraries default to bounded automatic maintenance every 15 minutes, filesystem watching is enabled per library, and the watcher uses `auto` strategy. Watch events remain the primary low-latency path; the shorter maintenance interval is the fallback for missed notifications and newly added top-level media folders. Existing libraries keep their persisted interval until an operator updates them. On Linux, `auto` selects polling immediately for network shares: CIFS/SMB3, NFS, Ceph, GlusterFS and SSHFS. Other filesystems use native notifications with polling fallback.
 
 Library create/update API payloads can override per-library policy:
 
@@ -175,7 +175,7 @@ Job execution attempts are bounded to 30 minutes by default. When an actor or ex
 
 Network/container mount example (prefer bounded polling over unreliable native events):
 
-Explicit `poll` remains useful for container mounts whose host filesystem type is hidden from the container. If `native` is forced on a detected CIFS/NFS mount, startup logs an operator warning because notifications may be unreliable.
+Explicit `poll` remains useful for container mounts whose host filesystem type is hidden from the container. If `native` is forced on a detected network share, startup logs an operator warning because notifications may be unreliable.
 
 ```toml
 video_extensions = ["mkv", "mp4", "mpeg", "ts"]

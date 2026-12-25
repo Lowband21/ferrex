@@ -16,7 +16,7 @@ use tokio::{
 use super::{ScannerFileFilterPolicy, ignore_rules::IgnoreRules};
 use crate::{
     domain::scan::{
-        fs_watch::decode_mountinfo_path,
+        fs_watch::mount_of,
         orchestration::scan_cursor::normalize_path_lexically,
     },
     types::LibraryType,
@@ -159,21 +159,9 @@ impl Questions {
 /// count as one.
 fn disk_of(link: &Path) -> Disk {
     let target = link.parent()?.join(fs::read_link(link).ok()?);
-    let mounted = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    mount_of(&normalize_path_lexically(&target), &mounted)
-}
-
-fn mount_of(path: &Path, mounted: &str) -> Disk {
-    let mounts = mounted.lines().filter_map(|line| {
-        let mut parts = line.split(' ');
-        let number = parts.next()?.parse().ok()?;
-        let folder = decode_mountinfo_path(parts.nth(3)?);
-        let depth = folder.components().count();
-        path.starts_with(folder).then_some((depth, number))
-    });
-    // The last one that is mounted at a place hides the others.
-    let nearest = mounts.max_by_key(|(depth, _)| *depth);
-    nearest.map(|(_, number)| number)
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mount = mount_of(&normalize_path_lexically(&target), &mountinfo)?;
+    mount.split(' ').next()?.parse().ok()
 }
 
 /// A name without the ending of a file. Folders can have a dot in theirs, and
@@ -194,26 +182,6 @@ mod tests {
     use crate::error::Result;
     use std::{os::unix::fs::symlink, sync::mpsc};
     use tokio::time::sleep;
-
-    #[test]
-    fn a_path_is_on_what_was_mounted_last_and_nearest() {
-        let mounted = [
-            r"20 1 0:1 / / rw - ext4 /dev/sda1 rw",
-            r"21 20 0:2 / /mnt/Old\040Films rw - autofs systemd-1 rw",
-            r"22 21 0:3 / /mnt/Old\040Films rw - nfs4 nas:/films rw",
-            r"23 22 0:4 / /mnt/Old\040Films/Box rw - ext4 /dev/sdb1 rw",
-        ]
-        .join("\n");
-        for (path, expected) in [
-            ("/mnt/Dune (1984)", 20),
-            ("/mnt/Old Films 2/Dune (1984)", 20),
-            ("/mnt/Old Films/Dune (1984)", 22),
-            ("/mnt/Old Films/Box/Dune (1984)", 23),
-        ] {
-            let mount = mount_of(Path::new(path), &mounted);
-            assert_eq!(mount, Some(expected), "{path}");
-        }
-    }
 
     #[tokio::test]
     async fn a_silent_disk_is_left_alone_and_others_are_asked() -> Result<()> {

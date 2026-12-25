@@ -1369,8 +1369,26 @@ fn resolve_roots(
         .collect()
 }
 
+/// Whether something can change in there without a word of the kernel. A share
+/// that is mounted on first use shows as `autofs` for as long as it is off.
+///
+/// Some are missing on purpose. To look through everything every 30 seconds
+/// would keep disks awake: those that `fuse.shfs` (Unraid) and `fuse.mergerfs`
+/// join, and those of the host that a virtual machine has folders from (`9p`,
+/// `virtiofs`, `vboxsf`). The kernel reports what this machine changes there.
+/// For `fuse.rclone`, it would send a provider too many requests.
 fn is_network_filesystem_type(filesystem_type: &str) -> bool {
-    matches!(filesystem_type, "cifs" | "smb3" | "nfs" | "nfs4")
+    matches!(
+        filesystem_type,
+        "autofs"
+            | "cifs"
+            | "smb3"
+            | "nfs"
+            | "nfs4"
+            | "ceph"
+            | "fuse.sshfs"
+            | "fuse.glusterfs"
+    )
 }
 
 fn effective_watch_strategy(
@@ -1387,7 +1405,7 @@ fn effective_watch_strategy(
 }
 
 /// A path as the list of mounts writes it, with `\040` for a space.
-pub(super) fn decode_mountinfo_path(encoded: &str) -> PathBuf {
+fn decode_mountinfo_path(encoded: &str) -> PathBuf {
     let bytes = encoded.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0usize;
@@ -1412,46 +1430,33 @@ pub(super) fn decode_mountinfo_path(encoded: &str) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&decoded).into_owned())
 }
 
+/// The line about the mount that a path is on. The last one at a folder hides
+/// the others there.
+pub(super) fn mount_of<'a>(path: &Path, mountinfo: &'a str) -> Option<&'a str> {
+    let mounts = mountinfo.lines().filter_map(|mount| {
+        let folder = decode_mountinfo_path(mount.split(' ').nth(4)?);
+        let depth = folder.components().count();
+        path.starts_with(folder).then_some((depth, mount))
+    });
+    let nearest = mounts.max_by_key(|(depth, _)| *depth);
+    nearest.map(|(_, mount)| mount)
+}
+
 #[cfg(target_os = "linux")]
 fn network_filesystem_type_from_mountinfo(
     mountinfo: &str,
     path: &Path,
 ) -> Option<String> {
-    let mut best_match: Option<(usize, String)> = None;
-
-    for line in mountinfo.lines() {
-        let Some((mount_fields, filesystem_fields)) = line.split_once(" - ")
-        else {
-            continue;
-        };
-        let Some(mount_point) = mount_fields.split_whitespace().nth(4) else {
-            continue;
-        };
-        let Some(filesystem_type) = filesystem_fields.split_whitespace().next()
-        else {
-            continue;
-        };
-        let mount_path = decode_mountinfo_path(mount_point);
-        if !path.starts_with(&mount_path) {
-            continue;
-        }
-
-        let specificity = mount_path.components().count();
-        if best_match
-            .as_ref()
-            .is_none_or(|(best_specificity, _)| specificity > *best_specificity)
-        {
-            best_match = Some((specificity, filesystem_type.to_owned()));
-        }
-    }
-
-    best_match
-        .map(|(_, filesystem_type)| filesystem_type)
-        .filter(|filesystem_type| is_network_filesystem_type(filesystem_type))
+    let (_, filesystem) = mount_of(path, mountinfo)?.split_once(" - ")?;
+    let kind = filesystem.split_whitespace().next()?;
+    is_network_filesystem_type(kind).then(|| kind.to_owned())
 }
 
 #[cfg(target_os = "linux")]
 fn network_filesystem_type(path: &Path) -> Option<String> {
+    // Some shares are mounted only once somebody looks into their folder. The
+    // list does not have them before that.
+    let _ = std::fs::read_dir(path);
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
     network_filesystem_type_from_mountinfo(&mountinfo, &resolved)
@@ -1730,7 +1735,7 @@ mod tests {
 
     #[test]
     fn auto_watch_strategy_prefers_polling_for_cifs_and_nfs() {
-        for filesystem_type in ["cifs", "smb3", "nfs", "nfs4"] {
+        for filesystem_type in ["autofs", "cifs", "smb3", "nfs", "nfs4"] {
             assert_eq!(
                 effective_watch_strategy(
                     WatchStrategy::Auto,
@@ -1775,6 +1780,41 @@ mod tests {
             None,
             "a nested local mount must override its network parent"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_was_mounted_last_on_a_folder_counts() {
+        for (kinds, is_share) in [
+            // A share that is mounted on first use, then one that is off.
+            ("autofs nfs4", true),
+            ("autofs cifs", true),
+            ("autofs", true),
+            // Disks of the server itself on top of something else.
+            ("autofs ext4", false),
+            ("nfs4 ext4", false),
+            // Other kinds of shares.
+            ("ceph", true),
+            ("fuse.sshfs", true),
+            ("fuse.glusterfs", true),
+            // Nobody should look through these all the time.
+            ("fuse.shfs", false),
+            ("fuse.mergerfs", false),
+            ("9p", false),
+            ("virtiofs", false),
+            ("vboxsf", false),
+            ("fuse.rclone", false),
+        ] {
+            let mounts = kinds.split(' ').map(|kind| {
+                format!("21 20 0:2 / /mnt/films rw - {kind} source rw\n")
+            });
+            let share = network_filesystem_type_from_mountinfo(
+                &mounts.collect::<String>(),
+                Path::new("/mnt/films/Dune (2021)"),
+            );
+            let last = kinds.split(' ').next_back().filter(|_| is_share);
+            assert_eq!(share.as_deref(), last, "{kinds}");
+        }
     }
 
     #[tokio::test]
