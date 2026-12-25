@@ -705,6 +705,7 @@ impl StaticFolderScanActor {
     ) -> Self {
         let plan = FolderListingPlan {
             directories: Vec::new(),
+            unknown_folders: Vec::new(),
             media_files: discovered
                 .iter()
                 .map(|event| PathBuf::from(&event.path_norm))

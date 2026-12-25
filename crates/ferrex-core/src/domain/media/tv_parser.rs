@@ -583,7 +583,7 @@ impl TvParser {
             })
     }
 
-    fn parse_season_from_parent(parent: &Path) -> Option<u16> {
+    pub(crate) fn parse_season_from_parent(parent: &Path) -> Option<u16> {
         let parent_name = parent.file_name()?.to_str()?;
         let series_name = parent
             .parent()

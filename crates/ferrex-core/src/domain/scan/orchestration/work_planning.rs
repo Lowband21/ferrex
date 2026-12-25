@@ -15,6 +15,7 @@ use tokio::fs;
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::domain::media::tv_parser::TvParser;
 use crate::domain::scan::actors::folder::{
     ScannerFileFilterPolicy, is_ignore_marker, is_scan_sidecar,
 };
@@ -362,16 +363,19 @@ pub async fn plan_fs_event_burst(
         if let Some(target) = target {
             targets.insert(target);
         }
-        // Review can have a line about a film in the wrong place. It has to go
-        // when somebody moves the film.
-        let was_below_film = |old: &Path| {
-            input.library.library_type == crate::types::LibraryType::Movies
-                && *state == EventPathState::Directory
+        // Review can have a line about a folder in the wrong place. It has to
+        // go when somebody moves that folder. The files of a season are first
+        // looked for where they are now, so that nobody misses them.
+        let was_unknown = |old: &Path| {
+            let films = crate::types::LibraryType::Movies;
+            *state == EventPathState::Directory
                 && old.parent() != Some(root_path.as_path())
+                && (input.library.library_type == films
+                    || TvParser::parse_season_from_parent(old).is_none())
         };
         if let Some(old) = &event.old_path
             && (is_scan_sidecar(old)
-                || was_below_film(old)
+                || was_unknown(old)
                 || (old.parent() == Some(root_path.as_path())
                     && input.file_filters.is_media_file_path(old)))
             && let Some(target) = scan_target_under_root(&root_path, old, false)
@@ -1146,6 +1150,30 @@ mod tests {
             Path::new(&root).join(one).to_string_lossy().into_owned()
         });
         assert_eq!(folders, expected);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watcher_burst_looks_where_a_folder_was_that_is_no_season()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().to_path_buf();
+        let library = LibraryReference {
+            library_type: LibraryType::Series,
+            ..test_library(root.clone())
+        };
+        let old = normalize_path(&root.join("Show A"))?;
+        let folders = [("Show B S01", true), ("Season 1", false)];
+        for (folder, is_unknown) in folders {
+            let new = root.join("Show B").join(folder);
+            std::fs::create_dir_all(&new)?;
+            let events = vec![moved(new, root.join("Show A").join(folder))];
+            let plan =
+                plan_watcher_burst(&library, root.clone(), events).await?;
+            let mut jobs = folder_jobs(&plan).into_iter();
+            let looks = jobs.any(|job| job.context.folder_path_norm() == old);
+            assert_eq!(looks, is_unknown, "{folder}");
+        }
         Ok(())
     }
 

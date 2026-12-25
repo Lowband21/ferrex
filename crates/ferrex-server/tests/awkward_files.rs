@@ -339,6 +339,34 @@ const SERIES: &[Row] = &[
         Never,
         Some((Unmatched, "The name has no episode number")),
     ),
+    // Nobody looks for episodes in folders that are no season.
+    (
+        "Lantern Street (1998)/Lantern.Street.S03.1080p-GRP/S03E01.mkv",
+        Never,
+        Some((Unreadable, "The folder is not named like a season")),
+    ),
+    (
+        "Lantern Street (1998)/Season 1/Lantern.Street.S01E02-GRP/S01E02.mkv",
+        Never,
+        Some((Unreadable, "The folder is in the wrong place")),
+    ),
+    (
+        "Lantern Street (1998)/Season 3/BDMV/STREAM/00001.m2ts",
+        Never,
+        Some((Unreadable, "The folder has no video that fits")),
+    ),
+    ("Lantern Street (1998)/Extras/Interview.mkv", Never, None),
+    // A whole series is too deep, and what is beside it changes nothing.
+    (
+        "Old Shows/Harbour Lights (1974)/Season 1/Part 1.mkv",
+        Never,
+        Some((Unreadable, "The folder has no video that fits")),
+    ),
+    (
+        "Old Shows/Extras/Interview.mkv",
+        Never,
+        Some((Unreadable, "The folder has no video that fits")),
+    ),
     // TMDB knows two series with this title, from 2001 and 2005.
     (
         OFFICE,

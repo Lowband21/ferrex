@@ -51,6 +51,7 @@ pub enum ProblemCode {
     FolderUnreadable,
     FolderNotPermitted,
     FolderNotScannable,
+    FolderWithoutSeason,
     FolderWithoutVideo,
     EpisodeInMovieLibrary,
     TimedOut,
@@ -59,7 +60,7 @@ pub enum ProblemCode {
 }
 
 impl ProblemCode {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::FileUnreadable,
         Self::FileNotPermitted,
         Self::FileEmpty,
@@ -92,6 +93,7 @@ impl ProblemCode {
         Self::FolderUnreadable,
         Self::FolderNotPermitted,
         Self::FolderNotScannable,
+        Self::FolderWithoutSeason,
         Self::FolderWithoutVideo,
         Self::EpisodeInMovieLibrary,
         Self::TimedOut,
@@ -296,13 +298,19 @@ impl ProblemCode {
                 "folder_not_scannable",
                 Folder,
                 "The folder is in the wrong place",
-                "The scanner does not look at folders in this place. Move it to where films or seasons belong, then scan again.",
+                "The scanner does not look at folders in this place. Move it to where films or seasons belong, or move its videos one folder up, then scan again.",
+            ),
+            Self::FolderWithoutSeason => (
+                "folder_without_season",
+                Folder,
+                "The folder is not named like a season",
+                "Episodes are only found in folders with a name such as Season 1 or Specials. Rename this folder, or move its videos into one of those, then scan again.",
             ),
             Self::FolderWithoutVideo => (
                 "unsupported_media_layout",
                 Folder,
                 "The folder has no video that fits",
-                "This folder has no video that the library can use. Films belong directly in their folder, episodes in season folders.",
+                "This folder has no video that the library can use. Films belong directly in their folder, episodes in folders with a name such as Season 1.",
             ),
             Self::EpisodeInMovieLibrary => (
                 "scan_episode_in_movie_library",
@@ -364,6 +372,9 @@ impl ProblemCode {
                 Some(Self::EpisodeInMovieLibrary)
             }
             ScanExclusion::MisplacedFolder => Some(Self::FolderNotScannable),
+            ScanExclusion::FolderWithoutSeason => {
+                Some(Self::FolderWithoutSeason)
+            }
             ScanExclusion::Unreadable => Some(Self::FileUnreadable),
             ScanExclusion::InvalidSidecar => Some(Self::SidecarInvalid),
             ScanExclusion::EpisodeAddressMissing => {

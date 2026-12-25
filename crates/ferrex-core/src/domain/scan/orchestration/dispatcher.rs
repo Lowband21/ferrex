@@ -955,14 +955,19 @@ where
 
         let folder = context.folder_path_norm();
         let left_out = &summary.excluded_paths;
-        let has_video = !plan.media_files.is_empty();
-        let is_misplaced =
-            |reason: &ScanExclusion| *reason == ScanExclusion::MisplacedFolder;
+        let nothing_fits = plan.nothing_fits();
+        let is_lost = |reason: &ScanExclusion| {
+            matches!(
+                reason,
+                ScanExclusion::MisplacedFolder
+                    | ScanExclusion::FolderWithoutSeason
+            )
+        };
         let mut found: Vec<_> = left_out
             .iter()
-            // If all films are in folders below this one, it is this one that
+            // If all videos are in folders below this one, it is this one that
             // is in the wrong place, and not each of them.
-            .filter(|(_, reason)| has_video || !is_misplaced(reason))
+            .filter(|(_, reason)| !(nothing_fits && is_lost(reason)))
             .filter_map(|(path, reason)| {
                 let code = if path == folder {
                     ProblemCode::FolderUnreadable
@@ -974,16 +979,11 @@ where
             .collect();
         // The folder of a library holds folders. Every other one should hold
         // videos, or seasons with videos.
-        let should_have_video = match context {
-            FolderScanContext::MovieLibraryRoot(_) => false,
-            FolderScanContext::Movie(_) => true,
-            _ => plan.directories.is_empty(),
-        };
         let mut reasons = left_out.iter().map(|(_, reason)| reason);
-        if should_have_video
-            && !has_video
+        if !matches!(context, FolderScanContext::MovieLibraryRoot(_))
+            && nothing_fits
             && plan.total_entries > 0
-            && (left_out.is_empty() || reasons.any(is_misplaced))
+            && (left_out.is_empty() || reasons.any(is_lost))
         {
             found.push((folder.to_string(), ProblemCode::FolderWithoutVideo));
         }
@@ -1333,10 +1333,11 @@ where
             // Watcher events and explicit library scans start at the series
             // root. A file or inherited ignore rule can change below an
             // unchanged root listing, so let each season check its cursor.
-            // A film can come into a folder below another one in the same way.
+            // In the same way a video can come into an unknown folder.
             let look_below =
                 (matches!(context, FolderScanContext::Series(_))
-                    || (matches!(context, FolderScanContext::Season(_) | FolderScanContext::Movie(_)) && !plan.directories.is_empty()))
+                    || !plan.directories.is_empty()
+                    || !plan.unknown_folders.is_empty())
                     && matches!(
                         job.scan_reason,
                         ScanReason::HotChange
@@ -3677,6 +3678,7 @@ mod tests {
         let folder_actor = Arc::new(StubFolderActor {
             plan: FolderListingPlan {
                 directories: vec![PathBuf::from("/library/movie/child")],
+                unknown_folders: vec![],
                 media_files: vec![PathBuf::from("/library/movie/movie.mkv")],
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
@@ -4013,6 +4015,7 @@ mod tests {
         Arc::new(StubFolderActor {
             plan: FolderListingPlan {
                 directories: vec![],
+                unknown_folders: vec![],
                 media_files: vec![],
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
@@ -4236,6 +4239,7 @@ mod tests {
                 directories: vec![PathBuf::from(
                     "/library/Stable Movie/Extras",
                 )],
+                unknown_folders: vec![],
                 media_files: vec![PathBuf::from(
                     "/library/Stable Movie/feature.mkv",
                 )],
@@ -4384,6 +4388,7 @@ mod tests {
         let folder_actor = Arc::new(StubFolderActor {
             plan: FolderListingPlan {
                 directories: vec![],
+                unknown_folders: vec![],
                 media_files: vec![PathBuf::from(
                     "/library/Flaky Movie/feature.mkv",
                 )],
@@ -4543,6 +4548,7 @@ mod tests {
                     .iter()
                     .map(|child| PathBuf::from(child.folder_path_norm()))
                     .collect(),
+                unknown_folders: vec![],
                 media_files: vec![],
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
@@ -4678,6 +4684,7 @@ mod tests {
             let folder_actor = Arc::new(StubFolderActor {
                 plan: FolderListingPlan {
                     directories: vec![PathBuf::from(SEASON_PATH)],
+                    unknown_folders: vec![],
                     media_files: vec![],
                     ancillary_files: vec![],
                     excluded_paths: Vec::new(),
@@ -4840,6 +4847,7 @@ mod tests {
         let folder_actor = Arc::new(StubFolderActor {
             plan: FolderListingPlan {
                 directories: vec![PathBuf::from(season_folder_path.as_str())],
+                unknown_folders: vec![],
                 media_files: vec![],
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
@@ -5081,6 +5089,7 @@ mod tests {
         let folder_actor = Arc::new(StubFolderActor {
             plan: FolderListingPlan {
                 directories: vec![],
+                unknown_folders: vec![],
                 media_files: vec![PathBuf::from(media_path)],
                 ancillary_files: vec![],
                 excluded_paths: Vec::new(),
