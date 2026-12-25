@@ -283,9 +283,12 @@ struct ManagementSheet: View {
         Toggle("Automatic scans", isOn: $edit.configuration.autoScan)
         Toggle("Watch for changes", isOn: $edit.configuration.watchForChanges)
         Toggle("Analyze on scan", isOn: $edit.configuration.analyzeOnScan)
-        LabeledContent("Scan interval in minutes") {
-            TextField("Minutes", value: $edit.configuration.scanIntervalMinutes, format: .number)
-                .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+        LabeledContent("Scan interval") {
+            HStack(spacing: 4) {
+                TextField("Minutes", value: $edit.configuration.scanIntervalMinutes, format: .number)
+                    .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                Text("minutes")
+            }
         }
         LabeledContent("Maximum retries") {
             TextField("Retries", value: $edit.configuration.maxRetryAttempts, format: .number)
