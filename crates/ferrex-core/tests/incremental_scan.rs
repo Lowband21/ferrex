@@ -41,7 +41,7 @@ use ferrex_core::domain::scan::orchestration::{
     CorrelationCache, DefaultJobDispatcher, DefaultLibraryActor,
     DispatchStatus, DispatcherActors, EnqueueRequest, FolderScanJob,
     InMemoryBudget, InMemorySeriesScanStateRepository, InProcJobEventBus,
-    JobDispatcher, JobKind, JobLease, JobPayload, JobPriority, JobRecord,
+    JobDispatcher, JobKind, JobLease, JobPayload, JobPriority,
     LibraryActorCommand, LibraryActorConfig, LibraryActorHandle,
     LibraryCommandExecutor, LibraryRootsId, MaintenanceLibrary,
     MaintenancePlanningLimits, MediaAnalyzeJob, MediaFingerprint,
@@ -684,15 +684,16 @@ async fn maintenance_uses_db_cursors_and_unchanged_folders_short_circuit()
     let stable_dir = root.join("Stable Movie");
     tokio::fs::create_dir_all(&stable_dir).await?;
     tokio::fs::write(stable_dir.join("same.mkv"), b"same bytes").await?;
-    let stable_job =
-        folder_scan_job(library_id, &root, &stable_dir, ScanReason::HotChange)?;
-    let status = harness
-        .dispatcher
-        .dispatch(&lease_for_payload(JobPayload::FolderScan(
-            stable_job.clone(),
-        )))
-        .await;
-    assert!(matches!(status, DispatchStatus::Success));
+    let scan_stable_dir = || {
+        scan_folders(
+            &harness.queue,
+            &harness.dispatcher,
+            library_id,
+            &root,
+            [&stable_dir],
+        )
+    };
+    scan_stable_dir().await?;
     assert!(
         harness
             .cursors
@@ -703,11 +704,7 @@ async fn maintenance_uses_db_cursors_and_unchanged_folders_short_circuit()
     );
 
     clear_jobs_for_library(&db.pool, library_id).await?;
-    let status = harness
-        .dispatcher
-        .dispatch(&lease_for_payload(JobPayload::FolderScan(stable_job)))
-        .await;
-    assert!(matches!(status, DispatchStatus::Success));
+    scan_stable_dir().await?;
     for kind in [
         JobKind::MediaAnalyze,
         JobKind::MetadataEnrich,
@@ -1170,15 +1167,6 @@ fn cursor_id(library_id: LibraryId, folder: &Path) -> Result<ScanCursorId> {
         library_id,
         &vec![PathBuf::from(normalize_path(folder)?)],
     ))
-}
-
-fn lease_for_payload(payload: JobPayload) -> JobLease {
-    let record = JobRecord::new(payload, JobPriority::P1);
-    JobLease::new(
-        record,
-        "incremental-acceptance-direct".into(),
-        chrono::Duration::seconds(30),
-    )
 }
 
 async fn upsert_cursor(

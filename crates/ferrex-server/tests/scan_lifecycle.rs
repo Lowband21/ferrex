@@ -383,7 +383,8 @@ async fn rehydrate_active_runs_restores_identity_and_job_correlation(
     assert_eq!(accepted.correlation_id, correlation_id);
     let persisted_jobs =
         wait_for_job_correlation(&pool, library_id, correlation_id).await?;
-    assert_eq!(persisted_jobs, 1);
+    // The library folder itself and the folder of the film.
+    assert_eq!(persisted_jobs, 2);
 
     let recovered_app =
         build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
@@ -425,7 +426,7 @@ async fn rehydrate_active_runs_restores_identity_and_job_correlation(
 
     let correlated_jobs =
         wait_for_job_correlation(&pool, library_id, correlation_id).await?;
-    assert_eq!(correlated_jobs, 1);
+    assert_eq!(correlated_jobs, 2);
 
     drop(library_root);
     Ok(())

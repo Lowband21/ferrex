@@ -2217,6 +2217,24 @@ mod tests {
         .expect("queued folder scan records")
     }
 
+    /// Lost events mean another look at the library folder, which can hold
+    /// films itself, and at the folders in it.
+    async fn assert_overflow_rescans(
+        queue: &RecordingQueue,
+        library: &Path,
+        film: &Path,
+    ) -> Result<()> {
+        let mut folders = Vec::new();
+        for record in wait_for_records(queue, 2).await {
+            assert_eq!(record.priority, JobPriority::P0);
+            assert_eq!(record.job.scan_reason, ScanReason::WatcherOverflow);
+            folders.push(record.job.context.folder_path_norm().to_string());
+        }
+        folders.sort();
+        assert_eq!(folders, [normalize_path(library)?, normalize_path(film)?]);
+        Ok(())
+    }
+
     async fn wait_for_enqueued_event(
         rx: &mut tokio::sync::broadcast::Receiver<JobEvent>,
     ) -> JobEvent {
@@ -2536,7 +2554,8 @@ mod tests {
                 },
             )
             .await?;
-        assert_eq!(wait_for_records(&harness.queue, 1).await.len(), 1);
+        // The library folder itself and the folder of the film.
+        assert_eq!(wait_for_records(&harness.queue, 2).await.len(), 2);
 
         let bus = Arc::new(MemoryFileChangeEventBus::default());
         let event_bus: Arc<dyn FileChangeEventBus> = bus.clone();
@@ -3240,7 +3259,7 @@ mod tests {
         service
             .register_library_for_test(
                 harness.library_id,
-                vec![(LibraryRootsId(0), root)],
+                vec![(LibraryRootsId(0), root.clone())],
             )
             .await?;
 
@@ -3254,15 +3273,7 @@ mod tests {
             )
             .await?;
 
-        let records = wait_for_records(&harness.queue, 1).await;
-        assert_eq!(records.len(), 1);
-        let record = &records[0];
-        assert_eq!(record.priority, JobPriority::P0);
-        assert_eq!(record.job.scan_reason, ScanReason::WatcherOverflow);
-        assert_eq!(
-            record.job.context.folder_path_norm(),
-            normalize_path(&movie_dir)?.as_str()
-        );
+        assert_overflow_rescans(&harness.queue, &root, &movie_dir).await?;
 
         let event = wait_for_enqueued_event(&mut job_rx).await;
         assert!(matches!(
@@ -3303,7 +3314,7 @@ mod tests {
         service
             .register_library_for_test(
                 harness.library_id,
-                vec![(LibraryRootsId(0), root)],
+                vec![(LibraryRootsId(0), root.clone())],
             )
             .await?;
 
@@ -3319,15 +3330,7 @@ mod tests {
             )
             .await?;
 
-        let records = wait_for_records(&harness.queue, 1).await;
-        assert_eq!(records.len(), 1);
-        let record = &records[0];
-        assert_eq!(record.priority, JobPriority::P0);
-        assert_eq!(record.job.scan_reason, ScanReason::WatcherOverflow);
-        assert_eq!(
-            record.job.context.folder_path_norm(),
-            normalize_path(&movie_dir)?.as_str()
-        );
+        assert_overflow_rescans(&harness.queue, &root, &movie_dir).await?;
 
         let event = wait_for_enqueued_event(&mut job_rx).await;
         assert!(matches!(

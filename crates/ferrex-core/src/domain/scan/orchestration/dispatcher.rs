@@ -2426,7 +2426,9 @@ mod tests {
     };
     use crate::domain::scan::orchestration::{
         job::*,
-        lease::{DequeueRequest, JobLease, LeaseId, LeaseRenewal},
+        lease::{
+            DequeueRequest, JobLease, LeaseId, LeaseRenewal, QueueSelector,
+        },
     };
     use crate::error::Result;
     use crate::types::ids::{LibraryId, MovieID, SeriesID};
@@ -3549,6 +3551,28 @@ mod tests {
             "test-worker".into(),
             chrono::Duration::seconds(30),
         )
+    }
+
+    /// The queue takes follow-ups only from a job that it knows.
+    async fn lease_from_queue(
+        queue: &PostgresQueueService,
+        payload: JobPayload,
+    ) -> JobLease {
+        let priority = JobPriority::P1;
+        let mut request = dequeue_request(payload.kind(), "parent");
+        request.selector = Some(QueueSelector {
+            library_id: payload.library_id(),
+            priority,
+        });
+        queue
+            .enqueue(EnqueueRequest::new(priority, payload))
+            .await
+            .expect("enqueue parent");
+        queue
+            .dequeue(request)
+            .await
+            .expect("dequeue parent")
+            .expect("parent is ready")
     }
 
     fn lease_for_enqueue_request(request: &EnqueueRequest) -> JobLease {
@@ -5638,11 +5662,10 @@ mod tests {
             episode_path,
             1,
         );
-        let status = dispatcher
-            .dispatch(&lease_for_payload(JobPayload::MediaAnalyze(
-                media_analyze,
-            )))
-            .await;
+        let media_analyze =
+            lease_from_queue(&queue, JobPayload::MediaAnalyze(media_analyze))
+                .await;
+        let status = dispatcher.dispatch(&media_analyze).await;
         assert!(matches!(status, DispatchStatus::Success));
         assert_eq!(
             episode_matches_for_series_in_state(
@@ -5671,11 +5694,10 @@ mod tests {
             folder_name: "Pipeline Show".into(),
             scan_reason: ScanReason::BulkSeed,
         };
-        let status = dispatcher
-            .dispatch(&lease_for_payload(JobPayload::SeriesResolve(
-                series_resolve,
-            )))
-            .await;
+        let series_resolve =
+            lease_from_queue(&queue, JobPayload::SeriesResolve(series_resolve))
+                .await;
+        let status = dispatcher.dispatch(&series_resolve).await;
         assert!(matches!(status, DispatchStatus::Success));
         assert_eq!(
             episode_matches_for_series_in_state(
@@ -5890,12 +5912,13 @@ mod tests {
             return;
         }
 
+        let _db_guard = DB_TEST_LOCK.lock().await;
         let (dispatcher, queue, events, cursors, _correlations) =
             dispatcher_fixture(&pool).await;
         let mut job_rx = events.subscribe();
         let mut domain_rx = events.subscribe_scan();
 
-        let lease = lease_for_payload(JobPayload::FolderScan(FolderScanJob {
+        let folder_scan = JobPayload::FolderScan(FolderScanJob {
             context: FolderScanContext::Movie(MovieFolderScanContext {
                 library_id: FIXTURE_LIB_A,
                 movie_root_path: MovieRootPath::try_new_under_library_root(
@@ -5907,7 +5930,8 @@ mod tests {
             scan_reason: ScanReason::BulkSeed,
             enqueue_time: Utc::now(),
             device_id: None,
-        }));
+        });
+        let lease = lease_from_queue(&queue, folder_scan).await;
 
         let status = dispatcher.dispatch(&lease).await;
         assert!(matches!(status, DispatchStatus::Success));

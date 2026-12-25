@@ -163,7 +163,8 @@ async fn terminal_predecessor_cannot_alias_or_finalize_new_admission(
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(jobs, vec![accepted.correlation_id]);
+    // The library folder itself and the folder of the film.
+    assert_eq!(jobs, vec![accepted.correlation_id; 2]);
 
     // A's delayed finalizer must leave B's key, aggregator and notifier intact.
     assert!(
@@ -359,7 +360,19 @@ async fn watcher_before_manual_journey(
     .await
     .unwrap();
     assert_eq!(children.len(), 1);
-    let expected = HashSet::from([JobId(watcher_row.0), JobId(children[0])]);
+    let library_folder: Uuid = sqlx::query_scalar(
+        "SELECT id FROM orchestrator_jobs WHERE library_id=$1 AND dedupe_key=$2",
+    )
+    .bind(fixture.library_id.to_uuid())
+    .bind(format!("scan:{}:{}", fixture.library_id, fixture.root.display()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let expected = HashSet::from([
+        JobId(watcher_row.0),
+        JobId(children[0]),
+        JobId(library_folder),
+    ]);
     let owned: HashSet<_> = queue
         .durable_job_states(accepted.correlation_id, &[])
         .await
@@ -376,31 +389,40 @@ async fn watcher_before_manual_journey(
     .await
     .unwrap();
     assert_eq!(
-        count, 2,
+        count, 3,
         "manual Start must merge the watcher root, not duplicate work"
     );
 
-    assert_eq!(
-        queue.complete_with_outcome(lease.lease_id).await.unwrap(),
-        QueueTransitionOutcome::Applied
-    );
-    let completed = JobEvent::from_job(
-        Some(watcher_event.meta.correlation_id),
-        fixture.library_id,
-        lease.job.dedupe_key.clone(),
-        stable_path_key(&lease.job.payload),
-        JobEventPayload::Completed {
-            job_id: lease.job.id,
-            kind: JobKind::FolderScan,
-            priority: lease.job.priority,
-        },
-    );
-    progress
-        .inner
-        .aggregator
-        .inner
-        .handle_job_event(completed)
-        .await;
+    // The library folder ends first, so that the watched folder is the last
+    // one that the run knows of.
+    let library_lease = lease_folder(&queue).await;
+    assert_eq!(library_lease.job.id, JobId(library_folder));
+    for (lease, correlation_id) in [
+        (&library_lease, accepted.correlation_id),
+        (&lease, watcher_event.meta.correlation_id),
+    ] {
+        assert_eq!(
+            queue.complete_with_outcome(lease.lease_id).await.unwrap(),
+            QueueTransitionOutcome::Applied
+        );
+        let completed = JobEvent::from_job(
+            Some(correlation_id),
+            fixture.library_id,
+            lease.job.dedupe_key.clone(),
+            stable_path_key(&lease.job.payload),
+            JobEventPayload::Completed {
+                job_id: lease.job.id,
+                kind: JobKind::FolderScan,
+                priority: lease.job.priority,
+            },
+        );
+        progress
+            .inner
+            .aggregator
+            .inner
+            .handle_job_event(completed)
+            .await;
+    }
     assert!(!run.lifecycle_status().await.is_terminal());
     assert!(
         progress
@@ -421,8 +443,8 @@ async fn watcher_before_manual_journey(
         .await
         .unwrap();
     let snapshot = run.snapshot().await.unwrap();
-    assert_eq!(snapshot.total_items, 2);
-    assert_eq!(snapshot.completed_items, 1);
+    assert_eq!(snapshot.total_items, 3);
+    assert_eq!(snapshot.completed_items, 2);
     assert!(run.has_active_items().await);
     assert_eq!(
         run.tracked_job_ids()
@@ -439,7 +461,7 @@ async fn watcher_before_manual_journey(
         .unwrap()
         .unwrap();
     assert!(durable.is_active());
-    assert_eq!(durable.total_items, 2);
+    assert_eq!(durable.total_items, 3);
     fixture
         .control
         .admit_start_command(
