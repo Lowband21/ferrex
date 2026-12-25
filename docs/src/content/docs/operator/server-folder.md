@@ -36,6 +36,7 @@ When accounts, libraries or decisions about titles are deleted, the file from be
 | What | How it comes back |
 | --- | --- |
 | The server's identity, libraries, accounts, passwords, PINs, roles and access to libraries | At once |
+| Settings and [other programs](/operator/connections/) with their keys | They were never in the database. They lie in the same folder, in files that you may edit |
 | Titles, artwork and everything else that Ferrex finds in your folders | After a scan. Libraries that are scanned automatically start by themselves. Titles that you chose count from the first scan on |
 | Sign-ins | Everybody signs in again, on every device |
 | Watch history, collections, channels and artwork that you added | Only from a backup of the database |

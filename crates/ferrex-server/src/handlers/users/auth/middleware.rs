@@ -82,22 +82,28 @@ pub async fn remote_auth_middleware(
 
 /// Identity every content-reading route needs: a validated session that may
 /// use this route, its active user and that user's freshly resolved corpus.
-struct ContentAuthentication {
-    session: ValidatedSession,
-    user: User,
-    corpus: AuthorizedCorpus,
+pub(super) struct ContentAuthentication {
+    /// Missing for a program that comes with a key.
+    pub session: Option<ValidatedSession>,
+    pub user: User,
+    pub corpus: AuthorizedCorpus,
 }
 
 impl ContentAuthentication {
     fn insert_into(self, request: &mut Request) {
         let extensions = request.extensions_mut();
-        extensions.insert(ValidatedAuthSessionContext {
-            session_id: self.session.session_id,
-        });
         extensions.insert(self.corpus);
         extensions.insert(self.user);
-        extensions.insert(self.session.device_session_id);
-        extensions.insert(self.session.scope);
+        let Some(session) = self.session else {
+            extensions.insert(None::<uuid::Uuid>);
+            extensions.insert(SessionScope::Full);
+            return;
+        };
+        extensions.insert(ValidatedAuthSessionContext {
+            session_id: session.session_id,
+        });
+        extensions.insert(session.device_session_id);
+        extensions.insert(session.scope);
     }
 }
 
@@ -163,7 +169,7 @@ async fn authenticate_content_request(
         })?;
 
     Ok(ContentAuthentication {
-        session,
+        session: Some(session),
         user,
         corpus,
     })
@@ -192,7 +198,17 @@ pub async fn auth_middleware(
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let auth = authenticate_content_request(&state, &mut request).await?;
+    let call = super::key::call(&state, &request);
+    let auth = match call {
+        Some(Ok(call)) => call.enter(&state).await,
+        Some(Err(refusal)) => Err(refusal),
+        None => Ok(authenticate_content_request(&state, &mut request).await?),
+    };
+    let auth = match auth {
+        Ok(auth) => auth,
+        // A program gets told why, since nobody can look over its shoulder.
+        Err(refusal) => return Ok(refusal.into_response()),
+    };
     let user = &auth.user;
     let corpus = &auth.corpus;
 
@@ -235,9 +251,12 @@ pub async fn auth_middleware(
     }
 
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let session = auth.session.as_ref();
     let author = Author {
-        account: Some(user.id),
-        device: auth.session.device_session_id,
+        // A key is no account. It has a name of its own.
+        account: session.map(|_| user.id),
+        name: session.is_none().then(|| user.display_name.clone()),
+        device: session.and_then(|session| session.device_session_id),
         ..author_at(
             &state,
             request.headers(),

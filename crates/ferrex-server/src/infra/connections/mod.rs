@@ -1,0 +1,452 @@
+//! What connects this server to other programs.
+//!
+//! What people decided about it lies in `connections.toml` in the server's
+//! home, beside the settings, so that it outlives the database. What the
+//! server noticed by itself, such as when a key was used last, lies in
+//! `connections-seen.json`.
+
+pub mod file;
+pub mod keys;
+
+use crate::infra::{
+    app_state::AppState, config::store::replace, errors::AppError, needs::Found,
+};
+use axum::http::StatusCode;
+use ferrex_console::{capital, connections::LONGEST_NAME, health::Weight};
+use ferrex_settings::Problem;
+use file::Contents;
+use keys::{LETTERS, Use};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, SystemTime},
+};
+use thiserror::Error;
+use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+const FILE: &str = "connections.toml";
+const SEEN: &str = "connections-seen.json";
+/// How often the server looks whether someone edited the file.
+const LOOK: Duration = Duration::from_secs(2);
+/// After so many looks it writes down what it noticed.
+const LOOKS: u32 = 30;
+
+/// Everything that is connected, and the files it lies in.
+#[derive(Debug, Clone)]
+pub struct Connections(Arc<Inner>);
+
+#[derive(Debug)]
+struct Inner {
+    home: PathBuf,
+    state: Mutex<State>,
+    seen: Mutex<Notes>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    now: Arc<Contents>,
+    problems: Vec<Problem>,
+    /// Tells whether someone touched the file.
+    touched: Option<(SystemTime, u64)>,
+}
+
+#[derive(Debug, Default)]
+struct Notes {
+    seen: Seen,
+    /// Whether the file does not have all of it yet.
+    new: bool,
+}
+
+/// What the server noticed. Losing it does no harm.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Seen {
+    /// When each key was used last.
+    pub keys: BTreeMap<String, Use>,
+}
+
+/// Why nothing was changed.
+#[derive(Debug, Error)]
+pub enum ChangeError {
+    /// It makes no sense. This is for the person who wants it.
+    #[error("{0}")]
+    Refused(String),
+    /// Somebody else removed it in the meantime.
+    #[error("It is not there any more")]
+    Gone,
+    /// The file was edited by hand and is not readable at the moment.
+    #[error("Correct {} first: it {}", .0.place, .0.message)]
+    Broken(Problem),
+    /// The file cannot be written.
+    #[error("It cannot be saved, because {path} cannot be written: {source}")]
+    Files {
+        /// The file.
+        path: String,
+        /// What went wrong.
+        source: io::Error,
+    },
+}
+
+impl ChangeError {
+    fn refused(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
+
+impl From<ChangeError> for AppError {
+    fn from(error: ChangeError) -> Self {
+        let status = match &error {
+            ChangeError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ChangeError::Gone => StatusCode::NOT_FOUND,
+            ChangeError::Broken(_) => StatusCode::CONFLICT,
+            ChangeError::Files { .. } => StatusCode::INSUFFICIENT_STORAGE,
+        };
+        Self::new(status, error.to_string())
+    }
+}
+
+impl Connections {
+    /// Reads the files in the server's home. One that is missing or broken
+    /// is no reason to fail: the server has to start so that someone can see
+    /// what is wrong.
+    pub fn open(home: &Path) -> Self {
+        let seen = fs::read(home.join(SEEN)).ok();
+        let seen = seen.and_then(|text| serde_json::from_slice(&text).ok());
+        let seen = Notes {
+            seen: seen.unwrap_or_default(),
+            new: false,
+        };
+        let all = Self(Arc::new(Inner {
+            home: home.to_path_buf(),
+            state: Mutex::default(),
+            seen: Mutex::new(seen),
+        }));
+        all.read(&mut all.state());
+        all
+    }
+
+    /// The file that people may edit.
+    pub fn path(&self) -> PathBuf {
+        self.0.home.join(FILE)
+    }
+
+    /// Everything as it is now. Do not keep it: it can change.
+    pub fn now(&self) -> Arc<Contents> {
+        Arc::clone(&self.state().now)
+    }
+
+    /// What in the file cannot be used.
+    pub fn problems(&self) -> Vec<Problem> {
+        self.state().problems.clone()
+    }
+
+    /// Changes something and writes it down, or does neither.
+    pub fn change<T>(
+        &self,
+        how: impl FnOnce(&mut Contents) -> Result<T, ChangeError>,
+    ) -> Result<T, ChangeError> {
+        let mut state = self.state();
+        // A hand edit that nobody noticed yet must not be written over.
+        self.read(&mut state);
+        let mut new = Contents::clone(&state.now);
+        let done = how(&mut new)?;
+        if new == *state.now {
+            return Ok(done);
+        }
+        let path = self.path();
+        let failed = |source| {
+            let path = path.display().to_string();
+            ChangeError::Files { path, source }
+        };
+        let old = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(failed(error)),
+        };
+        let text = file::rewrite(&old, FILE, &state.now, &new)
+            .map_err(ChangeError::Broken)?;
+        fs::create_dir_all(&self.0.home).map_err(failed)?;
+        replace(&path, &text).map_err(failed)?;
+        state.touched = None;
+        self.read(&mut state);
+        Ok(done)
+    }
+
+    /// Notices when someone edited the file, and says whether that changed
+    /// anything.
+    pub fn refresh(&self) -> bool {
+        self.read(&mut self.state())
+    }
+
+    /// Reads the file if it is not the one it knows.
+    fn read(&self, state: &mut State) -> bool {
+        let path = self.path();
+        let about = fs::metadata(&path).ok();
+        let touched = about.and_then(|a| Some((a.modified().ok()?, a.len())));
+        if touched == state.touched {
+            return false;
+        }
+        state.touched = touched;
+        let read = match fs::read_to_string(&path) {
+            Ok(text) => {
+                keep_private(&path);
+                file::read(&text, FILE, &state.now)
+            }
+            // Whoever removes the file is rid of everything in it.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(Default::default())
+            }
+            Err(error) => Err(Problem {
+                place: FILE.into(),
+                message: format!("cannot be read: {error}"),
+            }),
+        };
+        match read {
+            Ok((new, problems)) => {
+                state.problems = problems;
+                let changed = new != *state.now;
+                state.now = Arc::new(new);
+                changed
+            }
+            // What was there before is still what people chose.
+            Err(problem) => {
+                state.problems = vec![problem];
+                false
+            }
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.0.state)
+    }
+
+    /// Looks at what the server noticed.
+    fn seen<T>(&self, look: impl FnOnce(&Seen) -> T) -> T {
+        look(&lock(&self.0.seen).seen)
+    }
+
+    /// Adds to what the server noticed, if `how` finds anything to add.
+    fn note(&self, how: impl FnOnce(&mut Seen) -> bool) {
+        let mut notes = lock(&self.0.seen);
+        let new = how(&mut notes.seen);
+        notes.new |= new;
+    }
+
+    /// Writes down what was noticed since the last time.
+    pub fn write_down(&self) {
+        let text = {
+            let mut notes = lock(&self.0.seen);
+            if !std::mem::take(&mut notes.new) {
+                return;
+            }
+            serde_json::to_string_pretty(&notes.seen)
+        };
+        let home = &self.0.home;
+        let written = text
+            .map_err(io::Error::from)
+            .and_then(|text| fs::create_dir_all(home).map(|()| text))
+            .and_then(|text| replace(&home.join(SEEN), &text));
+        if let Err(error) = written {
+            warn!(%error, "cannot write {SEEN}");
+        }
+    }
+}
+
+/// Notices edits of the file until the server stops, and writes down now and
+/// then what the server noticed.
+pub async fn watch(state: AppState, stop: CancellationToken) {
+    let all = state.connections().clone();
+    let mut looks = tokio::time::interval(LOOK);
+    looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    for look in 1_u32.. {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            _ = looks.tick() => {}
+        }
+        if all.refresh() {
+            info!("{FILE} was edited");
+        }
+        if look % LOOKS == 0 {
+            all.write_down();
+        }
+    }
+    all.write_down();
+}
+
+/// What needs somebody.
+pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
+    let problems = state.connections().problems().into_iter();
+    let mut found: Vec<_> = problems
+        .map(|problem| Found {
+            key: format!("connection:{}", problem.place),
+            weight: Weight::Attention,
+            title: format!("{} has a mistake", problem.place),
+            detail: format!(
+                "{}. The server goes on with what it had.",
+                capital(&problem.message)
+            ),
+            remedy: None,
+            unnamed: None,
+        })
+        .collect();
+    found.extend(keys::needs(state).await);
+    found
+}
+
+/// Whether people would take two names for the same.
+fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+fn check_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() {
+        return Err("It needs a name".into());
+    }
+    if name.chars().count() > LONGEST_NAME {
+        return Err(format!("Its name is longer than {LONGEST_NAME} letters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("Its name has to be a single line".into());
+    }
+    Ok(())
+}
+
+/// A name for addresses and for the file. It says what it is about, and
+/// what comes later never has the same one.
+fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let name = name.to_lowercase();
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let words: String = words.join("-").chars().take(24).collect();
+    let mut random = rand::rng();
+    loop {
+        let mark: String = (0..4)
+            .map(|_| LETTERS[random.random_range(0..LETTERS.len())] as char)
+            .collect();
+        let id = match words.trim_end_matches('-') {
+            "" => mark,
+            words => format!("{words}-{mark}"),
+        };
+        if !taken(&id) {
+            return id;
+        }
+    }
+}
+
+/// A file that somebody made by hand may be open to others, and it holds
+/// what opens doors.
+fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).map(|about| about.permissions().mode());
+        if mode.is_ok_and(|mode| mode & 0o077 != 0) {
+            let private = fs::Permissions::from_mode(0o600);
+            if let Err(error) = fs::set_permissions(path, private) {
+                warn!(%error, "others can read {}", path.display());
+            }
+        }
+    }
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::config::store::Author;
+    use chrono::Utc;
+    use ferrex_console::connections::{May, WantedKey};
+
+    fn wanted(name: &str) -> WantedKey {
+        WantedKey {
+            name: name.into(),
+            may: May::Look,
+        }
+    }
+
+    fn anna() -> Author {
+        Author {
+            id: None,
+            name: "Anna".into(),
+        }
+    }
+
+    fn edit(all: &Connections, text: &str) {
+        fs::write(all.path(), text).unwrap();
+        // Some file systems only know whole seconds.
+        let file = fs::File::options().append(true).open(all.path()).unwrap();
+        file.set_modified(SystemTime::now() + LOOK).unwrap();
+    }
+
+    #[test]
+    fn a_key_outlives_everything_but_being_revoked() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted(" Homepage "), anna()).unwrap();
+        assert!(made.id.starts_with("homepage-"), "{}", made.id);
+        let again = all.make_key(&wanted("HOMEPAGE"), anna());
+        assert!(matches!(again, Err(ChangeError::Refused(_))));
+        let text = fs::read_to_string(all.path()).unwrap();
+        assert!(!text.contains(&made.key), "only its hash is kept");
+        let now = Utc::now();
+        let how = Use {
+            at: now,
+            from: None,
+            by: Some("curl/8".into()),
+        };
+        all.key_was_used(&made.id, how.clone());
+        all.write_down();
+
+        let later = Connections::open(home.path());
+        let (id, key) = later.find_key(&made.key).unwrap();
+        assert_eq!((id, &*key.name), (made.id.clone(), "Homepage"));
+        assert_eq!(later.last_use(&made.id), Some(how));
+        assert!(later.find_key(&made.key[1..]).is_none());
+        later.revoke_key(&made.id).unwrap();
+        assert!(later.find_key(&made.key).is_none());
+        assert_eq!(later.last_use(&made.id), None);
+        // The first one did not hear of it, as after an edit by hand.
+        assert!(all.refresh() && all.find_key(&made.key).is_none());
+        let gone = all.revoke_key(&made.id);
+        assert!(matches!(gone, Err(ChangeError::Gone)));
+    }
+
+    #[test]
+    fn a_mistake_in_the_file_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let text = fs::read_to_string(all.path()).unwrap();
+
+        edit(&all, &text.replacen(']', "", 1));
+        assert!(!all.refresh());
+        assert!(all.find_key(&made.key).is_some());
+        assert_eq!(all.problems().len(), 1);
+        let other = all.make_key(&wanted("Script"), anna());
+        assert!(matches!(other, Err(ChangeError::Broken(_))), "{other:?}");
+
+        edit(&all, &text);
+        all.make_key(&wanted("Script"), anna()).unwrap();
+        assert_eq!(all.problems(), []);
+        assert_eq!(all.now().keys.len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let open = fs::Permissions::from_mode(0o644);
+            fs::set_permissions(all.path(), open).unwrap();
+            edit(&all, &text);
+            assert!(all.refresh());
+            let about = fs::metadata(all.path()).unwrap();
+            assert_eq!(about.permissions().mode() & 0o777, 0o600);
+        }
+    }
+}

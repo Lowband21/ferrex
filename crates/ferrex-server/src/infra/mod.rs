@@ -18,6 +18,7 @@ pub mod catalog_projection;
 pub mod companion_live;
 /// Configuration re-exports sourced from `ferrexctl`.
 pub mod config;
+pub mod connections;
 /// HTTP content negotiation for JSON and FlatBuffers responses.
 pub mod content_negotiation;
 pub mod corrections;

@@ -4,8 +4,8 @@ use axum::{
 };
 
 use ferrex_console::{
-    backup, browser, day, health, jobs, libraries, log, machine, people,
-    review, viewing,
+    backup, browser, connections, day, health, jobs, libraries, log, machine,
+    people, review, viewing,
 };
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
@@ -31,8 +31,9 @@ use crate::handlers::{
 use crate::{
     handlers::{
         admin::{
-            backup as admin_backup, dev_handlers, health as admin_health,
-            jobs as admin_jobs, libraries as admin_libraries, log as admin_log,
+            backup as admin_backup, connections as admin_connections,
+            dev_handlers, health as admin_health, jobs as admin_jobs,
+            libraries as admin_libraries, log as admin_log,
             machine as admin_machine, media_root, people as admin_people,
             review as admin_review, settings as admin_settings,
             viewing as admin_viewing,
@@ -898,6 +899,12 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(
             backup::START_FROM_NOTHING,
             post(admin_backup::start_from_nothing),
+        )
+        .route(connections::CONNECTIONS, get(admin_connections::read))
+        .route(connections::KEYS, post(admin_connections::make_key))
+        .route(
+            connections::KEY,
+            axum::routing::delete(admin_connections::revoke_key),
         )
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))

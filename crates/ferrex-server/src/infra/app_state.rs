@@ -16,8 +16,8 @@ use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
 use crate::infra::{
-    backup::Backups, folders::Folders, keep::Keeper, machine::Machine,
-    needs::Needs, regular::Regular,
+    backup::Backups, connections::Connections, folders::Folders, keep::Keeper,
+    machine::Machine, needs::Needs, regular::Regular,
 };
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
@@ -54,6 +54,7 @@ pub struct AppState {
     setup_code: SetupCode,
     metadata_provider: Arc<TmdbApiProvider>,
     settings: Arc<Store>,
+    connections: Connections,
     needs: Needs,
     folders: Folders,
     machine: Machine,
@@ -129,6 +130,7 @@ impl AppState {
             local_discovery_runtime: None,
             setup_code: SetupCode::default(),
             metadata_provider,
+            connections: Connections::open(settings.home()),
             settings,
             needs: Needs::default(),
             folders: Folders::default(),
@@ -235,6 +237,11 @@ impl AppState {
     /// The settings with the files they come from.
     pub fn settings_store(&self) -> &Arc<Store> {
         &self.settings
+    }
+
+    /// Other programs that work with this server.
+    pub fn connections(&self) -> &Connections {
+        &self.connections
     }
 
     pub fn context(&self) -> &AppContext {

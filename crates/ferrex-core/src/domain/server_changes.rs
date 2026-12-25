@@ -23,10 +23,11 @@ pub struct Author {
 }
 
 impl Author {
-    /// Another account at the same place.
+    /// Another account at the same place. A program that has a key acts for an
+    /// account, but it stays who it is.
     pub fn with_account(&self, account: Option<Uuid>) -> Self {
         Self {
-            account,
+            account: account.filter(|_| self.name.is_none()),
             ..self.clone()
         }
     }
@@ -73,6 +74,11 @@ impl Target {
     /// A backup, by the name of its file.
     pub fn backup(name: &str) -> Self {
         Self::known("backup", name, name)
+    }
+
+    /// A key that another program uses here.
+    pub fn key(id: &str, name: &str) -> Self {
+        Self::known("key", id, name)
     }
 
     fn known(kind: &'static str, id: impl ToString, name: &str) -> Self {
@@ -242,6 +248,18 @@ mod tests {
     fn edit(before: Value, after: Value) -> Option<Change> {
         let target = Target::settings("test", "Test");
         Change::edit("settings.update", target, before, after, str::to_owned)
+    }
+
+    #[test]
+    fn a_program_is_not_mistaken_for_the_account_it_acts_for() {
+        let anna = Some(Uuid::from_u128(1));
+        let person = Author::default().with_account(anna);
+        assert_eq!(person.account, anna);
+        let program = Author {
+            name: Some("Nightly script (key)".into()),
+            ..Author::default()
+        };
+        assert_eq!(program.with_account(anna).account, None);
     }
 
     #[test]

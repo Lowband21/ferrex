@@ -6,7 +6,7 @@
 
 use crate::{
     ask::Method::{self, Delete, Get, Post, Put},
-    backup, day,
+    backup, connections, day,
     desk::{Desk, Message, Subject},
     health::{self, Remedy},
     jobs, libraries, log, machine,
@@ -183,6 +183,11 @@ const TABLE: &[Row] = &[
     (Get, &[backup::BACKUP], &[]),
     (Delete, &[backup::BACKUP], &[]),
     (Post, &[backup::UPLOAD, backup::RESTORE], &[]),
+    // Every connection has a key or a password, and with a new key one can do
+    // everything.
+    (Get, &[connections::CONNECTIONS], &[]),
+    (Post, &[connections::KEYS], &[]),
+    (Delete, &[connections::KEY], &[]),
     (Post, &[admin::sessions::REGISTER], &[]),
     (Delete, &[admin::sessions::REMOVE], &[]),
 ];

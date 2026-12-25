@@ -3,11 +3,12 @@
 
 use super::common;
 use anyhow::{Result, anyhow};
-use axum::Router;
 use axum_test::TestServer;
 use ferrex_server::{
     handlers::users::{UserService, user_service::CreateUserParams},
-    infra::{app_state::AppState, startup::NoopStartupHooks},
+    infra::{
+        app_state::AppState, http_app::create_app, startup::NoopStartupHooks,
+    },
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -27,8 +28,7 @@ impl Console {
     pub async fn open(pool: &PgPool) -> Result<Self> {
         let hooks = &NoopStartupHooks;
         let app = common::build_test_app_with_hooks(pool.clone(), hooks);
-        let (router, state, folder) = app.await?.into_parts();
-        let router: Router<()> = router.with_state(state.clone());
+        let (_, state, folder) = app.await?.into_parts();
         // It takes orders for scans, but nobody works on them.
         state
             .scan_control()
@@ -36,6 +36,8 @@ impl Console {
             .runtime()
             .start_mailbox_runner()
             .await?;
+        // With everything that is around the routes on a real server.
+        let router = create_app(state.clone(), false);
         let server = TestServer::builder()
             .http_transport()
             .build(router.into_make_service_with_connect_info::<SocketAddr>())

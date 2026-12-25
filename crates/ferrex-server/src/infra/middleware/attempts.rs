@@ -5,8 +5,15 @@
 //! live in this process, so there is nothing to set up and nothing that can
 //! be unreachable. Accounts and PINs have their own locks as well, which
 //! protect one account against many addresses.
+//!
+//! Keys of other programs are guarded the same way, wherever they are used.
+//! A program that goes on sending one wrong key is badly set up and guesses
+//! nothing, and others may share its address. So only different keys count.
 
-use crate::infra::{author::address_behind, direct_connect::DirectPeer};
+use crate::infra::{
+    author::address_behind, connections::keys::Given,
+    direct_connect::DirectPeer,
+};
 use axum::{
     body::Body,
     extract::{ConnectInfo, MatchedPath},
@@ -17,9 +24,10 @@ use axum::{
 use ferrex_console::browser;
 use ferrex_core::api::routes::v1::{auth, setup};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::RandomState},
+    hash::BuildHasher,
     net::{IpAddr, Ipv6Addr, SocketAddr},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -81,9 +89,28 @@ fn same_door(path: &str) -> &str {
     }
 }
 
+/// Stands for the path of every request with a key.
+const KEYS: &str = "keys";
+/// So many different wrong keys are more than a slip.
+const WRONG_KEYS: Limit = failures(10, 5);
+
 /// Remembers who failed, and when.
 #[derive(Debug, Clone, Default)]
-pub struct Attempts(Arc<Mutex<HashMap<(String, IpAddr), Vec<Instant>>>>);
+pub struct Attempts(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    seen: Mutex<HashMap<(String, IpAddr), Vec<Try>>>,
+    /// Tells keys apart without remembering them.
+    marks: RandomState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Try {
+    at: Instant,
+    /// Which key it was. The same one again is no other try.
+    mark: Option<u64>,
+}
 
 impl Attempts {
     /// Lets a request through, or says how long to wait.
@@ -95,15 +122,20 @@ impl Attempts {
     ) -> Response {
         let path = request.extensions().get::<MatchedPath>();
         let path = path.map(|path| same_door(path.as_str()).to_owned());
-        let Some((path, limit)) = path
-            .and_then(|path| Some((limit(&path)?, path)))
-            .map(|(limit, path)| (path, limit))
-        else {
-            return next.run(request).await;
+        let guarded = path.and_then(|path| Some((limit(&path)?, path)));
+        let given = request.extensions().get::<Given>();
+        let mark = given.map(|Given(key)| self.0.marks.hash_one(key));
+        let (limit, path, mark) = match (guarded, mark) {
+            (Some((limit, path)), _) => (limit, path, None),
+            (None, Some(mark)) => (WRONG_KEYS, KEYS.to_owned(), Some(mark)),
+            (None, None) => return next.run(request).await,
         };
         let visitor = visitor(&request, trusted_proxy);
         let key = (path, visitor);
-        let start = Instant::now();
+        let start = Try {
+            at: Instant::now(),
+            mark,
+        };
         if let Err(wait) = self.begin(&key, limit, start) {
             warn!(%visitor, path = key.0, "too many attempts");
             let seconds = wait.as_secs().max(1);
@@ -117,7 +149,12 @@ impl Attempts {
                 .into_response();
         }
         let response = next.run(request).await;
-        if !limit.every && !is_failure(response.status()) {
+        let failed = match mark {
+            // The right key can still ask for something that is not there.
+            Some(_) => response.status() == StatusCode::UNAUTHORIZED,
+            None => is_failure(response.status()),
+        };
+        if !limit.every && !failed {
             self.forget(&key, start);
         }
         response
@@ -130,37 +167,44 @@ impl Attempts {
         &self,
         key: &(String, IpAddr),
         limit: Limit,
-        now: Instant,
+        new: Try,
     ) -> Result<(), Duration> {
-        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen();
+        let ago = |one: &Try| new.at.duration_since(one.at);
         if seen.len() >= CROWD && !seen.contains_key(key) {
             let longest = Duration::from_secs(3_600);
-            seen.retain(|_, times| {
-                let last = times.last();
-                last.is_some_and(|last| now.duration_since(*last) < longest)
+            seen.retain(|_, tries| {
+                tries.last().is_some_and(|last| ago(last) < longest)
             });
         }
-        let times = seen.entry(key.clone()).or_default();
-        times.retain(|time| now.duration_since(*time) < limit.within);
-        if times.len() >= limit.tries {
+        let tries = seen.entry(key.clone()).or_default();
+        tries.retain(|one| ago(one) < limit.within);
+        if tries.len() >= limit.tries {
             // One more try becomes free when the oldest is forgotten.
-            return Err(limit.within - now.duration_since(times[0]));
+            return Err(limit.within - ago(&tries[0]));
         }
-        times.push(now);
+        let known = |one: &Try| new.mark.is_some() && one.mark == new.mark;
+        if !tries.iter().any(known) {
+            tries.push(new);
+        }
         Ok(())
     }
 
     /// Gives back a try that succeeded.
-    fn forget(&self, key: &(String, IpAddr), start: Instant) {
-        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(times) = seen.get_mut(key)
-            && let Some(at) = times.iter().position(|time| *time == start)
+    fn forget(&self, key: &(String, IpAddr), start: Try) {
+        let mut seen = self.seen();
+        if let Some(tries) = seen.get_mut(key)
+            && let Some(at) = tries.iter().position(|one| *one == start)
         {
-            times.remove(at);
-            if times.is_empty() {
+            tries.remove(at);
+            if tries.is_empty() {
                 seen.remove(key);
             }
         }
+    }
+
+    fn seen(&self) -> MutexGuard<'_, HashMap<(String, IpAddr), Vec<Try>>> {
+        self.0.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -176,14 +220,18 @@ fn is_failure(status: StatusCode) -> bool {
     )
 }
 
-/// The address that a request counts for.
-fn visitor(request: &Request<Body>, trusted_proxy: bool) -> IpAddr {
+/// The address that a request comes from.
+pub fn address(request: &Request<Body>, trusted_proxy: bool) -> Option<IpAddr> {
     let direct = request.extensions().get::<DirectPeer>().is_some();
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
     let peer = peer.map(|ConnectInfo(peer)| peer.ip());
-    let address =
-        address_behind(peer, request.headers(), trusted_proxy && !direct);
-    match address.unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED)) {
+    address_behind(peer, request.headers(), trusted_proxy && !direct)
+}
+
+/// The address that a request counts for.
+fn visitor(request: &Request<Body>, trusted_proxy: bool) -> IpAddr {
+    let nobody = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
+    match address(request, trusted_proxy).unwrap_or(nobody) {
         // One visitor usually has a whole network of these.
         IpAddr::V6(address) => {
             let network = u128::from(address) & (u128::MAX << 64);
@@ -201,6 +249,10 @@ mod tests {
         (auth::LOGIN.into(), address.parse().unwrap())
     }
 
+    fn at(at: Instant) -> Try {
+        Try { at, mark: None }
+    }
+
     #[test]
     fn a_visitor_waits_until_the_oldest_failure_is_forgotten() {
         let attempts = Attempts::default();
@@ -208,7 +260,7 @@ mod tests {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
         let begin = |address: &str, seconds| {
-            attempts.begin(&key(address), limit, after(seconds))
+            attempts.begin(&key(address), limit, at(after(seconds)))
         };
         for second in [0, 10, 20] {
             assert_eq!(begin("192.0.2.1", second), Ok(()));
@@ -227,12 +279,33 @@ mod tests {
         let limit = failures(1, 5);
         let (home, now) = (key("192.0.2.1"), Instant::now());
         for _ in 0..5 {
-            assert_eq!(attempts.begin(&home, limit, now), Ok(()));
+            assert_eq!(attempts.begin(&home, limit, at(now)), Ok(()));
             // A second one at the same moment does not slip through.
-            assert!(attempts.begin(&home, limit, now).is_err());
-            attempts.forget(&home, now);
+            assert!(attempts.begin(&home, limit, at(now)).is_err());
+            attempts.forget(&home, at(now));
         }
-        assert!(attempts.0.lock().unwrap().is_empty());
+        assert!(attempts.seen().is_empty());
+    }
+
+    #[test]
+    fn only_different_keys_are_guesses() {
+        let attempts = Attempts::default();
+        let (home, now) = (key("192.0.2.1"), Instant::now());
+        let begin = |mark| {
+            let new = Try {
+                at: now,
+                mark: Some(mark),
+            };
+            attempts.begin(&home, WRONG_KEYS, new).is_ok()
+        };
+        for _ in 0..50 {
+            assert!(begin(1), "a program with an old key");
+        }
+        for mark in 2..=10 {
+            assert!(begin(mark));
+        }
+        assert!(!begin(11));
+        assert!(!begin(1), "whoever guesses learns nothing now");
     }
 
     #[test]

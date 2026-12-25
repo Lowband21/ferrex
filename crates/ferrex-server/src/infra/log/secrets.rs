@@ -2,8 +2,10 @@
 //!
 //! Libraries put addresses and headers into their errors, and some of those
 //! carry a key. What the server knows to be secret is replaced wherever it
-//! appears. The rest is recognised by the name in front of it.
+//! appears. The rest is recognised by the name in front of it, and a key for
+//! this server by how it begins.
 
+use crate::infra::connections::keys::{BEGIN, LENGTH};
 use ferrex_settings::{Settings, Value, catalog};
 use std::{
     borrow::Cow,
@@ -84,7 +86,24 @@ pub fn hide(text: &str) -> String {
         }
     }
     let text = without_sign_in(&text);
+    let text = without_keys(&text);
     without_named(&text)
+}
+
+/// Keys for this server are hidden wherever they stand.
+fn without_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(BEGIN) {
+        out.push_str(&rest[..at]);
+        let key = &rest[at + BEGIN.len()..];
+        let other = |c: char| !c.is_ascii_alphanumeric();
+        let end = key.find(other).unwrap_or(key.len());
+        // Our own code begins the same way, as in `ferrex_server::infra`.
+        out.push_str(if end < LENGTH { BEGIN } else { HIDDEN });
+        rest = if end < LENGTH { key } else { &key[end..] };
+    }
+    out + rest
 }
 
 /// `postgres://ferrex:password@host` without the password.
@@ -208,6 +227,10 @@ mod tests {
                 r#"{"token":"[hidden]","id":3}"#,
             ),
             ("Ärger: password = abc", "Ärger: password = [hidden]"),
+            (
+                "asked with ferrex_abcdefghijklmnopqrstuvwxyz234567, twice",
+                "asked with [hidden], twice",
+            ),
         ];
         for (text, clean) in hidden {
             assert_eq!(hide(text), clean);
@@ -217,6 +240,7 @@ mod tests {
             "remember_token=false",
             "see https://example.org/a?b=c",
             "3 passwords were changed",
+            "ferrex_server::infra::needs looks at ferrex_core",
         ] {
             assert_eq!(hide(harmless), harmless);
         }

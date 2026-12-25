@@ -10,6 +10,7 @@ pub mod backup;
 pub mod browser;
 pub mod changes;
 pub mod clock;
+pub mod connections;
 pub mod console;
 pub mod day;
 pub mod desk;

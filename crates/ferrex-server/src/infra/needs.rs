@@ -5,7 +5,9 @@
 //! has to find it in the log.
 
 use crate::infra::keep::Trouble;
-use crate::infra::{app_state::AppState, folders::PATIENCE, machine};
+use crate::infra::{
+    app_state::AppState, connections, folders::PATIENCE, machine,
+};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
     clock::many,
@@ -53,15 +55,16 @@ const NO_ROOM: u64 = 500 << 20;
 
 /// Something that was found to be wrong.
 #[derive(Debug, Clone)]
-struct Found {
-    key: String,
-    weight: Weight,
-    title: String,
-    detail: String,
-    remedy: Option<Remedy>,
+pub(crate) struct Found {
+    /// What it is about, a colon, and what sets it apart from others.
+    pub key: String,
+    pub weight: Weight,
+    pub title: String,
+    pub detail: String,
+    pub remedy: Option<Remedy>,
     /// The library that this names, and what to tell somebody who may not see
     /// that one.
-    unnamed: Option<(LibraryId, Box<Found>)>,
+    pub unnamed: Option<(LibraryId, Box<Found>)>,
 }
 
 impl Found {
@@ -169,6 +172,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         needs.report("conversion", conversions(&state));
         needs.report("jobs", jobs(&state).await);
         needs.report("match", matches(&state).await);
+        needs.report("connection", connections::needs(&state).await);
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,

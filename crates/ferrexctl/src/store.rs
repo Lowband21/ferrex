@@ -6,6 +6,8 @@
 //! - `secrets.toml` has keys and passwords, readable only for the server
 //! - `history.jsonl` has who changed what, and when
 //!
+//! The server keeps more there, such as `connections.toml`.
+//!
 //! What the system around the server declares is never written here. It is
 //! read from the environment and from the file `FERREX_DECLARED_SETTINGS`
 //! names.

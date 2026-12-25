@@ -2,7 +2,7 @@
 use crate::{
     handlers::users::auth::browser::OverHttps,
     infra::{
-        app_state::AppState, config::HstsSettings,
+        app_state::AppState, config::HstsSettings, connections::keys,
         middleware::attempts::Attempts,
     },
     routes,
@@ -210,6 +210,8 @@ pub fn create_app(state: AppState, https_terminates_here: bool) -> Router {
     app.layer(axum::middleware::from_fn(move |request, next| {
         attempts.clone().guard(trusted_proxy, request, next)
     }))
+    // Outside of everything that could write a key down.
+    .layer(axum::middleware::from_fn(keys::take_out))
     .with_state(state)
 }
 

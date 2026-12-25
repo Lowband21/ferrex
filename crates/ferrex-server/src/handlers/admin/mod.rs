@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod changes;
+pub mod connections;
 #[cfg(feature = "demo")]
 pub mod demo_handlers;
 pub mod dev_handlers;
