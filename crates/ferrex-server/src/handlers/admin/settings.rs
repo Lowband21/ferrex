@@ -14,8 +14,12 @@ use axum::{
 };
 use chrono::SecondsFormat;
 use ferrex_core::{
-    api::types::ApiResponse, domain::users::user::User,
-    infra::media::providers::tmdb_api_provider::ProviderError,
+    api::types::{ApiResponse, discovery_settings::DiscoveryModelOverride},
+    domain::{intelligence::IntelligenceProviderError, users::user::User},
+    infra::{
+        intelligence::QwenDiscovery,
+        media::providers::tmdb_api_provider::ProviderError,
+    },
 };
 use ferrex_settings::{
     Applies, catalog,
@@ -204,11 +208,46 @@ async fn objection(state: &AppState, changes: &[Change]) -> Option<Refusal> {
     }
     if (wanted(MODEL.name()) || wanted(PROVIDER.name()))
         && let Some(model) = settings::discovery_model(&next)
-        && let Err(why) = model.validate()
     {
-        return refuse(MODEL.name(), &format!("cannot be used. {why}"));
+        if let Err(why) = model.validate() {
+            return refuse(MODEL.name(), &format!("cannot be used. {why}"));
+        }
+        if !answers_searches(state, &model).await {
+            return refuse(
+                MODEL.name(),
+                "is not offered by this company, or it lacks what a search \
+                 needs: tools, structured answers and a known price",
+            );
+        }
     }
     None
+}
+
+/// Asks the provider whether it offers the model with all that a search
+/// needs. The question costs nothing.
+async fn answers_searches(
+    state: &AppState,
+    model: &DiscoveryModelOverride,
+) -> bool {
+    use IntelligenceProviderError::{
+        InvalidRequest, ModelUnavailable, ProviderRejectedOptions,
+    };
+    let Some(runtime) = state.discovery_runtime() else {
+        return true;
+    };
+    if QwenDiscovery::configured() {
+        return true;
+    }
+    let answer = match runtime.prepare_discovery_model_settings(Some(model)) {
+        Ok(prepared) => prepared.validate().await,
+        Err(error) => Err(error),
+    };
+    !matches!(
+        answer,
+        Err(InvalidRequest { .. }
+            | ModelUnavailable { .. }
+            | ProviderRejectedOptions { .. })
+    )
 }
 
 fn entry(entry: Entry) -> HistoryEntry {
