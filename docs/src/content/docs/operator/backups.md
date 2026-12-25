@@ -69,8 +69,15 @@ If the new server is running already, choose **Bring one in** on its Backups pag
 
 The server keeps its identity, so paired devices find it again once they can reach it.
 
+Passwords only work with the key they were set with. A server that made this key up by itself has it in its folder and in every backup, so there is nothing to do. A server that was started with an `AUTH_PASSWORD_PEPPER` uses that instead, and then the new one needs the same:
+
+- Every NixOS server has one, in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`. If you move there from a server without one, set it to the `password_pepper` in the old server's `keys.toml`, which every backup contains as `home/keys.toml`.
+- A container only has one if you set it, for example in the `.env` file of an older version.
+
+With another key nobody could sign in. Ferrex therefore refuses such a backup and says which value it needs.
+
 ## Keep them safe
 
-A backup holds password hashes and keys. Only the server's own user can read the files. Copy them only to a place that is just as private.
+A backup holds password hashes and keys, and a short `AUTH_PASSWORD_PEPPER` can be guessed from it. Only the server's own user can read the files. Copy them only to a place that is just as private.
 
 Each one is an ordinary `tar` archive. `about.json` says what is in it, `tables/` has the rows of every table as compressed text, and `home/` has the server's files.

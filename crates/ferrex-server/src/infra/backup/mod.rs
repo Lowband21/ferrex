@@ -11,10 +11,14 @@ pub mod nothing;
 
 use crate::infra::{
     app_state::AppState,
-    config::store::{Author, Store},
+    config::{
+        AuthConfig,
+        store::{Author, Store},
+    },
     connections::{Connections, restored_keys},
     folders,
     http_app::release_version,
+    keep, keys,
     regular::Task,
 };
 use anyhow::{Context, bail, ensure};
@@ -160,6 +164,7 @@ impl Backups {
         &self,
         pool: PgPool,
         store: &Store,
+        chosen: &AuthConfig,
         why: Why,
     ) -> anyhow::Result<Made> {
         let Ok(_alone) = self.0.alone.try_lock() else {
@@ -173,7 +178,8 @@ impl Backups {
             let inner = Arc::clone(&self.0);
             move |done| *lock(&inner.busy) = Some((since, done))
         };
-        let made = make(pool, places, why, keep, progress).await;
+        let chosen = chosen.clone();
+        let made = make(pool, places, chosen, why, keep, progress).await;
         *lock(&self.0.busy) = None;
         let failed = made.as_ref().err().map(|error| Failed {
             at: Utc::now(),
@@ -202,6 +208,7 @@ impl Backups {
 async fn make(
     pool: PgPool,
     places: Places,
+    chosen: AuthConfig,
     why: Why,
     keep: usize,
     progress: impl FnMut(f32) + Send + 'static,
@@ -218,12 +225,19 @@ async fn make(
         let name = name(Utc::now(), why);
         let file = places.folder.join(&name);
         let version = release_version();
+        let sample = keys::sample(&chosen, &places.home);
+        let sample = sample.unwrap_or_else(|error| {
+            // Better one that says less than none.
+            warn!("the backup does not say what its passwords need: {error:#}");
+            None
+        });
         let about = runtime.block_on(archive::write(
             &pool,
             &places.home,
             &file,
             why,
             &version,
+            sample,
             progress,
         ))?;
         let bytes = fs::metadata(&file)?.len();
@@ -410,6 +424,7 @@ struct Restored {
 /// Has a backup restored when the server starts the next time.
 pub fn restore_next(
     store: &Store,
+    chosen: &AuthConfig,
     name: &str,
     by: Author,
 ) -> anyhow::Result<()> {
@@ -419,6 +434,12 @@ pub fn restore_next(
         about.migration <= copy::latest(),
         "this backup comes from a newer version of Ferrex"
     );
+    // Otherwise only the server itself can tell, when it starts.
+    if keys::are_known(chosen, store.home())?
+        && let Some(why) = objection(store.home(), chosen, &file)?
+    {
+        bail!(why);
+    }
     info!(name, by = by.name, "restoring a backup");
     let wanted = Wanted {
         name: name.into(),
@@ -426,6 +447,55 @@ pub fn restore_next(
     };
     write_json(&store.home().join(NEXT), &wanted)?;
     Ok(())
+}
+
+/// Why nobody could sign in here after a restore, if that is so.
+fn objection(
+    home: &Path,
+    chosen: &AuthConfig,
+    file: &Path,
+) -> anyhow::Result<Option<&'static str>> {
+    let about = archive::about(file)?;
+    if about.holds.people == 0 {
+        return Ok(None);
+    }
+    let sample = about.password_sample.as_deref();
+    let keys = archive::home_file(file, keys::FILE)?;
+    let theirs = archive::home_file(file, keep::SERVER)?;
+    let theirs = theirs.and_then(|file| keep::server_in(&file));
+    let ours = fs::read(home.join(keep::SERVER)).ok();
+    let ours = ours.and_then(|file| keep::server_in(&file));
+    let is_foreign = theirs.zip(ours).is_some_and(|(a, b)| a != b);
+    keys::objection(chosen, home, sample, keys.as_deref(), is_foreign)
+}
+
+/// The latest backup that a lost database can come back from.
+fn latest_usable(
+    places: &Places,
+    chosen: &AuthConfig,
+) -> anyhow::Result<Option<String>> {
+    let mut refused = None;
+    for backup in list(&places.folder) {
+        if backup.problem.is_some() {
+            continue;
+        }
+        let file = places.folder.join(&backup.name);
+        // The restore itself tells best what is wrong with a file.
+        match objection(&places.home, chosen, &file).unwrap_or_default() {
+            Some(why) => refused = refused.or(Some((backup.name, why))),
+            None => return Ok(Some(backup.name)),
+        }
+    }
+    // With an empty database it would look like a new server, and as if
+    // everything was lost.
+    if let Some((name, why)) = refused {
+        bail!(
+            "the database is gone, and {name} cannot bring it back. {why} To \
+             begin anew instead, take the backups out of {}",
+            places.folder.display()
+        );
+    }
+    Ok(None)
 }
 
 /// What a restore did that is not on record yet.
@@ -439,6 +509,7 @@ pub type News = Vec<(server_changes::Author, Change)>;
 pub async fn before_start(
     pool: &PgPool,
     store: &Store,
+    chosen: &AuthConfig,
 ) -> anyhow::Result<News> {
     let mut news = News::new();
     let places = Places::of(store);
@@ -451,10 +522,14 @@ pub async fn before_start(
         // Forgotten first, so that a server that dies of it starts normally.
         fs::remove_file(&next)?;
         let done = async {
+            let file = places.folder.join(&name);
+            if let Some(why) = objection(&places.home, chosen, &file)? {
+                bail!(why);
+            }
             if version.is_some() && !is_empty(pool).await? {
-                let before = Why::Restore;
-                make(pool.clone(), places.clone(), before, keep, |_| ())
-                    .await?;
+                let (pool, places) = (pool.clone(), places.clone());
+                let (chosen, before) = (chosen.clone(), Why::Restore);
+                make(pool, places, chosen, before, keep, |_| ()).await?;
             }
             bring_back(pool, &places, &name, Files::All).await
         };
@@ -466,23 +541,19 @@ pub async fn before_start(
             news.extend(keys);
         });
         remember(&places.home, &name, done);
-    } else if version.is_none() {
+    } else if version.is_none()
+        && let Some(name) = latest_usable(&places, chosen)?
+    {
         // Not even its tables are there. Somebody who wants to begin anew
         // deletes the backups as well.
-        let latest = list(&places.folder)
-            .into_iter()
-            .find(|backup| backup.problem.is_none());
-        if let Some(backup) = latest {
-            warn!(name = backup.name, "the database is gone, restoring it");
-            let done =
-                bring_back(pool, &places, &backup.name, Files::Missing).await;
-            let done = done.map(|keys| {
-                let words = "Lost its database and restored";
-                news.push(restored(None, words, &backup.name));
-                news.extend(keys);
-            });
-            remember(&places.home, &backup.name, done);
-        }
+        warn!(name, "the database is gone, restoring it");
+        let done = bring_back(pool, &places, &name, Files::Missing).await;
+        let done = done.map(|keys| {
+            let words = "Lost its database and restored";
+            news.push(restored(None, words, &name));
+            news.extend(keys);
+        });
+        remember(&places.home, &name, done);
     }
 
     copy::settle(pool).await?;
@@ -490,7 +561,8 @@ pub async fn before_start(
     if version.is_some_and(|version| version < copy::latest())
         && !is_empty(pool).await?
     {
-        let made = make(pool.clone(), places, Why::Update, keep, |_| ()).await;
+        let (pool, chosen) = (pool.clone(), chosen.clone());
+        let made = make(pool, places, chosen, Why::Update, keep, |_| ()).await;
         if let Err(error) = made {
             // Without the update there would be no server at all.
             error!("no backup before the update: {error:#}");
@@ -612,8 +684,9 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
 pub async fn make_and_tell(state: &AppState, why: Why) -> anyhow::Result<Made> {
     let (regular, store) = (state.regular(), state.settings_store());
     let pool = state.postgres().pool().clone();
+    let chosen = &state.config().auth;
     regular.begin(Task::Backup);
-    let made = state.backups().make(pool, store, why).await;
+    let made = state.backups().make(pool, store, chosen, why).await;
     regular.end(
         Task::Backup,
         match &made {

@@ -23,6 +23,7 @@ mod files;
 pub use files::Trouble;
 
 use crate::infra::folders::PATIENCE;
+use serde::Deserialize;
 use sqlx::{PgConnection, PgExecutor, PgPool, postgres::PgListener};
 use std::{
     future::pending,
@@ -33,7 +34,10 @@ use std::{
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info};
+use uuid::Uuid;
 
+/// The file with the server's identity.
+pub const SERVER: &str = <files::Server as files::Document>::NAME;
 /// Where the database tells of changes.
 const CHANNEL: &str = "ferrex_kept";
 /// Changes that follow each other this closely are written together.
@@ -69,6 +73,16 @@ pub async fn files_follow(
     connection: &mut PgConnection,
 ) -> Result<(), Trouble> {
     Ok(database::join(connection).await?)
+}
+
+/// The server that a file from the folder belongs to, if it says so.
+pub fn server_in(file: &[u8]) -> Option<Uuid> {
+    #[derive(Deserialize)]
+    struct Named {
+        server_id: Uuid,
+    }
+    let named: Named = serde_json::from_slice(file).ok()?;
+    Some(named.server_id)
 }
 
 /// How the database and the files came together.

@@ -161,7 +161,8 @@ pub async fn restore(
     };
     let change = about("backup.restore", "Began to restore", &name);
     let next = recorded(&state, &author, [change], || {
-        backup::restore_next(state.settings_store(), &name, by)
+        let (store, chosen) = (state.settings_store(), &state.config().auth);
+        backup::restore_next(store, chosen, &name, by)
     });
     next.await?.map_err(|error| unusable(&error))?;
     start_again(&state).await;

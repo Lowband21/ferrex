@@ -288,7 +288,8 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     let pg = PostgresDatabase::new(database.address(), None, size)
         .await
         .context("failed to connect to PostgreSQL for migration")?;
-    let restored = backup::before_start(pg.pool(), &settings).await?;
+    let restored =
+        backup::before_start(pg.pool(), &settings, &config.auth).await?;
     pg.initialize_schema()
         .await
         .context("database migration failed")?;
@@ -307,7 +308,10 @@ async fn run_backup_command(
     use ferrex_core::domain::server_changes::{self, Change, Target};
     use ferrex_server::infra::{
         backup,
-        config::store::{self, Author},
+        config::{
+            sources::EnvConfig,
+            store::{self, Author},
+        },
     };
     /// Who did it, for the record of changes.
     const COMMAND_LINE: &str = "The command line";
@@ -336,7 +340,9 @@ async fn run_backup_command(
                 .await
                 .context("failed to connect to PostgreSQL")?;
             let pool = pg.pool().clone();
-            backups.make(pool.clone(), &settings, Why::Asked).await?;
+            backups
+                .make(pool.clone(), &settings, &config.auth, Why::Asked)
+                .await?;
             let by = server_changes::Author {
                 name: Some(COMMAND_LINE.into()),
                 ..Default::default()
@@ -354,7 +360,10 @@ async fn run_backup_command(
                 id: None,
                 name: COMMAND_LINE.into(),
             };
-            backup::restore_next(&files(), &name, by)?;
+            // The server reads the same file when it starts.
+            ConfigLoader::new().load_env_file()?;
+            let chosen = EnvConfig::gather().auth();
+            backup::restore_next(&files(), &chosen, &name, by)?;
             println!(
                 "Restart the server now. It backs up how it is, and then \
                  restores {name} before it starts."
@@ -564,6 +573,7 @@ async fn wire_app_resources(
     let restored = ferrex_server::infra::backup::before_start(
         postgres_backend.pool(),
         &settings,
+        &config.auth,
     )
     .await?;
     match postgres_backend.initialize_schema().await {

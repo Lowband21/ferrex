@@ -6,7 +6,7 @@
 //! server's home.
 
 use super::copy::{Counter, Moment, Restore, Table};
-use crate::infra::keep;
+use crate::infra::{keep, keys};
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, Utc};
 use ferrex_console::backup::{Holds, Why};
@@ -42,6 +42,9 @@ pub struct About {
     pub made_at: DateTime<Utc>,
     pub why: Why,
     pub holds: Holds,
+    /// Shows whether a server would get the passwords in it right. Older
+    /// backups have none.
+    pub password_sample: Option<String>,
     tables: Vec<Table>,
     counters: Vec<Counter>,
 }
@@ -56,6 +59,7 @@ pub async fn write(
     file: &Path,
     why: Why,
     version: &str,
+    password_sample: Option<String>,
     mut progress: impl FnMut(f32),
 ) -> anyhow::Result<About> {
     let folder = file.parent().context("a backup needs a folder")?;
@@ -87,6 +91,7 @@ pub async fn write(
         made_at: Utc::now(),
         why,
         holds: super::copy::holds(pool).await?,
+        password_sample,
         counters: moment.counters().await?,
         tables,
     };
@@ -196,12 +201,28 @@ fn read_about(first: tar::Entry<'_, impl Read>) -> anyhow::Result<About> {
     Ok(serde_json::from_slice(&text)?)
 }
 
+/// A file from the server's home, as a backup has it.
+pub fn home_file(file: &Path, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut archive = tar::Archive::new(BufReader::new(File::open(file)?));
+    let place = Path::new(HOME).join(name);
+    // It jumps over the rows of all tables.
+    for entry in archive.entries_with_seek()? {
+        let mut entry = entry.context("the backup is damaged")?;
+        if entry.path()? == place {
+            let mut bytes = Vec::new();
+            entry.by_ref().take(LARGEST_FILE).read_to_end(&mut bytes)?;
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
 /// Which files from the home to bring back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Files {
     /// All of them, so that everything is as it was.
     All,
-    /// Only those that are missing.
+    /// Only those that are missing. The others are newer.
     Missing,
 }
 
@@ -238,7 +259,11 @@ pub async fn restore(
     for (name, bytes) in kept {
         let place = home.join(&name);
         if files == Files::Missing && place.exists() {
-            continue;
+            // The passwords that came back need the key they were set with.
+            if name != keys::FILE || fs::read(&place)? == bytes {
+                continue;
+            }
+            set_aside(&place)?;
         }
         let new = home.join(format!(".{name}.new"));
         let _ = fs::remove_file(&new);
@@ -248,6 +273,13 @@ pub async fn restore(
         fs::rename(new, place)?;
     }
     Ok(about)
+}
+
+/// Keeps a file that is of no use any more, in case somebody misses it.
+fn set_aside(place: &Path) -> io::Result<()> {
+    let mut aside = place.as_os_str().to_owned();
+    aside.push(".old");
+    fs::rename(place, aside)
 }
 
 /// Puts every row of a backup into the database. Returns the files that are

@@ -4,7 +4,7 @@
 //! What is left here is needed before any setting can be read, or must never
 //! change while a server runs.
 
-use crate::util::parse_bool_var;
+use crate::{models::AuthConfig, util::parse_bool_var};
 use std::path::PathBuf;
 
 /// Values from environment variables.
@@ -45,6 +45,15 @@ impl EnvConfig {
             auth_password_pepper: secret("AUTH_PASSWORD_PEPPER"),
             auth_token_key: secret("AUTH_TOKEN_KEY"),
             setup_token: secret("FERREX_SETUP_TOKEN"),
+        }
+    }
+
+    /// The secrets that the operator chose.
+    pub fn auth(&self) -> AuthConfig {
+        AuthConfig {
+            password_pepper: self.auth_password_pepper.clone(),
+            token_key: self.auth_token_key.clone(),
+            setup_token: self.setup_token.clone(),
         }
     }
 }

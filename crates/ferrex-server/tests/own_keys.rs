@@ -44,6 +44,49 @@ async fn passwords_stay_right_without_a_chosen_secret(
     Ok(())
 }
 
+#[test]
+fn a_damaged_file_does_not_bring_its_keys_into_the_log() -> Result<()> {
+    let home = tempdir()?;
+    for damaged in ["\"48213377", "48213377", "\"\" 48213377"] {
+        let text = format!("# Ours\npassword_pepper = {damaged}\n");
+        fs::write(home.path().join("keys.toml"), text)?;
+        let why = keys::sample(&NOTHING, home.path()).unwrap_err();
+        let why = format!("{why:#}");
+        let line = "keys.toml is damaged: line 2 cannot be read";
+        assert!(why.ends_with(line), "{why}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_older_backup_says_less_about_its_passwords() -> Result<()> {
+    let home = tempdir()?;
+    let ours = "password_pepper = \"ours\"\n";
+    fs::write(home.path().join("keys.toml"), ours)?;
+    let theirs: &[u8] = b"password_pepper = \"theirs\"\n";
+    let chosen = |pepper: &str| AuthConfig {
+        password_pepper: Some(pepper.into()),
+        ..NOTHING
+    };
+    let objection = |chosen: &AuthConfig, keys, is_foreign| {
+        keys::objection(chosen, home.path(), None, keys, is_foreign)
+    };
+    // Every server had a chosen one then, and this one has it still.
+    assert_eq!(objection(&chosen("any"), None, false)?, None);
+    let why = objection(&chosen("any"), None, true)?.unwrap();
+    assert!(why.contains("another server"), "{why}");
+
+    // One that was made up is in the backup and takes the place of ours.
+    assert_eq!(objection(&NOTHING, Some(theirs), true)?, None);
+    assert_eq!(objection(&chosen("theirs"), Some(theirs), true)?, None);
+    let why = objection(&chosen("ours"), Some(theirs), true)?.unwrap();
+    assert!(why.contains("password_pepper"), "{why}");
+    let half = objection(&NOTHING, Some(b"password_pepper = \"their"), true);
+    let why = format!("{:#}", half.unwrap_err());
+    assert!(why.contains("damaged") && !why.contains("their"), "{why}");
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_chosen_secret_counts_and_is_written_nowhere(
     pool: PgPool,

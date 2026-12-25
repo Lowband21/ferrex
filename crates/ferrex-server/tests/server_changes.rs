@@ -678,7 +678,10 @@ async fn a_change_that_cannot_be_recorded_is_not_made(
     )";
     let store = ferrex.state.settings_store();
     let backups = ferrex.state.backups();
-    backups.make(ferrex.pool.clone(), store, Why::Asked).await?;
+    let chosen = &ferrex.state.config().auth;
+    backups
+        .make(ferrex.pool.clone(), store, chosen, Why::Asked)
+        .await?;
     let made = backups.view(store);
     let file = backup::BACKUP.replace("{name}", &made.list[0].name);
     let restore = backup::RESTORE.replace("{name}", &made.list[0].name);

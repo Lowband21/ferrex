@@ -12,12 +12,12 @@ pub mod error;
 use crate::{
     loader::db_url::database_url_from_parts,
     models::{
-        AuthConfig, CacheConfig, Config, ConfigMetadata, CorsConfig,
-        DatabaseConfig, FfmpegConfig, HstsSettings,
-        IntelligenceDiscoveryConfig, IntelligenceProviderConfig,
-        IntelligenceRetryConfig, IntelligenceRuntimeConfig,
-        IntelligenceRuntimeLimits, MediaConfig, SecurityConfig, ServerConfig,
-        direct::DirectConfig, scanner::ScannerConfig, sources::EnvConfig,
+        CacheConfig, Config, ConfigMetadata, CorsConfig, DatabaseConfig,
+        FfmpegConfig, HstsSettings, IntelligenceDiscoveryConfig,
+        IntelligenceProviderConfig, IntelligenceRetryConfig,
+        IntelligenceRuntimeConfig, IntelligenceRuntimeLimits, MediaConfig,
+        SecurityConfig, ServerConfig, direct::DirectConfig,
+        scanner::ScannerConfig, sources::EnvConfig,
     },
     older,
     store::{self, Store},
@@ -95,9 +95,11 @@ impl ConfigLoader {
         })
     }
 
+    /// Adds the variables from a file to the environment, if there is one.
+    ///
     /// A file that was named goes before the inherited environment, because
     /// a parent process may still hold older values.
-    fn load_env_file(&self) -> Result<bool, ConfigLoadError> {
+    pub fn load_env_file(&self) -> Result<bool, ConfigLoadError> {
         let named = |path: &Path| match dotenvy::from_path_override(path) {
             Ok(()) => Ok(true),
             Err(dotenvy::Error::Io(e)) => {
@@ -163,11 +165,7 @@ fn compose(
         },
         security: security(&settings, dev_mode),
         dev_mode,
-        auth: AuthConfig {
-            password_pepper: env.auth_password_pepper.clone(),
-            token_key: env.auth_token_key.clone(),
-            setup_token: env.setup_token.clone(),
-        },
+        auth: env.auth(),
         intelligence: intelligence(&settings),
         scanner: older::scanner_config(&settings, base),
         metadata,

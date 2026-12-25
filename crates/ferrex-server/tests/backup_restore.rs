@@ -11,8 +11,11 @@ use ferrex_core::{
     domain::server_changes::{Author, Change, Target},
 };
 use ferrex_server::infra::{
-    backup::{Backups, Made, before_start, nothing},
-    config::store::{self, Store},
+    backup::{self, Backups, Made, News, nothing, restore_next},
+    config::{
+        AuthConfig,
+        store::{self, Store},
+    },
     connections::Connections,
 };
 use serde_json::json;
@@ -142,6 +145,25 @@ fn differences(
     differ
 }
 
+/// A server that was given no secrets.
+const NOTHING: AuthConfig = AuthConfig {
+    password_pepper: None,
+    token_key: None,
+    setup_token: None,
+};
+
+/// One that was started with `AUTH_PASSWORD_PEPPER`.
+fn given(pepper: &str) -> AuthConfig {
+    AuthConfig {
+        password_pepper: Some(pepper.into()),
+        ..NOTHING
+    }
+}
+
+async fn before_start(pool: &PgPool, store: &Store) -> Result<News> {
+    backup::before_start(pool, store, &NOTHING).await
+}
+
 fn home_with(settings: &str) -> Result<(TempDir, Store)> {
     let home = tempfile::tempdir()?;
     fs::write(home.path().join("ferrex.toml"), settings)?;
@@ -208,7 +230,7 @@ async fn a_lost_database_comes_back_by_itself(pool: PgPool) -> Result<()> {
     let (home, store) = home_with(EVERY_5)?;
     fs::write(home.path().join("accounts.toml"), "anna = 1\n")?;
     Backups::default()
-        .make(pool.clone(), &store, Why::Schedule)
+        .make(pool.clone(), &store, &NOTHING, Why::Schedule)
         .await?;
     let made = backups(&store);
     let [backup] = made.as_slice() else {
@@ -281,7 +303,7 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     };
     let (revoked, _) = (key("Homepage")?, key("Script")?);
     Backups::default()
-        .make(pool.clone(), &store, Why::Asked)
+        .make(pool.clone(), &store, &NOTHING, Why::Asked)
         .await?;
     let name = backups(&store).remove(0).name;
     connections.revoke_key(&revoked.id)?;
@@ -342,6 +364,99 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
     Ok(())
 }
 
+/// The only backup of a server, as somebody takes it to another one.
+fn take_along(from: &Store, to: &Store) -> Result<String> {
+    let name = backups(from).remove(0).name;
+    let folder = to.home().join("backups");
+    fs::create_dir_all(&folder)?;
+    fs::copy(from.home().join("backups").join(&name), folder.join(&name))?;
+    Ok(name)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_restore_locks_nobody_out(pool: PgPool) -> Result<()> {
+    fill(&pool).await?;
+    let (_old_home, old) = home_with(EVERY_5)?;
+    let pepper = given("what the old server was given");
+    Backups::default()
+        .make(pool.clone(), &old, &pepper, Why::Asked)
+        .await?;
+    let by = || store::Author {
+        id: None,
+        name: "The command line".into(),
+    };
+
+    // This one made up its own.
+    let (home, new) = home_with(EVERY_4)?;
+    let keys = "password_pepper = \"what this one made up\"\n";
+    fs::write(home.path().join("keys.toml"), keys)?;
+    let name = take_along(&old, &new)?;
+    let refused = restore_next(&new, &NOTHING, &name, by()).unwrap_err();
+    let needs = |why: &str| why.contains("AUTH_PASSWORD_PEPPER");
+    assert!(needs(&refused.to_string()), "{refused}");
+
+    // A command without the server's variables cannot tell. The server can.
+    let (_shell, unknown) = home_with(EVERY_4)?;
+    take_along(&old, &unknown)?;
+    restore_next(&unknown, &NOTHING, &name, by())?;
+    let next = "restore-next.json";
+    fs::rename(unknown.home().join(next), home.path().join(next))?;
+    before_start(&pool, &new).await?;
+    let restored = || Backups::default().view(&new).restored.unwrap();
+    let why = restored().failed.unwrap();
+    assert!(needs(&why), "{why}");
+    assert_eq!(settings(home.path()), EVERY_4);
+    assert_eq!(backups(&new).len(), 1, "nothing was about to change");
+
+    restore_next(&new, &pepper, &name, by())?;
+    backup::before_start(&pool, &new, &pepper).await?;
+    assert_eq!(restored().failed, None);
+    assert_eq!(settings(home.path()), EVERY_5);
+
+    // A lost database waits for the right one as well.
+    lose(&pool).await?;
+    let other = given("something else");
+    let stopped = backup::before_start(&pool, &new, &other).await;
+    let stopped = stopped.unwrap_err();
+    assert!(needs(&stopped.to_string()), "{stopped}");
+    backup::before_start(&pool, &new, &pepper).await?;
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(users, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn passwords_bring_their_key_along(pool: PgPool) -> Result<()> {
+    fill(&pool).await?;
+    let (old_home, old) = home_with(EVERY_5)?;
+    let theirs = "password_pepper = \"what the old server made up\"\n";
+    fs::write(old_home.path().join("keys.toml"), theirs)?;
+    Backups::default()
+        .make(pool.clone(), &old, &NOTHING, Why::Asked)
+        .await?;
+
+    // It was started once before the backup was there.
+    let (home, new) = home_with(EVERY_4)?;
+    let ours = "password_pepper = \"what the first start made up\"\n";
+    fs::write(home.path().join("keys.toml"), ours)?;
+    take_along(&old, &new)?;
+    lose(&pool).await?;
+
+    let chosen = given("a chosen one");
+    let stopped = backup::before_start(&pool, &new, &chosen).await;
+    let stopped = stopped.unwrap_err().to_string();
+    assert!(stopped.contains("home/keys.toml"), "{stopped}");
+
+    before_start(&pool, &new).await?;
+    let read = |name: &str| fs::read_to_string(home.path().join(name));
+    assert_eq!(read("keys.toml")?, theirs);
+    assert_eq!(read("keys.toml.old")?, ours);
+    assert_eq!(settings(home.path()), EVERY_4, "the other files are newer");
+    Ok(())
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_backup_that_failed_is_missing_until_another_one_works(
     pool: PgPool,
@@ -349,8 +464,9 @@ async fn a_backup_that_failed_is_missing_until_another_one_works(
     fill(&pool).await?;
     let (home, store) = home_with(EVERY_5)?;
     let open = || Backups::open(home.path());
-    let make =
-        async |all: &Backups| all.make(pool.clone(), &store, Why::Asked).await;
+    let make = async |all: &Backups| {
+        all.make(pool.clone(), &store, &NOTHING, Why::Asked).await
+    };
     let first = make(&open()).await?;
 
     // The disk with the backups is gone for a while.
@@ -486,7 +602,7 @@ async fn a_restore_takes_nothing_out_of_the_record_of_changes(
     let did = |what: &str| Change::new("test.done", Target::server(), what);
     Author::default().record(&pool, did("Before")).await?;
     Backups::default()
-        .make(pool.clone(), &store, Why::Asked)
+        .make(pool.clone(), &store, &NOTHING, Why::Asked)
         .await?;
     let ben = Uuid::now_v7();
     sqlx::query(
