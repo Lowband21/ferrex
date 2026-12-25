@@ -80,7 +80,7 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
     let create_admin = server
         .post(v1::setup::CREATE_ADMIN)
         .json(&json!({
-            "username": "primaryadmin",
+            "username": "PrimaryAdmin ",
             "display_name": "Administrator",
             "password": password,
             "setup_token": state.setup_code().code(),

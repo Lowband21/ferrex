@@ -105,11 +105,10 @@ impl<'a> UserService<'a> {
         &self,
         username: &str,
     ) -> AppResult<Option<User>> {
-        let lookup = username.to_lowercase();
         self.state
             .unit_of_work()
             .users
-            .get_user_by_username(&lookup)
+            .get_user_by_username(username)
             .await
             .map_err(AppError::from)
     }

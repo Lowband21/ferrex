@@ -528,10 +528,12 @@ impl UserAdministrationService {
     ) -> Result<UserAdminRecord, UserAdminError> {
         Self::validate_username(&command.username)?;
         Self::validate_display_name(&command.display_name)?;
+        // Signing in looks for the name like this, whatever was typed.
+        let username = command.username.trim().to_lowercase();
 
         if self
             .users
-            .get_user_by_username(&command.username.to_lowercase())
+            .get_user_by_username(&username)
             .await
             .map_err(UserAdminError::from)?
             .is_some()
@@ -570,7 +572,7 @@ impl UserAdministrationService {
         let now = Utc::now();
         let user = User {
             id: Uuid::now_v7(),
-            username: command.username.to_lowercase(),
+            username,
             display_name: command.display_name,
             avatar_url: command.avatar_url.filter(|v| !v.trim().is_empty()),
             created_at: now,

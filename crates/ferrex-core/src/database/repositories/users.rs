@@ -148,6 +148,8 @@ impl UsersRepository for PostgresUsersRepository {
         &self,
         username: &str,
     ) -> Result<Option<User>> {
+        // Names are kept in small letters and without a space around them.
+        let username = username.trim().to_lowercase();
         let row = sqlx::query!(
             r#"
             SELECT
@@ -157,7 +159,7 @@ impl UsersRepository for PostgresUsersRepository {
             FROM users
             WHERE username = $1
             "#,
-            username
+            username.as_str()
         )
         .fetch_optional(&mut *self.acquire().await?)
         .await

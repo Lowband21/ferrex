@@ -706,7 +706,7 @@ async fn account_retries_conflicts_and_concurrent_admin_removal(
     let created = state
         .unit_of_work()
         .users
-        .get_user_by_username("create_once")
+        .get_user_by_username("Create_Once")
         .await?
         .unwrap();
     // A duplicate-email conflict must not commit the accompanying profile edit.

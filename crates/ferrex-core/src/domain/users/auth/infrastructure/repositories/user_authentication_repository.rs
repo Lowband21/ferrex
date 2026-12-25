@@ -90,6 +90,9 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
         &self,
         username: &str,
     ) -> Result<Option<UserAuthentication>> {
+        // Names are kept in small letters, and a phone begins one with a
+        // capital letter by itself.
+        let username = username.trim().to_lowercase();
         let user = sqlx::query!(
             r#"
             SELECT
@@ -108,7 +111,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
             INNER JOIN user_credentials uc ON u.id = uc.user_id
             WHERE u.username = $1
             "#,
-            username
+            username.as_str()
         )
         .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;

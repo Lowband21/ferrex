@@ -41,7 +41,8 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
     let console = Console::open(&pool).await?;
     let server = &console.server;
     let ours = HeaderValue::from_static("1");
-    let login = json!({"username": "anna", "password": "Password#123"});
+    // A phone begins a name with a capital letter.
+    let login = json!({"username": "Anna", "password": "Password#123"});
 
     let foreign = server.post(LOGIN).json(&login).await;
     assert_eq!(foreign.status_code(), StatusCode::FORBIDDEN);
