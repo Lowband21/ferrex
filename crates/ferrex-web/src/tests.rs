@@ -450,6 +450,21 @@ fn what_was_watched_is_listed_and_drawn() {
     assert_eq!(stops.count(), 8);
 }
 
+#[test]
+fn all_rows_of_a_table_are_one_stop_for_tab() {
+    let stops = |happens| {
+        let drawn = draw(happens);
+        let rows = drawn.split('<').filter(|one| one.contains("rowindex"));
+        let stops = rows.filter(|one| one.contains("tabindex=\"0\""));
+        stops.map(str::to_owned).collect::<Vec<_>>()
+    };
+    // The page has a table, and so has the log below every page.
+    assert_eq!(stops(vec![Message::Open(Page::Log)]).len(), 2);
+    let chosen = stops(vec![Message::Look(Subject::Line(238))]);
+    let leads = |one: &String| one.contains("selected");
+    assert!(chosen.len() == 2 && chosen.iter().all(leads), "{chosen:?}");
+}
+
 /// The kit of the desktop decides about colours and the width of a row, and
 /// the style sheet of the browser repeats them.
 #[test]

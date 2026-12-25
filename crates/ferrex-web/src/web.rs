@@ -560,6 +560,31 @@ pub fn lead_to(
     }
 }
 
+/// Scrolls a table and leads the keyboard to one of its rows.
+pub fn lead_down(table: &Element, offset: f64, row: usize) {
+    table.set_scroll_top(offset as i32);
+    let row = format!("[aria-rowindex=\"{}\"]", row + 1);
+    let row = table.query_selector(&row).ok().flatten();
+    let row = row.and_then(|row| row.dyn_into::<HtmlElement>().ok());
+    if let Some(row) = row {
+        let _ = row.focus();
+    }
+}
+
+/// Some rows of a table are not drawn any more. If one of them has the
+/// keyboard, the table takes it.
+pub fn keep_in(event: &dioxus::events::ScrollEvent) {
+    use dioxus::web::WebEventExt;
+    let table = event.as_web_event().target();
+    let table = table.and_then(|one| one.dyn_into::<HtmlElement>().ok());
+    let around = holder().and_then(|one| one.closest(".table").ok()?);
+    if let Some(table) = table
+        && around.as_ref() == Some(&*table)
+    {
+        let _ = table.focus();
+    }
+}
+
 /// What an event is about: the nearest element around the pointer that fits.
 pub fn element(event: &web_sys::Event, wanted: &str) -> Option<Element> {
     let target = event.target()?.dyn_into::<Element>().ok()?;
