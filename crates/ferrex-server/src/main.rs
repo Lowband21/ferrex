@@ -31,7 +31,6 @@ use ferrex_core::{
     domain::{
         intelligence::IntelligenceModelProvider,
         users::auth::{
-            AuthCrypto,
             domain::{
                 repositories::{
                     AuthEventRepository, AuthSessionRepository,
@@ -743,13 +742,12 @@ async fn wire_app_resources(
 
     let websocket_manager = Arc::new(websocket::ConnectionManager::new());
 
-    let auth_crypto = Arc::new(
-        AuthCrypto::new(
-            config.auth.password_pepper.as_bytes(),
-            config.auth.token_key.as_bytes(),
-        )
-        .context("failed to initialize authentication crypto helpers")?,
+    let auth_crypto = ferrex_server::infra::keys::load(
+        &postgres_pool,
+        &config.auth,
+        settings.home(),
     );
+    let auth_crypto = Arc::new(auth_crypto.await?);
 
     let user_auth_repository: Arc<dyn UserAuthenticationRepository> =
         Arc::new(PostgresUserAuthRepository::new(postgres_pool.clone()));

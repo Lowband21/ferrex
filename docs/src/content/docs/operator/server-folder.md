@@ -23,8 +23,9 @@ Every server needs a folder of its own, and must be able to write there. If it c
 | `server.json` | The identity by which paired devices know the server |
 | `libraries.json` | Libraries with their folders, their scan settings and whom a private one is shared with |
 | `people.json` | Accounts with their preferences, roles, permissions and the libraries they may see. Passwords and PINs are hashes |
+| `keys.toml` | What the server made up when it first started, so that nobody can guess passwords from a stolen database. Passwords and PINs only work with it |
 
-The files follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read them.
+The first three follow the database: a change is in them about a second later. Do not edit them, since the server writes over what you change. Only the account that the server runs as can read the files.
 
 When accounts or libraries are deleted, the file from before stays beside the new one as `people.previous.json` or `libraries.previous.json`. If several are deleted within an hour, it is the file from before the first of them.
 
@@ -62,8 +63,8 @@ Direct remote access stays off in the meantime, because its key belongs to the i
 ## Back up
 
 - **The server's folder.** It holds password hashes, so protect the backup like a password.
-- **`AUTH_PASSWORD_PEPPER`.** Passwords and PINs only work with the value they were set with. With another one all accounts are there, but nobody can sign in until the old value is back. On NixOS it is in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`.
+- **`AUTH_PASSWORD_PEPPER`, if you chose one.** It takes the place of the one in `keys.toml`. Passwords and PINs only work with the value they were set with. With another one all accounts are there, but nobody can sign in until the old value is back. On NixOS it is in `/var/lib/ferrex/secrets.env` unless you use `secretsFile`.
 - **The key for [direct remote access](/operator/direct-remote-access/#backup-recovery-and-identity-changes)**, if you use it. `FERREX_DIRECT_KEY_FILE` says where it is.
 - **The database**, for watch history, collections and channels.
 
-To move Ferrex to another machine, copy the folder, set the same `AUTH_PASSWORD_PEPPER`, and start the server there with an empty database.
+To move Ferrex to another machine, copy the folder, set the same `AUTH_PASSWORD_PEPPER` if you chose one, and start the server there with an empty database.

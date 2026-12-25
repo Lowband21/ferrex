@@ -10,7 +10,6 @@ pub mod db_url;
 pub mod error;
 
 use crate::{
-    constants::{DEFAULT_PASSWORD_PEPPER, DEFAULT_TOKEN_KEY},
     loader::db_url::database_url_from_parts,
     models::{
         AuthConfig, CacheConfig, Config, ConfigMetadata, CorsConfig,
@@ -164,14 +163,8 @@ fn compose(
         security: security(&settings, dev_mode),
         dev_mode,
         auth: AuthConfig {
-            password_pepper: env
-                .auth_password_pepper
-                .clone()
-                .unwrap_or_else(|| DEFAULT_PASSWORD_PEPPER.to_owned()),
-            token_key: env
-                .auth_token_key
-                .clone()
-                .unwrap_or_else(|| DEFAULT_TOKEN_KEY.to_owned()),
+            password_pepper: env.auth_password_pepper.clone(),
+            token_key: env.auth_token_key.clone(),
             setup_token: env.setup_token.clone(),
         },
         intelligence: intelligence(&settings),

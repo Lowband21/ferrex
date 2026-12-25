@@ -8,7 +8,7 @@
 
 /// CLI-facing init/check helpers and option structs.
 pub mod cli;
-/// Shared configuration defaults and managed key names.
+/// The names of managed keys.
 pub mod constants;
 /// `.env` merge/write utilities that preserve unmanaged user values.
 pub mod env_writer;

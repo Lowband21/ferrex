@@ -7,10 +7,7 @@ pub mod scanner;
 /// Value-source metadata for configuration diagnostics.
 pub mod sources;
 
-use crate::{
-    constants::{DEFAULT_PASSWORD_PEPPER, DEFAULT_TOKEN_KEY},
-    loader::db_url::redact_database_url,
-};
+use crate::loader::db_url::redact_database_url;
 
 use scanner::{ScannerConfig, ScannerConfigSource};
 
@@ -173,28 +170,21 @@ impl From<&HstsSettings> for HstsLayerConfig {
     }
 }
 
+/// What the operator chose. The server makes up the rest.
 #[derive(Clone)]
 pub struct AuthConfig {
-    pub password_pepper: String,
-    pub token_key: String,
+    pub password_pepper: Option<String>,
+    pub token_key: Option<String>,
     pub setup_token: Option<String>,
 }
 
 impl fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthConfig")
+            .field("password_pepper_chosen", &self.password_pepper.is_some())
+            .field("token_key_chosen", &self.token_key.is_some())
             .field("setup_token_chosen", &self.setup_token.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AuthConfig {
-    pub fn is_default_pepper(&self) -> bool {
-        self.password_pepper == DEFAULT_PASSWORD_PEPPER
-    }
-
-    pub fn is_default_token_key(&self) -> bool {
-        self.token_key == DEFAULT_TOKEN_KEY
+            .finish()
     }
 }
 

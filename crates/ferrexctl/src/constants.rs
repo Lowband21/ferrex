@@ -1,7 +1,4 @@
-//! Shared constants for configuration defaults.
-
-pub const DEFAULT_PASSWORD_PEPPER: &str = "change-me-password-pepper";
-pub const DEFAULT_TOKEN_KEY: &str = "change-me-hmac-key";
+//! What `ferrexctl` knows about the variables in an `.env` file.
 
 /// Keys the init tool owns and is allowed to overwrite.
 pub const MANAGED_KEYS: &[&str] = &[

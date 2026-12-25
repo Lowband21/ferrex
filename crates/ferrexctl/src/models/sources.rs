@@ -28,6 +28,8 @@ pub struct EnvConfig {
 impl EnvConfig {
     pub fn gather() -> Self {
         let text = |name: &str| std::env::var(name).ok();
+        // Container templates pass empty fields on.
+        let secret = |name: &str| text(name).filter(|t| !t.trim().is_empty());
         let path = |name: &str| text(name).map(PathBuf::from);
         Self {
             database_host: text("DATABASE_HOST"),
@@ -40,9 +42,9 @@ impl EnvConfig {
             ferrex_app_password_file: path("FERREX_APP_PASSWORD_FILE"),
             cache_thumbnails: path("THUMBNAIL_CACHE_DIR"),
             dev_mode: parse_bool_var("DEV_MODE"),
-            auth_password_pepper: text("AUTH_PASSWORD_PEPPER"),
-            auth_token_key: text("AUTH_TOKEN_KEY"),
-            setup_token: text("FERREX_SETUP_TOKEN"),
+            auth_password_pepper: secret("AUTH_PASSWORD_PEPPER"),
+            auth_token_key: secret("AUTH_TOKEN_KEY"),
+            setup_token: secret("FERREX_SETUP_TOKEN"),
         }
     }
 }

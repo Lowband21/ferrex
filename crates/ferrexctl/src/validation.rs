@@ -8,16 +8,20 @@ use thiserror::Error;
 
 use super::models::{AuthConfig, Config, CorsConfig};
 
+const SHORTEST_SECRET: usize = 32;
+
 /// Errors returned when configuration violates non-negotiable safety checks.
 #[derive(Debug, Error)]
 pub enum ConfigGuardRailError {
-    /// A required authentication secret is unset, too short, or still uses a placeholder.
-    #[error("authentication secret {field} {reason}")]
+    /// A secret that the operator chose is too easy to guess.
+    #[error(
+        "{field} needs at least {} characters. A new server makes up its own \
+         if you leave it out",
+        SHORTEST_SECRET
+    )]
     WeakSecret {
-        /// The config field or environment variable name.
+        /// The environment variable.
         field: &'static str,
-        /// Why the secret was rejected.
-        reason: String,
     },
     /// Wildcard CORS origins were enabled outside development mode.
     #[error("CORS wildcard origins are not allowed when DEV_MODE is false")]
@@ -85,7 +89,7 @@ pub fn apply_guard_rails(
     let mut warnings = ConfigWarnings::default();
 
     if !config.dev_mode {
-        enforce_secret(&config.auth)?;
+        enforce_secrets(&config.auth)?;
         if config.cors.is_wildcard_included() {
             return Err(ConfigGuardRailError::DangerousCorsWildcard);
         }
@@ -109,37 +113,18 @@ pub fn apply_guard_rails(
     Ok(warnings)
 }
 
-fn enforce_secret(auth: &AuthConfig) -> Result<(), ConfigGuardRailError> {
-    const MIN_SECRET_LENGTH: usize = 32;
-
-    if auth.is_default_pepper() {
-        return Err(ConfigGuardRailError::WeakSecret {
-            field: "AUTH_PASSWORD_PEPPER",
-            reason: "uses the default placeholder value".into(),
-        });
+fn enforce_secrets(auth: &AuthConfig) -> Result<(), ConfigGuardRailError> {
+    for (field, chosen) in [
+        ("AUTH_PASSWORD_PEPPER", &auth.password_pepper),
+        ("AUTH_TOKEN_KEY", &auth.token_key),
+    ] {
+        if chosen
+            .as_ref()
+            .is_some_and(|text| text.len() < SHORTEST_SECRET)
+        {
+            return Err(ConfigGuardRailError::WeakSecret { field });
+        }
     }
-
-    if auth.password_pepper.len() < MIN_SECRET_LENGTH {
-        return Err(ConfigGuardRailError::WeakSecret {
-            field: "AUTH_PASSWORD_PEPPER",
-            reason: format!("must be at least {MIN_SECRET_LENGTH} characters"),
-        });
-    }
-
-    if auth.is_default_token_key() {
-        return Err(ConfigGuardRailError::WeakSecret {
-            field: "AUTH_TOKEN_KEY",
-            reason: "uses the default placeholder value".into(),
-        });
-    }
-
-    if auth.token_key.len() < MIN_SECRET_LENGTH {
-        return Err(ConfigGuardRailError::WeakSecret {
-            field: "AUTH_TOKEN_KEY",
-            reason: format!("must be at least {MIN_SECRET_LENGTH} characters"),
-        });
-    }
-
     Ok(())
 }
 

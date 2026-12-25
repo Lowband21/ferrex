@@ -18,8 +18,6 @@ pub mod catalog_projection;
 pub mod companion_live;
 /// Configuration re-exports sourced from `ferrexctl`.
 pub mod config;
-/// Server constants used by handlers and infrastructure.
-pub mod constants;
 /// HTTP content negotiation for JSON and FlatBuffers responses.
 pub mod content_negotiation;
 pub mod day;
@@ -37,6 +35,7 @@ pub mod folders;
 pub mod jobs;
 /// The identity, libraries and accounts in files, in case the database is lost.
 pub mod keep;
+pub mod keys;
 pub mod libraries;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
