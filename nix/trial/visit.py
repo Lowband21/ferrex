@@ -79,6 +79,15 @@ class Visit:
         self.write("Password", PASSWORD)
         self.press("Sign in")
 
+    def comes_in(self):
+        """Opens the page as Anna, who may have to sign in again."""
+        self.arrive()
+        pages = self.page.get_by_label("Pages")
+        door = self.page.get_by_text("Sign in")
+        expect(pages.or_(door).first).to_be_visible(timeout=120_000)
+        if not pages.is_visible():
+            self.sign_in("anna")
+
 
 def first_evening(visit, code):
     """From an empty server to its first library."""
@@ -227,16 +236,38 @@ def goes_back(visit):
     visit.keep("restore")
     visit.answer("Restore")
     visit.sees("The server starts again")
-    is_there = page.get_by_label("Pages").or_(page.get_by_text("Sign in"))
     page.wait_for_timeout(10_000)
     visit.keep("starts-again")
-    page.reload()
-    expect(is_there.first).to_be_visible(timeout=120_000)
-    if not page.get_by_label("Pages").is_visible():
-        visit.sign_in("anna")
+    visit.comes_in()
     visit.open("People")
     expect(page.get_by_role("button", name="Ben")).to_be_visible()
     visit.keep("ben-is-back")
+
+
+def backs_up(visit):
+    """Makes a backup of a server that only Anna uses."""
+    visit.comes_in()
+    visit.open("Backups")
+    visit.sees("When and where")
+    backups = visit.page.get_by_role("button", name="1 account")
+    known = backups.count()
+    visit.press("Back up now")
+    expect(backups.nth(known)).to_be_visible(timeout=120_000)
+    visit.keep("backups")
+
+
+def finds_everything(visit, change="Added the library Films"):
+    """What the first evening left is there, whatever happened since."""
+    visit.comes_in()
+    visit.open("Libraries")
+    films = visit.page.get_by_role("button", name="Films", exact=True)
+    expect(films).to_be_visible()
+    visit.keep("libraries")
+    # Accounts and libraries are in files as well, but this is not.
+    visit.open("People")
+    visit.page.get_by_role("tab", name="Changes").click()
+    visit.sees(change)
+    visit.keep("changes")
 
 
 def reads_the_record(visit):
@@ -312,6 +343,8 @@ PARTS = [
     adds_a_person,
     connects,
     goes_back,
+    backs_up,
+    finds_everything,
     reads_the_record,
     outlives_the_server,
     every_page,

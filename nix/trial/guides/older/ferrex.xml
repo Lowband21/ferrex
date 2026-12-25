@@ -1,0 +1,72 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>ferrex</Name>
+  <Repository>ghcr.io/lowband21/ferrex-server</Repository>
+  <Registry>https://ghcr.io/lowband21/ferrex-server</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Lowband21/ferrex/issues</Support>
+  <Project>https://github.com/Lowband21/ferrex</Project>
+  <Overview>Ferrex is a native media server and player focused on delivering a smooth, low-latency experience with hardware-accelerated playback. Features responsive UI, animated poster grids, and Wayland HDR support. This container runs only the server: it needs a separate PostgreSQL database and Redis instance, set through DATABASE_URL and REDIS_URL. To convert films on Intel or AMD graphics, add the device /dev/dri; for NVIDIA see https://ferrexmedia.org/operator/conversion/</Overview>
+  <Category>MediaServer:Video</Category>
+  <WebUI>http://[IP]:[PORT:3000]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Lowband21/ferrex/main/unraid/ferrex.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Lowband21/ferrex/main/flatpak/icons/128x128/apps/io.github.lowband21.FerrexPlayer.png</Icon>
+
+  <!-- Required Config entries -->
+  <Config Name="WebUI Port" Target="3000" Default="3000" Mode="tcp"
+          Description="Web interface port" Type="Port" Display="always"
+          Required="true" Mask="false">3000</Config>
+
+  <Config Name="Cache Path" Target="/app/cache" Default="/mnt/user/appdata/ferrex/cache"
+          Mode="rw" Description="Image, transcode and thumbnail cache" Type="Path"
+          Display="always" Required="true" Mask="false">/mnt/user/appdata/ferrex/cache</Config>
+
+  <Config Name="Media Library" Target="/media" Default="/mnt/user/media"
+          Mode="ro" Description="Media library path (read-only)" Type="Path"
+          Display="always" Required="true" Mask="false">/mnt/user/media</Config>
+
+  <Config Name="Database URL" Target="DATABASE_URL" Default="" Mode=""
+          Description="PostgreSQL URL for the Ferrex application role, which should own the database, e.g. postgresql://ferrex_app:PASSWORD@HOST:5432/ferrex" Type="Variable"
+          Display="always" Required="true" Mask="true"></Config>
+
+  <Config Name="Redis URL" Target="REDIS_URL" Default="" Mode=""
+          Description="Redis URL, e.g. redis://HOST:6379" Type="Variable"
+          Display="always" Required="true" Mask="false"></Config>
+
+  <Config Name="Password Pepper" Target="AUTH_PASSWORD_PEPPER" Default="" Mode=""
+          Description="Random secret of at least 32 characters (e.g. openssl rand -hex 32). Never change it after first start: existing passwords stop working" Type="Variable"
+          Display="always" Required="true" Mask="true"></Config>
+
+  <Config Name="Token Key" Target="AUTH_TOKEN_KEY" Default="" Mode=""
+          Description="Random secret of at least 32 characters (e.g. openssl rand -hex 32). Changing it signs out every session" Type="Variable"
+          Display="always" Required="true" Mask="true"></Config>
+
+  <Config Name="Setup Token" Target="FERREX_SETUP_TOKEN" Default="" Mode=""
+          Description="Token required to create the first admin account (optional; if empty, anyone who reaches the server first can create it)" Type="Variable"
+          Display="always" Required="false" Mask="true"></Config>
+
+  <Config Name="PUID" Target="PUID" Default="99" Mode=""
+          Description="User ID for file permissions" Type="Variable"
+          Display="always" Required="false" Mask="false">99</Config>
+
+  <Config Name="PGID" Target="PGID" Default="100" Mode=""
+          Description="Group ID for file permissions" Type="Variable"
+          Display="always" Required="false" Mask="false">100</Config>
+
+  <Config Name="TMDB API Key" Target="TMDB_API_KEY" Default="" Mode=""
+          Description="TMDB API key for metadata (optional)" Type="Variable"
+          Display="always" Required="false" Mask="false"></Config>
+
+  <Config Name="Log Level" Target="RUST_LOG" Default="info" Mode=""
+          Description="Log level: trace, debug, info, warn, error" Type="Variable"
+          Display="advanced" Required="false" Mask="false">info</Config>
+
+  <Config Name="Media Root" Target="MEDIA_ROOT" Default="/media" Mode=""
+          Description="Library root inside the container; must match the Media Library mount (/media)" Type="Variable"
+          Display="advanced" Required="false" Mask="false">/media</Config>
+
+  <Config Name="Database Admin URL" Target="DATABASE_URL_ADMIN" Default="" Mode=""
+          Description="Optional PostgreSQL superuser URL, used only to apply server-wide Postgres tuning at startup" Type="Variable"
+          Display="advanced" Required="false" Mask="true"></Config>
+</Container>

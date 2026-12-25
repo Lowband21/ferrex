@@ -1080,6 +1080,10 @@
             server = self.packages.${system}.ferrex-server;
             ctl = self.packages.${system}.ferrexctl;
           };
+          ferrexGuideTrials = pkgs.callPackage ./nix/trial/guides {
+            inherit self;
+            inputs = { inherit nixpkgs rust-overlay crane; };
+          };
         in
         if pkgsPlayer.stdenv.hostPlatform.isDarwin then darwinPlayerPackages else
         {
@@ -1162,6 +1166,12 @@
             version = releaseVersion;
             revision = releaseRevision;
           };
+          # Somebody follows each guide of the installation. They need KVM.
+          ferrex-guide-compose = ferrexGuideTrials.compose;
+          ferrex-guide-nixos = ferrexGuideTrials.nixos;
+          ferrex-guide-synology = ferrexGuideTrials.synology;
+          ferrex-guide-truenas = ferrexGuideTrials.truenas;
+          ferrex-guide-unraid = ferrexGuideTrials.unraid;
 
           # Windows release: ferrex-player-windows-x86_64.zip and its -setup.exe installer.
           ferrex-player-windows = (windowsFor system).release {
