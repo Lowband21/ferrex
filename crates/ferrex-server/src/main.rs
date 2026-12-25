@@ -289,13 +289,20 @@ struct ConfigBootstrap {
 async fn load_runtime_config(
     args: &ServeArgs,
 ) -> anyhow::Result<ConfigBootstrap> {
+    let loader = ConfigLoader::new();
+    // Whoever tries the demo may change everything there.
+    #[cfg(feature = "demo")]
+    let loader = if args.demo {
+        let home = ferrex_server::infra::config::store::home();
+        loader.with_home(home.join("demo"))
+    } else {
+        loader
+    };
     let ConfigLoad {
         mut config,
         warnings,
         store,
-    } = ConfigLoader::new()
-        .load()
-        .context("failed to load configuration")?;
+    } = loader.load().context("failed to load configuration")?;
     let config_warnings = warnings;
     if args.catalog_rehearsal {
         #[cfg(feature = "demo")]

@@ -55,4 +55,5 @@ just run-player-demo
 
 - Demo files are zero-byte placeholders; playback is not the goal.
 - Demo mode intentionally isolates state (filesystem + DB); do not enable it on
-  a real media dataset.
+  a real media dataset. Its settings live in a `demo` folder inside Ferrex's own
+  folder, so nothing changed in the demo reaches the real server.
