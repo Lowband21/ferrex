@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.title AS \"title!\",\n                  extract(year FROM d.release_date)::int AS year,\n                  count(*) OVER () AS \"all!\",\n                  min(m.discovered_at) OVER () AS \"first!\",\n                  max(m.discovered_at) OVER () AS \"last!\"\n           FROM movie_references m\n           JOIN libraries l ON l.id = m.library_id\n           LEFT JOIN movie_metadata d ON d.movie_id = m.id\n           WHERE m.discovered_at > $1 AND l.private_owner_id IS NULL\n           ORDER BY m.title\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "all!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "first!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "last!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "22f217a817a9b0eb9cc5d5a7ddbef78e9ec8466c82e5a48e660826c3471de4e4"
+}

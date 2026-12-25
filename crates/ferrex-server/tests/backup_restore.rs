@@ -312,6 +312,49 @@ async fn a_restore_brings_back_that_day_and_can_be_undone(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_backup_that_failed_is_missing_until_another_one_works(
+    pool: PgPool,
+) -> Result<()> {
+    fill(&pool).await?;
+    let (home, store) = home_with(EVERY_5)?;
+    let open = || Backups::open(home.path());
+    let make =
+        async |all: &Backups| all.make(pool.clone(), &store, Why::Asked).await;
+    let first = make(&open()).await?;
+
+    // The disk with the backups is gone for a while.
+    let (folder, away) =
+        (home.path().join("backups"), home.path().join("away"));
+    fs::rename(&folder, &away)?;
+    fs::write(&folder, "")?;
+    let all = open();
+    assert!(make(&all).await.is_err());
+    let failed = all.failed();
+    assert!(failed.is_some());
+    assert_eq!(open().failed(), failed, "a new start changes nothing");
+    fs::remove_file(&folder)?;
+    fs::rename(&away, &folder)?;
+    assert_eq!(open().failed(), failed, "nobody has made one yet");
+
+    // The server makes one itself before it restores another.
+    let restore = async |name: &str| {
+        let wanted = json!({ "name": name, "by": { "name": "Anna" } });
+        fs::write(home.path().join("restore-next.json"), wanted.to_string())?;
+        before_start(&pool, &store).await
+    };
+    restore(&first.name).await?;
+    assert_eq!(open().failed(), None);
+    let made = backups(&store);
+    let undo = made.iter().find(|one| one.why == Why::Restore).unwrap();
+    restore(&undo.name).await?;
+    assert_eq!(open().failed(), None, "it is no part of a backup");
+
+    assert!(make(&all).await.is_ok());
+    assert_eq!(all.failed(), None);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn an_interrupted_restore_leaves_what_was_there(
     pool: PgPool,
 ) -> Result<()> {

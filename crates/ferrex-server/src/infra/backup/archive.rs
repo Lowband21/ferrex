@@ -166,6 +166,7 @@ fn is_ours(name: &str) -> bool {
         && name.chars().all(plain)
         && name != super::NEXT
         && name != super::LAST
+        && name != super::FAILED
 }
 
 /// Reads what a backup says about itself.

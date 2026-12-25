@@ -186,8 +186,17 @@ const TABLE: &[Row] = &[
     // Every connection has a key or a password, and with a new key one can do
     // everything.
     (Get, &[connections::CONNECTIONS], &[]),
-    (Post, &[connections::KEYS], &[]),
-    (Delete, &[connections::KEY], &[]),
+    (
+        Post,
+        &[
+            connections::KEYS,
+            connections::TARGETS,
+            connections::TRY_TARGET,
+        ],
+        &[],
+    ),
+    (Put, &[connections::TARGET], &[]),
+    (Delete, &[connections::KEY, connections::TARGET], &[]),
     (Post, &[admin::sessions::REGISTER], &[]),
     (Delete, &[admin::sessions::REMOVE], &[]),
 ];

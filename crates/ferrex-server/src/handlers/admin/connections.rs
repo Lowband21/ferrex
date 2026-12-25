@@ -4,7 +4,10 @@ use crate::infra::{
     app_state::AppState,
     author::unrecorded,
     config::store::Author,
-    connections::keys::{Use, administrators},
+    connections::{
+        self,
+        keys::{Use, administrators},
+    },
     errors::AppResult,
 };
 use axum::{
@@ -14,7 +17,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use ferrex_console::connections::{Connections, Key, Used, WantedKey};
+use ferrex_console::connections::{
+    Connections, Key, Target, Trial, Used, WantedKey, WantedTarget,
+};
 use ferrex_core::{
     api::types::ApiResponse,
     domain::{
@@ -47,8 +52,39 @@ pub async fn read(State(state): State<AppState>) -> Answer {
         })
         .collect();
     keys.sort_by_key(|key| key.name.to_lowercase());
-    let file = all.path().display().to_string();
-    Ok(Json(ApiResponse::success(Connections { file, keys })))
+    let view = Connections {
+        file: all.path().display().to_string(),
+        keys,
+        targets: targets(all),
+    };
+    Ok(Json(ApiResponse::success(view)))
+}
+
+fn targets(all: &connections::Connections) -> Vec<Target> {
+    let now = all.now();
+    let mut targets: Vec<Target> = now
+        .targets
+        .iter()
+        .map(|(id, target)| {
+            let (delivery, waiting) = all.delivery(id);
+            Target {
+                id: id.clone(),
+                name: target.name.clone(),
+                by: target.by,
+                address: target.shown_address(),
+                user: target.user.clone(),
+                has_password: !target.password.is_empty(),
+                from: target.from.clone(),
+                to: target.to.clone(),
+                wants: target.wants.iter().copied().collect(),
+                arrived_at: delivery.arrived_at.map(said),
+                waiting,
+                problem: delivery.trouble.map(|trouble| trouble.why),
+            }
+        })
+        .collect();
+    targets.sort_by_key(|target| target.name.to_lowercase());
+    targets
 }
 
 fn used(how: Use) -> Used {
@@ -98,6 +134,83 @@ pub async fn revoke_key(
     let key = About::key(&id, &key.name);
     let change = Change::new("connection.revoke_key", key, words);
     record(&state, &author, change).await?;
+    read(State(state)).await
+}
+
+/// Adds a place that messages go to.
+pub async fn add_target(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<server_changes::Author>,
+    Json(wanted): Json<WantedTarget>,
+) -> Answer {
+    let (name, by) = (wanted.name.trim().to_owned(), wanted.by);
+    let id = state.connections().add_target(wanted)?;
+    info!(
+        id,
+        name,
+        ?by,
+        who = user.display_name,
+        "messages go somewhere new"
+    );
+    let words = format!("Added {name}, a place for messages");
+    let place = About::connection(&id, &name);
+    let change = Change::new("connection.create", place, words)
+        .after(json!({ "through": by.title() }));
+    record(&state, &author, change).await?;
+    read(State(state)).await
+}
+
+/// Changes one.
+pub async fn change_target(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<server_changes::Author>,
+    Path(id): Path<String>,
+    Json(wanted): Json<WantedTarget>,
+) -> Answer {
+    let name = wanted.name.trim().to_owned();
+    state.connections().change_target(&id, wanted)?;
+    info!(id, who = user.display_name, "changed where messages go");
+    let words = format!("Changed {name}, a place for messages");
+    let place = About::connection(&id, &name);
+    let change = Change::new("connection.update", place, words);
+    record(&state, &author, change).await?;
+    read(State(state)).await
+}
+
+/// Removes one.
+pub async fn remove_target(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<server_changes::Author>,
+    Path(id): Path<String>,
+) -> Answer {
+    let target = state.connections().remove_target(&id)?;
+    let name = target.name;
+    info!(
+        id,
+        name,
+        who = user.display_name,
+        "no messages go there any more"
+    );
+    let words = format!("Deleted {name}, a place for messages");
+    let place = About::connection(&id, &name);
+    let change = Change::new("connection.delete", place, words);
+    record(&state, &author, change).await?;
+    read(State(state)).await
+}
+
+/// Sends a message, and says exactly why if it does not arrive.
+pub async fn try_target(
+    State(state): State<AppState>,
+    Json(trial): Json<Trial>,
+) -> Answer {
+    let Trial { id, target } = trial;
+    state
+        .connections()
+        .try_target(id.as_deref(), target)
+        .await?;
     read(State(state)).await
 }
 

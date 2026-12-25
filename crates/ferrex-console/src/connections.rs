@@ -8,6 +8,12 @@ pub const CONNECTIONS: &str = "/api/v1/admin/connections";
 pub const KEYS: &str = "/api/v1/admin/connections/keys";
 /// One of them. DELETE revokes it.
 pub const KEY: &str = "/api/v1/admin/connections/keys/{id}";
+/// A POST with a [`WantedTarget`] adds a place that messages go to.
+pub const TARGETS: &str = "/api/v1/admin/connections/notify";
+/// One of them. PUT changes it to a [`WantedTarget`], DELETE removes it.
+pub const TARGET: &str = "/api/v1/admin/connections/notify/{id}";
+/// Sends a message to a [`Trial`], whether or not it is saved.
+pub const TRY_TARGET: &str = "/api/v1/admin/connections/notify/try";
 /// The longest name that something may have.
 pub const LONGEST_NAME: usize = 60;
 
@@ -18,6 +24,8 @@ pub struct Connections {
     pub file: String,
     /// Keys that other programs use here, by their names.
     pub keys: Vec<Key>,
+    /// Where messages go, by their names.
+    pub targets: Vec<Target>,
 }
 
 /// A key that another program uses here.
@@ -119,5 +127,186 @@ impl std::fmt::Debug for NewKey {
         f.debug_struct("NewKey")
             .field("id", &self.id)
             .finish_non_exhaustive()
+    }
+}
+
+/// A place that messages go to. Its password is not part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// Its name in addresses, which stays the same.
+    pub id: String,
+    /// What people call it, such as `Anna's phone`.
+    pub name: String,
+    /// How messages get there.
+    pub by: By,
+    /// Where that is. The part of a Discord address that opens it is left
+    /// out.
+    pub address: String,
+    /// Who signs in there.
+    pub user: String,
+    /// Whether it has a password or a token.
+    pub has_password: bool,
+    /// Whom an email is from.
+    pub from: String,
+    /// Whom an email goes to.
+    pub to: Vec<String>,
+    /// What it hears of.
+    pub wants: Vec<Wish>,
+    /// When a message arrived there last.
+    pub arrived_at: Option<String>,
+    /// How many messages wait because they cannot be delivered.
+    pub waiting: usize,
+    /// Why they cannot be delivered.
+    pub problem: Option<String>,
+}
+
+/// What somebody wants such a place to be.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WantedTarget {
+    /// What to call it.
+    pub name: String,
+    /// How messages get there.
+    pub by: By,
+    /// Where that is: `https://ntfy.sh/a-topic`, the address of a webhook, or
+    /// a mail server with its port, such as `mail.example.org:587`.
+    pub address: String,
+    /// Who signs in there, if somebody has to.
+    pub user: String,
+    /// The password or token. Without one, a place that is there already
+    /// keeps the one it has.
+    pub password: Option<String>,
+    /// Whom an email is from.
+    pub from: String,
+    /// Whom an email goes to.
+    pub to: Vec<String>,
+    /// What it hears of.
+    pub wants: Vec<Wish>,
+}
+
+impl std::fmt::Debug for WantedTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WantedTarget")
+            .field("name", &self.name)
+            .field("by", &self.by)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Something to try before or after it is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trial {
+    /// The place that it changes, if it is one that is there already.
+    pub id: Option<String>,
+    /// What to try.
+    pub target: WantedTarget,
+}
+
+/// How messages get somewhere.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    /// To a phone, through a topic of ntfy.
+    #[default]
+    Ntfy,
+    /// Into a channel of Discord.
+    Discord,
+    /// As an email.
+    Email,
+    /// As JSON, for another program.
+    Webhook,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+impl By {
+    /// Those to choose from.
+    pub const ALL: [Self; 4] =
+        [Self::Ntfy, Self::Discord, Self::Email, Self::Webhook];
+
+    /// What to call it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ntfy => "ntfy",
+            Self::Discord => "Discord",
+            Self::Email => "Email",
+            Self::Webhook => "Webhook",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// What a message can be about.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Wish {
+    /// Something needs somebody.
+    Needs,
+    /// It is well again.
+    Well,
+    /// A backup failed.
+    Backup,
+    /// Somebody signed in on a new device.
+    Device,
+    /// New titles, once a scan is done.
+    Titles,
+    /// Something a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Wish {
+    /// Those to choose from.
+    pub const ALL: [Self; 5] = [
+        Self::Needs,
+        Self::Well,
+        Self::Backup,
+        Self::Device,
+        Self::Titles,
+    ];
+
+    /// What to call it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Needs => "Something needs somebody",
+            Self::Well => "It is well again",
+            Self::Backup => "A backup failed",
+            Self::Device => "Sign-in on a new device",
+            Self::Titles => "New titles",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    /// When a message comes, in a sentence.
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Needs => {
+                "A folder is gone, a disk is full, a key is refused or a \
+                 backup failed. Each trouble is told once."
+            }
+            Self::Well => "What was told before is over.",
+            Self::Backup => "Only backups that could not be made.",
+            Self::Device => {
+                "Somebody signs in on a device that this server does not know."
+            }
+            Self::Titles => {
+                "New films and episodes, in one message when a scan is done."
+            }
+            Self::Unknown => "Update this app to see what it is.",
+        }
     }
 }

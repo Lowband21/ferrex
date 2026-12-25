@@ -19,7 +19,8 @@ use crate::infra::{
 use anyhow::{Context, bail, ensure};
 use archive::Files;
 use chrono::{
-    DateTime, Days, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+    DateTime, Days, Local, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone,
+    Utc,
 };
 use ferrex_console::backup::{self as wire, Holds, Why};
 use ferrex_core::domain::server_changes::{self, Change, Target};
@@ -41,6 +42,8 @@ pub const UPLOADING: &str = ".uploading-";
 const NEXT: &str = "restore-next.json";
 /// How the last restore ended.
 const LAST: &str = "restored.json";
+/// Why the last backup could not be made, until another one works.
+const FAILED: &str = "backup-failed.json";
 /// How many to keep of those that were made before something else.
 const KEPT_BEFORE: usize = 5;
 /// What a backup leaves free on its disk. Often the database is on the same
@@ -49,7 +52,7 @@ const SPARE: u64 = 1 << 30;
 /// The server has more important things to do right after its start.
 const SETTLE: Duration = Duration::from_secs(300);
 /// After a backup that could not be made.
-const TRY_AGAIN: Duration = Duration::from_secs(3_600);
+const TRY_AGAIN: TimeDelta = TimeDelta::hours(1);
 
 /// Where the backups are and what goes into them.
 #[derive(Debug, Clone)]
@@ -79,7 +82,29 @@ struct Inner {
     /// Only one is made at a time.
     alone: tokio::sync::Mutex<()>,
     busy: Mutex<Option<(DateTime<Utc>, f32)>>,
-    failed: Mutex<Option<(DateTime<Utc>, String)>>,
+    failed: Mutex<Option<Failed>>,
+}
+
+/// A backup that could not be made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Failed {
+    at: DateTime<Utc>,
+    /// What it was wanted for.
+    why: Why,
+    /// What went wrong.
+    error: String,
+}
+
+impl Failed {
+    /// What went wrong, and what comes next.
+    pub fn told(&self) -> String {
+        let next = match self.why {
+            Why::Schedule => "The server tries again in an hour",
+            // Nobody repeats what somebody asked for.
+            _ => "Make another one when that is corrected",
+        };
+        format!("{}. {next}.", self.error)
+    }
 }
 
 /// A backup that was just made.
@@ -90,6 +115,14 @@ pub struct Made {
 }
 
 impl Backups {
+    /// As they were when the server stopped. A backup that failed before is
+    /// still missing after a start.
+    pub fn open(home: &Path) -> Self {
+        let all = Self::default();
+        *lock(&all.0.failed) = read_json(&home.join(FAILED));
+        all
+    }
+
     /// Everything the console shows.
     pub fn view(&self, store: &Store) -> wire::Backups {
         let places = Places::of(store);
@@ -101,7 +134,7 @@ impl Backups {
                 since: said(since),
                 done,
             }),
-            failed: self.failed(),
+            failed: self.failed().map(|failed| failed.error),
             restored: restored.map(|one| wire::Restored {
                 name: one.name,
                 at: said(one.at),
@@ -111,9 +144,9 @@ impl Backups {
         }
     }
 
-    /// Why the last one could not be made.
-    pub fn failed(&self) -> Option<String> {
-        lock(&self.0.failed).as_ref().map(|(_, why)| why.clone())
+    /// The last one, if it could not be made.
+    pub fn failed(&self) -> Option<Failed> {
+        lock(&self.0.failed).clone()
     }
 
     /// Whether one is being made.
@@ -141,17 +174,27 @@ impl Backups {
         };
         let made = make(pool, places, why, keep, progress).await;
         *lock(&self.0.busy) = None;
-        *lock(&self.0.failed) =
-            made.as_ref().err().map(|e| (Utc::now(), format!("{e:#}")));
+        let failed = made.as_ref().err().map(|error| Failed {
+            at: Utc::now(),
+            why,
+            error: format!("{error:#}"),
+        });
+        if let Some(failed) = &failed
+            && let Err(error) = write_json(&store.home().join(FAILED), failed)
+        {
+            warn!(%error, "cannot write down that a backup failed");
+        }
+        *lock(&self.0.failed) = failed;
         made
     }
 
     /// When one could not be made, there is no use in trying at once again.
     fn may_try(&self) -> bool {
         let failed = lock(&self.0.failed);
-        failed.as_ref().is_none_or(|(at, _)| {
-            (Utc::now() - *at).to_std().is_ok_and(|ago| ago > TRY_AGAIN)
-        })
+        // Somebody may have put the clock back since then.
+        failed
+            .as_ref()
+            .is_none_or(|one| (Utc::now() - one.at).abs() > TRY_AGAIN)
     }
 }
 
@@ -184,6 +227,7 @@ async fn make(
         ))?;
         let bytes = fs::metadata(&file)?.len();
         thin_out(&places.folder, keep);
+        forget_failed(&places.home);
         anyhow::Ok((
             Made {
                 name,
@@ -196,6 +240,16 @@ async fn make(
     let seconds = started.elapsed().as_secs();
     info!(name = made.name, bytes, seconds, "made a backup");
     Ok(made)
+}
+
+/// Whatever failed before, there is a backup now.
+fn forget_failed(home: &Path) {
+    match fs::remove_file(home.join(FAILED)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            warn!(%error, "cannot forget that a backup failed");
+        }
+        _ => {}
+    }
 }
 
 /// Better no backup than a database that stops.
@@ -631,6 +685,18 @@ mod tests {
         let (first, second) = (at("2026-01-02 04:00"), at("2026-01-03 04:00"));
         assert_eq!(four("2026-01-02 04:00"), (first, second));
         assert_eq!(four("2026-01-03 03:59"), (first, second));
+    }
+
+    #[test]
+    fn only_the_daily_one_is_tried_again_by_itself() {
+        let told = |why| {
+            let (at, error) = (Utc::now(), "It is full".into());
+            Failed { at, why, error }.told()
+        };
+        let daily = "It is full. The server tries again in an hour.";
+        assert_eq!(told(Why::Schedule), daily);
+        let asked = "It is full. Make another one when that is corrected.";
+        assert_eq!(told(Why::Asked), asked);
     }
 
     #[test]

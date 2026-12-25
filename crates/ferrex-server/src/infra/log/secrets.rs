@@ -9,6 +9,7 @@ use crate::infra::connections::keys::{BEGIN, LENGTH};
 use ferrex_settings::{Settings, Value, catalog};
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     io::{self, Write},
     sync::{PoisonError, RwLock},
 };
@@ -32,11 +33,21 @@ const NAMES: [&str; 12] = [
     "bearer",
 ];
 
-static KNOWN: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static KNOWN: RwLock<Known> = RwLock::new(Known {
+    from: BTreeMap::new(),
+    all: Vec::new(),
+});
 
-/// Learns the keys and passwords that are in use.
+struct Known {
+    /// Who told what.
+    from: BTreeMap<&'static str, Vec<String>>,
+    /// All of it, the longest first, since one can contain another.
+    all: Vec<String>,
+}
+
+/// Learns the keys and passwords among the settings.
 pub fn learn(settings: &Settings) {
-    let mut known: Vec<String> = catalog::settings()
+    let secrets = catalog::settings()
         .filter(|setting| setting.kind.is_secret())
         .filter_map(|setting| match settings.value(setting) {
             Value::Text(text) => Some(text),
@@ -47,12 +58,19 @@ pub fn learn(settings: &Settings) {
                 .get(&catalog::database::ADDRESS)
                 .as_deref()
                 .and_then(password),
-        )
-        .filter(|text| text.len() >= SHORTEST)
-        .collect();
-    // A longer one can contain a shorter one.
-    known.sort_by_key(|text| std::cmp::Reverse(text.len()));
-    *KNOWN.write().unwrap_or_else(PoisonError::into_inner) = known;
+        );
+    remember("settings", secrets);
+}
+
+/// Learns what else must not be written down. It takes the place of what the
+/// same part of the server said before.
+pub fn remember(from: &'static str, secrets: impl Iterator<Item = String>) {
+    let secrets = secrets.filter(|text| text.len() >= SHORTEST).collect();
+    let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
+    known.from.insert(from, secrets);
+    let mut all: Vec<String> = known.from.values().flatten().cloned().collect();
+    all.sort_by_key(|text| std::cmp::Reverse(text.len()));
+    known.all = all;
 }
 
 fn password(address: &str) -> Option<String> {
@@ -80,7 +98,7 @@ fn is_harmless(value: &str) -> bool {
 pub fn hide(text: &str) -> String {
     let known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
     let mut text = Cow::Borrowed(text);
-    for secret in known.iter() {
+    for secret in &known.all {
         if text.contains(secret.as_str()) {
             text = Cow::Owned(text.replace(secret.as_str(), HIDDEN));
         }

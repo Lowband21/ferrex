@@ -7,15 +7,24 @@
 
 pub mod file;
 pub mod keys;
+pub mod notify;
+mod reach;
 
 use crate::infra::{
-    app_state::AppState, config::store::replace, errors::AppError, needs::Found,
+    app_state::AppState, config::store::replace, errors::AppError, log,
+    needs::Found,
 };
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use ferrex_console::{capital, connections::LONGEST_NAME, health::Weight};
 use ferrex_settings::Problem;
 use file::Contents;
 use keys::{LETTERS, Use};
+use notify::{
+    Target,
+    post::{Delivery, Letter},
+    watch::Told,
+};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +53,9 @@ pub struct Connections(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     home: PathBuf,
+    /// Held while the notes are written. Everybody who writes them uses the
+    /// same file beside them, and an older text must not come last.
+    writing: Mutex<()>,
     state: Mutex<State>,
     seen: Mutex<Notes>,
 }
@@ -68,7 +80,17 @@ struct Notes {
 #[serde(default)]
 pub struct Seen {
     /// When each key was used last.
-    pub keys: BTreeMap<String, Use>,
+    keys: BTreeMap<String, Use>,
+    /// Messages that did not arrive yet, the oldest first.
+    letters: Vec<Letter>,
+    /// How it goes with each place that messages go to.
+    deliveries: BTreeMap<String, Delivery>,
+    /// What needed somebody and was told, by the key of the need.
+    told: BTreeMap<String, Told>,
+    /// Sign-ins up to then were told.
+    devices_until: Option<DateTime<Utc>>,
+    /// New titles up to then were told.
+    titles_until: Option<DateTime<Utc>>,
 }
 
 /// Why nothing was changed.
@@ -124,6 +146,7 @@ impl Connections {
         };
         let all = Self(Arc::new(Inner {
             home: home.to_path_buf(),
+            writing: Mutex::default(),
             state: Mutex::default(),
             seen: Mutex::new(seen),
         }));
@@ -212,6 +235,9 @@ impl Connections {
                 state.problems = problems;
                 let changed = new != *state.now;
                 state.now = Arc::new(new);
+                let secrets = state.now.targets.values();
+                let secrets = secrets.flat_map(Target::secrets);
+                log::remember("connections", secrets.map(str::to_owned));
                 changed
             }
             // What was there before is still what people chose.
@@ -240,6 +266,7 @@ impl Connections {
 
     /// Writes down what was noticed since the last time.
     pub fn write_down(&self) {
+        let _writing = lock(&self.0.writing);
         let text = {
             let mut notes = lock(&self.0.seen);
             if !std::mem::take(&mut notes.new) {
@@ -254,6 +281,7 @@ impl Connections {
             .and_then(|text| replace(&home.join(SEEN), &text));
         if let Err(error) = written {
             warn!(%error, "cannot write {SEEN}");
+            lock(&self.0.seen).new = true;
         }
     }
 }
@@ -284,7 +312,8 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
     let problems = state.connections().problems().into_iter();
     let mut found: Vec<_> = problems
         .map(|problem| Found {
-            key: format!("connection:{}", problem.place),
+            // It stays the same one when a line is added above it.
+            key: format!("connection:{}", problem.message),
             weight: Weight::Attention,
             title: format!("{} has a mistake", problem.place),
             detail: format!(
@@ -296,6 +325,7 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
         })
         .collect();
     found.extend(keys::needs(state).await);
+    found.extend(notify::post::needs(state.connections()));
     found
 }
 
@@ -363,7 +393,6 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::infra::config::store::Author;
-    use chrono::Utc;
     use ferrex_console::connections::{May, WantedKey};
 
     fn wanted(name: &str) -> WantedKey {
@@ -418,6 +447,45 @@ mod tests {
         assert!(all.refresh() && all.find_key(&made.key).is_none());
         let gone = all.revoke_key(&made.id);
         assert!(matches!(gone, Err(ChangeError::Gone)));
+    }
+
+    #[test]
+    fn what_was_noticed_gets_into_the_file_in_the_end() {
+        let home = tempfile::tempdir().unwrap();
+        let all = Connections::open(home.path());
+        let made = all.make_key(&wanted("Homepage"), anna()).unwrap();
+        let used = |by: &str| {
+            let how = Use {
+                at: Utc::now(),
+                from: None,
+                by: Some(by.into()),
+            };
+            all.key_was_used(&made.id, how.clone());
+            Some(how)
+        };
+        let written = || Connections::open(home.path()).last_use(&made.id);
+        // Something is in the way, and nothing new happens after that.
+        let how = used("curl/8");
+        let way = home.path().join(SEEN).with_extension("new");
+        fs::create_dir(&way).unwrap();
+        all.write_down();
+        assert_eq!(written(), None);
+        fs::remove_dir(&way).unwrap();
+        all.write_down();
+        assert_eq!(written(), how);
+
+        // Whoever waits for another one writes what is true after that.
+        let writing = lock(&all.0.writing);
+        used("curl/9");
+        let last = std::thread::scope(|scope| {
+            scope.spawn(|| all.write_down());
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(written(), how);
+            let last = used("curl/10");
+            drop(writing);
+            last
+        });
+        assert_eq!(written(), last);
     }
 
     #[test]

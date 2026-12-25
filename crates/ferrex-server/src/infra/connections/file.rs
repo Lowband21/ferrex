@@ -3,7 +3,7 @@
 //! People may edit the file. Every entry in it stands for itself: one that
 //! cannot be used is reported and stays as it was, and the others go on.
 
-use super::keys::Key;
+use super::{keys::Key, notify::Target};
 use ferrex_settings::Problem;
 use serde::{
     Serialize,
@@ -32,10 +32,12 @@ pub type Entries<T> = BTreeMap<String, T>;
 pub struct Contents {
     /// Keys that other programs use here.
     pub keys: Entries<Key>,
+    /// Places that messages go to.
+    pub targets: Entries<Target>,
 }
 
 /// The groups of tables that the file may have.
-const GROUPS: [&str; 1] = [Key::GROUP];
+const GROUPS: [&str; 2] = [Key::GROUP, Target::GROUP];
 
 /// Something that has a table in the file.
 pub(super) trait Entry:
@@ -83,6 +85,7 @@ pub(super) fn read(
     }
     let contents = Contents {
         keys: reader.group(root, &before.keys),
+        targets: reader.group(root, &before.targets),
     };
     Ok((contents, reader.problems))
 }
@@ -204,6 +207,7 @@ pub(super) fn rewrite(
         })?;
     let root = document.as_table_mut();
     write(root, &from.keys, &to.keys);
+    write(root, &from.targets, &to.targets);
     let text = document.to_string();
     Ok(if blank && !text.trim().is_empty() {
         format!("{HEADER}\n{}", text.trim_start())
@@ -295,6 +299,7 @@ mod tests {
         let keys = keys.iter().map(|(id, key)| ((*id).into(), key.clone()));
         Contents {
             keys: keys.collect(),
+            ..Contents::default()
         }
     }
 

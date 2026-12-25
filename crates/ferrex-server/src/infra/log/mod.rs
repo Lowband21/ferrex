@@ -4,7 +4,7 @@ pub mod keep;
 pub mod report;
 mod secrets;
 
-pub use secrets::{hide, learn};
+pub use secrets::{hide, learn, remember};
 
 use ferrex_settings::{Settings, catalog::log};
 use std::sync::OnceLock;

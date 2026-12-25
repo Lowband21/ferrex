@@ -228,11 +228,11 @@ fn settings(state: &AppState) -> Vec<Found> {
 }
 
 fn backups(state: &AppState) -> Vec<Found> {
-    let failed = state.backups().failed().map(|why| Found {
+    let failed = state.backups().failed().map(|failed| Found {
         key: "backup:failed".into(),
         weight: Weight::Attention,
         title: "The last backup could not be made".into(),
-        detail: format!("{why}. The server tries again in an hour."),
+        detail: failed.told(),
         remedy: Some(Remedy::OpenSetting {
             key: catalog::backup::FOLDER.name().into(),
         }),

@@ -906,6 +906,13 @@ pub(crate) fn admin_routes() -> Router<AppState> {
             connections::KEY,
             axum::routing::delete(admin_connections::revoke_key),
         )
+        .route(connections::TARGETS, post(admin_connections::add_target))
+        .route(
+            connections::TARGET,
+            put(admin_connections::change_target)
+                .delete(admin_connections::remove_target),
+        )
+        .route(connections::TRY_TARGET, post(admin_connections::try_target))
         .route(wire::CHECK, post(admin_settings::check))
         .route(wire::HISTORY, get(admin_settings::history))
         .route(wire::UNDO, post(admin_settings::undo))

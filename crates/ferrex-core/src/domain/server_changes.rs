@@ -81,6 +81,12 @@ impl Target {
         Self::known("key", id, name)
     }
 
+    /// Another program that the server works with, or a place that it sends
+    /// messages to.
+    pub fn connection(id: &str, name: &str) -> Self {
+        Self::known("connection", id, name)
+    }
+
     fn known(kind: &'static str, id: impl ToString, name: &str) -> Self {
         Self {
             kind,
