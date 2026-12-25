@@ -11,5 +11,6 @@ pub mod machine;
 pub mod media_root;
 pub mod people;
 pub mod playback;
+pub mod review;
 pub mod settings;
 pub mod viewing;

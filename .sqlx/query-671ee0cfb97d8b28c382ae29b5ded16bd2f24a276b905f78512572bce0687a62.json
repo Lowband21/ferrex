@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT count(*) AS \"all!\",\n                   count(*) FILTER (\n                       WHERE open.since > COALESCE(\n                           (SELECT at FROM ferrex.review_looked), '-infinity'\n                       )\n                   ) AS \"new!\"\n            FROM ferrex.review_open open\n            JOIN ferrex.libraries library ON library.id = open.library_id\n            WHERE open.section IN ('unmatched','doubtful')\n              AND library.private_owner_id IS NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "new!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "671ee0cfb97d8b28c382ae29b5ded16bd2f24a276b905f78512572bce0687a62"
+}

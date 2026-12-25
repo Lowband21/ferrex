@@ -1,0 +1,416 @@
+//! Puts decisions about titles into words.
+
+use ferrex_console::health::number;
+use ferrex_core::domain::scan::actors::provider::{
+    decision::{Candidate, Decision, Reason},
+    evidence::{Fit, ProviderId, Source, Subject, Told},
+};
+use ferrex_transcode::language;
+
+/// `The Fall (2006)`.
+pub fn titled(name: &str, year: Option<i32>) -> String {
+    match year {
+        Some(year) => format!("{name} ({year})"),
+        None => name.to_owned(),
+    }
+}
+
+fn title(candidate: &Candidate) -> String {
+    titled(&candidate.title, candidate.year.map(i32::from))
+}
+
+/// What one is called, and what several are.
+fn noun(subject: Subject) -> (&'static str, &'static str) {
+    match subject {
+        Subject::Film => ("film", "films"),
+        Subject::Series => ("series", "series"),
+    }
+}
+
+/// How many titles fit the name equally well.
+fn fitting(decision: &Decision) -> usize {
+    let fits = |one: &&Candidate| {
+        matches!(one.fits.title, Fit::Same | Fit::Close)
+            && one.fits.year != Fit::Different
+    };
+    decision.candidates.iter().filter(fits).count().max(2)
+}
+
+/// Why something waits, in a few words.
+pub fn why(decision: &Decision) -> String {
+    let Some(reason) = decision.reasons.first() else {
+        return "Nobody is sure about it".into();
+    };
+    let words = match reason {
+        Reason::SeveralFit => {
+            let (count, (_, many)) =
+                (number(fitting(decision)), noun(decision.subject));
+            return format!("{count} {many} have this title");
+        }
+        Reason::IdDiffers | Reason::TitleDiffers | Reason::YearDiffers => {
+            if let Some(chosen) = decision.choice() {
+                return format!("Listed as {}", title(chosen));
+            }
+            "Listed as something else"
+        }
+        Reason::NothingFound => "Nothing found",
+        Reason::NothingFits => "Nothing fits",
+        Reason::NameCutShort => "Name was cut short",
+        Reason::NameSaysNothing => "Not a film or episode",
+        Reason::NoTitle => "No title in its name",
+        Reason::UnknownId => "Its number does not exist",
+        Reason::IdsConflict => "Its numbers disagree",
+        Reason::TitleOnly => "Only the title fits",
+        Reason::LengthDiffers => "The length does not fit",
+        Reason::SpokenDiffers => "The language does not fit",
+        Reason::TitleAndLength | Reason::NearYear | Reason::OtherTitle => {
+            "Not everything fits"
+        }
+    };
+    words.into()
+}
+
+/// What happened, in one or two sentences.
+pub fn story(decision: &Decision) -> String {
+    let sentences = decision.reasons.iter().take(2);
+    let sentences = sentences.map(|reason| sentence(decision, *reason));
+    sentences.collect::<Vec<_>>().join(" ")
+}
+
+fn sentence(decision: &Decision, reason: Reason) -> String {
+    let subject = decision.subject;
+    let (one, many) = noun(subject);
+    let said = decision.said.title().unwrap_or_default();
+    let chosen = decision.choice();
+    let listed = chosen.map_or_else(|| "this title".into(), title);
+    match reason {
+        Reason::SeveralFit => {
+            let all = match fitting(decision) {
+                2 => format!("Both {many} fit"),
+                count => format!("{} {many} fit", number(count)),
+            };
+            format!(
+                "{all} the name equally well, so Ferrex asked instead of \
+                 guessing."
+            )
+        }
+        Reason::NothingFound => {
+            format!("TMDB has no {one} with a name like this.")
+        }
+        Reason::NothingFits => match decision.said.year() {
+            Some(year) => format!(
+                "TMDB has similar names, but no {one} from {year} with this \
+                 title."
+            ),
+            None => {
+                format!("TMDB has similar names, but no {one} with this title.")
+            }
+        },
+        Reason::NameCutShort => {
+            let longer = decision.candidates.first().map(title);
+            let longer = longer.unwrap_or_else(|| format!("Some {one}"));
+            format!(
+                "The name seems to end too early. {longer} begins like this."
+            )
+        }
+        Reason::NameSaysNothing => "The name does not say what it is, only \
+                                    that it belongs to something else."
+            .into(),
+        Reason::NoTitle => "There is no title in its name.".into(),
+        Reason::UnknownId => {
+            "The number given for it does not exist at TMDB.".into()
+        }
+        Reason::IdsConflict => {
+            "The numbers given for it belong to different titles.".into()
+        }
+        Reason::TitleOnly => format!(
+            "The name does not say the year, and other {many} can have the \
+             same title."
+        ),
+        Reason::IdDiffers => format!(
+            "The number given for it is of another title than {listed}."
+        ),
+        Reason::TitleDiffers => {
+            format!("The name says {said}, but it is listed as {listed}.")
+        }
+        Reason::YearDiffers => match decision.said.year() {
+            Some(year) => {
+                format!("The name says {year}, but it is listed as {listed}.")
+            }
+            None => format!("The year of {listed} does not fit."),
+        },
+        Reason::LengthDiffers => {
+            let long = decision.said.minutes.zip(chosen.and_then(minutes));
+            let Some((is, should)) = long else {
+                return format!("The length of {listed} does not fit.");
+            };
+            match subject {
+                Subject::Film => format!(
+                    "The file is {is} minutes long, but {listed} takes \
+                     {should}."
+                ),
+                Subject::Series => format!(
+                    "An episode is {is} minutes long, but in {listed} it \
+                     takes {should}."
+                ),
+            }
+        }
+        Reason::SpokenDiffers => {
+            let is = list(&languages(&decision.said.spoken));
+            let chosen = chosen.map(spoken).unwrap_or_default();
+            format!(
+                "People speak {is} in it, but in {listed} they speak {}.",
+                list(&chosen)
+            )
+        }
+        Reason::TitleAndLength => {
+            "The name does not say the year, but the length fits.".into()
+        }
+        Reason::NearYear => "The year is one off.".into(),
+        Reason::OtherTitle => {
+            format!("Elsewhere, {listed} is called {said}.")
+        }
+    }
+}
+
+fn minutes(candidate: &Candidate) -> Option<u32> {
+    candidate.minutes
+}
+
+/// What is spoken in a title, or else the language that it was made in.
+pub fn spoken(candidate: &Candidate) -> Vec<String> {
+    match candidate.spoken.as_slice() {
+        [] => languages(candidate.language.as_slice()),
+        some => languages(some),
+    }
+}
+
+/// What people call these languages.
+pub fn languages(codes: &[String]) -> Vec<String> {
+    let name = |code: &String| {
+        language::english(code).unwrap_or_else(|| code.to_uppercase())
+    };
+    codes.iter().map(name).collect()
+}
+
+/// `English, French and German`.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => "something else".into(),
+        [only] => only.clone(),
+        [some @ .., last] => format!("{} and {last}", some.join(", ")),
+    }
+}
+
+/// What speaks for one of the titles beside its name.
+pub fn hint(decision: &Decision) -> Option<String> {
+    let all = &decision.candidates;
+    // It has to fit one of them alone.
+    let points_to = |fit: fn(&Candidate) -> Fit| {
+        let mut same = all.iter().filter(|one| fit(one) == Fit::Same);
+        let first = same.next()?;
+        same.next().is_none().then_some(first)
+    };
+    if all.len() < 2 {
+        return None;
+    }
+    let length = points_to(|one| one.fits.length);
+    let spoken = points_to(|one| one.fits.spoken);
+    let (what, to) = match (length, spoken) {
+        (Some(length), Some(spoken)) if length.tmdb_id == spoken.tmdb_id => {
+            ("Length and language point", length)
+        }
+        (Some(length), _) => ("The length points", length),
+        (None, Some(spoken)) => ("The language points", spoken),
+        (None, None) => return None,
+    };
+    let same_year = all.iter().filter(|one| one.year == to.year);
+    let to = match to.year {
+        Some(year) if same_year.count() == 1 => year.to_string(),
+        _ => title(to),
+    };
+    Some(format!("{what} to {to}"))
+}
+
+/// The title that can be taken without a closer look, if there is one.
+pub fn best(decision: &Decision) -> Option<&Candidate> {
+    let mut all = decision.candidates.iter().filter(|one| {
+        let fits = one.fits;
+        let may_be = matches!(fits.title, Fit::Same | Fit::Close)
+            && [fits.year, fits.length, fits.spoken]
+                .iter()
+                .all(|fit| *fit != Fit::Different);
+        let is_told_apart = fits.length == Fit::Same
+            || fits.title == Fit::Same && fits.year == Fit::Same;
+        may_be && is_told_apart
+    });
+    let first = all.next()?;
+    all.next().is_none().then_some(first)
+}
+
+/// The name of [`best`].
+pub fn best_name(decision: &Decision) -> Option<String> {
+    best(decision).map(title)
+}
+
+/// `TMDB 14784 in the NFO file`.
+pub fn note(id: &Told<ProviderId>) -> String {
+    let number = match &id.value {
+        ProviderId::Tmdb(number) => format!("TMDB {number}"),
+        ProviderId::Imdb(number) => format!("IMDb {number}"),
+        ProviderId::Tvdb(number) => format!("TVDB {number}"),
+    };
+    let place = match id.from {
+        Source::Name => "in the name of the file",
+        Source::Folder => "in the name of the folder",
+        Source::Nfo => "in the NFO file",
+        Source::Plexmatch => "in .plexmatch",
+    };
+    format!("{number} {place}")
+}
+
+/// A name that any disk can have, and that a scan reads as this title.
+pub fn folder_name(name: &str, year: Option<i32>) -> String {
+    let mut safe = String::with_capacity(name.len());
+    for letter in name.chars() {
+        match letter {
+            ':' => safe.push_str(" -"),
+            '/' | '\\' | '|' => safe.push('-'),
+            '"' | '<' | '>' | '?' | '*' => {}
+            letter if letter.is_control() => {}
+            letter => safe.push(letter),
+        }
+    }
+    let safe = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    titled(safe.trim_end_matches(['.', ' ']), year)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::{
+        domain::scan::actors::provider::{
+            choice::How,
+            decision::{Fits, Grade},
+            evidence::Said,
+        },
+        types::LibraryId,
+    };
+
+    fn film(tmdb_id: u64, year: u16, minutes: u32, length: Fit) -> Candidate {
+        Candidate {
+            tmdb_id,
+            title: "The Fall".into(),
+            year: Some(year),
+            minutes: Some(minutes),
+            language: Some("en".into()),
+            fits: Fits {
+                title: Fit::Same,
+                length,
+                ..Fits::default()
+            },
+            ..Candidate::default()
+        }
+    }
+
+    fn decision(reasons: &[Reason], candidates: Vec<Candidate>) -> Decision {
+        let from = Source::Folder;
+        Decision {
+            library_id: LibraryId::new(),
+            subject: Subject::Film,
+            path: "/films/The Fall/film.mkv".into(),
+            media_id: None,
+            said: Said {
+                title: Some(Told {
+                    value: "The Fall".into(),
+                    from,
+                }),
+                minutes: Some(117),
+                spoken: vec!["fr".into()],
+                ..Said::default()
+            },
+            chosen: None,
+            how: How::Tie,
+            grade: Grade::Unmatched,
+            reasons: reasons.to_vec(),
+            candidates,
+            measured: true,
+            compared: true,
+        }
+    }
+
+    #[test]
+    fn a_tie_is_told_with_what_speaks_for_one_of_them() {
+        let films = vec![
+            film(14784, 2006, 117, Fit::Same),
+            film(621191, 2019, 7, Fit::Different),
+        ];
+        let mut tie = decision(&[Reason::SeveralFit], films);
+        assert_eq!(why(&tie), "Two films have this title");
+        assert_eq!(
+            story(&tie),
+            "Both films fit the name equally well, so Ferrex asked instead \
+             of guessing."
+        );
+        let hint_of = |tie: &Decision| hint(tie).unwrap_or_default();
+        assert_eq!(hint_of(&tie), "The length points to 2006");
+        assert_eq!(best_name(&tie).as_deref(), Some("The Fall (2006)"));
+
+        tie.candidates[1].year = Some(2006);
+        assert_eq!(hint_of(&tie), "The length points to The Fall (2006)");
+        tie.candidates[1].fits.length = Fit::Same;
+        assert_eq!((hint(&tie), best_name(&tie)), (None, None));
+        tie.candidates.push(film(3, 1999, 90, Fit::Different));
+        assert_eq!(why(&tie), "Three films have this title");
+    }
+
+    #[test]
+    fn a_doubt_names_what_does_not_fit() {
+        use Reason::*;
+        let short = vec![film(621191, 2019, 7, Fit::Different)];
+        for (reason, few, sentence) in [
+            (
+                LengthDiffers,
+                "The length does not fit",
+                "The file is 117 minutes long, but The Fall (2019) takes 7.",
+            ),
+            (
+                SpokenDiffers,
+                "The language does not fit",
+                "People speak French in it, but in The Fall (2019) they \
+                 speak English.",
+            ),
+            (
+                TitleDiffers,
+                "Listed as The Fall (2019)",
+                "The name says The Fall, but it is listed as The Fall (2019).",
+            ),
+            (
+                TitleOnly,
+                "Only the title fits",
+                "The name does not say the year, and other films can have \
+                 the same title.",
+            ),
+        ] {
+            let mut doubt = decision(&[reason], short.clone());
+            doubt.chosen = Some(621191);
+            assert_eq!(
+                (why(&doubt).as_str(), story(&doubt)),
+                (few, sentence.to_owned())
+            );
+            assert_eq!(best(&doubt), None);
+        }
+    }
+
+    #[test]
+    fn a_folder_can_have_the_name_on_every_disk() {
+        for (name, folder) in [
+            ("The Fall", "The Fall (2017)"),
+            ("Alien: Covenant", "Alien - Covenant (2017)"),
+            ("Face/Off", "Face-Off (2017)"),
+            ("What If...?", "What If (2017)"),
+        ] {
+            assert_eq!(folder_name(name, Some(2017)), folder);
+        }
+    }
+}

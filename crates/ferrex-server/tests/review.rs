@@ -1,0 +1,759 @@
+//! Somebody decides in the console about files without a sure title.
+
+use anyhow::{Context, Result, bail};
+use axum::http::StatusCode;
+use console::Console;
+use ferrex_console::{
+    libraries::Kind,
+    review::{
+        CASE, Case, DECIDE, Decided, Decision, EFFECT, Effect, Evidence, Fits,
+        Group, Item, REVIEW, Review, SEARCH, Verdict,
+    },
+};
+use ferrex_core::database::repositories::reviews::Reviews;
+use scanned::{Scanned, film};
+use serde_json::json;
+use sqlx::PgPool;
+use std::{slice, time::Duration};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+mod common;
+#[path = "fixtures/console.rs"]
+mod console;
+#[path = "fixtures/scanned.rs"]
+mod scanned;
+#[path = "fixtures/tmdb.rs"]
+mod tmdb;
+
+impl Scanned {
+    async fn list(&self, group: Group) -> Review {
+        let path = format!("{REVIEW}?group={}", group.name());
+        self.console.get(&path).await
+    }
+
+    /// Waits until so many files are in a group.
+    async fn wait(&self, group: Group, count: u64) -> Result<Vec<Item>> {
+        for _ in 0..600 {
+            let review = self.list(group).await;
+            let mut groups = review.groups.iter();
+            let now = groups.find(|one| one.group == group);
+            if now.is_some_and(|one| one.count == count) {
+                return Ok(review.items);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        bail!("{group:?} is {:?}", self.list(group).await)
+    }
+
+    async fn case(&self, item: &Item) -> Case {
+        self.console.get(&CASE.replace("{id}", &item.id)).await
+    }
+
+    async fn effect(&self, item: &Item, tmdb: u64) -> Effect {
+        let path = EFFECT.replace("{id}", &item.id);
+        self.console.get(&format!("{path}?tmdb={tmdb}")).await
+    }
+
+    async fn decide(&self, items: &[Item], verdict: Verdict) -> Result<()> {
+        let ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
+        let decision = Decision {
+            ids: ids.clone(),
+            verdict,
+        };
+        let decided: Decided = self.post(DECIDE, json!(decision)).await?;
+        assert_eq!((decided.done, decided.refused), (ids, vec![]));
+        Ok(())
+    }
+
+    /// What the record of changes says about titles, with who did it.
+    async fn recorded(&self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT concat(actor_name, ' ', action, ': ', summary) \
+             FROM server_changes WHERE target_name = 'Films' \
+             AND action ~ '(title|file|again)$' ORDER BY changed_at",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Waits until so many decisions are on record.
+    async fn on_record(&self, count: usize) -> Result<Vec<String>> {
+        for _ in 0..300 {
+            let recorded = self.recorded().await?;
+            if recorded.len() >= count {
+                return Ok(recorded);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        bail!("{:?}", self.recorded().await?)
+    }
+
+    /// What it says about each decision: how things were, and how they are.
+    async fn changed(&self) -> Result<Vec<[serde_json::Value; 2]>> {
+        let rows: Vec<(serde_json::Value, serde_json::Value)> = sqlx::query_as(
+            "SELECT before, after FROM server_changes \
+                 WHERE action ~ '(title|file|again)$' ORDER BY changed_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn numbers(&self) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT tmdb_id FROM movie_references UNION ALL SELECT tmdb_id FROM series ORDER BY 1",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The names of all episodes.
+    async fn episodes(&self) -> Result<Vec<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT name FROM episode_metadata ORDER BY 1")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    fn searched(&self, name: &str) -> usize {
+        let asked = self.tmdb.asked.lock().unwrap();
+        asked.iter().filter(|one| one.ends_with(name)).count()
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_file_that_two_films_fit_gets_the_one_that_somebody_chose(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["The Fall/The Fall.mkv", "Dune (1984)/Dune (1984).mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Unmatched, 1).await?;
+    let [fall] = items.as_slice() else {
+        bail!("{items:?}")
+    };
+    assert_eq!(
+        (&*fall.name, &*fall.why),
+        ("The Fall", "Two films have this title")
+    );
+    let review = desk.list(Group::Unmatched).await;
+    assert_eq!((review.groups.len(), review.libraries), (5, 1));
+    // Whoever has seen the list does not have to be told of it.
+    let reviews = Reviews::new(pool.clone());
+    let unseen = reviews.unseen().await?;
+    assert_eq!((unseen.new, unseen.all), (0, 1));
+
+    let case = desk.case(fall).await;
+    let numbers: Vec<_> =
+        case.candidates.iter().map(|title| title.tmdb).collect();
+    assert_eq!(numbers, [14784, 621191]);
+    assert_eq!(case.file.place, "Films / The Fall");
+    assert_eq!(case.file.name, "The Fall.mkv");
+    assert_eq!((case.now, &case.hint), (None, &None));
+    assert_eq!(case.can, [Verdict::LookAgain, Verdict::Ignore]);
+    assert!(case.story.starts_with("Both films fit the name"));
+
+    // A search compares what it finds with the file.
+    let path = SEARCH.replace("{id}", &fall.id);
+    let link = "https%3A%2F%2Fwww.themoviedb.org%2Fmovie%2F14784-the-fall";
+    let found: Vec<ferrex_console::review::Candidate> =
+        desk.console.get(&format!("{path}?for={link}")).await;
+    let [film] = found.as_slice() else {
+        bail!("{found:?}")
+    };
+    assert_eq!(film.name(), "The Fall (2006)");
+    assert_eq!(film.by.as_deref(), Some("Tarsem Singh"));
+    let mut fits = film.fits.iter();
+    let title = fits.find(|one| one.evidence == Evidence::Title);
+    assert_eq!(title.map(|one| one.fits), Some(Fits::Same));
+    assert_eq!(
+        film.poster.as_deref(),
+        Some("/api/v1/admin/review/art/w342/poster14784.jpg")
+    );
+
+    let effect = desk.effect(fall, 14784).await;
+    assert_eq!((effect.files, effect.people), (1, 0));
+    assert_eq!((&effect.replaces, &effect.joins), (&None, &None));
+    assert_eq!(effect.folder.as_deref(), Some("The Fall (2006)"));
+
+    let choose = Verdict::Choose { tmdb: 14784 };
+    desk.decide(&items, choose).await?;
+    assert_eq!(desk.numbers().await?, [841, 14784]);
+    desk.wait(Group::Unmatched, 0).await?;
+    let decided = desk.wait(Group::Decided, 1).await?;
+    assert_eq!(decided[0].id, fall.id);
+    assert_eq!(decided[0].why, "The Fall (2006), chosen by Anna");
+
+    // Another scan keeps to it, and does not even ask.
+    let searches = desk.searched("The Fall");
+    desk.scan().await?;
+    assert_eq!(desk.numbers().await?, [841, 14784]);
+    assert_eq!(desk.searched("The Fall"), searches);
+
+    desk.decide(&decided, Verdict::Undo).await?;
+    assert_eq!(desk.numbers().await?, [841]);
+    let again = desk.wait(Group::Unmatched, 1).await?;
+    assert_eq!(again, items);
+    let unseen = reviews.unseen().await?;
+    assert_eq!(unseen.new, 0, "it is not news that it waits");
+    assert_eq!(
+        desk.recorded().await?,
+        [
+            "anna library.choose_title: \
+         Chose The Fall (2006) for The Fall/The Fall.mkv",
+            "anna library.undo_title: \
+         Took back The Fall (2006) for The Fall/The Fall.mkv",
+        ]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn nobody_asks_again_about_an_ignored_file(pool: PgPool) -> Result<()> {
+    let file = "The Fall/The Fall.mkv";
+    let desk = Scanned::open(&pool, &[(Kind::Films, &[file])]).await?;
+    let items = desk.wait(Group::Unmatched, 1).await?;
+    desk.decide(&items, Verdict::Ignore).await?;
+    desk.wait(Group::Unmatched, 0).await?;
+    let searches = desk.searched("The Fall");
+    desk.scan().await?;
+    assert_eq!(desk.searched("The Fall"), searches);
+    desk.wait(Group::Unmatched, 0).await?;
+
+    // It is another file now.
+    film(&desk.folder.join("Films").join(file), 3)?;
+    desk.scan().await?;
+    let items = desk.wait(Group::Unmatched, 1).await?;
+    assert!(desk.searched("The Fall") > searches);
+
+    desk.decide(&items, Verdict::Ignore).await?;
+    let ignored = desk.wait(Group::Decided, 1).await?;
+    assert_eq!(ignored[0].why, "Ignored by Anna");
+    desk.decide(&ignored, Verdict::Undo).await?;
+    desk.wait(Group::Unmatched, 1).await?;
+
+    let refused = Decision {
+        ids: vec![items[0].id.clone(), "nonsense".into()],
+        verdict: Verdict::ChooseBest,
+    };
+    let decided: Decided = desk.post(DECIDE, json!(refused)).await?;
+    let why: Vec<_> =
+        decided.refused.iter().map(|one| one.why.as_str()).collect();
+    assert_eq!(
+        why,
+        ["No title fits it well enough", "It is not here any more"]
+    );
+    // What was refused did not happen.
+    let ignored = "anna library.ignore_file: Ignored The Fall/The Fall.mkv";
+    assert_eq!(
+        desk.recorded().await?,
+        [
+            ignored,
+            ignored,
+            "anna library.undo_title: Stopped ignoring The Fall/The Fall.mkv",
+        ]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_doubtful_film_is_confirmed_or_gets_another_title(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Rocky/Rocky.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 1).await?;
+    assert_eq!(items[0].why, "Only the title fits");
+    assert!(items[0].poster.is_some(), "it is in the library");
+    let case = desk.case(&items[0]).await;
+    assert_eq!(case.now, Some(1366));
+    assert!(case.can.contains(&Verdict::Confirm));
+    desk.decide(&items, Verdict::Confirm).await?;
+    let decided = desk.wait(Group::Decided, 1).await?;
+    assert_eq!(decided[0].why, "Rocky (1976), confirmed by Anna");
+    desk.decide(&decided, Verdict::Undo).await?;
+    assert_eq!(desk.wait(Group::Doubtful, 1).await?, items);
+
+    let film = "SELECT id FROM movie_references";
+    let before: Uuid = sqlx::query_scalar(film).fetch_one(&pool).await?;
+    let effect = desk.effect(&items[0], 841).await;
+    assert_eq!(effect.replaces.as_deref(), Some("Rocky (1976)"));
+    desk.decide(&items, Verdict::Choose { tmdb: 841 }).await?;
+    assert_eq!(desk.numbers().await?, [841]);
+    let after: Uuid = sqlx::query_scalar(film).fetch_one(&pool).await?;
+    assert_eq!(after, before);
+    desk.decide(&items, Verdict::Undo).await?;
+    assert_eq!(desk.numbers().await?, [1366]);
+    assert_eq!(desk.wait(Group::Doubtful, 1).await?, items);
+
+    let unknown = Decision {
+        ids: vec![items[0].id.clone()],
+        verdict: Verdict::Choose { tmdb: 5 },
+    };
+    let decided: Decided = desk.post(DECIDE, json!(unknown)).await?;
+    assert_eq!(decided.refused[0].why, "TMDB has no such title");
+    assert_eq!(desk.numbers().await?, [1366]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_series_gets_its_title_with_all_episodes(pool: PgPool) -> Result<()> {
+    const UK: u64 = 2996;
+    const US: u64 = 2316;
+
+    // The British one has only six episodes in each season.
+    let files = [
+        "The Office/Season 1/The Office S01E01.mkv",
+        "The Office/Season 2/The Office S02E07.mkv",
+    ];
+    let desk = Scanned::open(&pool, &[(Kind::Series, &files)]).await?;
+    let items = desk.wait(Group::Unmatched, 1).await?;
+    assert_eq!(items[0].why, "Two series have this title");
+    desk.rest().await?;
+    let case = desk.case(&items[0]).await;
+    assert_eq!(case.file.holds.as_deref(), Some("2 episodes"));
+
+    desk.decide(&items, Verdict::Choose { tmdb: UK }).await?;
+    let left = desk.wait(Group::Unmatched, 1).await?;
+    assert_eq!(left[0].name, "The Office S02E07");
+    assert_eq!(left[0].why, "The season has no such episode");
+    desk.rest().await?;
+    assert_eq!(desk.episodes().await?, ["2996 S1E1"]);
+
+    // It was the other one. The first episode changes at once, and the scan
+    // finds the second.
+    let effect = desk.effect(&items[0], US).await;
+    assert_eq!(effect.replaces.as_deref(), Some("The Office (2001)"));
+    desk.decide(&items, Verdict::Choose { tmdb: US }).await?;
+    assert_eq!(desk.numbers().await?, [US as i64]);
+    assert!(desk.episodes().await?.contains(&"2316 S1E1".into()));
+    desk.rest().await?;
+    desk.wait(Group::Unmatched, 0).await?;
+    assert_eq!(desk.episodes().await?, ["2316 S1E1", "2316 S2E7"]);
+
+    desk.decide(&items, Verdict::Undo).await?;
+    assert!(desk.numbers().await?.is_empty());
+    let again = desk.wait(Group::Unmatched, 1).await?;
+    assert_eq!(again[0].id, items[0].id);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn one_decision_is_enough_for_all_versions_of_a_film(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Rocky/Rocky.720p.mkv", "Rocky/Rocky.1080p.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 2).await?;
+
+    let choose = Verdict::Choose { tmdb: 841 };
+    desk.decide(&items[..1], choose).await?;
+    let left = desk.list(Group::Doubtful).await.items;
+    assert!(left.is_empty(), "{left:?}");
+    // A scan looks at the other one, too, and finds the same.
+    desk.rest().await?;
+    let left = desk.list(Group::Doubtful).await.items;
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(desk.numbers().await?, [841]);
+
+    desk.decide(&items[..1], Verdict::Undo).await?;
+    desk.rest().await?;
+    let again = desk.wait(Group::Doubtful, 2).await?;
+    assert_eq!(ids(&again), ids(&items));
+    assert_eq!(desk.numbers().await?, [1366]);
+    Ok(())
+}
+
+/// The list can have them in another order.
+fn ids(items: &[Item]) -> Vec<&str> {
+    let mut ids: Vec<_> = items.iter().map(|item| &*item.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn two_versions_with_different_titles_go_back_at_once(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Rocky/Rocky.720p.mkv", "Rocky/Rocky.1080p.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 2).await?;
+    for order in [[0, 1], [1, 0]] {
+        for (item, tmdb) in items.iter().zip([841, 14784]) {
+            let choose = Verdict::Choose { tmdb };
+            desk.decide(slice::from_ref(item), choose).await?;
+            desk.rest().await?;
+        }
+        assert_eq!(desk.numbers().await?, [841, 14784]);
+        desk.wait(Group::Decided, 2).await?;
+
+        let both = order.map(|at| items[at].clone());
+        desk.decide(&both, Verdict::Undo).await?;
+        desk.rest().await?;
+        assert_eq!(desk.numbers().await?, [1366]);
+        let again = desk.wait(Group::Doubtful, 2).await?;
+        assert_eq!(ids(&again), ids(&items));
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn one_decision_counts_for_a_series_on_two_disks(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_console::libraries::{LIBRARIES, Libraries, Wanted};
+    const UK: u64 = 2996;
+    const US: u64 = 2316;
+
+    let desk = Scanned::open(&pool, &[]).await?;
+    for file in [
+        "Old disk/The Office/Season 1/The Office S01E01.mkv",
+        "New disk/The Office/Season 1/The Office S01E02.mkv",
+    ] {
+        let path = desk.folder.join(file);
+        std::fs::create_dir_all(path.parent().context("a folder")?)?;
+        film(&path, 1)?;
+    }
+    let disk = |name: &str| desk.folder.join(name).display().to_string();
+    let wanted = Wanted {
+        name: "Series".into(),
+        kind: Kind::Series,
+        folders: vec![disk("Old disk"), disk("New disk")],
+        on: true,
+        watches: false,
+        regular: false,
+        every_minutes: 60,
+    };
+    let _: Libraries = desk.post(LIBRARIES, json!(wanted)).await?;
+    let items = desk.wait(Group::Unmatched, 2).await?;
+    desk.rest().await?;
+    assert_eq!(desk.effect(&items[0], UK).await.files, 2);
+    desk.decide(&items[..1], Verdict::Choose { tmdb: UK })
+        .await?;
+    desk.wait(Group::Unmatched, 0).await?;
+    desk.rest().await?;
+    assert_eq!(desk.episodes().await?, ["2996 S1E1", "2996 S1E2"]);
+
+    // The other folder leads to the same decision, and both change at once.
+    let case = desk.case(&items[1]).await;
+    assert_eq!(case.item.id, items[1].id);
+    assert_eq!(case.can, [Verdict::Undo]);
+    desk.decide(&items[1..], Verdict::Choose { tmdb: US })
+        .await?;
+    assert_eq!(desk.numbers().await?, [US as i64]);
+    assert_eq!(desk.episodes().await?, ["2316 S1E1", "2316 S1E2"]);
+    desk.rest().await?;
+
+    desk.decide(&items[1..], Verdict::Undo).await?;
+    assert!(desk.numbers().await?.is_empty());
+    assert_eq!(desk.wait(Group::Unmatched, 2).await?, items);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_ignored_title_gives_everything_back_too(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Rocky/Rocky.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 1).await?;
+    sqlx::query("WITH event AS (INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) SELECT anna.id,uuidv7(),'v1:tmdb:movie:1366',jsonb_build_object('Movie',film.id),'baseline',1,true FROM users anna,movie_references film WHERE anna.username='anna' RETURNING owner_id,event_id) INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,latest_status_event_id) SELECT owner_id,'v1:tmdb:movie:1366',true,1,event_id FROM event")
+        .execute(&pool)
+        .await?;
+    // Either another title or the same one again.
+    for tmdb in [14784, 841] {
+        for verdict in [
+            Verdict::Choose { tmdb: 841 },
+            Verdict::Ignore,
+            Verdict::Choose { tmdb },
+        ] {
+            desk.decide(&items, verdict).await?;
+        }
+        assert_eq!(desk.numbers().await?, [tmdb as i64]);
+        desk.decide(&items, Verdict::Undo).await?;
+        assert_eq!(desk.numbers().await?, [1366]);
+        let seen: Vec<String> = sqlx::query_scalar(
+            "SELECT canonical_media_key FROM user_global_watch_state WHERE is_watched",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(seen, ["v1:tmdb:movie:1366"]);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn what_counted_before_still_does_if_a_title_cannot_be_stored(
+    pool: PgPool,
+) -> Result<()> {
+    let files = [
+        "Rocky/Rocky.mkv",
+        "Night Train Home/Night Train Home.mkv",
+        "The Fall/The Fall.mkv",
+    ];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let doubtful = desk.wait(Group::Doubtful, 2).await?;
+    let unmatched = desk.wait(Group::Unmatched, 1).await?;
+    let items = [doubtful, unmatched].concat();
+    let named = |name: &str| {
+        let mut all = items.iter();
+        all.find(|one| one.name == name).context("an item")
+    };
+    let rocky = named("Rocky")?;
+    for (item, verdict) in [
+        (rocky, Verdict::Choose { tmdb: 841 }),
+        (rocky, Verdict::Ignore),
+        (named("Night Train Home")?, Verdict::Confirm),
+        (named("The Fall")?, Verdict::Choose { tmdb: 621191 }),
+    ] {
+        desk.decide(slice::from_ref(item), verdict).await?;
+    }
+    desk.rest().await?;
+    let (server, state) = (&desk.console.server, &desk.console.state);
+    let (ben, _) = common::create_test_account(server, state, "ben").await?;
+    sqlx::query("UPDATE match_verdicts SET decided_by = $1")
+        .bind(ben)
+        .execute(&pool)
+        .await?;
+
+    // TMDB has the title that Anna chooses, but the server cannot store it.
+    sqlx::raw_sql("CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END $$; CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON movie_references FOR EACH ROW WHEN (NEW.tmdb_id = 14784) EXECUTE FUNCTION refuse()")
+        .execute(&pool)
+        .await?;
+    let decision = Decision {
+        ids: items.iter().map(|item| item.id.clone()).collect(),
+        verdict: Verdict::Choose { tmdb: 14784 },
+    };
+    let decided: Decided = desk.post(DECIDE, json!(decision)).await?;
+    assert_eq!((decided.done.len(), decided.refused.len()), (0, 3));
+    desk.rest().await?;
+
+    let numbers = [841, 91961, 621191];
+    assert_eq!(desk.numbers().await?, numbers);
+    let decisions = async || -> Result<Vec<String>> {
+        let decided = desk.wait(Group::Decided, 3).await?;
+        let mut why: Vec<_> = decided.into_iter().map(|one| one.why).collect();
+        why.sort();
+        Ok(why)
+    };
+    let confirmed = "Night Train Home (1961), confirmed by ben";
+    let chosen = "The Fall (2019), chosen by ben";
+    let ignored = "Ignored by ben";
+    assert_eq!(decisions().await?, [ignored, confirmed, chosen]);
+    desk.decide(slice::from_ref(rocky), Verdict::Undo).await?;
+    // Ben only ignored what Anna had chosen.
+    let rocky = "Dune (1984), chosen by Anna";
+    assert_eq!(decisions().await?, [rocky, confirmed, chosen]);
+    assert_eq!(desk.numbers().await?, numbers);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn the_record_says_what_a_decision_changed(pool: PgPool) -> Result<()> {
+    let films = ["Rocky/Rocky.720p.mkv", "Rocky/Rocky.1080p.mkv"];
+    let shows = ["The Office/Season 1/The Office S01E01.mkv"];
+    let desk =
+        Scanned::open(&pool, &[(Kind::Films, &films), (Kind::Series, &shows)])
+            .await?;
+    let items = desk.wait(Group::Doubtful, 2).await?;
+    let series = desk.wait(Group::Unmatched, 1).await?;
+    desk.rest().await?;
+    let name = desk.case(&items[0]).await.file.name;
+    let other = films.iter().find(|film| !film.ends_with(&name));
+    for verdict in [
+        Verdict::Choose { tmdb: 841 },
+        Verdict::Ignore,
+        Verdict::Undo,
+        Verdict::Undo,
+    ] {
+        desk.decide(&items[..1], verdict).await?;
+        desk.rest().await?;
+    }
+    let rocky =
+        json!({"title": "Rocky (1976)", "tmdb": 1366, "state": "doubtful"});
+    let dune = |state: &str| json!({"title": "Dune (1984)", "tmdb": 841, "state": state});
+    let with_other = |mut state: serde_json::Value| {
+        state["also"] = json!([other]);
+        state
+    };
+    assert_eq!(
+        desk.changed().await?,
+        [
+            [rocky.clone(), with_other(dune("chosen"))],
+            [dune("chosen"), dune("ignored")],
+            [dune("ignored"), dune("chosen")],
+            [dune("chosen"), with_other(rocky)],
+        ]
+    );
+
+    // Not all files of a long series are named.
+    sqlx::query("INSERT INTO media_problems(library_id,path,code,kind,message,source,finding) SELECT library_id,path||'/'||number,'series_unresolved','unmatched','','',false FROM match_decisions,generate_series(1,52) number WHERE subject='series'")
+        .execute(&pool)
+        .await?;
+    desk.decide(&series, Verdict::Choose { tmdb: 2996 }).await?;
+    let [before, after] = desk.changed().await?.remove(4);
+    let nothing = json!({"title": null, "tmdb": null, "state": "doubtful"});
+    assert_eq!(before, nothing);
+    assert_eq!(after["title"], "The Office (2001)");
+    let named = after["also"].as_array().map(Vec::len);
+    assert_eq!((named, &after["more"]), (Some(50), &json!(3)));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_decision_waits_until_another_one_is_done(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_server::infra::corrections::Corrections;
+
+    let files = [
+        "Rocky/Rocky.mkv",
+        "Dune/Dune.mkv",
+        "The Fall/The Fall.mkv",
+        "Nachtzug/Nachtzug.mkv",
+    ];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let rocky = desk.wait(Group::Doubtful, 1).await?;
+    let others = desk.wait(Group::Unmatched, 3).await?;
+    let all = [rocky.clone(), others].concat();
+
+    // Somebody else decides about Rocky.
+    let corrections = Corrections::of(&desk.console.state);
+    let place = corrections.place(rocky[0].id.parse()?).await?;
+    let turn = corrections.turn(place).await?;
+    let ignores = desk.decide(&all, Verdict::Ignore);
+    let watches = async {
+        // What is done is on record, although not all of it is.
+        desk.on_record(1).await?;
+        sleep(Duration::from_millis(500)).await;
+        let mut recorded = desk.recorded().await?.into_iter();
+        assert!(recorded.all(|one| !one.contains("Rocky")));
+        assert_eq!(desk.wait(Group::Doubtful, 1).await?, rocky);
+        drop(turn);
+        anyhow::Ok(())
+    };
+    tokio::try_join!(ignores, watches)?;
+    assert_eq!(desk.recorded().await?.len(), 4);
+    desk.wait(Group::Doubtful, 0).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn two_people_can_decide_about_a_film_at_once(
+    pool: PgPool,
+) -> Result<()> {
+    let files = ["Rocky/Rocky.mkv"];
+    let desk = Scanned::open(&pool, &[(Kind::Films, &files)]).await?;
+    let items = desk.wait(Group::Doubtful, 1).await?;
+    for _ in 0..5 {
+        desk.decide(&items, Verdict::Choose { tmdb: 841 }).await?;
+        tokio::try_join!(
+            desk.decide(&items, Verdict::Undo),
+            desk.decide(&items, Verdict::Choose { tmdb: 14784 }),
+        )?;
+        // Whoever comes last is right, and the decision says so.
+        let decided = desk.list(Group::Decided).await.items.len();
+        match (desk.numbers().await?.as_slice(), decided) {
+            ([14784], 1) => desk.decide(&items, Verdict::Undo).await?,
+            ([1366], 0) => {}
+            mixed_up => bail!("{mixed_up:?}"),
+        }
+        assert_eq!(desk.wait(Group::Doubtful, 1).await?, items);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_title_without_poster_can_be_chosen(pool: PgPool) -> Result<()> {
+    let films = ["Nachtzug/Nachtzug.mkv"];
+    let shows = ["Hafenlichter/Season 1/Hafenlichter S01E01.mkv"];
+    let desk =
+        Scanned::open(&pool, &[(Kind::Films, &films), (Kind::Series, &shows)])
+            .await?;
+    let items = desk.wait(Group::Unmatched, 2).await?;
+    for (name, tmdb) in [("Nachtzug", 91961), ("Hafenlichter", 91974)] {
+        let mut all = items.iter();
+        let item = all.find(|one| one.name == name).context("an item")?;
+        let path = SEARCH.replace("{id}", &item.id);
+        let found: Vec<ferrex_console::review::Candidate> =
+            desk.console.get(&format!("{path}?for=tmdb{tmdb}")).await;
+        let pictures: Vec<_> =
+            found.iter().map(|one| (one.tmdb, &one.poster)).collect();
+        assert_eq!(pictures, [(tmdb, &None)]);
+        let choose = Verdict::Choose { tmdb };
+        desk.decide(slice::from_ref(item), choose).await?;
+    }
+    desk.rest().await?;
+    assert_eq!(desk.numbers().await?, [91961, 91974]);
+    assert_eq!(desk.episodes().await?, ["91974 S1E1"]);
+    let decided = desk.wait(Group::Decided, 2).await?;
+    assert!(decided.iter().all(|one| one.poster.is_none()));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_whoever_looks_after_the_server_sees_the_list(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let (_, token) =
+        common::create_test_account(&console.server, &console.state, "ben")
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let picture = "/api/v1/admin/review/art/w342/a.jpg";
+    for path in [REVIEW, picture] {
+        let request = console.server.get(path);
+        let answer = request.add_header("authorization", &bearer).await;
+        answer.assert_status(StatusCode::FORBIDDEN);
+        console.server.get(path).await.assert_status_unauthorized();
+    }
+    let odd = "/api/v1/admin/review/art/original/a.jpg";
+    let request = console.server.get(odd);
+    let answer = request.add_header("authorization", &console.bearer).await;
+    answer.assert_status(StatusCode::NOT_FOUND);
+    let review: Review = console.get(REVIEW).await;
+    assert_eq!((review.open(), review.items), (0, vec![]));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn only_whoever_sees_every_library_has_seen_all_that_is_new(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let (server, state) = (&console.server, &console.state);
+    let (ben, token) =
+        common::create_test_account(server, state, "ben").await?;
+    let rbac = &state.unit_of_work().rbac;
+    rbac.override_user_permission(ben, "libraries:scan", true, ben, None)
+        .await?;
+    let films: Uuid = sqlx::query_scalar(
+        "WITH policy AS ( \
+             UPDATE account_content_policies SET all_libraries = false \
+             WHERE account_id = $1 \
+         ) \
+         INSERT INTO libraries (id, name, library_type, paths) \
+         VALUES (gen_random_uuid(), 'Films', 'movies', '{/films}') \
+         RETURNING id",
+    )
+    .bind(ben)
+    .fetch_one(&pool)
+    .await?;
+    let (ben, anna) = (format!("Bearer {token}"), console.bearer.clone());
+    let only_films = format!("{REVIEW}?library={films}");
+    for (who, path, counts) in [
+        (&ben, REVIEW, false),
+        (&anna, only_films.as_str(), false),
+        (&anna, REVIEW, true),
+    ] {
+        let answer = server.get(path).add_header("authorization", who).await;
+        answer.assert_status_ok();
+        let looked: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT FROM review_looked)")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(looked, counts, "{path}");
+    }
+    Ok(())
+}

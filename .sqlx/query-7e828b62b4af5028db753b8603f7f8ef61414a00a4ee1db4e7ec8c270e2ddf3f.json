@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    WITH film AS (\n                        SELECT media_id AS id\n                        FROM ferrex.media_files\n                        WHERE library_id = $1 AND file_path = $2\n                    )\n                    SELECT count(DISTINCT seen.user_id) AS \"people!\"\n                    FROM film\n                    JOIN (\n                        SELECT user_id, media_uuid AS id\n                        FROM ferrex.user_watch_progress\n                        UNION ALL\n                        SELECT user_id, media_uuid\n                        FROM ferrex.user_completed_media\n                        UNION ALL\n                        SELECT user_id, title_id\n                        FROM ferrex.playback_history\n                    ) seen ON seen.id = film.id\n                    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "people!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7e828b62b4af5028db753b8603f7f8ef61414a00a4ee1db4e7ec8c270e2ddf3f"
+}

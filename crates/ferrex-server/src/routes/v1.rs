@@ -5,7 +5,7 @@ use axum::{
 
 use ferrex_console::{
     backup, browser, day, health, jobs, libraries, log, machine, people,
-    viewing,
+    review, viewing,
 };
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
@@ -34,7 +34,8 @@ use crate::{
             backup as admin_backup, dev_handlers, health as admin_health,
             jobs as admin_jobs, libraries as admin_libraries, log as admin_log,
             machine as admin_machine, media_root, people as admin_people,
-            settings as admin_settings, viewing as admin_viewing,
+            review as admin_review, settings as admin_settings,
+            viewing as admin_viewing,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -867,6 +868,12 @@ pub(crate) fn admin_routes() -> Router<AppState> {
         .route(libraries::SCAN, post(admin_libraries::scan))
         .route(libraries::RESET, post(admin_libraries::reset))
         .route(libraries::FOLDERS, get(admin_libraries::folders))
+        .route(review::REVIEW, get(admin_review::read))
+        .route(review::DECIDE, post(admin_review::decide))
+        .route(review::CASE, get(admin_review::case))
+        .route(review::SEARCH, get(admin_review::search))
+        .route(review::EFFECT, get(admin_review::effect))
+        .route(review::ART, get(admin_review::picture))
         .route(viewing::HISTORY, get(admin_viewing::history))
         .route(viewing::STATISTICS, get(admin_viewing::statistics))
         .route(day::DAY, get(admin_jobs::last_day))

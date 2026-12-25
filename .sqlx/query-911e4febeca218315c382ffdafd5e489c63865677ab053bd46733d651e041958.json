@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO ferrex.review_looked AS known (at)\n            SELECT $2::timestamptz\n            WHERE NOT EXISTS (\n                SELECT FROM ferrex.libraries\n                WHERE private_owner_id IS NULL\n                  AND NOT ferrex.content_account_can_read_library($1, id)\n            )\n            ON CONFLICT (singleton) DO UPDATE\n            SET at = GREATEST(known.at, EXCLUDED.at)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "911e4febeca218315c382ffdafd5e489c63865677ab053bd46733d651e041958"
+}

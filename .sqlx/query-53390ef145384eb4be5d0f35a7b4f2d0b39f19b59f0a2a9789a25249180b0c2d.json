@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id AS \"id!\", library_id, subject, path, media_id, said,\n                   candidates, chosen, how, grade, reasons, decided_at,\n                   measured, compared\n            FROM ferrex.match_decisions\n            WHERE id = ANY($1)\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "said",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "candidates",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "chosen",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "how",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "grade",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "reasons",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 11,
+        "name": "decided_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "measured",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
+        "name": "compared",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "53390ef145384eb4be5d0f35a7b4f2d0b39f19b59f0a2a9789a25249180b0c2d"
+}

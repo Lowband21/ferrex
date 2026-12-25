@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH files AS (\n                SELECT one.path\n                FROM unnest($2::text[]) AS one(path)\n                WHERE NOT $3::boolean\n                UNION\n                SELECT file.file_path\n                FROM unnest($2::text[]) AS one(path)\n                JOIN ferrex.media_files file\n                  ON starts_with(file.file_path, one.path || '/')\n                WHERE file.library_id = $1 AND file.is_available\n                UNION\n                SELECT problem.path\n                FROM unnest($2::text[]) AS one(path)\n                JOIN ferrex.media_problems problem\n                  ON starts_with(problem.path, one.path || '/')\n                WHERE problem.library_id = $1\n                  AND problem.code = 'series_unresolved'\n                  AND problem.resolved_at IS NULL\n            )\n            SELECT ferrex.place_in($1, files.path) AS \"place!\"\n            FROM files\n            ORDER BY 1\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "place!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "79e99febab989cebbc32c11f0b4435eacd5c3c5a7daa288f6406af0000983aa3"
+}

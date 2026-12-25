@@ -11,7 +11,10 @@ use ferrex_console::libraries::{
     Disk, Ended, Folder, How, Kind, Libraries, Library, Person, Scan, State,
 };
 use ferrex_core::{
-    database::repositories::library_facts::{self, EndedScan, FolderSize},
+    database::repositories::{
+        library_facts::{self, EndedScan, FolderSize},
+        reviews::Reviews,
+    },
     error::Result,
     types::{Library as Stored, LibraryType},
 };
@@ -29,6 +32,7 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
     let holdings = library_facts::holdings(pool, reader).await?;
     let mut viewers = library_facts::viewers(pool, reader).await?;
     let mut ended = library_facts::ended_scans(pool, reader, SCANS).await?;
+    let doubtful = Reviews::new(pool.clone()).beside_problems(reader).await?;
     let sizes = state.folders().sizes(pool).await?;
     let mut scans = state.scan_control().active_scans().await;
 
@@ -64,7 +68,10 @@ pub async fn read(state: &AppState, reader: Uuid) -> Result<Libraries> {
             titles: number(holding.titles),
             episodes: number(holding.episodes),
             problems: number(holding.problems),
-            doubtful: 0,
+            doubtful: doubtful
+                .iter()
+                .find(|(library, _)| *library == id)
+                .map_or(0, |(_, count)| *count),
             scan,
             ended: ended.map(over).collect(),
             people: people

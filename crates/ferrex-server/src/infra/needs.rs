@@ -9,7 +9,10 @@ use crate::infra::{app_state::AppState, folders::PATIENCE, machine};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
 use ferrex_core::{
-    database::repositories::library_facts,
+    database::repositories::{
+        library_facts,
+        reviews::{Reviews, Unseen},
+    },
     infra::media::providers::tmdb_api_provider::ProviderError,
     types::LibraryId,
 };
@@ -112,6 +115,11 @@ impl Needs {
         let _ = timeout(PATIENCE + Duration::from_secs(2), looked).await;
     }
 
+    /// Somebody has seen to this, and nobody has to look for it again.
+    pub fn over(&self, about: &str) {
+        self.report(about, Vec::new());
+    }
+
     /// Replaces everything that one look said before.
     fn report(&self, about: &str, found: Vec<Found>) {
         let mut all = lock(&self.0.all);
@@ -152,6 +160,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         needs.report("kept", kept(&state));
         needs.report("conversion", conversions(&state));
         needs.report("jobs", jobs(&state).await);
+        needs.report("match", matches(&state).await);
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,
@@ -300,6 +309,36 @@ async fn jobs(state: &AppState) -> Vec<Found> {
         found.push(crashed.or(LibraryId(crash.library), unnamed));
     }
     found
+}
+
+/// Files without a title or with a doubtful one, if there are any that nobody
+/// has seen in the list of them.
+async fn matches(state: &AppState) -> Vec<Found> {
+    let postgres = state.postgres();
+    let reviews = Reviews::new(postgres.pool().clone());
+    // A database that does not answer is told already.
+    let unseen = reviews.unseen().await.unwrap_or_default();
+    waiting(unseen).into_iter().collect()
+}
+
+fn waiting(Unseen { new, all }: Unseen) -> Option<Found> {
+    let more = if new < all { "more " } else { "" };
+    let title = match new {
+        0 => return None,
+        1 if all > 1 => "One more file waits for a decision".into(),
+        1 => "A file waits for a decision".into(),
+        new => format!("{new} {more}files wait for a decision"),
+    };
+    Some(Found {
+        key: "match:waiting".into(),
+        weight: Weight::Notice,
+        title,
+        detail: "Ferrex found no title that fits, or is not sure that it has \
+                 the right one."
+            .into(),
+        remedy: Some(Remedy::OpenReview),
+        unnamed: None,
+    })
 }
 
 /// Films that broke while they were converted. Several of them usually have
@@ -611,6 +650,22 @@ mod tests {
         assert_eq!(one.weight, Weight::Trouble);
         assert!(one.remedy.is_some());
         assert!(full(places, |_| Some(LITTLE_ROOM)).is_empty());
+    }
+
+    #[test]
+    fn only_what_nobody_has_seen_is_told() {
+        let title =
+            |new, all| waiting(Unseen { new, all }).map(|found| found.title);
+        for (new, all, said) in [
+            (0, 0, None),
+            (0, 7, None),
+            (1, 1, Some("A file waits for a decision")),
+            (1, 7, Some("One more file waits for a decision")),
+            (3, 3, Some("3 files wait for a decision")),
+            (3, 7, Some("3 more files wait for a decision")),
+        ] {
+            assert_eq!(title(new, all).as_deref(), said, "{new} of {all}");
+        }
     }
 
     #[test]

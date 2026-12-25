@@ -29,6 +29,7 @@ pub mod query;
 pub mod query_expression;
 pub mod rbac;
 pub(crate) mod retitled;
+pub mod reviews;
 pub mod security_settings;
 pub mod semantic_discovery;
 pub mod server_changes;

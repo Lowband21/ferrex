@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT count(*) AS \"count!\"\n            FROM ferrex.match_verdicts said\n            JOIN ferrex.libraries library ON library.id = said.library_id\n            WHERE ferrex.content_account_can_read_library($1, library.id)\n              AND ($2::uuid IS NULL OR library.id = $2)\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "77805869fcc67abdea463ad258d2ca7222345bc2f49ced23115b87c6dd632fc4"
+}

@@ -55,6 +55,7 @@ pub mod playback;
 pub mod postgres_tuning;
 pub mod regular;
 pub(crate) mod request_log;
+pub mod review;
 /// Scan runtime adapters, event buses, and control-plane helpers.
 pub mod scan;
 pub mod settings;

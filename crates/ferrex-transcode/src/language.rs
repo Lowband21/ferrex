@@ -106,6 +106,13 @@ pub fn short(language: &str) -> Option<&str> {
     (!main.is_empty()).then_some(known)
 }
 
+/// What people call a language: `English` for `en`, `eng` and `en-US`.
+pub fn english(language: &str) -> Option<String> {
+    let (.., english) = find(main_part(language).0)?;
+    let (first, rest) = english.split_at(1);
+    Some(format!("{}{rest}", first.to_ascii_uppercase()))
+}
+
 /// A tag as players expect it: `en` for `eng`, and `pt-BR` as it is.
 pub(crate) fn tag(language: &str) -> Option<String> {
     let (main, region) = main_part(language);
@@ -126,6 +133,7 @@ mod tests {
         }
         for name in ["eng", "English", "en-US"] {
             assert_eq!(short(name), Some("en"), "{name}");
+            assert_eq!(super::english(name).as_deref(), Some("English"));
         }
         assert_eq!(code("de"), Some("ger"));
         assert_eq!(tag("chi").as_deref(), Some("zh"));

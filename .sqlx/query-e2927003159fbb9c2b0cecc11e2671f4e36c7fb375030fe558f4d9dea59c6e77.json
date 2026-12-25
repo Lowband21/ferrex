@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT movie_id AS \"id!\", primary_poster_image_id AS \"poster!\"\n            FROM ferrex.movie_metadata\n            WHERE movie_id = ANY($1) AND primary_poster_image_id IS NOT NULL\n            UNION ALL\n            SELECT series_id, primary_poster_image_id\n            FROM ferrex.series_metadata\n            WHERE series_id = ANY($1) AND primary_poster_image_id IS NOT NULL\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "poster!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "e2927003159fbb9c2b0cecc11e2671f4e36c7fb375030fe558f4d9dea59c6e77"
+}

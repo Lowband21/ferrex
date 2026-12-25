@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    WITH series AS (\n                        SELECT known.id, known.tmdb_id\n                        FROM ferrex.series_scan_state folder\n                        JOIN ferrex.series known\n                          ON known.id = folder.series_id\n                        WHERE folder.library_id = $1\n                          AND folder.series_root_path = $2\n                    )\n                    SELECT count(DISTINCT user_id) AS \"people!\"\n                    FROM (\n                        SELECT state.user_id\n                        FROM series\n                        JOIN ferrex.user_episode_state state\n                          ON state.tmdb_series_id = series.tmdb_id\n                        UNION ALL\n                        SELECT seen.user_id\n                        FROM series\n                        JOIN ferrex.playback_history seen\n                          ON seen.title_id = series.id\n                    ) seen\n                    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "people!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b83f07e4fc2b4b83df0b88d50400e7f5cff35a510352a548be28b940c302a124"
+}

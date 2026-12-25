@@ -114,7 +114,8 @@ const RIGHTS: [(&str, &str, &str, &str); 18] = [
         LIBRARIES,
         "libraries:update",
         "Change libraries",
-        "Change names, folders and regular scans.",
+        "Change names, folders and regular scans, and choose the right title \
+         for a file.",
     ),
     (
         LIBRARIES,

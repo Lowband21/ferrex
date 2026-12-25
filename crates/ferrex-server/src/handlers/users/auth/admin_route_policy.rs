@@ -2,7 +2,7 @@
 
 use axum::http::Method;
 use ferrex_console::{
-    backup, day, health, jobs, libraries, log, machine, people, viewing,
+    backup, day, health, jobs, libraries, log, machine, people, review, viewing,
 };
 use ferrex_core::{
     api::routes::v1::{admin, discovery},
@@ -99,6 +99,16 @@ pub(super) fn needed(
         (&Method::DELETE, libraries::LIBRARY)
         | (&Method::POST, libraries::RESET) => &[LIBRARIES_DELETE],
         (&Method::POST, libraries::SCAN) => &[LIBRARIES_SCAN],
+        // Whoever has a library scanned has to see what came of it.
+        (
+            &Method::GET,
+            review::REVIEW
+            | review::CASE
+            | review::SEARCH
+            | review::EFFECT
+            | review::ART,
+        ) => &[LIBRARIES_SCAN, LIBRARIES_UPDATE],
+        (&Method::POST, review::DECIDE) => &[LIBRARIES_UPDATE],
         // To choose the folders of a library.
         (&Method::GET, admin::MEDIA_ROOT_BROWSER | libraries::FOLDERS) => {
             &[LIBRARIES_CREATE, LIBRARIES_UPDATE]
@@ -171,6 +181,7 @@ mod tests {
             jobs::JOBS,
             log::LOG,
             libraries::LIBRARIES,
+            review::REVIEW,
             people::PEOPLE,
             settings::SETTINGS,
             backup::BACKUPS,

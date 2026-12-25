@@ -7,7 +7,7 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use ferrex_console::{
-    backup, day, health, jobs, libraries, log, machine, people, viewing,
+    backup, day, health, jobs, libraries, log, machine, people, review, viewing,
 };
 use ferrex_core::{api::routes::v1, types::LibraryId};
 use ferrex_server::infra::{
@@ -200,6 +200,8 @@ async fn each_administrative_route_asks_for_its_own_permission(
         "libraries:delete",
         "libraries:scan",
     ];
+    const TITLES: &[&str] = &["libraries:scan", "libraries:update"];
+    let picture = review::ART.replace("{size}", "none");
     // Nothing that is sent here does anything: the bodies are empty and the
     // ids unknown. Whoever may use a route gets another answer than 403.
     let routes: Vec<(M, String, &[&str])> = vec![
@@ -333,6 +335,12 @@ async fn each_administrative_route_asks_for_its_own_permission(
             libraries::FOLDERS.into(),
             &["libraries:create", "libraries:update"],
         ),
+        (M::GET, review::REVIEW.into(), TITLES),
+        (M::GET, of(review::CASE), TITLES),
+        (M::GET, of(review::SEARCH), TITLES),
+        (M::GET, of(review::EFFECT), TITLES),
+        (M::GET, of(&picture), TITLES),
+        (M::POST, review::DECIDE.into(), &["libraries:update"]),
         (M::GET, backup::BACKUPS.into(), WORK),
         (M::POST, backup::BACKUPS.into(), TASKS),
         // A backup holds everything, whatever permissions somebody collects.

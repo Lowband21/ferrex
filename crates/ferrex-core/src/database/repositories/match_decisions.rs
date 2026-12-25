@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use ferrex_model::playback::facts::AudioTrack;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -80,6 +80,26 @@ impl MatchDecisions {
         .await?
         .map(KeptDecision::try_from)
         .transpose()
+    }
+
+    /// The decisions with these ids, as far as there are any.
+    pub async fn of(&self, ids: &[Uuid]) -> Result<Vec<KeptDecision>> {
+        sqlx::query_as!(
+            DecisionRow,
+            r#"
+            SELECT id AS "id!", library_id, subject, path, media_id, said,
+                   candidates, chosen, how, grade, reasons, decided_at,
+                   measured, compared
+            FROM ferrex.match_decisions
+            WHERE id = ANY($1)
+            "#,
+            ids,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(KeptDecision::try_from)
+        .collect()
     }
 
     /// Films without a decision, in the order of their paths after this one.
@@ -572,6 +592,13 @@ pub(super) async fn forget(
     Ok(())
 }
 
+/// A decision that was kept as a whole row.
+pub(super) fn decision_from(row: Value) -> Result<Decision> {
+    let row: DecisionRow = serde_json::from_value(row)?;
+    Ok(KeptDecision::try_from(row)?.decision)
+}
+
+#[derive(Deserialize)]
 struct DecisionRow {
     id: Uuid,
     library_id: Uuid,

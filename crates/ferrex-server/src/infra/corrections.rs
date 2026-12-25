@@ -74,6 +74,10 @@ pub enum Refusal {
     NoAnswer,
     #[error("The file cannot be read at the moment")]
     Unreadable,
+    #[error("No title fits it well enough")]
+    NoBest,
+    #[error("This server does not know that decision")]
+    Unknown,
     #[error("The server could not do it, and its log has the details")]
     Failed,
 }

@@ -1,0 +1,142 @@
+//! Looking at files without a title or with a doubtful one, and deciding
+//! about them.
+
+use crate::infra::{
+    app_state::AppState,
+    author::unrecorded,
+    errors::{AppError, AppResult},
+    review::{self, art},
+};
+use axum::{
+    Extension, Json,
+    extract::{Path, Query, State},
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
+};
+use ferrex_console::review::{
+    Candidate, Case, Decided, Decision, Effect, Group, Review,
+};
+use ferrex_core::{
+    api::types::ApiResponse,
+    database::repositories::reviews::Reader,
+    domain::{server_changes::Author, users::user::User},
+};
+use serde::Deserialize;
+use uuid::Uuid;
+
+type Answer<T> = AppResult<Json<ApiResponse<T>>>;
+
+fn gone() -> AppError {
+    AppError::not_found("It is not here any more")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Page {
+    #[serde(default)]
+    group: Group,
+    library: Option<Uuid>,
+    after: Option<String>,
+}
+
+/// What waits in a group, and how much waits in all of them.
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(page): Query<Page>,
+) -> Answer<Review> {
+    let reader = Reader {
+        account: user.id,
+        library: page.library,
+    };
+    let after = page.after.as_deref();
+    let review = review::read(&state, reader, page.group, after).await;
+    let review = review.map_err(|error| {
+        AppError::internal_logged("The review cannot be read", error)
+    })?;
+    Ok(Json(ApiResponse::success(review)))
+}
+
+/// Everything about one of them.
+pub async fn case(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> Answer<Case> {
+    let case = review::case(&state, user.id, &id).await;
+    let case = case.map_err(|error| {
+        AppError::internal_logged("The file cannot be looked up", error)
+    })?;
+    Ok(Json(ApiResponse::success(case.ok_or_else(gone)?)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Search {
+    #[serde(rename = "for")]
+    text: String,
+}
+
+/// Titles that somebody could have in mind for it.
+pub async fn search(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(search): Query<Search>,
+) -> Answer<Vec<Candidate>> {
+    let found = review::search(&state, user.id, &id, &search.text).await;
+    let found = found.map_err(|error| {
+        AppError::internal_logged("TMDB does not answer", error)
+    })?;
+    Ok(Json(ApiResponse::success(found.ok_or_else(gone)?)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Chosen {
+    tmdb: u64,
+}
+
+/// What it would change to choose a title.
+pub async fn effect(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(chosen): Query<Chosen>,
+) -> Answer<Effect> {
+    let effect = review::effect(&state, user.id, &id, chosen.tmdb).await;
+    let effect = effect.map_err(|error| {
+        AppError::internal_logged("The title cannot be looked up", error)
+    })?;
+    Ok(Json(ApiResponse::success(effect.ok_or_else(gone)?)))
+}
+
+/// Carries out what somebody decided about one or more of them.
+pub async fn decide(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
+    Json(decision): Json<Decision>,
+) -> Answer<Decided> {
+    let decided = review::decide(&state, &user, &author, decision).await;
+    let decided = decided.map_err(unrecorded)?;
+    Ok(Json(ApiResponse::success(decided)))
+}
+
+/// A picture of a title that somebody can choose.
+pub async fn picture(
+    State(state): State<AppState>,
+    Path((size, name)): Path<(String, String)>,
+) -> AppResult<Response> {
+    let cache = state.config().cache_root();
+    let picture = art::picture(cache, &size, &name).await;
+    let picture = picture
+        .ok_or_else(|| AppError::not_found("There is no such picture"))?;
+    // Another picture has another name.
+    let forever = "private, max-age=31536000, immutable";
+    let headers = [
+        (header::CACHE_CONTROL, HeaderValue::from_static(forever)),
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(art::kind(&name)),
+        ),
+    ];
+    Ok((headers, picture).into_response())
+}

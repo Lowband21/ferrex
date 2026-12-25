@@ -12,12 +12,15 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::{
+    match_decisions::decision_from,
     retitled::{film, series},
     watch_status::carried::Carried,
 };
 use crate::{
     domain::scan::{
-        actors::provider::{evidence::Subject, identity_evidence::name_says},
+        actors::provider::{
+            decision::Decision, evidence::Subject, identity_evidence::name_says,
+        },
         orchestration::problem::{FileStamp, Ignored},
     },
     error::{MediaError, Result},
@@ -89,6 +92,11 @@ impl KeptVerdict {
     pub fn title_before(&self, path: &str) -> Option<u64> {
         let before = self.before.as_ref();
         before.map_or(self.was, |before| before.title_of(path, self.was))
+    }
+
+    /// What Ferrex had made of something before somebody decided.
+    pub fn decision_before(&self, path: &str) -> Option<Decision> {
+        decision_from(self.known(path)?.decision.clone()?).ok()
     }
 }
 
@@ -204,6 +212,25 @@ impl MatchVerdicts {
         .await?
         .map(KeptVerdict::try_from)
         .transpose()
+    }
+
+    /// What somebody decided about these.
+    pub async fn of(&self, ids: &[Uuid]) -> Result<Vec<KeptVerdict>> {
+        sqlx::query_as!(
+            VerdictRow,
+            r#"
+            SELECT id AS "id!", library_id, path, verdict, subject, tmdb_id,
+                   title, year, was, before, decided_by, decided_at
+            FROM ferrex.match_verdicts
+            WHERE id = ANY($1)
+            "#,
+            ids,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(KeptVerdict::try_from)
+        .collect()
     }
 
     /// Notes that a file or a folder has this title. A film or series that it
@@ -1232,7 +1259,7 @@ pub(super) fn same_film(one: &str, other: &str) -> bool {
 /// long as nobody has decided about any of these versions before. What
 /// was never looked at is left out, and so is a version that somebody has
 /// decided about by itself.
-async fn others_of(
+pub(super) async fn others_of(
     connection: &mut PgConnection,
     library: Uuid,
     subject: Subject,

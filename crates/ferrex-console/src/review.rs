@@ -20,6 +20,9 @@ pub const SEARCH: &str = "/api/v1/admin/review/{id}/search";
 pub const EFFECT: &str = "/api/v1/admin/review/{id}/effect";
 /// Carries out a [`Decision`]. The answer is [`Decided`].
 pub const DECIDE: &str = "/api/v1/admin/review/decide";
+/// GET: the picture of a title that is not in the library. Other answers name
+/// its address.
+pub const ART: &str = "/api/v1/admin/review/art/{size}/{name}";
 
 /// What there is to look at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT count(DISTINCT episode.season_number) AS \"seasons!\",\n                   count(DISTINCT episode.id) AS \"episodes!\",\n                   (\n                       SELECT count(*)\n                       FROM ferrex.media_problems problem\n                       WHERE problem.library_id = $1\n                         AND problem.code = 'series_unresolved'\n                         AND problem.resolved_at IS NULL\n                         AND starts_with(problem.path, $2 || '/')\n                   ) AS \"unknown!\"\n            FROM ferrex.series_scan_state folder\n            JOIN ferrex.episode_references episode\n              ON episode.series_id = folder.series_id\n            JOIN ferrex.media_files file\n              ON file.id = episode.file_id\n             AND starts_with(file.file_path, $2 || '/')\n            WHERE folder.library_id = $1 AND folder.series_root_path = $2\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seasons!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "episodes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "unknown!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2c7ed7121ce76b42c4e3b4678d452b823912a1716d27db61469a2a72ef4b20ca"
+}
