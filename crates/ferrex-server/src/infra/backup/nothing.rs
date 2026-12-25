@@ -79,7 +79,7 @@ async fn delete_everything(
     {
         error!("the next start empties the files. {trouble}");
     }
-    lifecycle::start_again(&state.context().shutdown_token());
+    lifecycle::start_again(state).await;
     Ok(made)
 }
 

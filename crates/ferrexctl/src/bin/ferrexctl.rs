@@ -440,8 +440,14 @@ impl From<RotateArg> for RotateTarget {
     }
 }
 
+fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    ferrexctl::container::enter()?;
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     // Initialize tracing subscriber. Logs go to stderr: stdout carries
     // `init --print-only` KEY=VALUE output that scripts and the docker runner
     // parse.

@@ -164,7 +164,7 @@ pub async fn restore(
         backup::restore_next(state.settings_store(), &name, by)
     });
     next.await?.map_err(|error| unusable(&error))?;
-    start_again(&state.context().shutdown_token());
+    start_again(&state).await;
     let answer = read(State(state)).await?;
     Ok((StatusCode::ACCEPTED, answer).into_response())
 }

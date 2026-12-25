@@ -488,8 +488,9 @@ fn declared() -> (Declared, Vec<Problem>) {
     (Declared { by, layer, locked }, problems)
 }
 
-/// Replaces a file in one step, so that nobody ever sees half of it.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
+/// Replaces a file in one step, so that nobody ever sees half of it. Only the
+/// server's own user can read it afterwards.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
     let new = path.with_extension("new");
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

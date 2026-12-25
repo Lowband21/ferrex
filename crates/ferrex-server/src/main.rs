@@ -173,6 +173,8 @@ enum Command {
     /// Copies of the database and the server's own files
     #[command(subcommand)]
     Backup(BackupCommand),
+    /// Ask the running server whether it is well. The exit code says it too
+    Health,
 }
 
 #[derive(Debug, Subcommand)]
@@ -220,6 +222,8 @@ enum DbCommand {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    ferrexctl::container::enter()?;
     ferrex_server::infra::lifecycle::run_with_bounded_runtime(
         async_main(),
         Duration::from_secs(1),
@@ -250,6 +254,7 @@ async fn run_command(
         Command::Db(DbCommand::Preflight) => run_db_preflight(serve).await,
         Command::Db(DbCommand::Migrate) => run_db_migrate(serve).await,
         Command::Backup(command) => run_backup_command(serve, command).await,
+        Command::Health => ferrex_server::infra::health::ask(serve.port).await,
     }
 }
 
@@ -1458,6 +1463,11 @@ where
         build_server_setup(state, Arc::clone(&config), args).await?;
     let result: anyhow::Result<()> = async {
         let handle = axum_server::Handle::new();
+        tokio::spawn(ferrex_server::infra::health::tell(
+            started.settings.home().to_path_buf(),
+            tls.terminates_here(),
+            handle.clone(),
+        ));
         let make_service =
             router.into_make_service_with_connect_info::<SocketAddr>();
         match mode {

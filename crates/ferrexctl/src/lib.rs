@@ -10,6 +10,8 @@
 pub mod cli;
 /// The names of managed keys.
 pub mod constants;
+#[cfg(target_os = "linux")]
+pub mod container;
 /// `.env` merge/write utilities that preserve unmanaged user values.
 pub mod env_writer;
 /// Configuration loading, source tracking, and validation entry points.

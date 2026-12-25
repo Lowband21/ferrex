@@ -1,4 +1,5 @@
 //! Both transports stop accepting immediately and bound long-lived HTTP bodies.
+use crate::infra::{app_state::AppState, health};
 use std::{
     future::Future,
     io,
@@ -11,9 +12,10 @@ use tokio_util::sync::CancellationToken;
 static AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Stops the server in good order, so that it starts again in its place.
-pub fn start_again(shutdown: &CancellationToken) {
+pub async fn start_again(state: &AppState) {
     AGAIN.store(true, Ordering::Release);
-    shutdown.cancel();
+    health::tell_again(state.settings_store().home()).await;
+    state.context().shutdown_token().cancel();
 }
 
 /// Puts a new server in the place of this process if somebody asked for one.
