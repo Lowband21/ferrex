@@ -1,0 +1,304 @@
+//! Pictures: posters, and stills that carry words.
+
+use crate::color::veil;
+use crate::label::label;
+use crate::paint::{Mark, Paint, Side};
+use crate::surface::surface;
+use crate::tokens::{Ink, Kit, Type, tone};
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{
+    Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay,
+    renderer,
+};
+use iced::widget::image::Handle;
+use iced::{
+    Background, Color, ContentFit, Element, Event, Length, Point, Radians,
+    Rectangle, Renderer, Size, Theme, Vector, gradient,
+};
+use std::f32::consts::PI;
+
+/// A picture that fills its place, or an empty well with a few words when
+/// there is none.
+pub fn artwork<'a, Message: 'a>(
+    kit: &Kit,
+    picture: Option<Handle>,
+    words: &'a str,
+    size: Size<Length>,
+) -> Element<'a, Message> {
+    let content: Element<'a, Message> = match picture {
+        Some(picture) => iced::widget::image(picture)
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        None => surface(
+            Paint::none(),
+            label(kit, words).size(Type::Small).ink(Ink::Dim),
+        )
+        .fill()
+        .center()
+        .into(),
+    };
+    surface(Paint::well(), content)
+        .width(size.width)
+        .height(size.height)
+        .into()
+}
+
+/// A still that darkens towards the bottom, where some words lie on it.
+pub fn backdrop<'a, Message: 'a>(
+    kit: &Kit,
+    picture: Option<Handle>,
+    content: impl Into<Element<'a, Message>>,
+) -> Backdrop<'a, Message> {
+    let picture: Element<'a, Message> = match picture {
+        Some(picture) => iced::widget::image(picture)
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        None => surface(Paint::well(), iced::widget::Space::new())
+            .fill()
+            .into(),
+    };
+    Backdrop {
+        kit: *kit,
+        children: [picture, content.into()],
+        height: Length::Fill,
+        onto: None,
+        progress: None,
+    }
+}
+
+/// See [`backdrop`].
+pub struct Backdrop<'a, Message> {
+    kit: Kit,
+    children: [Element<'a, Message>; 2],
+    height: Length,
+    onto: Option<Color>,
+    progress: Option<f32>,
+}
+
+crate::opaque_debug!(Backdrop);
+
+impl<Message> Backdrop<'_, Message> {
+    /// Its height. By default it takes all the room there is.
+    #[must_use]
+    pub fn height(self, height: impl Into<Length>) -> Self {
+        Self {
+            height: height.into(),
+            ..self
+        }
+    }
+
+    /// Fades completely into the surface below it, for the head of a panel.
+    #[must_use]
+    pub fn onto(self, surface: Color) -> Self {
+        Self {
+            onto: Some(surface),
+            ..self
+        }
+    }
+
+    /// Shows how far a film has come, from 0 to 1, along the lower edge.
+    #[must_use]
+    pub fn progress(self, share: f32) -> Self {
+        Self {
+            progress: Some(share),
+            ..self
+        }
+    }
+
+    /// How much of the picture is covered, from the top (0) to the bottom (1).
+    fn cover(&self, down: f32) -> f32 {
+        if self.onto.is_some() {
+            return 0.1 + 0.9 * down;
+        }
+        // Bright at the top, half dark where the words begin.
+        if down < 0.45 {
+            0.12 + (0.55 - 0.12) * down / 0.45
+        } else {
+            0.55 + (0.97 - 0.55) * (down - 0.45) / 0.55
+        }
+    }
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        self.children.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.children);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, self.height)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.width(Length::Fill).height(self.height).resolve(
+            Length::Fill,
+            self.height,
+            Size::ZERO,
+        );
+        let limits = layout::Limits::new(Size::ZERO, size);
+        let mut place = |index: usize| {
+            self.children[index].as_widget_mut().layout(
+                &mut tree.children[index],
+                renderer,
+                &limits,
+            )
+        };
+        let picture = place(0);
+        let words = place(1);
+        let down = (size.height - words.size().height).max(0.0);
+        layout::Node::with_children(
+            size,
+            vec![picture, words.move_to(Point::new(0.0, down))],
+        )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        crate::arrange::operate(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        crate::arrange::update(
+            &mut self.children,
+            tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        crate::arrange::interaction(
+            &self.children,
+            tree,
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(visible) = bounds.intersection(viewport) else {
+            return;
+        };
+        let draw = |index: usize, renderer: &mut Renderer| {
+            self.children[index].as_widget().draw(
+                &tree.children[index],
+                renderer,
+                theme,
+                style,
+                layout.child(index),
+                cursor,
+                &visible,
+            );
+        };
+        renderer.with_layer(visible, |renderer| draw(0, renderer));
+        renderer.with_layer(visible, |renderer| {
+            let dark = self.onto.unwrap_or(tone::WELL);
+            // A picture is brighter than any surface, and the veil has to
+            // look right on it.
+            let picture = Color::from_rgb8(110, 110, 110);
+            let mut fade = gradient::Linear::new(Radians(PI));
+            for stop in 0..8_u8 {
+                let down = f32::from(stop) / 7.0;
+                let color = veil(picture, dark, self.cover(down));
+                fade = fade.add_stop(down, color);
+            }
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds,
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                Background::from(fade),
+            );
+            if let Some(share) = self.progress {
+                let line = self.kit.px(4.0);
+                let mark = Mark::new(Side::Bottom, line, self.kit.mark())
+                    .track(tone::HOVER)
+                    .share(share);
+                Paint::none().progress(Some(mark)).draw(renderer, bounds);
+            }
+            draw(1, renderer);
+        });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, Message: 'a> From<Backdrop<'a, Message>> for Element<'a, Message> {
+    fn from(backdrop: Backdrop<'a, Message>) -> Self {
+        Self::new(backdrop)
+    }
+}

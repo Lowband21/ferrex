@@ -17,7 +17,29 @@
 //! are generic over the message type. They know nothing about the app. Every
 //! control works by keyboard and shows where the keyboard is; [`focus`] has
 //! the operations for Tab.
+//!
+//! # What is here
+//!
+//! | To show | Take |
+//! | --- | --- |
+//! | a page of sections, a list, the work and its details | [`workbench()`], [`rail()`], [`section()`] |
+//! | panes that can be resized | [`split()`] with a [`Seam`], their sizes in [`Panes`] |
+//! | the bars that frame the work | [`header()`], [`cell()`], [`tabs()`], [`bar()`], [`foot()`], [`statement()`] |
+//! | a button, several joined ones, or those of a dialog | [`action()`], [`actions()`], [`footer()`] |
+//! | an input | [`field`] |
+//! | a choice | [`choice()`], [`segments()`], [`switch()`], [`chips()`] |
+//! | a row | [`ruled()`], [`entry()`], [`facts()`] |
+//! | thousands of rows | [`table()`] |
+//! | a setting, and changes that wait to be applied | [`setting()`], [`changes()`], [`above()`], [`code()`] |
+//! | what needs attention | [`attention()`] |
+//! | nothing, not yet, no longer | [`empty()`], [`loading()`], [`failed()`] |
+//! | measurements | [`instrument`] |
+//! | pictures | [`artwork()`], [`backdrop()`] |
+//! | a question that has to be answered first | [`dialog()`] with [`over()`] |
+//! | what a sign means | [`tip()`] |
+//! | something else that can be pressed | [`press()`] on a [`surface()`] of your own |
 
+mod mesh;
 mod raise;
 
 pub mod accent;
@@ -26,34 +48,47 @@ pub mod arrange;
 pub mod bar;
 pub mod choice;
 pub mod color;
+pub mod dialog;
 pub mod field;
 pub mod focus;
+pub mod instrument;
 pub mod keyboard;
 pub mod label;
 pub mod modal_scope;
+pub mod notice;
 pub mod paint;
+pub mod picture;
 pub mod pinned;
 pub mod press;
+pub mod row;
 pub mod scroll;
 pub mod seam;
 pub mod setting;
 pub mod surface;
+pub mod table;
 pub mod tip;
 pub mod tokens;
+pub mod workbench;
 
 pub use action::{action, actions, footer};
 pub use arrange::{ends, joined, keyed};
 pub use bar::{bar, cell, foot, header, statement, tabs};
 pub use choice::{chips, choice, segments, switch};
+pub use dialog::{dialog, over};
 pub use label::{Elide, icon, label, prose};
 pub use lucide_icons::Icon;
+pub use notice::{attention, empty, failed, loading};
+pub use picture::{artwork, backdrop};
 pub use press::press;
+pub use row::{entry, facts, ruled};
 pub use scroll::scroll;
 pub use seam::{Change, Panes, Seam, split};
 pub use setting::{Source, above, changes, code, decision, setting};
 pub use surface::{panel, rule, surface};
+pub use table::table;
 pub use tip::tip;
 pub use tokens::{Ink, Kit, Shade, Type, height, space, tone};
+pub use workbench::{Room, rail, section, workbench};
 
 /// Names a component in debug output without the parts that cannot be shown.
 macro_rules! opaque_debug {

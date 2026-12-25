@@ -297,14 +297,20 @@ pub(crate) fn run<Message>(
     renderer: &Renderer,
     operation: impl Operation + 'static,
 ) {
+    let widget = element.as_widget_mut();
+    complete(operation, |operation| {
+        widget.operate(tree, layout, renderer, operation);
+    });
+}
+
+/// Hands an operation and everything that follows from it to `operate`.
+pub(crate) fn complete(
+    operation: impl Operation + 'static,
+    mut operate: impl FnMut(&mut dyn Operation),
+) {
     let mut operation: Box<dyn Operation> = Box::new(operation);
     loop {
-        element.as_widget_mut().operate(
-            tree,
-            layout,
-            renderer,
-            operation.as_mut(),
-        );
+        operate(operation.as_mut());
         match operation.finish() {
             Outcome::Chain(next) => operation = next,
             Outcome::None | Outcome::Some(()) => break,
