@@ -606,3 +606,55 @@ async fn nobody_hears_of_an_ignored_file_until_it_changes(pool: PgPool) {
     assert_eq!(waiting(&pool).await, unmatched);
     assert_eq!(fixture.open().await.len(), 1);
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn refused_work_is_queued_again_but_never_twice(pool: PgPool) {
+    let fixture = Fixture::new(&pool).await;
+    let again = async || {
+        let code = ProblemCode::ProviderKeyRefused;
+        fixture.problems.try_again(code).await.unwrap()
+    };
+    let states = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT state FROM orchestrator_jobs ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    let refused = "TMDB search failed: Invalid API key";
+    let scan = fixture.scan().await;
+    let lease = fixture.lease(JobKind::MetadataEnrich, Some(scan)).await;
+    fixture.give_up(&lease, refused).await;
+    let odd = fixture.lease(JobKind::IndexUpsert, None).await;
+    fixture.give_up(&odd, "row 7 is odd").await;
+    assert_eq!(again().await, 1);
+    assert_eq!(states().await, ["dead_letter", "ready"]);
+    assert_eq!(again().await, 0, "it waits already");
+
+    let lease = fixture.lease_again(JobKind::MetadataEnrich).await;
+    fixture.give_up(&lease, refused).await;
+    // Another scan has queued the same file meanwhile.
+    let newer = fixture.lease(JobKind::MetadataEnrich, None).await;
+    assert_eq!(states().await, ["dead_letter", "dead_letter", "leased"]);
+    assert_eq!(again().await, 1);
+    assert_eq!(states().await, ["dead_letter", "leased"]);
+
+    // Without any work left, the next scan has to look at the file again.
+    fixture.give_up(&newer, refused).await;
+    sqlx::query("DELETE FROM orchestrator_jobs")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO media_files(library_id,media_id,media_type,file_path,filename,file_size,fingerprint_mtime_ms) VALUES($1,uuidv7(),'movie',$2,$2,1,7)")
+        .bind(fixture.library.id.to_uuid())
+        .bind(fixture.file())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(again().await, 1);
+    let seen: Option<i64> =
+        sqlx::query_scalar("SELECT fingerprint_mtime_ms FROM media_files")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(seen, None);
+}

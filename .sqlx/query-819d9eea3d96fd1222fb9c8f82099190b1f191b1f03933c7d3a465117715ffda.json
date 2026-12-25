@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM ferrex.orchestrator_jobs job\n        WHERE job.id = ANY($1)\n          AND EXISTS (\n              SELECT\n              FROM ferrex.orchestrator_jobs other\n              WHERE other.dedupe_key = job.dedupe_key\n                AND other.state IN ('ready','deferred','leased')\n          )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "819d9eea3d96fd1222fb9c8f82099190b1f191b1f03933c7d3a465117715ffda"
+}

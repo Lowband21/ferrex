@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH wanted AS (\n            SELECT problem.source, NULL AS waits_for\n            FROM ferrex.media_problems problem\n            WHERE problem.library_id = $1 AND problem.code = $2\n              AND problem.resolved_at IS NULL\n            UNION ALL\n            SELECT problem.source, 'series_root:' || root.path\n            FROM unnest($3::text[]) AS root(path)\n            JOIN ferrex.media_problems problem\n              ON problem.library_id = $1\n             AND starts_with(problem.path, root.path || '/')\n            WHERE problem.code = 'series_unresolved'\n              AND problem.resolved_at IS NULL\n        )\n        SELECT DISTINCT ON (job.dedupe_key)\n               job.id,\n               CASE WHEN job.kind = $4 THEN wanted.waits_for END AS waits_for\n        FROM wanted\n        JOIN ferrex.orchestrator_jobs job ON job.dedupe_key = wanted.source\n        WHERE job.library_id = $1 AND job.state IN ('failed','dead_letter')\n        ORDER BY job.dedupe_key, job.updated_at DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "waits_for",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "b01686e12bed7bbb0ddeecaf92c1ba9a9938848e2be51eedcd27e0a52e52ab09"
+}

@@ -146,6 +146,7 @@ impl Scanned {
     }
 
     /// Looks through all folders again, as somebody who presses `Scan`.
+    #[allow(unused)]
     pub async fn scan(&self) -> Result<()> {
         let scans = self.console.state.scan_control();
         // The last one may still wait for pictures.

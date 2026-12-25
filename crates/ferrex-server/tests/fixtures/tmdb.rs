@@ -3,8 +3,10 @@
 use anyhow::Result;
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
     http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use ferrex_core::infra::media::providers::{
@@ -50,33 +52,62 @@ fn picture(kind: &str, id: u64) -> Value {
     }
 }
 
-#[derive(Default)]
+/// The key that it gave out at first.
+pub const KEY: &str = "the-first-key-of-this-account";
+
 pub struct Tmdb {
-    /// What it was asked for, such as `/search/movie The Fall`.
+    /// What it was asked for, such as `/search/movie The Fall`, or in the case
+    /// of a wrong key `refused /search/movie`.
     pub asked: Mutex<Vec<String>>,
+    /// The only key that it accepts.
+    pub key: Mutex<&'static str>,
 }
 
 type Here = State<Arc<Tmdb>>;
 
 /// Starts one and lets a server ask it.
 pub async fn open(provider: &TmdbApiProvider) -> Result<Arc<Tmdb>> {
-    let tmdb = Arc::new(Tmdb::default());
+    let tmdb = Arc::new(Tmdb {
+        asked: Mutex::default(),
+        key: Mutex::new(KEY),
+    });
     let router = Router::new()
         .route("/search/{kind}", get(search))
         .route("/movie/{id}", get(film))
         .route("/tv/{id}", get(series))
         .route("/tv/{id}/season/{season}", get(season))
         .route("/tv/{id}/season/{season}/episode/{number}", get(episode))
+        .route("/authentication", get(StatusCode::OK))
+        .layer(middleware::from_fn_with_state(Arc::clone(&tmdb), key))
         .with_state(Arc::clone(&tmdb));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move { axum::serve(listener, router).await });
     provider.ask_at(&address);
     provider.choose(MetadataChoice {
-        api_key: Some("key".into()),
+        api_key: Some(KEY.into()),
         ..MetadataChoice::default()
     });
     Ok(tmdb)
+}
+
+async fn key(
+    State(tmdb): Here,
+    Query(query): Query<HashMap<String, String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let accepted = *tmdb.key.lock().unwrap();
+    if query.get("api_key").is_some_and(|key| key == accepted) {
+        return next.run(request).await;
+    }
+    let what = format!("refused {}", request.uri().path());
+    tmdb.asked.lock().unwrap().push(what);
+    let why = "Invalid API key: You must be granted a valid key.";
+    let body = json!({
+        "success": false, "status_code": 7, "status_message": why,
+    });
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
 }
 
 type Answer = Result<Json<Value>, StatusCode>;

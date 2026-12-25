@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH failed AS (\n            SELECT root.series_root_path\n            FROM ferrex.series_scan_state root\n            WHERE root.library_id = $1 AND root.status = 'failed'\n              AND EXISTS (\n                  SELECT\n                  FROM ferrex.media_problems problem\n                  JOIN ferrex.orchestrator_jobs job\n                    ON job.dedupe_key = problem.source AND job.kind = $3\n                   AND job.state <> 'completed'\n                  WHERE problem.library_id = $1 AND problem.code = $2\n                    AND problem.path = root.series_root_path\n                    AND problem.resolved_at IS NULL\n              )\n            ORDER BY root.series_root_path\n            FOR UPDATE OF root\n        )\n        UPDATE ferrex.series_scan_state root\n        SET status = 'discovered', failed_at = NULL, failure_reason = NULL,\n            updated_at = now()\n        FROM failed\n        WHERE root.library_id = $1\n          AND root.series_root_path = failed.series_root_path\n        RETURNING root.series_root_path\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series_root_path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c68a2fa4bd39a6bb003a1ace3d4e9b2c357fedd735244d7a5b2541bc3a4da567"
+}

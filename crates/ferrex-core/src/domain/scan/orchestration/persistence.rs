@@ -324,7 +324,7 @@ where
 // parent before the new run joined. Cancelling a run takes the same lock, so an
 // enqueue is either finished and seen by it, or sees the cancelled run itself.
 // Sorted batch locks avoid cross-library lock-order inversions.
-pub(super) async fn lock_job_lineage(
+pub(crate) async fn lock_job_lineage(
     connection: &mut PgConnection,
     library_id: uuid::Uuid,
 ) -> Result<()> {

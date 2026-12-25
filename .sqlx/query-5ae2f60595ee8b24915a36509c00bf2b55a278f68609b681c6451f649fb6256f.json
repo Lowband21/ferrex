@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH again AS (\n            UPDATE ferrex.orchestrator_jobs job\n            SET state = CASE WHEN one.waits_for IS NULL THEN 'ready'\n                        ELSE 'deferred' END,\n                dependency_key = one.waits_for, correlation_id = NULL,\n                attempts = 0, available_at = now(), last_error = NULL,\n                lease_owner = NULL, lease_id = NULL, lease_expires_at = NULL,\n                updated_at = now()\n            FROM unnest($1::uuid[], $2::text[]) AS one(id, waits_for)\n            WHERE job.id = one.id\n            RETURNING job.id\n        )\n        INSERT INTO ferrex.orchestrator_job_enrollments (correlation_id, job_id)\n        SELECT id, id FROM again\n        ON CONFLICT DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5ae2f60595ee8b24915a36509c00bf2b55a278f68609b681c6451f649fb6256f"
+}

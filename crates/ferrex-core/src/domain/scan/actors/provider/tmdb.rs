@@ -122,7 +122,7 @@ struct EpisodeContextInfo {
 
 fn episode_catalog_error(error: ProviderError) -> MediaError {
     match error {
-        ProviderError::InvalidApiKey => {
+        ProviderError::OrderNeedsKey => {
             MediaError::InvalidMedia("episode_order_not_configured".into())
         }
         ProviderError::NotFound => {

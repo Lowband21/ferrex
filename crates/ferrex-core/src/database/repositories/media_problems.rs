@@ -18,8 +18,9 @@ use super::{match_decisions, match_verdicts};
 use crate::{
     api::types::{MediaProblem, MediaProblemKind, MediaProblemsResponse},
     domain::scan::orchestration::{
-        job::{ImageFetchJob, JobPayload},
+        job::{ImageFetchJob, JobKind, JobPayload},
         lease::JobLease,
+        persistence::lock_job_lineage,
         problem::{Ignored, MediaProblemLog, ProblemCode},
         work_planning::PlanningError,
     },
@@ -177,6 +178,33 @@ impl MediaProblems {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+impl MediaProblems {
+    /// Puts back into the queue what failed for this reason alone, now that it
+    /// is gone. Returns how many files and folders that are. The episodes of a
+    /// series wait for it once more.
+    pub async fn try_again(&self, code: ProblemCode) -> Result<u64> {
+        let libraries = sqlx::query_scalar!(
+            r#"
+            SELECT DISTINCT library_id
+            FROM ferrex.media_problems
+            WHERE code = $1 AND resolved_at IS NULL
+            ORDER BY library_id
+            "#,
+            code.as_str(),
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut files = 0;
+        for library in libraries {
+            let mut tx = self.pool.begin().await?;
+            lock_job_lineage(&mut tx, library).await?;
+            files += put_back(&mut tx, library, code).await?;
+            tx.commit().await?;
+        }
+        Ok(files)
     }
 }
 
@@ -358,6 +386,146 @@ async fn store_failed_job(
     .execute(&mut *connection)
     .await?;
     store(connection, &reporter, &[(path, code)]).await
+}
+
+async fn put_back(
+    connection: &mut PgConnection,
+    library: Uuid,
+    code: ProblemCode,
+) -> Result<u64> {
+    // A series that has failed lets its episodes go at once, so it has to be
+    // open again before they wait for it.
+    let series = sqlx::query_scalar!(
+        r#"
+        WITH failed AS (
+            SELECT root.series_root_path
+            FROM ferrex.series_scan_state root
+            WHERE root.library_id = $1 AND root.status = 'failed'
+              AND EXISTS (
+                  SELECT
+                  FROM ferrex.media_problems problem
+                  JOIN ferrex.orchestrator_jobs job
+                    ON job.dedupe_key = problem.source AND job.kind = $3
+                   AND job.state <> 'completed'
+                  WHERE problem.library_id = $1 AND problem.code = $2
+                    AND problem.path = root.series_root_path
+                    AND problem.resolved_at IS NULL
+              )
+            ORDER BY root.series_root_path
+            FOR UPDATE OF root
+        )
+        UPDATE ferrex.series_scan_state root
+        SET status = 'discovered', failed_at = NULL, failure_reason = NULL,
+            updated_at = now()
+        FROM failed
+        WHERE root.library_id = $1
+          AND root.series_root_path = failed.series_root_path
+        RETURNING root.series_root_path
+        "#,
+        library,
+        code.as_str(),
+        JobKind::SeriesResolve as i16,
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let jobs = sqlx::query!(
+        r#"
+        WITH wanted AS (
+            SELECT problem.source, NULL AS waits_for
+            FROM ferrex.media_problems problem
+            WHERE problem.library_id = $1 AND problem.code = $2
+              AND problem.resolved_at IS NULL
+            UNION ALL
+            SELECT problem.source, 'series_root:' || root.path
+            FROM unnest($3::text[]) AS root(path)
+            JOIN ferrex.media_problems problem
+              ON problem.library_id = $1
+             AND starts_with(problem.path, root.path || '/')
+            WHERE problem.code = 'series_unresolved'
+              AND problem.resolved_at IS NULL
+        )
+        SELECT DISTINCT ON (job.dedupe_key)
+               job.id,
+               CASE WHEN job.kind = $4 THEN wanted.waits_for END AS waits_for
+        FROM wanted
+        JOIN ferrex.orchestrator_jobs job ON job.dedupe_key = wanted.source
+        WHERE job.library_id = $1 AND job.state IN ('failed','dead_letter')
+        ORDER BY job.dedupe_key, job.updated_at DESC
+        "#,
+        library,
+        code.as_str(),
+        &series,
+        JobKind::EpisodeMatch as i16,
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let (jobs, waits): (Vec<_>, Vec<_>) =
+        jobs.into_iter().map(|job| (job.id, job.waits_for)).unzip();
+    // The same work may be queued anew already. Two of them would only get in
+    // each other's way.
+    sqlx::query!(
+        r#"
+        DELETE FROM ferrex.orchestrator_jobs job
+        WHERE job.id = ANY($1)
+          AND EXISTS (
+              SELECT
+              FROM ferrex.orchestrator_jobs other
+              WHERE other.dedupe_key = job.dedupe_key
+                AND other.state IN ('ready','deferred','leased')
+          )
+        "#,
+        &jobs,
+    )
+    .execute(&mut *connection)
+    .await?;
+    // The scan that wanted this may be over or cancelled, so that it goes on
+    // for its own sake.
+    sqlx::query!(
+        r#"
+        WITH again AS (
+            UPDATE ferrex.orchestrator_jobs job
+            SET state = CASE WHEN one.waits_for IS NULL THEN 'ready'
+                        ELSE 'deferred' END,
+                dependency_key = one.waits_for, correlation_id = NULL,
+                attempts = 0, available_at = now(), last_error = NULL,
+                lease_owner = NULL, lease_id = NULL, lease_expires_at = NULL,
+                updated_at = now()
+            FROM unnest($1::uuid[], $2::text[]) AS one(id, waits_for)
+            WHERE job.id = one.id
+            RETURNING job.id
+        )
+        INSERT INTO ferrex.orchestrator_job_enrollments (correlation_id, job_id)
+        SELECT id, id FROM again
+        ON CONFLICT DO NOTHING
+        "#,
+        &jobs,
+        &waits as &[Option<String>],
+    )
+    .execute(&mut *connection)
+    .await?;
+    // Somebody can have removed the work since. Then a scan finds the file.
+    let alone = sqlx::query_scalar!(
+        r#"
+        SELECT problem.path
+        FROM ferrex.media_problems problem
+        WHERE problem.library_id = $1 AND problem.code = $2
+          AND problem.resolved_at IS NULL
+          AND NOT EXISTS (
+              SELECT
+              FROM ferrex.orchestrator_jobs job
+              WHERE job.dedupe_key = problem.source
+                AND job.state <> 'completed'
+          )
+        "#,
+        library,
+        code.as_str(),
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    if !alone.is_empty() {
+        match_verdicts::look_again(connection, library, &alone).await?;
+    }
+    Ok((jobs.len() + alone.len()) as u64)
 }
 
 /// The film, episode or series folder that an artwork belongs to.

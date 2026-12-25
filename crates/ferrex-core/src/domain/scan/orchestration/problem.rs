@@ -653,6 +653,13 @@ mod tests {
             (MetadataEnrich, true, "season_not_found:4".into(), Code::SeasonNotFound),
             (MetadataEnrich, true, "episode_not_found:1399:1:99".into(), Code::EpisodeNotFound),
             (MetadataEnrich, false, provider(ProviderError::InvalidApiKey), Code::ProviderKeyRefused),
+            // The order of the episodes comes from TMDB as well.
+            (
+                MetadataEnrich,
+                true,
+                format!("episode catalog lookup failed: {}", ProviderError::InvalidApiKey),
+                Code::ProviderKeyRefused,
+            ),
             (MetadataEnrich, false, provider(ProviderError::RateLimited), Code::ProviderRateLimited),
             (MetadataEnrich, false, provider(unavailable), Code::ProviderUnavailable),
             (MetadataEnrich, false, provider(unknown_id), Code::ProviderIdNotFound),

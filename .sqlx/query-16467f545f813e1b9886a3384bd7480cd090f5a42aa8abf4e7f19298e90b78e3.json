@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT problem.path\n        FROM ferrex.media_problems problem\n        WHERE problem.library_id = $1 AND problem.code = $2\n          AND problem.resolved_at IS NULL\n          AND NOT EXISTS (\n              SELECT\n              FROM ferrex.orchestrator_jobs job\n              WHERE job.dedupe_key = problem.source\n                AND job.state <> 'completed'\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "16467f545f813e1b9886a3384bd7480cd090f5a42aa8abf4e7f19298e90b78e3"
+}

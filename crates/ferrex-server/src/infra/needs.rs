@@ -7,12 +7,17 @@
 use crate::infra::keep::Trouble;
 use crate::infra::{app_state::AppState, folders::PATIENCE, machine};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use ferrex_console::health::{Need, Remedy, Weight};
+use ferrex_console::{
+    clock::many,
+    health::{Need, Remedy, Weight},
+};
 use ferrex_core::{
     database::repositories::{
         library_facts,
+        media_problems::MediaProblems,
         reviews::{Reviews, Unseen},
     },
+    domain::scan::orchestration::ProblemCode,
     infra::media::providers::tmdb_api_provider::ProviderError,
     types::LibraryId,
 };
@@ -20,6 +25,7 @@ use ferrex_settings::{
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
+use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
     fs,
@@ -38,6 +44,8 @@ const PAUSE: Duration = Duration::from_secs(30);
 const KEY_TRUSTED: TimeDelta = TimeDelta::hours(6);
 /// A key that was refused may be allowed again.
 const REFUSAL_TRUSTED: TimeDelta = TimeDelta::minutes(5);
+/// So often files are tried again at most as long as the key is accepted.
+const TRY_AGAIN_EVERY: TimeDelta = TimeDelta::hours(1);
 /// Below this, a disk fills up within days.
 const LITTLE_ROOM: u64 = 5 << 30;
 /// Below this, the server cannot work for long.
@@ -384,6 +392,8 @@ struct KeyCheck {
     last: Option<(String, DateTime<Utc>, Answer)>,
     /// One lost connection is not worth telling.
     lost: u32,
+    /// When files were last tried again.
+    tried: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +427,15 @@ impl KeyCheck {
         (about == key && Utc::now() - *at < holds).then_some(*answer)
     }
 
+    /// Whether it is time to try the files again that TMDB refused because of
+    /// the key, now that it accepts it. If it refuses one for another reason,
+    /// that must not go on forever.
+    fn goes_on(&self) -> bool {
+        let was_fine = matches!(self.last, Some((_, _, Answer::Accepted)));
+        let long_ago = |at: DateTime<Utc>| Utc::now() - at > TRY_AGAIN_EVERY;
+        !was_fine || self.tried.is_none_or(long_ago)
+    }
+
     async fn look(&mut self, state: &AppState) -> Vec<Found> {
         let remedy = Some(Remedy::OpenSetting {
             key: TMDB_KEY.name().into(),
@@ -437,7 +456,8 @@ impl KeyCheck {
         let postgres = state.postgres();
         // A database that does not answer is told already.
         let refused = library_facts::key_refused(postgres.pool()).await;
-        let answer = match self.known(&key, refused.unwrap_or_default()) {
+        let refused = refused.unwrap_or_default();
+        let answer = match self.known(&key, refused) {
             Some(answer) => answer,
             None => {
                 let asked = Utc::now();
@@ -447,6 +467,13 @@ impl KeyCheck {
                     Err(ProviderError::InvalidApiKey) => Answer::Refused,
                     Err(_) => Answer::Unknown,
                 };
+                if answer == Answer::Accepted
+                    && refused.is_some()
+                    && self.goes_on()
+                {
+                    self.tried = Some(asked);
+                    try_again(postgres.pool()).await;
+                }
                 self.last = Some((key, asked, answer));
                 self.lost = match answer {
                     Answer::Unknown => self.lost.saturating_add(1),
@@ -477,6 +504,21 @@ impl KeyCheck {
                 unnamed: None,
             }],
             _ => Vec::new(),
+        }
+    }
+}
+
+/// Goes on with everything that only failed because TMDB refused the key.
+async fn try_again(pool: &PgPool) {
+    let problems = MediaProblems::new(pool.clone());
+    match problems.try_again(ProblemCode::ProviderKeyRefused).await {
+        Ok(0) => {}
+        Ok(files) => info!(
+            "TMDB accepts the key now, so {} looked up again",
+            many(files, "file is", "files are")
+        ),
+        Err(error) => {
+            warn!(%error, "files that TMDB refused are not looked up again");
         }
     }
 }
@@ -622,7 +664,7 @@ mod tests {
         let ago = |minutes| Utc::now() - TimeDelta::minutes(minutes);
         let said = |answer| KeyCheck {
             last: Some(("key".into(), ago(10), answer)),
-            lost: 0,
+            ..KeyCheck::default()
         };
         let accepted = said(Answer::Accepted);
         assert_eq!(accepted.known("key", None), Some(Answer::Accepted));
@@ -632,6 +674,20 @@ mod tests {
         assert_eq!(accepted.known("another", None), None);
         let refused = said(Answer::Refused).known("key", None);
         assert_eq!(refused, None, "it may be allowed again");
+    }
+
+    #[test]
+    fn files_are_tried_again_when_the_key_works_but_not_forever() {
+        let ago = |hours| Utc::now() - TimeDelta::hours(hours);
+        let mut check = KeyCheck::default();
+        assert!(check.goes_on(), "nobody knows what was before");
+        check.tried = Some(ago(0));
+        check.last = Some(("key".into(), ago(0), Answer::Refused));
+        assert!(check.goes_on(), "it is accepted at last");
+        check.last = Some(("key".into(), ago(0), Answer::Accepted));
+        assert!(!check.goes_on(), "the reason is another one");
+        check.tried = Some(ago(2));
+        assert!(check.goes_on());
     }
 
     #[test]

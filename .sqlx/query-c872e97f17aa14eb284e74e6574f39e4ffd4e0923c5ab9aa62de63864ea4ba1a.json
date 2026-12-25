@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT DISTINCT library_id\n            FROM ferrex.media_problems\n            WHERE code = $1 AND resolved_at IS NULL\n            ORDER BY library_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c872e97f17aa14eb284e74e6574f39e4ffd4e0923c5ab9aa62de63864ea4ba1a"
+}
