@@ -98,10 +98,14 @@ object DiscoveryOperationSerializer : KSerializer<DiscoveryOperation> {
     override fun deserialize(decoder: Decoder): DiscoveryOperation {
         val input = decoder as? JsonDecoder ?: throw SerializationException("Discovery requires JSON")
         val objectValue = input.decodeJsonElement().jsonObject
-        val authority = objectValue.getValue("authority").jsonObject
-        val rule = objectValue.getValue("rule").jsonObject
-        val id = objectValue.getValue("request_id").jsonPrimitive.content
-        val record = input.json.decodeFromJsonElement<DiscoveryRunRecord>(objectValue.getValue("record"))
+        // A partial response must reach the recoverable parse-error path.
+        // Map.getValue throws outside the serializer’s error contract.
+        fun required(name: String) = objectValue[name]
+            ?: throw SerializationException("Collection draft is missing $name")
+        val authority = required("authority").jsonObject
+        val rule = required("rule").jsonObject
+        val id = required("request_id").jsonPrimitive.content
+        val record = input.json.decodeFromJsonElement<DiscoveryRunRecord>(required("record"))
         // Progress is advisory. Use the same identity, stage and elapsed-time
         // checks as the player and iOS. Never serialize it into the journal.
         val progress = (objectValue["progress"] as? JsonObject)?.let { sample ->

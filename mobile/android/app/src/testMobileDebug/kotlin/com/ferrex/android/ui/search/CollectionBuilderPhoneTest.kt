@@ -1,6 +1,12 @@
 package com.ferrex.android.ui.search
 
 import android.app.Application
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.ferrex.android.ui.RenderedScreen
+import com.ferrex.android.ui.theme.FerrexTheme
+import java.nio.file.Files
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.ferrex.android.core.collections.CollectionSaveController
@@ -122,20 +128,65 @@ class CollectionBuilderPhoneTest {
         }
     }
 
+    @Test fun oneTapOpensTheVerifiedDraftAndNewIdeaStaysEditableWhenTheServerIsOff() {
+        withBuilderAccess { jobs, _, scope, _, binding ->
+            val saved = builderScreenPresentation(PhoneSearchActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}))
+                .reviewing().state.review!!.record!!
+            val store = object : DiscoveryReviewStore {
+                override fun read(scope: DiscoveryReviewScope) = saved
+                override fun write(scope: DiscoveryReviewScope, record: DiscoveryReviewRecord) =
+                    error("The previous draft must stay intact")
+            }
+            var reads = 0
+            var checks = 0
+            val transport = object : MediaSearchTransport {
+                override suspend fun queryMedia(searchText: String, limit: Int) = error("Unexpected lookup")
+                override suspend fun checkBuilder(scope: ServerCacheScope): ApiResult<Boolean> {
+                    checks++
+                    return ApiResult.Success(false)
+                }
+                override suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> {
+                    reads++
+                    return ApiResult.Success(saved.current!!)
+                }
+                override suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand) =
+                    error("An unavailable builder cannot accept a request")
+            }
+            val review = DiscoveryReviewController(jobs, transport, store, { ContentAccessAuthority.isCurrent(it.scope) },
+                io = Dispatchers.Main.immediate)
+            val editor = PhoneSearchController(jobs, { _, _, _, _ -> error("Unexpected builder lookup") }, review = review)
+            var open by mutableStateOf(false)
+            BuilderScreen {
+                val builder = rememberCollectionBuilderPresentation(editor, scope, binding, null, null, null, null,
+                    open, true, { open }, {}, { _, _ -> }, directoryVisible = !open)
+                if (open) PhoneCollectionBuilderScreen(PaddingValues(), builder, true) { open = false }
+                else PhoneBuilderEntry(builder) { open = true }
+            }.use { screen ->
+                assertTrue(screen.displays("Resume draft"))
+                screen.tap("open-collection-builder")
+                assertTrue(screen.displays("phone-discovery-refine-results"))
+                assertFalse(screen.displays("phone-discovery-resume"))
+                assertEquals(saved.query, editor.state.value.query)
+                screen.tap("New idea")
+                screen.tap("Back to collections")
+                assertTrue(screen.displays("Build a collection"))
+                screen.tap("open-collection-builder")
+                screen.type(saved.query)
+                screen.tap("collection-build")
+                assertEquals(PhoneSearchMode.CollectionIdea, editor.state.value.mode)
+                assertTrue(screen.displays("collection-idea"))
+                assertTrue(screen.displays("This server doesn’t currently offer collection drafts. Your idea hasn’t been sent."))
+                screen.type("A short comedy series")
+                assertEquals("A short comedy series", editor.state.value.query)
+                assertEquals(1, checks)
+                assertEquals(1, reads)
+            }
+            editor.close()
+        }
+    }
+
     @Test fun restoredPendingCommandUsesOnlyBuilderCallbacksAndDoesNotOwnTheLookupField() {
-        val grant = ContentAccessSnapshot("00000000-0000-4000-8000-000000000001",
-            "00000000-0000-4000-8000-000000000002", 3, 4, listOf("00000000-0000-4000-8000-000000000003"),
-            "2026-10-18T00:00:00Z", "2026-10-19T00:00:00Z")
-        val server = "https://library.invalid"
-        val previous = ContentAccessAuthority.state.value
-        val jobs = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        ContentAccessAuthority.publish(server, grant.accountId, grant, 7)
-        try {
-            val scope = ServerCacheScope.from(server, grant.accountId)
-            val route = RouteRestoreBinding(RouteRestoreIdentity(scope.canonicalServerUrl, grant.accountId, "login", grant.serverId),
-                "session", grant.cacheKey, 7, grant.permittedLibraryIds.toSet())
-            val binding = CollectionAuthoringBinding(CollectionAuthority(route.identity.serverUrl, grant.accountId,
-                "session", grant.cacheKey, 7), LibraryIndexBinding(route, 3, 4))
+        withBuilderAccess { jobs, grant, scope, route, binding ->
             val idea = "Quiet mysteries"
             val command = DiscoveryPreparedCommand.discover(DiscoveryRequest(prompt = idea, pipeline = DiscoveryPipelineOptions()))
             val saved = DiscoveryReviewRecord(origin = route.identity.serverUrl,
@@ -203,6 +254,94 @@ class CollectionBuilderPhoneTest {
             }
             editor.close()
             search.close()
+        }
+    }
+
+    @Test fun confirmSetAsideAndReopenFromThePhoneRechecksTheSameOperation() {
+        withBuilderAccess { jobs, grant, scope, _, binding ->
+            val directory = Files.createTempDirectory("collection-review")
+            val store = FileDiscoveryReviewStore { directory }
+            val namespace = DiscoveryReviewScope(scope.canonicalServerUrl, grant.serverId, grant.accountId)
+            val saved = builderScreenPresentation(PhoneSearchActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}))
+                .state.review!!.record!!
+            val command = saved.pending!!
+            val reads = mutableListOf<String>()
+            val transport = object : MediaSearchTransport {
+                override suspend fun queryMedia(searchText: String, limit: Int) = error("Unexpected lookup")
+                override suspend fun checkBuilder(scope: ServerCacheScope) = error("Recovery needs no new build")
+                override suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand) =
+                    error("Reopening a draft must never submit it")
+                override suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> {
+                    reads += requestId
+                    return ApiResult.HttpError(401, "expired")
+                }
+            }
+            val review = DiscoveryReviewController(jobs, transport, store, { ContentAccessAuthority.isCurrent(it.scope) },
+                io = Dispatchers.Main.immediate)
+            val editor = PhoneSearchController(jobs, { _, _, _, _ -> error("Unexpected builder lookup") }, review = review)
+            try {
+                store.write(namespace, saved)
+                // The confirmation lives in a separate window. Only the front
+                // window may accept taps, including the second Set aside.
+                RenderedScreen(720, 1440, television = false) {
+                    FerrexTheme(tv = false) {
+                        val builder = rememberCollectionBuilderPresentation(editor, scope, binding, null, null, null, null,
+                            true, true, { true }, {}, { _, _ -> })
+                        PhoneCollectionBuilderScreen(PaddingValues(), builder, true) {}
+                    }
+                }.use { screen ->
+                    fun tapLabel(label: String) {
+                        val button = screen.nodes().single {
+                            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == label } == true &&
+                                it.config.getOrNull(SemanticsActions.OnClick) != null
+                        }
+                        assertTrue(button.boundsInRoot.height > 0)
+                        assertFalse(SemanticsProperties.Disabled in button.config)
+                        assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+                        screen.settle()
+                    }
+                    assertEquals(listOf(command.requestId), reads)
+                    screen.tap("builder-set-aside")
+                    tapLabel("Go back")
+                    assertEquals(command, store.read(namespace)?.pending)
+                    screen.tap("builder-set-aside")
+                    tapLabel("Set aside")
+                    assertNull(store.read(namespace))
+                    assertNotNull(screen.says("collection-idea"))
+                    val paused = store.paused(namespace).single()
+                    screen.tap("builder-reopen")
+                    tapLabel("Reopen · " + paused.label)
+                    assertEquals(listOf(command.requestId, command.requestId), reads)
+                    assertEquals(command, store.read(namespace)?.pending)
+                    assertTrue(review.state.value.stalled)
+                    assertTrue(store.paused(namespace).isEmpty())
+                    screen.tap("phone-discovery-check")
+                    assertEquals(List(3) { command.requestId }, reads)
+                }
+            } finally {
+                editor.close()
+                directory.toFile().deleteRecursively()
+            }
+        }
+    }
+
+    private fun withBuilderAccess(
+        test: (CoroutineScope, ContentAccessSnapshot, ServerCacheScope, RouteRestoreBinding, CollectionAuthoringBinding) -> Unit,
+    ) {
+        val grant = ContentAccessSnapshot("00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002", 3, 4, listOf("00000000-0000-4000-8000-000000000003"),
+            "2026-10-18T00:00:00Z", "2026-10-19T00:00:00Z")
+        val server = "https://library.invalid"
+        val previous = ContentAccessAuthority.state.value
+        val jobs = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        ContentAccessAuthority.publish(server, grant.accountId, grant, 7)
+        try {
+            val scope = ServerCacheScope.from(server, grant.accountId)
+            val route = RouteRestoreBinding(RouteRestoreIdentity(scope.canonicalServerUrl, grant.accountId, "login", grant.serverId),
+                "session", grant.cacheKey, 7, grant.permittedLibraryIds.toSet())
+            val binding = CollectionAuthoringBinding(CollectionAuthority(route.identity.serverUrl, grant.accountId,
+                "session", grant.cacheKey, 7), LibraryIndexBinding(route, 3, 4))
+            test(jobs, grant, scope, route, binding)
         } finally {
             jobs.cancel()
             ContentAccessAuthority.publish(previous.serverUrl, previous.userId, previous.snapshot, previous.epoch)

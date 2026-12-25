@@ -14,6 +14,46 @@ import org.junit.Test
 
 class DiscoveryConsideredTransportTest {
     private fun id(n: Int) = "00000000-0000-4000-8000-${n.toString().padStart(12, '0')}"
+    @Test fun builderProbeUsesTheScopedReadAndTheSameProfileAsMobileBuilds() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val origin = server.url("/gateway/").toString()
+            val scope = ServerCacheScope.from(origin, id(1))
+            val config = ServerConfig().apply { setUrl(origin) }
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), config,
+                captureReview = { DiscoveryReviewCredentials("fixture-token") { true } })
+            for ((profile, enabled) in listOf("luna" to true, "super" to false)) {
+                server.enqueue(MockResponse().setBody("""
+                    {"status":"success","data":{"version":3,"enabled":true,"classifier_available":true,
+                     "profiles":["$profile"],"max_requested_count":8,"max_evaluated_candidates":4096,"plan_edit_v1":false}}
+                """))
+                val answer = transport.checkBuilder(scope)
+                assertTrue(answer is ApiResult.Success && answer.data == enabled)
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals(0, request.bodySize)
+                assertEquals("/gateway/api/v1/discovery/pipeline-capabilities", request.path)
+                assertEquals("Bearer fixture-token", request.getHeader("Authorization"))
+            }
+            server.enqueue(MockResponse().setBody("{}"))
+            assertTrue(transport.checkBuilder(scope) is ApiResult.ParseError)
+        }
+    }
+
+    @Test fun incompleteStatusResponsesStayRecoverable() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val origin = server.url("/").toString()
+            val scope = ServerCacheScope.from(origin, id(1))
+            val config = ServerConfig().apply { setUrl(origin) }
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), config,
+                captureReview = { DiscoveryReviewCredentials("fixture-token") { true } })
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"request_id":"${id(6)}"}}"""))
+            assertTrue(transport.readDiscoveryOperation(scope, id(6)) is ApiResult.ParseError)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     @Test fun pagesAndIdentityLookupPinOriginCredentialsCursorAndExactReadBody() = runTest {
         MockWebServer().use { server ->
             server.start()

@@ -48,7 +48,7 @@ private fun PhoneSearchPresentation.step(): Step {
             proposalSave.canReviewCompleted || proposalSave.busy -> Step.Receipt
         review == null || review.phase == DiscoveryReviewPhase.Restoring -> Step.Restoring
         review.stalled -> Step.Check
-        review.pending || (review.busy && review.record == null) -> Step.Working
+        review.pending || review.busy && (state.mode == PhoneSearchMode.CollectionIdea || review.record?.current == null) -> Step.Working
         state.mode != PhoneSearchMode.Discovery || review.record?.current == null -> Step.Idea
         review.consideredOpen -> Step.Considered
         review.record.draft != null -> Step.Refine
@@ -242,7 +242,8 @@ private fun BuilderControls(p: PhoneSearchPresentation, step: Step, main: FocusR
             PauseDraft(p)
         }
         Step.Working -> {
-            TvCompactText(record?.query ?: state.query, TvCompactTextRole.Section, maxLines = 4)
+            val idea = record?.takeIf { it.pending != null }?.query ?: state.query
+            TvCompactText(idea, TvCompactTextRole.Section, maxLines = 4)
             TvCompactText("You can leave this screen and check back in Collections.")
             if (state.canCancelDiscovery) TvCompactButton("Cancel build", a.onCancelDiscovery, width,
                 focusRequester = main)
@@ -365,10 +366,11 @@ private fun BuilderGuide(p: PhoneSearchPresentation, step: Step) {
                     maxLines = 4)
                 if (review.progress == null) return@Column
             }
-            val progress = review.progress
+            val progress = review.progress.takeIf { review.pending || step == Step.Check }
             TvCompactText(when {
                 step == Step.Restoring -> "Restoring draft"
                 step == Step.Check -> "Last update"
+                !review.pending -> "Preparing your draft…"
                 review.record?.cancelRequested == true || progress?.cancelling == true -> "Checking cancellation…"
                 review.missedStatus -> "Waiting for the next update…"
                 else -> progress?.state ?: "Preparing your draft…"
@@ -411,7 +413,7 @@ private fun BuilderPick(p: PhoneSearchPresentation, step: Step, entry: PhoneSear
                     PhoneSearchResultArtwork(art, null, Modifier.width(46.dp).height(69.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         TvCompactText(row.title, TvCompactTextRole.Control, maxLines = 2)
-                        TvCompactText(row.subtitle.substringBefore(" • Library "), TvCompactTextRole.Metadata, maxLines = 1)
+                        TvCompactText(row.builderSubtitle.substringBefore(" • Library "), TvCompactTextRole.Metadata, maxLines = 1)
                         entry.interpretation?.takeIf(String::isNotBlank)?.let {
                             TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 3)
                         }

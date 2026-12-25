@@ -52,6 +52,12 @@ class DiscoveryReviewControllerTest {
         var cancels = 0
         var loseCancellation = false
         var delayedRead: CompletableDeferred<DiscoveryOperation>? = null
+        var checks = 0
+        var support: ApiResult<Boolean> = ApiResult.Success(true)
+        override suspend fun checkBuilder(scope: ServerCacheScope): ApiResult<Boolean> {
+            checks++
+            return support
+        }
         var readError: Int? = null
         override suspend fun queryMedia(searchText: String, limit: Int) = ApiResult.Success(emptyList<SearchMediaWithStatus>())
         override suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> {
@@ -95,6 +101,67 @@ class DiscoveryReviewControllerTest {
         }""")
         val json = DiscoveryCommandJson.encodeToJsonElement(operation).jsonObject
         return DiscoveryCommandJson.decodeFromJsonElement(JsonObject(json + ("progress" to progress)))
+    }
+
+    @Test fun anUnavailableBuilderLeavesAnEditableIdeaWithoutWritingAPendingCommand() = runTest {
+        val store = Store()
+        val transport = Transport(store)
+        val review = owner(store, transport)
+        val editor = PhoneSearchController(backgroundScope, { _, _, _, _ -> error("Unexpected title search") },
+            current = { true }, permitted = { _, _ -> true }, review = review)
+        editor.bind(binding, query, PhoneSearchResultTab.Movies, filters, true)
+        runCurrent()
+        assertEquals(0, transport.checks)
+        for (response in listOf(ApiResult.Success(false), ApiResult.NetworkError("offline"), ApiResult.HttpError(401, "expired"))) {
+            transport.support = response
+            editor.discover()
+            runCurrent()
+            assertNull(store.record)
+            assertTrue(transport.posts.isEmpty())
+            assertTrue(transport.reads.isEmpty())
+            assertFalse(review.state.value.busy)
+            assertFalse(review.state.value.message.isNullOrBlank())
+            assertEquals(query, editor.state.value.query)
+            assertTrue(editor.state.value.canDiscover)
+        }
+        transport.support = ApiResult.Success(true)
+        editor.discover()
+        runCurrent()
+        assertEquals(4, transport.checks)
+        assertEquals(1, transport.posts.size)
+        assertEquals(transport.posts.single().requestId, store.record?.current?.requestId)
+        editor.close()
+    }
+
+    @Test fun openingAStoredReviewFromCollectionsHonorsTheDisplayedVisitAndANewIdea() = runTest {
+        val store = Store()
+        val transport = Transport(store)
+        val initial = owner(store, transport)
+        initial.bind(binding); runCurrent()
+        initial.start(query, filters); runCurrent()
+        val checkpoint = store.record!!
+        initial.close()
+        val review = owner(store, transport)
+        val editor = PhoneSearchController(backgroundScope, { _, _, _, _ -> error("Unexpected title search") },
+            current = { true }, permitted = { _, _ -> true }, review = review)
+        editor.bind(binding, "", PhoneSearchResultTab.Movies, SearchMediaFilters(), false)
+        runCurrent()
+        val visit = review.state.value.visitId
+        assertTrue(editor.state.value.resumeOnEntry)
+        assertNull(editor.resumeOnEntry("retired-visit"))
+        assertEquals(query, editor.resumeOnEntry(visit))
+        assertEquals(3, editor.state.value.rows.size)
+        assertFalse(editor.state.value.resumeOnEntry)
+        assertTrue(editor.clear())
+        editor.bind(binding, "", PhoneSearchResultTab.Movies, filters, true)
+        runCurrent()
+        assertFalse(editor.state.value.resumeOnEntry)
+        assertNull(editor.resumeOnEntry(visit))
+        assertEquals("", editor.state.value.query)
+        assertEquals(checkpoint, store.record)
+        assertEquals(1, transport.posts.size)
+        assertEquals(1, transport.checks)
+        editor.close()
     }
 
     @Test fun longRunningDiscoverySettlesWithoutResubmissionOrManualCheck() = runTest {
@@ -211,6 +278,7 @@ class DiscoveryReviewControllerTest {
         transport.unknown = false
         restored.retryOriginal(); runCurrent(); advanceTimeBy(5); runCurrent()
         assertEquals(listOf(original, original), transport.posts)
+        assertEquals(1, transport.checks)
         assertNull(store.record!!.pending)
         assertEquals(DiscoveryReviewPhase.Ready, restored.state.value.phase)
     }

@@ -161,7 +161,7 @@ internal fun PhoneSearchPresentation.reviewing(name: String? = null): PhoneSearc
         DiscoveryChoice(media, title, GlobalSearchCard(media.id, media, id(3), title, year = 2017 + index),
             emptyList(), "An isolated coastal community and an investigator with a secret.")
     }
-    val proposal = DiscoveryProposal(picks, DiscoveryCoverage(32, 12, true), id = id(6),
+    val proposal = DiscoveryProposal(picks, DiscoveryCoverage(32, 12, true), selectionContractVersion = 2L, id = id(6),
         runId = id(7), ownerId = id(1), serverId = id(2), policyRevision = 3, corpusRevision = 4,
         request = request)
     val operation = DiscoveryOperation(request.requestId, authority, DiscoveryRunRecord("succeeded", proposal,
@@ -170,7 +170,9 @@ internal fun PhoneSearchPresentation.reviewing(name: String? = null): PhoneSearc
     val review = DiscoveryReviewState(DiscoveryReviewPhase.Ready, record)
     val results = proposal.searchOutcome(request.prompt)
     return copy(state = state.copy(review = review, outcome = results,
-        rows = results.rows.mapIndexed { index, row -> PhoneSearchRow("pick-$index", row, picks[index].interpretation) }),
+        rows = results.rows.mapIndexed { index, row ->
+            PhoneSearchRow("pick-$index", row, (row as? SearchResultRow.Resolved)?.let(results::interpretationFor))
+        }),
         proposalSave = PhoneDiscoveryCollectionSaveState(canSubmit = name != null))
 }
 

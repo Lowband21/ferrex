@@ -96,7 +96,7 @@ internal class DiscoveryReviewController(
         }
     }
 
-    fun start(query: String, filters: SearchMediaFilters) {
+    fun start(query: String, filters: SearchMediaFilters, onRecorded: () -> Unit = {}) {
         val b = binding?.takeIf(current) ?: return
         if (state.value.busy || state.value.pending || !state.value.additionsVerified || state.value.phase !in setOf(
                 DiscoveryReviewPhase.Ready, DiscoveryReviewPhase.Failed, DiscoveryReviewPhase.Retired)) return
@@ -115,18 +115,43 @@ internal class DiscoveryReviewController(
         val record = state.value.record?.takeIf { it.authority == fresh.authority && it.origin == fresh.origin &&
             it.query == fresh.query && it.filters == fresh.filters && it.current != null }?.copy(
                 pending = command, cancelRequested = false, submissionRejected = false) ?: fresh
-        begin(record)
+        begin(record, onRecorded)
     }
 
-    private fun begin(record: DiscoveryReviewRecord) {
+    private fun begin(record: DiscoveryReviewRecord, onRecorded: () -> Unit = {}) {
         val b = binding?.takeIf(current) ?: return
         if (state.value.busy || state.value.pending) return
         cancelConsideredRead()
         generation++; job?.cancel(); val token = generation
-        mutable.value = state.value.copy(busy = true, message = null)
+        val starting = record.pending?.kind == DiscoveryCommandKind.Discover
+        mutable.value = state.value.copy(busy = true,
+            message = if (starting) "Checking builder availability…" else null)
         job = jobs.launch {
+            // A disabled or unreachable builder must not create an ambiguous
+            // pending operation. Reattachment and cancellation bypass this
+            // read so an old command can always be checked by its original ID.
+            if (starting) {
+                val support = transport.checkBuilder(b.scope)
+                if (!valid(b, token)) return@launch
+                val problem = when {
+                    !record.authority.matches(grant(b) ?: return@launch) ->
+                        "Library access changed. Reopen Collections to try again."
+                    support is ApiResult.Success && support.data -> null
+                    support is ApiResult.Success || support is ApiResult.HttpError && support.code == 404 ->
+                        "This server doesn’t currently offer collection drafts. Your idea hasn’t been sent."
+                    support is ApiResult.HttpError && support.code in listOf(401, 403) ->
+                        "Reconnect to check builder availability. Your idea hasn’t been sent."
+                    else -> "Couldn’t check the builder. Check your connection and try Build draft again."
+                }
+                if (problem != null) {
+                    mutable.value = state.value.copy(busy = false, message = problem)
+                    if (support is ApiResult.HttpError && support.code == 403) ContentAccessAuthority.stale(b.scope)
+                    return@launch
+                }
+            }
             if (!persist(b, token, record)) return@launch
-            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running,
+            onRecorded()
+            mutable.value = state.value.copy(record = record, phase = DiscoveryReviewPhase.Running, message = null,
                 progress = null, progressSequence = -1, progressRun = null, missedStatus = false)
             submit(b, token)
             if (valid(b, token)) reconcile(b, token, retry = false)
@@ -549,7 +574,10 @@ internal class DiscoveryReviewController(
         consideredJob = jobs.launch {
             val result = transport.readConsidered(b.scope, snapshot.proposalId, view.cursor, view.sort)
             if (!consideredCurrent(b, token, operation, view)) return@launch
-            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { if (result.code == 403) ContentAccessAuthority.stale(b.scope); invalidate(); return@launch }
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) {
+                blockReviewAccess(b, result.code)
+                return@launch
+            }
             val access = grant(b) ?: return@launch
             val page = (result as? ApiResult.Success)?.data
             val accepted = page?.takeIf { snapshot.admits(it, operation, access, view.cursor) && (it.nextCursor == null || it.nextCursor !in view.history) &&
@@ -586,17 +614,41 @@ internal class DiscoveryReviewController(
         val candidates = page.items.filter { it.mediaId.type == type && it.addable && it.mediaId !in currentIds && it.mediaId !in review.record.excluded }
         if (candidates.isNotEmpty()) edit { it.copy(additions = it.additions + candidates) }
     }
+
+    private fun blockReviewAccess(b: PhoneSearchBinding, code: Int) {
+        // Redact the previous cards and retire their callbacks. Keep the
+        // binding for Check again, which reloads this account's file.
+        generation++
+        cancelConsideredRead()
+        consideredTotal = null
+        val previous = state.value
+        mutable.value = DiscoveryReviewState(
+            phase = DiscoveryReviewPhase.Blocked,
+            message = "Reconnect to check the titles in this draft.",
+            canPause = previous.canPause,
+            paused = previous.paused,
+        )
+        if (code == 403) ContentAccessAuthority.stale(b.scope)
+    }
+
     private suspend fun restoreAdded(b: PhoneSearchBinding, token: Long, record: DiscoveryReviewRecord, publishFailure: Boolean = true): DiscoveryReviewRecord? {
         if (record.additions.isEmpty()) return record
-        val operation = record.current ?: return null
-        val snapshot = operation.consideredBinding() ?: return null
+        val operation = record.current
+        val snapshot = operation?.consideredBinding()
+        if (operation == null || snapshot == null) {
+            if (publishFailure) unknown("The server can’t verify the extra titles. Check again or set this draft aside.", blocked = true)
+            return null
+        }
         val rebuilt = ArrayList<DiscoveryConsideredCandidate>(record.additions.size)
         for (chunk in record.additions.chunked(CONSIDERED_PAGE_SIZE)) {
             if (!valid(b, token)) return null
             val ids = chunk.map { it.mediaId }
             val result = transport.lookupConsidered(b.scope, snapshot.proposalId, ids)
             if (!valid(b, token)) return null
-            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { if (result.code == 403) ContentAccessAuthority.stale(b.scope); invalidate(); return null }
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) {
+                blockReviewAccess(b, result.code)
+                return null
+            }
             val page = (result as? ApiResult.Success)?.data
             val access = grant(b) ?: return null
             if (page == null || !snapshot.admits(page, operation, access, null, ids) || page.items.any { !it.addable } ||

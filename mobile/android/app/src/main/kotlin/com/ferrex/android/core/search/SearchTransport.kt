@@ -5,6 +5,9 @@ import com.ferrex.android.core.api.ferrexTransport
 
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.connectivity.ResponseException
+import com.ferrex.connectivity.decodeDiscoverySupport
+import com.ferrex.connectivity.discoveryCapabilities
 import com.ferrex.android.core.api.mapSuccess
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.library.ServerCacheScope
@@ -29,6 +32,7 @@ interface MediaSearchTransport {
     suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = ApiResult.ServerError("Discovery is unavailable")
     /** Shared phone and TV collection builder lifecycle. */
+    suspend fun checkBuilder(scope: ServerCacheScope): ApiResult<Boolean> = ApiResult.ServerError("Collection builder unavailable")
     suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> = ApiResult.ServerError("Discovery review is unavailable")
@@ -162,6 +166,17 @@ class OkHttpMediaSearchTransport(
     override suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = discoveryApi("/api/v1/discovery/proposals/$id", null)
     override suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = discoveryApi("/api/v1/discovery/proposals/$id/cancel", "{}")
 
+    override suspend fun checkBuilder(scope: ServerCacheScope): ApiResult<Boolean> {
+        val probe = discoveryCapabilities()
+        return scopedDiscoveryApi(scope, probe.path, null, byteLimit = probe.maximumBytes.toInt()) { status, bytes ->
+            try {
+                ApiResult.Success(decodeDiscoverySupport(status.toUShort(), null, bytes))
+            } catch (_: ResponseException) {
+                ApiResult.ParseError("The server could not confirm builder availability.")
+            }
+        }
+    }
+
     override suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> {
         try { command.validate() } catch (_: IllegalArgumentException) { return ApiResult.ParseError("Saved Discovery request is not supported. Check its result before continuing.") }
         return when (command.kind) {
@@ -193,6 +208,8 @@ class OkHttpMediaSearchTransport(
 
     private suspend inline fun <reified T> scopedDiscoveryApi(
         scope: ServerCacheScope, path: String, body: String?, query: Map<String, String?> = emptyMap(),
+        byteLimit: Int = 16 * 1024 * 1024,
+        noinline decode: ((Int, ByteArray) -> ApiResult<T>)? = null,
     ): ApiResult<T> {
         val credentials = captureReview(scope) ?: return ApiResult.NetworkError("Reconnect to check your draft.")
         if (!credentials.stillCurrent()) return ApiResult.NetworkError("Library access changed.")
@@ -218,11 +235,13 @@ class OkHttpMediaSearchTransport(
                 throw com.ferrex.android.core.api.RequestFenced("Collection draft access changed")
             chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
         }.build()
-        return discoveryApi(path, body, target, client, current)
+        return discoveryApi(path, body, target, client, current, byteLimit, decode)
     }
 
     private suspend inline fun <reified T> discoveryApi(path: String, body: String?, target: HttpUrl? = null, client: OkHttpClient = httpClient,
-        crossinline admitted: () -> Boolean = { true }): ApiResult<T> = withContext(ioDispatcher) {
+        crossinline admitted: () -> Boolean = { true },
+        byteLimit: Int = 16 * 1024 * 1024,
+        noinline decode: ((Int, ByteArray) -> ApiResult<T>)? = null): ApiResult<T> = withContext(ioDispatcher) {
         try {
             if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")
             val builder = Request.Builder().url(target ?: (serverConfig.requireUrl() + path).toHttpUrl()).header("Accept", JSON_MIME)
@@ -231,7 +250,11 @@ class OkHttpMediaSearchTransport(
                 val raw = response.body?.byteStream()?.use { stream ->
                     val bytes = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
                     while (true) { val n = stream.read(buffer); if (n < 0) break
-                        require(bytes.size() + n <= 16 * 1024 * 1024); bytes.write(buffer, 0, n) }
+                        require(bytes.size() + n <= byteLimit); bytes.write(buffer, 0, n) }
+                    if (response.isSuccessful && decode != null) {
+                        if (!admitted()) return@withContext ApiResult.NetworkError("Collection draft access changed")
+                        return@withContext decode(response.code, bytes.toByteArray())
+                    }
                     bytes.toString("UTF-8")
                 }.orEmpty()
                 if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")

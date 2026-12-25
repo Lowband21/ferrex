@@ -204,6 +204,12 @@ internal fun rememberPhoneSearchPresentation(
     // once the server has revalidated it. Never attach a different visit.
     var reopening by remember(owner, captured) { mutableStateOf<String?>(null) }
     val review = display.review
+    // The directory already offered Resume draft. Wait for this exact
+    // verified visit and for the builder to become the visible destination.
+    LaunchedEffect(visible, online, display.resumeOnEntry, review?.visitId, proposalSave.busy) {
+        if (buildCollections && visible && online && reopening == null && display.resumeOnEntry &&
+            review != null && reviewAction()) owner?.resumeOnEntry(review.visitId)?.let(liveQuery)
+    }
     LaunchedEffect(reopening, review?.visitId, review?.busy, review?.phase) {
         val previous = reopening ?: return@LaunchedEffect
         if (review == null || review.busy || review.phase == DiscoveryReviewPhase.Restoring ||

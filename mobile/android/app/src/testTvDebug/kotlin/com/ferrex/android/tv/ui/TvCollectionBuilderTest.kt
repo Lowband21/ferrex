@@ -172,6 +172,15 @@ class TvCollectionBuilderTest {
                 review = DiscoveryReviewState(phase = DiscoveryReviewPhase.Ready)))
             screen.capture("tv-idea")
             assertTrue(screen.displays("Build draft"))
+            // While availability is being checked, the previous review cannot
+            // accept D-pad edits or show a cancellation for the new idea.
+            val editing = original.reviewing()
+            draft = editing.copy(state = editing.state.copy(mode = PhoneSearchMode.CollectionIdea,
+                query = "City lights", review = editing.state.review!!.copy(busy = true, message = "Checking builder availability…")))
+            assertTrue(screen.displays("Checking builder availability…"))
+            assertTrue(screen.displays("City lights"))
+            assertFalse(screen.displays("Build draft"))
+            assertFalse(screen.displays("Cancel build"))
         }
     }
 }

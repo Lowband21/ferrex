@@ -245,7 +245,7 @@ private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQ
         modifier = Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchField)
             .bringIntoViewRequester(bringIntoView).focusRequester(requester)
             .onFocusChanged { input.focusChanged(widget, it.isFocused, liveWindowFocused) }
-            .semantics { contentDescription = "Search media query field" },
+            .semantics { contentDescription = tab.hint },
         label = if (compactEditing) null else ({ Text("Search ${tab.label.lowercase()}") }),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
         leadingIcon = { BrowseIcon("search") },
@@ -254,7 +254,7 @@ private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQ
                 modifier = Modifier.testTag(FerrexQaTags.Phone.searchAction("clear"))
                     .semantics { contentDescription = "Clear search" }) { BrowseIcon("close", size = 18.dp) }
         }) else null,
-        placeholder = { Text(if (tab == PhoneSearchResultTab.Movies) "Movie title or person" else "Series, episode or person",
+        placeholder = { Text(tab.hint,
             maxLines = 1, overflow = TextOverflow.Ellipsis) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {

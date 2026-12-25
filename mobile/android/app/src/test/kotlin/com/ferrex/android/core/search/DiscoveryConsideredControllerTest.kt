@@ -183,6 +183,53 @@ class DiscoveryConsideredControllerTest {
         } finally { directory.toFile().deleteRecursively() }
     }
 
+    @Test fun expiredCredentialsWhileReadingAlternativesLeaveAReadOnlyWayBack() = runTest {
+        val port = Port()
+        val memory = Memory(original)
+        val c = Context(this, memory, port)
+        runCurrent()
+        port.load = { _, _ -> ApiResult.HttpError(401, "expired") }
+        c.owner.openConsidered()
+        runCurrent()
+        assertTrue(c.owner.state.value.stalled)
+        assertNull(c.owner.state.value.record)
+        assertTrue(c.phone.state.value.rows.isEmpty())
+        val stored = memory.record
+        assertNotNull(stored.consideredView)
+        port.load = { _, _ -> ApiResult.Success(page()) }
+        c.owner.check()
+        runCurrent()
+        assertTrue(c.owner.state.value.consideredOpen)
+        assertEquals(page().items, c.owner.state.value.considered.page?.items)
+        assertEquals(stored, memory.record)
+        assertEquals(2, port.pages.size)
+        assertTrue(port.posts.isEmpty())
+        c.phone.close()
+    }
+
+    @Test fun checkingAnAddedTitleAfterReconnectingKeepsTheSavedOrder() = runTest {
+        val port = Port()
+        val stored = original.copy(additions = listOf(candidate(21), candidate(20)))
+        val memory = Memory(stored)
+        val read = port.lookup
+        port.lookup = { _, _ -> ApiResult.HttpError(401, "expired") }
+        val c = Context(this, memory, port)
+        runCurrent()
+        assertTrue(c.owner.state.value.stalled)
+        assertNull(c.owner.state.value.record)
+        assertTrue(c.phone.state.value.rows.isEmpty())
+        assertFalse(c.owner.state.value.canSave)
+        port.lookup = read
+        c.owner.check()
+        runCurrent()
+        assertTrue(c.owner.state.value.canSave)
+        assertEquals(stored.additions, c.owner.state.value.record?.additions)
+        assertEquals(stored, memory.record)
+        assertEquals(2, port.lookups.size)
+        assertTrue(port.posts.isEmpty())
+        c.phone.close()
+    }
+
     @Test fun incompleteLookupBlocksSaveUntilExplicitReadRetryWithoutReplacingTheIntent() = runTest {
         val stored = original.copy(additions = listOf(candidate(20), candidate(21)))
         val memory = Memory(stored); val port = Port(); port.lookup = { _, _ -> ApiResult.Success(page(listOf(candidate(20)))) }

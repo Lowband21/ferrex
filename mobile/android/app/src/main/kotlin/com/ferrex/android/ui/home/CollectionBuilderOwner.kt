@@ -158,7 +158,8 @@ internal val PhoneSearchPresentation.builderLabel: String get() = when {
     proposalSave.completed -> "Collection saved"
     state.review?.stalled == true -> "Check draft"
     state.review?.pending == true -> "View draft progress"
-    state.review?.record?.current != null || state.query.isNotBlank() -> "Resume draft"
+    state.resumeOnEntry || state.mode == PhoneSearchMode.Discovery && state.review?.record?.current != null -> "Resume draft"
+    state.query.isNotBlank() -> "Resume idea"
     else -> "Build a collection"
 }
 
@@ -168,6 +169,6 @@ internal val PhoneSearchPresentation.builderSummary: String get() = when {
     state.review?.stalled == true -> "Check the original request or set it aside for later."
     state.review?.pending == true -> state.review.progress?.let { "${it.state} · ${it.total}" } ?: "Preparing your draft…"
     state.query.isNotBlank() -> state.query.trim()
-    state.review?.record?.current != null -> state.review.record.query
+    state.resumeOnEntry && state.review?.record?.current != null -> state.review.record.query
     else -> "Describe an idea, review the picks and save your favorites."
 }

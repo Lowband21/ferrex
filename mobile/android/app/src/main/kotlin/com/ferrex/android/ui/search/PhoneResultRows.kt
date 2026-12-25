@@ -60,7 +60,7 @@ internal fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchP
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
                         TheaterPlateText(row.title, TheaterPlateTypographyRole.RailTitle,
                             densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        TheaterPlateText(row.subtitle, TheaterPlateTypographyRole.RailSubtitle,
+                        TheaterPlateText(row.builderSubtitle, TheaterPlateTypographyRole.RailSubtitle,
                             densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (!fullWidthExplanation) DiscoveryInterpretation(entry.interpretation, rationale, density, candidateStatus)
                     }

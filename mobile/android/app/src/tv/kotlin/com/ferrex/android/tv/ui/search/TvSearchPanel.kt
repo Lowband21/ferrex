@@ -105,7 +105,7 @@ internal fun TvSearchPanel(
                         queryFocused = it.isFocused
                         if (it.isFocused) focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY)
                     },
-                enabled = p.enabled, singleLine = true, label = { Text("Movie, series or episode title") },
+                enabled = p.enabled, singleLine = true, label = { Text(p.typedTab?.hint ?: "Title or person") },
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ModernBrowseTheme.Teal,
                     unfocusedBorderColor = ModernBrowseTheme.Muted.copy(alpha = .4f), cursorColor = ModernBrowseTheme.Teal),
                 textStyle = TextStyle(fontSize = 14.sp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -138,7 +138,11 @@ internal fun TvSearchPanel(
                     autoFocus = preferred == TvSearchFocusPolicy.SURFACE_ACTIONS, compact = true)
             }
             when (val state = p.uiState) {
-                TvSearchUiState.Idle -> TvCompactText("Type two or more characters. Choose Series to find episodes.")
+                TvSearchUiState.Idle -> TvCompactText(when (p.typedTab) {
+                    PhoneSearchResultTab.Movies -> "Enter a movie title or a name. Choose Series to find episodes."
+                    PhoneSearchResultTab.Series -> "Enter a show, an episode title or a name. Matching episodes appear under each series."
+                    null -> "Enter a title or a cast or crew member’s name."
+                })
                 TvSearchUiState.KeepTyping -> TvCompactText("Enter at least two characters")
                 TvSearchUiState.Unavailable -> TvCompactText("Connect to your server to search the library.")
                 is TvSearchUiState.Loading -> TvCompactText("Searching…")

@@ -115,6 +115,15 @@ internal class PhoneSearchController(
         if (state.value.canCancelDiscovery) review?.cancel()
     }
     fun row(key: String): SearchResultRow.Resolved? = state.value.rows.firstOrNull { it.key == key }?.row as? SearchResultRow.Resolved
+    fun resumeOnEntry(visit: String): String? {
+        val shown = state.value
+        val live = review?.state?.value ?: return null
+        if (!shown.resumeOnEntry || editingIdea || shown.review?.visitId != visit || live.visitId != visit ||
+            live.busy || live.phase != DiscoveryReviewPhase.Ready || live.record?.current == null ||
+            live.record.current.requestId != shown.review.record?.current?.requestId) return null
+        return resumeReviewedDiscovery()
+    }
+
     fun resumeReviewedDiscovery(): String? {
         val owner = review ?: return null
         val record = owner.state.value.record ?: return null
@@ -185,8 +194,9 @@ internal class PhoneSearchController(
         val old = state.value
         if (old.query.trim().length < 2 || old.query.trim().toByteArray().size > 2048) return
         if (owner.state.value.busy || owner.state.value.pending) return
-        editingIdea = false
-        owner.start(old.query, old.hardFilters)
+        // A declined availability check must leave the editor intact even
+        // when its text is identical to the saved draft behind it.
+        owner.start(old.query, old.hardFilters) { editingIdea = false }
     }
 
     private fun acceptReview(value: DiscoveryReviewState) {
@@ -200,13 +210,16 @@ internal class PhoneSearchController(
         val record = value.record
         val validIdea = old.query.trim().length >= 2 && old.query.trim().toByteArray().size <= 2048
         if (record == null) {
-            mutable.value = old.copy(review = value, canDiscover = validIdea &&
+            mutable.value = old.copy(review = value, resumeOnEntry = false, canDiscover = validIdea &&
                 value.phase == DiscoveryReviewPhase.Ready && !value.busy)
             return
         }
         // The human intention always comes from the retained rule/query, never an executable envelope.
         if (editingIdea || record.query != old.query.trim() || record.filters != old.hardFilters) {
-            mutable.value = old.copy(review = value, canDiscover = validIdea && value.additionsVerified && !value.pending &&
+            val resume = !editingIdea && old.query.isBlank() && record.current != null &&
+                value.phase == DiscoveryReviewPhase.Ready && !value.pending && !value.busy
+            mutable.value = old.copy(review = value, resumeOnEntry = resume,
+                canDiscover = validIdea && value.additionsVerified && !value.pending &&
                 !value.busy && value.phase !in setOf(DiscoveryReviewPhase.Restoring, DiscoveryReviewPhase.Blocked))
             return
         }
@@ -221,7 +234,7 @@ internal class PhoneSearchController(
             failure(value.message ?: "The server could not build a draft.") else null
         publish(old.copy(identityKey = identity(old.query, old.hardFilters, old.resultTab, PhoneSearchMode.Discovery,
                 if (value.consideredOpen) value.considered.key else record.current?.let { "review:${it.requestId}:${it.proposalRevision}" }),
-            generation = generation, mode = PhoneSearchMode.Discovery, review = value,
+            generation = generation, mode = PhoneSearchMode.Discovery, review = value, resumeOnEntry = false,
             phase = if (outcome == null && value.busy) PhoneSearchPhase.LoadingFirst else PhoneSearchPhase.Ready, outcome = outcome, rows = emptyList(),
             nextCursor = null, canRetry = false, canLoadMore = false, canDiscover = false,
             discoveryStatus = if (value.pending) PhoneDiscoveryStatus.Running else if (record.current != null) PhoneDiscoveryStatus.Complete else PhoneDiscoveryStatus.Failed,
