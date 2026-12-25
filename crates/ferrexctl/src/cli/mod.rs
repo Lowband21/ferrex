@@ -720,6 +720,9 @@ pub async fn run_config_check(opts: &CheckOptions) -> Result<()> {
                 failures.push(format!("database connectivity failed: {err}"))
             }
         },
+        None if std::env::var_os("FERREX_POSTGRES_BIN").is_some() => {
+            successes.push("the server runs its own database".to_string());
+        }
         None => failures.push("no database configuration found".to_string()),
     }
 

@@ -5,7 +5,7 @@ section! {
 
     ADDRESS: Option<String> = "database.address" {
         "Address",
-        "A PostgreSQL address such as postgresql://ferrex:password@db/ferrex.",
+        "A PostgreSQL address such as postgresql://ferrex:password@db/ferrex. Leave it empty to use the database that Ferrex brings along.",
         Kind::Secret { min: 1 },
         Fallback::Text(""),
         place: Place::Machine,

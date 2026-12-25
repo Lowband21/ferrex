@@ -20,6 +20,7 @@ pub mod companion_live;
 pub mod config;
 /// HTTP content negotiation for JSON and FlatBuffers responses.
 pub mod content_negotiation;
+pub mod database;
 pub mod day;
 /// Demo-mode runtime flags and helpers.
 pub mod demo_mode;
@@ -57,6 +58,7 @@ pub mod settings;
 pub mod setup_code;
 /// Startup and server-lifecycle helpers.
 pub mod startup;
+pub mod stuck;
 /// Thumbnail resolution and serving support.
 pub mod thumbnail_service;
 pub mod upkeep;

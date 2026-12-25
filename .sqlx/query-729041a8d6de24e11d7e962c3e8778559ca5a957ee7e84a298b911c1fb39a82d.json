@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE DATABASE ferrex OWNER ferrex",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "729041a8d6de24e11d7e962c3e8778559ca5a957ee7e84a298b911c1fb39a82d"
+}

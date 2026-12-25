@@ -143,12 +143,6 @@ impl Meter {
             slept: self.graphics.iter().map(Graphics::slept).collect(),
         };
         let before = self.before.replace((now, counts.clone()));
-        let memory = memory(
-            &text("/proc/meminfo"),
-            &text("/sys/fs/cgroup/memory.max"),
-            &text("/sys/fs/cgroup/memory.stat"),
-            &text("/sys/fs/cgroup/memory.current"),
-        );
         // The first round only has counts to compare the next one with.
         let Some((then, before)) = before else {
             return Vec::new();
@@ -181,7 +175,7 @@ impl Meter {
                 .map(|own| (100.0 * own / seconds / threads).min(100.0));
             lane("processor", "Processor", Unit::Percent, None, percent, own);
         }
-        if let Some((used, all)) = memory {
+        if let Some((used, all)) = memory_here() {
             let own = resident(&text("/proc/self/statm"));
             lane("memory", "Memory", Unit::Bytes, Some(all), used, own);
         }
@@ -235,6 +229,21 @@ fn own_time(stat: &str) -> Option<f64> {
     // After the name and state: utime is the 11th, then stime, cutime, cstime.
     let ticks: f64 = times.get(10..14)?.iter().sum();
     Some(ticks / TICKS)
+}
+
+/// How many bytes of memory there are for this server.
+pub fn all_memory() -> Option<u64> {
+    memory_here().map(|(_, all)| all as u64)
+}
+
+fn memory_here() -> Option<(f64, f64)> {
+    let text = |path: &str| fs::read_to_string(path).unwrap_or_default();
+    memory(
+        &text("/proc/meminfo"),
+        &text("/sys/fs/cgroup/memory.max"),
+        &text("/sys/fs/cgroup/memory.stat"),
+        &text("/sys/fs/cgroup/memory.current"),
+    )
 }
 
 /// Memory in use and all there is, for the container if it has a limit.

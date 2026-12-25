@@ -61,25 +61,21 @@ use ferrex_core::{
 
 use ferrex_server::{
     application::auth::AuthApplicationFacade,
-    db::validate_primary_database_url,
     infra::{
         app_context::AppContext,
         app_state::AppState,
         cache::{MovieBatchesCache, SeriesBundlesCache},
         config::{
             Config, ConfigLoad, ConfigLoader,
-            loader::db_url::{
-                DatabaseUrlSource, redact_database_url,
-                resolve_effective_database_url_with_source,
-            },
-            store::Store,
+            loader::db_url::redact_database_url, store::Store,
         },
+        database::{Database, OtherVersion, Who},
         keep::Keeper,
         orchestration::ScanOrchestrator,
         postgres_tuning,
         scan::scan_manager::ScanControlPlane,
         startup::{ProdStartupHooks, StartupHooks},
-        websocket,
+        stuck, websocket,
     },
 };
 
@@ -108,6 +104,7 @@ use std::{
     sync::Arc, time::Duration,
 };
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 /// CLI entry point
@@ -232,45 +229,44 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn async_main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
-
-    if let Some(command) = cli.command {
-        match command {
-            Command::Direct(command) => {
-                run_direct_command(command).await?;
-                return Ok(());
-            }
-            Command::Db(DbCommand::Preflight) => {
-                run_db_preflight(&cli.serve).await?;
-                return Ok(());
-            }
-            Command::Db(DbCommand::Migrate) => {
-                run_db_migrate(&cli.serve).await?;
-                return Ok(());
-            }
-            Command::Backup(command) => {
-                run_backup_command(&cli.serve, command).await?;
-                return Ok(());
-            }
-        }
+    let Cli { command, serve } = Cli::parse();
+    let Some(command) = command else {
+        return run_server(serve).await;
+    };
+    let asked = asked_to_stop();
+    tokio::select! {
+        done = run_command(command, &serve) => done,
+        // A database that it started for itself stops with it.
+        () = asked.cancelled() => anyhow::bail!("stopped before it was done"),
     }
+}
 
-    run_server(cli.serve).await
+async fn run_command(
+    command: Command,
+    serve: &ServeArgs,
+) -> anyhow::Result<()> {
+    match command {
+        Command::Direct(command) => run_direct_command(command).await,
+        Command::Db(DbCommand::Preflight) => run_db_preflight(serve).await,
+        Command::Db(DbCommand::Migrate) => run_db_migrate(serve).await,
+        Command::Backup(command) => run_backup_command(serve, command).await,
+    }
 }
 
 async fn run_db_preflight(args: &ServeArgs) -> anyhow::Result<()> {
     let ConfigBootstrap {
-        config,
-        database_url,
-        ..
-    } = load_runtime_config(args).await?;
-    let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
+        config, database, ..
+    } = load_runtime_config(args, Who::Command).await?;
+    let size = pool_size(&config);
+    let pg = PostgresDatabase::new(database.address(), None, size)
         .await
         .context("failed to connect to PostgreSQL for preflight")?;
     pg.preflight_only()
         .await
         .context("database preflight failed")?;
     info!("Database preflight passed");
+    pg.pool().close().await;
+    database.stop().await;
     Ok(())
 }
 
@@ -279,10 +275,11 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
     let ConfigBootstrap {
         config,
         settings,
-        database_url,
+        database,
         ..
-    } = load_runtime_config(args).await?;
-    let pg = PostgresDatabase::new(&database_url, None, pool_size(&config))
+    } = load_runtime_config(args, Who::Command).await?;
+    let size = pool_size(&config);
+    let pg = PostgresDatabase::new(database.address(), None, size)
         .await
         .context("failed to connect to PostgreSQL for migration")?;
     let restored = backup::before_start(pg.pool(), &settings).await?;
@@ -291,6 +288,8 @@ async fn run_db_migrate(args: &ServeArgs) -> anyhow::Result<()> {
         .context("database migration failed")?;
     backup::tell(pg.pool(), restored).await;
     info!("Database migrations applied successfully");
+    pg.pool().close().await;
+    database.stop().await;
     Ok(())
 }
 
@@ -323,24 +322,26 @@ async fn run_backup_command(
             let ConfigBootstrap {
                 config,
                 settings,
-                database_url,
+                database,
                 ..
-            } = load_runtime_config(args).await?;
+            } = load_runtime_config(args, Who::Command).await?;
             let size = pool_size(&config);
-            let pg = PostgresDatabase::new(&database_url, None, size)
+            let pg = PostgresDatabase::new(database.address(), None, size)
                 .await
                 .context("failed to connect to PostgreSQL")?;
             let pool = pg.pool().clone();
-            backups.make(pool, &settings, Why::Asked).await?;
+            backups.make(pool.clone(), &settings, Why::Asked).await?;
             let by = server_changes::Author {
                 name: Some(COMMAND_LINE.into()),
                 ..Default::default()
             };
             let (server, words) = (Target::server(), "Made a backup");
             let change = Change::new("backup.create", server, words);
-            by.record(pg.pool(), change)
+            by.record(&pool, change)
                 .await
                 .context("the backup is made, but that is not on record")?;
+            pool.close().await;
+            database.stop().await;
         }
         BackupCommand::Restore { name } => {
             let by = Author {
@@ -368,13 +369,14 @@ struct ConfigBootstrap {
     config: Arc<Config>,
     settings: Arc<Store>,
     tmdb_provider: Arc<TmdbApiProvider>,
-    database_url: String,
+    database: Database,
     #[cfg(feature = "demo")]
     demo_coordinator: Option<Arc<DemoCoordinator>>,
 }
 
 async fn load_runtime_config(
     args: &ServeArgs,
+    who: Who,
 ) -> anyhow::Result<ConfigBootstrap> {
     let loader = ConfigLoader::new();
     // Whoever tries the demo may change everything there.
@@ -483,40 +485,22 @@ async fn load_runtime_config(
     }
 
     #[allow(unused_mut)]
-    let (mut database_url, _url_source): (String, &str) =
-        match resolve_effective_database_url_with_source(&config) {
-            Some((url, DatabaseUrlSource::Config)) => (url, "config"),
-            Some((url, DatabaseUrlSource::Env)) => (url, "PG env"),
-            None => {
-                error!(
-                    "DATABASE_URL, PGDATABASE, or DATABASE_NAME must be provided for PostgreSQL connections"
-                );
-                return Err(anyhow::anyhow!(
-                    "No PostgreSQL connection configuration found"
-                ));
-            }
-        };
-
-    validate_primary_database_url(&database_url)?;
+    let mut database = match Database::open(&config, store.home(), who).await {
+        Ok(database) => database,
+        Err(error) if who == Who::Server && error.is::<OtherVersion>() => {
+            let server = &config.server;
+            let why = error.to_string();
+            match stuck::stay(&server.host, server.port, &why).await {}
+        }
+        Err(error) => return Err(error),
+    };
 
     #[cfg(feature = "demo")]
     if demo_coordinator.is_some() {
-        database_url = derive_demo_database_url(&database_url)?;
-        config.database.primary_url = Some(database_url.clone());
+        database.look_at(derive_demo_database_url(database.address())?);
     }
 
-    if !(database_url.starts_with("postgres://")
-        || database_url.starts_with("postgresql://"))
-    {
-        error!("Only PostgreSQL database URLs are supported");
-        return Err(anyhow::anyhow!(
-            "Invalid database URL: must start with postgres:// or postgresql://"
-        ));
-    }
-
-    info!("Connecting to {}", redact_database_url(&database_url));
-
-    config.database.primary_url = Some(database_url.clone());
+    config.database.primary_url = Some(database.address().to_owned());
 
     let config = Arc::new(config);
 
@@ -524,7 +508,7 @@ async fn load_runtime_config(
         config,
         settings: store,
         tmdb_provider,
-        database_url,
+        database,
         #[cfg(feature = "demo")]
         demo_coordinator,
     })
@@ -1145,12 +1129,14 @@ async fn direct_identity() -> anyhow::Result<(
 )> {
     // Export is a machine-readable command. Do not initialize server logging or
     // providers: stdout contains only the credential-free connection link.
-    let loaded = ConfigLoader::new().load()?.config;
-    let (database_url, _) = resolve_effective_database_url_with_source(&loaded)
-        .context("No PostgreSQL connection configuration found")?;
-    validate_primary_database_url(&database_url)?;
+    let ConfigLoad {
+        config: loaded,
+        store,
+        ..
+    } = ConfigLoader::new().load()?;
+    let database = Database::open(&loaded, store.home(), Who::Command).await?;
     let config = &loaded.direct;
-    let pool = sqlx::PgPool::connect(&database_url).await?;
+    let pool = sqlx::PgPool::connect(database.address()).await?;
     let server_id = sqlx::query_scalar!(
         "SELECT server_id FROM content_access_server WHERE singleton=true"
     )
@@ -1162,6 +1148,7 @@ async fn direct_identity() -> anyhow::Result<(
         .context("FERREX_DIRECT_KEY_FILE is not configured")?;
     let key = ferrex_server::infra::direct_identity::load(path, server_id)?;
     pool.close().await;
+    database.stop().await;
     Ok((config.clone(), server_id, key))
 }
 
@@ -1306,27 +1293,50 @@ async fn run_direct_command(command: DirectCommand) -> anyhow::Result<()> {
 }
 
 async fn run_server(args: ServeArgs) -> anyhow::Result<()> {
-    run_server_with_hooks(args, &ProdStartupHooks).await
+    let asked = asked_to_stop();
+    let started = tokio::select! {
+        started = load_runtime_config(&args, Who::Server) => started?,
+        // There is nothing yet that would have to end in good order.
+        () = asked.cancelled() => return Ok(()),
+    };
+    // It ends last, so that nothing the others say is missing.
+    let log_ends = CancellationToken::new();
+    let log = tokio::spawn(ferrex_server::infra::log::keep::write(
+        started.settings.home().to_path_buf(),
+        log_ends.clone(),
+    ));
+    let mut result =
+        run_server_with_hooks(&args, &started, &ProdStartupHooks, asked).await;
+    let ConfigBootstrap { database, .. } = started;
+    if let Some(why) = database.ended() {
+        // Whatever else went wrong came of it.
+        result = Err(anyhow::anyhow!(why));
+    }
+    if let Err(error) = &result {
+        error!("{error:#}");
+    }
+    database.stop().await;
+    log_ends.cancel();
+    let _ = log.await;
+    result
 }
 
 async fn run_server_with_hooks<H>(
-    args: ServeArgs,
+    args: &ServeArgs,
+    started: &ConfigBootstrap,
     hooks: &H,
+    asked: CancellationToken,
 ) -> anyhow::Result<()>
 where
     H: StartupHooks,
 {
-    let ConfigBootstrap {
-        config,
-        settings,
-        tmdb_provider,
-        database_url,
-        #[cfg(feature = "demo")]
-        demo_coordinator,
-    } = load_runtime_config(&args).await?;
+    let config = Arc::clone(&started.config);
+    let database = &started.database;
+    #[cfg(feature = "demo")]
+    let demo_coordinator = started.demo_coordinator.clone();
 
     let tuning_statements =
-        resolve_postgres_tuning_statements(&database_url).await;
+        resolve_postgres_tuning_statements(database.address()).await;
 
     let ResourceBootstrap {
         context,
@@ -1334,10 +1344,10 @@ where
         keeper,
     } = wire_app_resources(
         Arc::clone(&config),
-        settings,
-        &database_url,
+        Arc::clone(&started.settings),
+        database.address(),
         tuning_statements,
-        tmdb_provider,
+        Arc::clone(&started.tmdb_provider),
         #[cfg(feature = "demo")]
         demo_coordinator.clone(),
     )
@@ -1369,7 +1379,7 @@ where
     // Guard: when HTTPS is enforced in non-dev and TLS terminates at a reverse proxy,
     // TRUST_PROXY_HEADERS must be enabled to correctly detect client protocol.
     // Fail fast with actionable guidance to avoid silent insecure posture.
-    let tls = resolve_tls_paths(&args, &config.settings);
+    let tls = resolve_tls_paths(args, &config.settings);
     if config.security.enforce_https
         && !config.dev_mode
         && !tls.terminates_here()
@@ -1386,12 +1396,6 @@ where
     let direct_listener =
         ferrex_server::infra::direct_connect::start(&state).await?;
     let shutdown = context.shutdown_token();
-    // It ends last, so that nothing the others say is missing.
-    let log_ends = tokio_util::sync::CancellationToken::new();
-    let log = tokio::spawn(ferrex_server::infra::log::keep::write(
-        state.settings_store().home().to_path_buf(),
-        log_ends.clone(),
-    ));
     if let Some(keeper) = keeper {
         tokio::spawn(keeper.run(shutdown.child_token()));
     }
@@ -1439,13 +1443,19 @@ where
         remote.shutdown();
     });
     let signal_token = shutdown.clone();
+    let database_ends = database.end();
     let signal_task = tokio::spawn(async move {
-        shutdown_signal().await;
-        info!(phase = "signal", "server shutdown requested");
+        tokio::select! {
+            () = asked.cancelled() => {
+                info!(phase = "signal", "server shutdown requested");
+            }
+            // Nobody can use a server without its database.
+            () = database_ends => {}
+        }
         signal_token.cancel();
     });
     let ServerSetup { router, mode } =
-        build_server_setup(state, Arc::clone(&config), &args).await?;
+        build_server_setup(state, Arc::clone(&config), args).await?;
     let result: anyhow::Result<()> = async {
         let handle = axum_server::Handle::new();
         let make_service =
@@ -1510,9 +1520,25 @@ where
     );
     signal_task.abort();
     let _ = signal_task.await;
-    log_ends.cancel();
-    let _ = log.await;
+    if database.is_own() {
+        // It sends away whoever does not let go of a connection.
+        let postgres = context.postgres();
+        let close = postgres.pool().close();
+        let _ = tokio::time::timeout(Duration::from_millis(500), close).await;
+    }
     result
+}
+
+/// Listens for the wish to stop from the first moment. The system does not
+/// end the first process of a container unless it listens.
+fn asked_to_stop() -> CancellationToken {
+    let asked = CancellationToken::new();
+    let token = asked.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        token.cancel();
+    });
+    asked
 }
 
 async fn shutdown_signal() {

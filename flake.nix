@@ -1242,6 +1242,11 @@
           libclangPlayer = pkgsPlayer.llvmPackages.libclang;
           postgresqlWithPgUuidv7 = pkgs.postgresql.withPackages (ps: [ ps.pg_uuidv7 ]);
           postgresqlWithPgUuidv7Player = pkgsPlayer.postgresql.withPackages (ps: [ ps.pg_uuidv7 ]);
+          # A server from `cargo run` brings its own database, as the packages do. These programs
+          # are ordinary ones without an extension, so its tests need no more than people have.
+          ownPostgres = ''
+            export FERREX_POSTGRES_BIN="${pkgs.postgresql_17}/bin"
+          '';
           playerMpv = (import ./nix/prototypes/mpv-vulkan-render {
             inherit pkgs pkgsPlayer;
           }).mpv;
@@ -1291,6 +1296,8 @@
 
               # Helps crates like ffmpeg-sys-next when building outside Nix's build sandbox.
               export PKG_CONFIG_PATH="${ffmpegPkg.dev}/lib/pkgconfig:${ffmpegPkg.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
+
+              ${ownPostgres}
             '';
           };
 
@@ -1343,6 +1350,8 @@
               export LD_LIBRARY_PATH="${playerRuntime.gpuLibraryPath}:''${LD_LIBRARY_PATH:-}"
 
               ${playerRuntime.gpuEnvironment}
+
+              ${ownPostgres}
 
               echo "libmpv: $(pkg-config --modversion mpv)"
             '';

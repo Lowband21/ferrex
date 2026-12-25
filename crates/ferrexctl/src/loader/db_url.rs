@@ -4,16 +4,6 @@ use url::Url;
 
 use crate::{Config, ConfigLoadError, models::sources::EnvConfig};
 
-/// Source of an effective PostgreSQL connection URL.
-#[derive(Debug, Clone, Copy)]
-pub enum DatabaseUrlSource {
-    /// URL came directly from the composed configuration (e.g. `DATABASE_URL`).
-    Config,
-    /// URL was derived from environment fallbacks such as `PGDATABASE` /
-    /// `DATABASE_NAME` when no explicit URL was provided.
-    Env,
-}
-
 /// The address made of `DATABASE_HOST` and its companions, for container
 /// setups that keep the password in a file of its own.
 pub(crate) fn database_url_from_parts(
@@ -102,15 +92,13 @@ fn read_secret_file(path: &Path) -> Result<Option<String>, ConfigLoadError> {
     }
 }
 
-/// Resolve the effective PostgreSQL connection URL and the source used.
+/// Resolve the effective PostgreSQL connection URL.
 ///
 /// This first prefers `config.database.primary_url` as produced by
 /// [`super::ConfigLoader`]. When that is absent or empty, it falls back to
 /// environment-only configuration by checking `PGDATABASE` and then
 /// `DATABASE_NAME`, returning a simple `postgresql:///<db>` URL when set.
-pub fn resolve_effective_database_url_with_source(
-    config: &Config,
-) -> Option<(String, DatabaseUrlSource)> {
+pub fn resolve_effective_database_url(config: &Config) -> Option<String> {
     if let Some(url) = config
         .database
         .primary_url
@@ -118,7 +106,7 @@ pub fn resolve_effective_database_url_with_source(
         .map(str::trim)
         .filter(|u| !u.is_empty())
     {
-        return Some((url.to_owned(), DatabaseUrlSource::Config));
+        return Some(url.to_owned());
     }
 
     let database = std::env::var("PGDATABASE")
@@ -131,12 +119,7 @@ pub fn resolve_effective_database_url_with_source(
         return None;
     }
 
-    Some((format!("postgresql:///{database}"), DatabaseUrlSource::Env))
-}
-
-/// Resolve the effective PostgreSQL connection URL, ignoring the source.
-pub fn resolve_effective_database_url(config: &Config) -> Option<String> {
-    resolve_effective_database_url_with_source(config).map(|(url, _)| url)
+    Some(format!("postgresql:///{database}"))
 }
 
 const UNREADABLE: &str = "an address that cannot be read";

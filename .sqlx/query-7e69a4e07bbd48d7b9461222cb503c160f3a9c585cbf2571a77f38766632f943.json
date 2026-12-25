@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE ROLE ferrex LOGIN",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7e69a4e07bbd48d7b9461222cb503c160f3a9c585cbf2571a77f38766632f943"
+}
