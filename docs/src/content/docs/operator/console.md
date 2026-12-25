@@ -25,9 +25,10 @@ On a phone the browser version fits too. Rarely used pages are easier on a large
 | Playback, Metadata, Network | The settings of each area, and for Playback also the hardware and how your library plays on each device. |
 | People | Accounts, what they may do and see, and their devices with the address they signed in from. |
 | Backups | When they are made, what is in them, and the way back. See [Backups](/operator/backups/). |
+| Connections | Programs that bring films and series, places that messages go to, and keys for other programs. See [Other programs](/operator/connections/). |
 | All settings | Every setting, by section. |
 
-Press `Ctrl K` and type a word to find a setting or a page. The lines between two panes can be dragged, and a double-click puts them back. Each device remembers its own.
+Press `Ctrl K` and type a word to find a setting, a page, or something by its name. The lines between two panes can be dragged, and a double-click puts them back. Each device remembers its own.
 
 ## A new server
 

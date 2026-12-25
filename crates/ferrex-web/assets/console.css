@@ -702,12 +702,30 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .decision > div { display: grid; align-content: center; }
 .decision .action:not(.lead) { background: none; }
 
+/* Connections */
+
+.connection-file { padding: 16px var(--rest) 16px var(--edge); border-top: 1px solid var(--seam); overflow-wrap: anywhere; }
+.connection-ways .segments { display: flex; }
+.connection-ways .segments button { flex: 1 1 auto; padding: 0 6px; text-align: center; }
+.connection-blank p, .connection-folder p { font-size: 13px; margin-top: 4px; }
+.connection-offer { margin-top: 8px; }
+.connection-once { margin-top: 12px; color: var(--soft); }
+.connection-folder { padding: 12px 0; border-top: 1px solid var(--seam); }
+.connection-folder .head { min-height: 36px; display: flex; align-items: center; gap: 12px; }
+.connection-folder .head > .sign { color: var(--dim); }
+.connection-folder .head b { flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.form .connection-answer { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 14px; }
+.connection-sent { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px var(--edge); border-top: 1px solid var(--seam); color: var(--soft); }
+.connection-answer .sign, .connection-sent .sign { color: var(--live); }
+
 /* Activity */
 
 .tabs { height: 44px; flex: none; display: flex; background: var(--track); border-bottom: 1px solid var(--seam-strong); }
 .tabs button { padding: 0 var(--edge); color: var(--soft); border-right: 1px solid var(--seam-strong); }
 .tabs button:hover { background: var(--hover); }
 .tabs button.on { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px var(--live); }
+.tabs button.warn { color: var(--attention); }
+.tabs .sign { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; }
 .filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px var(--rest) 12px var(--edge); border-bottom: 1px solid var(--seam); }
 .filters .choice { width: 180px; }
 .filters .holder { min-width: 180px; }

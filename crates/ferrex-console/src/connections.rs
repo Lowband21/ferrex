@@ -1,5 +1,10 @@
 //! Other programs that work with the server.
 
+pub mod draft;
+pub mod shown;
+
+pub use shown::Part;
+
 use crate::libraries::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

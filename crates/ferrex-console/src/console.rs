@@ -10,6 +10,7 @@ use crate::{
     backup::{self, Backups},
     changes::ChangesDesk,
     clock::Clock,
+    connections::{self, Connections, Parted},
     day::{self, Day},
     health::{self, Health},
     jobs::{self, Jobs},
@@ -75,6 +76,8 @@ pub struct Console {
     pub libraries: Option<Libraries>,
     /// Files whose match is missing or doubtful.
     pub review: ReviewDesk,
+    /// Everything that is connected.
+    pub connections: Option<Connections>,
     /// What the server did in the last 24 hours.
     pub day: Option<Day>,
     /// All backups.
@@ -96,6 +99,7 @@ enum Feed {
     Jobs,
     People,
     Libraries,
+    Connections,
     Day,
 }
 
@@ -117,7 +121,7 @@ const PATIENCE: i64 = 30_000;
 const TELL_AFTER: u32 = 2;
 
 impl Feed {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Health,
         Self::Machine,
         Self::Activity,
@@ -128,6 +132,7 @@ impl Feed {
         Self::Jobs,
         Self::People,
         Self::Libraries,
+        Self::Connections,
         Self::Day,
     ];
 
@@ -147,6 +152,7 @@ impl Feed {
             Self::Jobs => Ask::Jobs,
             Self::People => Ask::People,
             Self::Libraries => Ask::Libraries,
+            Self::Connections => Ask::Connections,
             Self::Day => Ask::Day,
         }
     }
@@ -164,6 +170,7 @@ impl Feed {
             Self::Jobs => jobs::JOBS,
             Self::People => people::PEOPLE,
             Self::Libraries => libraries::LIBRARIES,
+            Self::Connections => connections::CONNECTIONS,
             Self::Day => day::DAY,
         }
     }
@@ -290,6 +297,9 @@ impl Console {
                     30_000
                 }
             }
+            Feed::Connections if page == Page::Connections => 5_000,
+            Feed::Connections if self.searching => 60_000,
+            Feed::Connections => return None,
             Feed::Day if page == Page::Overview => 60_000,
             Feed::Day => return None,
             Feed::Jobs if page == Page::Jobs => 2_000,
@@ -348,9 +358,13 @@ impl Console {
             Ask::Backups => put(&mut self.backups, answer),
             Ask::People => put(&mut self.people, answer),
             Ask::Libraries => put(&mut self.libraries, answer),
+            Ask::Connections => put(&mut self.connections, answer),
             Ask::Day => put(&mut self.day, answer),
             // Whoever draws the form hears of it, not the console.
-            Ask::Form(_) | Ask::Folders(_) => None,
+            Ask::Form(_)
+            | Ask::Folders(_)
+            | Ask::Connection(_)
+            | Ask::Trial(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Review(number, about) => {
@@ -467,6 +481,7 @@ impl Console {
             Page::Jobs => Feed::Jobs,
             Page::People => Feed::People,
             Page::Libraries => Feed::Libraries,
+            Page::Connections => Feed::Connections,
             _ => Feed::Settings,
         };
         let denied = self.feeds.get(&feed).is_some_and(|timing| timing.denied);
@@ -591,6 +606,11 @@ impl Console {
 
     fn ended(&mut self, number: u32, answer: Answer) {
         let deed = self.deeds.remove(&number);
+        // A program that could not be told leaves something to do by hand.
+        let parted = read::<Parted>(answer.clone()).ok();
+        if let Some(left) = parted.and_then(|parted| parted.left) {
+            return self.say(format!("{left}."), true);
+        }
         match (done(answer), deed.and_then(|deed| deed.said)) {
             (Ok(()), Some(said)) => self.say(said, false),
             (Ok(()), None) => {}

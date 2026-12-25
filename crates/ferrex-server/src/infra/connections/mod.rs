@@ -17,7 +17,11 @@ use crate::infra::{
 };
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
-use ferrex_console::{capital, connections::LONGEST_NAME, health::Weight};
+use ferrex_console::{
+    capital,
+    connections::{LONGEST_NAME, Part},
+    health::{Remedy, Weight},
+};
 use ferrex_settings::Problem;
 use file::Contents;
 use keys::{LETTERS, Use};
@@ -330,7 +334,7 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
                 "{}. The server goes on with what it had.",
                 capital(&problem.message)
             ),
-            remedy: None,
+            remedy: Some(Remedy::OpenConnections { one: None }),
             unnamed: None,
         })
         .collect();
@@ -338,6 +342,13 @@ pub(crate) async fn needs(state: &AppState) -> Vec<Found> {
     found.extend(notify::post::needs(state.connections()));
     found.extend(programs::needs(state.connections()));
     found
+}
+
+/// Leads to a connection in the console.
+fn opens(part: Part, id: &str) -> Option<Remedy> {
+    Some(Remedy::OpenConnections {
+        one: Some((part, id.to_owned())),
+    })
 }
 
 /// Whether people would take two names for the same.

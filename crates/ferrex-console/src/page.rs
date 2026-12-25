@@ -1,7 +1,8 @@
 //! The pages of the console and how they are arranged.
 
 use crate::{
-    backup, day, health, jobs, libraries, log, machine, people, review, viewing,
+    backup, connections, day, health, jobs, libraries, log, machine, people,
+    review, viewing,
 };
 use ferrex_api_types::api::routes::v1::admin::{CHANGES, playback::ACTIVITY};
 use ferrex_settings::wire::SETTINGS;
@@ -58,6 +59,12 @@ pub enum Tab {
     Libraries,
     /// How folders are looked after.
     Scanning,
+    /// Programs that bring films and series.
+    Programs,
+    /// Where messages go.
+    Messages,
+    /// Keys that other programs use here.
+    Keys,
 }
 
 impl Tab {
@@ -72,6 +79,9 @@ impl Tab {
             Self::Changes => "Changes",
             Self::Libraries => "Libraries",
             Self::Scanning => "Folders and scanning",
+            Self::Programs => "Programs",
+            Self::Messages => "Messages",
+            Self::Keys => "Keys",
         }
     }
 
@@ -85,6 +95,9 @@ impl Tab {
             Self::Rules | Self::Scanning => SETTINGS,
             Self::Changes => CHANGES,
             Self::Libraries => libraries::LIBRARIES,
+            Self::Programs | Self::Messages | Self::Keys => {
+                connections::CONNECTIONS
+            }
         }
     }
 }
@@ -208,12 +221,11 @@ impl Page {
             Self::Review => &[review::REVIEW],
             Self::People => &[people::PEOPLE, SETTINGS, CHANGES],
             Self::Backups => &[backup::BACKUPS],
+            Self::Connections => &[connections::CONNECTIONS],
             Self::Playback
             | Self::Metadata
             | Self::Network
             | Self::AllSettings => &[SETTINGS],
-            // There is nothing on it yet, so it opens for nobody.
-            Self::Connections => &[],
         }
     }
 
@@ -223,6 +235,7 @@ impl Page {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
             Self::Libraries => &[Tab::Libraries, Tab::Scanning],
             Self::People => &[Tab::Accounts, Tab::Rules, Tab::Changes],
+            Self::Connections => &[Tab::Programs, Tab::Messages, Tab::Keys],
             _ => &[],
         }
     }

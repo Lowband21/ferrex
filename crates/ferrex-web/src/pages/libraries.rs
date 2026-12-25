@@ -406,7 +406,7 @@ fn choose_in(bench: Bench, draft: &Draft, place: &Place) -> Element {
 }
 
 /// A name and what it means, with a switch at its end.
-fn turned(
+pub(super) fn turned(
     name: &str,
     help: &str,
     on: bool,

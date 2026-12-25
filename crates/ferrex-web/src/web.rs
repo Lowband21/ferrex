@@ -240,21 +240,22 @@ pub async fn bring(path: &str, file: &File) -> Answer {
     with_sign_in(once).await
 }
 
-/// Puts text on the clipboard.
-pub async fn copy(text: &str) {
+/// Puts text on the clipboard. Returns whether the browser did it.
+pub async fn copy(text: &str) -> bool {
     let Some(window) = web_sys::window() else {
-        return;
+        return false;
     };
     // Over plain HTTP a browser has no clipboard for pages, but still knows
     // the older way.
     if window.is_secure_context() {
         let written = window.navigator().clipboard().write_text(text);
         if JsFuture::from(written).await.is_ok() {
-            return;
+            return true;
         }
     }
-    let older = || -> Option<()> {
+    let older = || -> Option<bool> {
         let document = window.document()?;
+        let holder = document.active_element();
         let field = document.create_element("textarea").ok()?;
         let field: HtmlTextAreaElement = field.dyn_into().ok()?;
         field.set_value(text);
@@ -263,11 +264,40 @@ pub async fn copy(text: &str) {
         field.select();
         let command = js_sys::Reflect::get(&document, &"execCommand".into());
         let command: js_sys::Function = command.ok()?.dyn_into().ok()?;
-        let _ = command.call1(&document, &"copy".into());
+        let copied = command.call1(&document, &"copy".into());
         field.remove();
+        // The field took the keyboard from whoever pressed the button.
+        let holder = holder.and_then(|one| one.dyn_into::<HtmlElement>().ok());
+        if let Some(holder) = holder {
+            let _ = holder.focus();
+        }
+        copied.ok()?.as_bool()
+    };
+    older().unwrap_or(false)
+}
+
+/// Brings the open page into view in the menu, and the pages beside it. On a
+/// phone the menu is a row, and longer than the screen.
+pub fn show_open_page() {
+    let show = || -> Option<()> {
+        let document = web_sys::window()?.document()?;
+        let open = document.query_selector(".rail [aria-current]").ok()??;
+        let menu = open.closest(".rail").ok()??;
+        let one = open.get_bounding_client_rect();
+        let all = menu.get_bounding_client_rect();
+        // How far to scroll, which is less than 0 for what lies before.
+        let by = |start: f64, size: f64, first: f64, room: f64| {
+            let before = (start - size - first).min(0.0);
+            let after = (start + 2.0 * size - first - room).max(0.0);
+            before + after
+        };
+        menu.scroll_by_with_x_and_y(
+            by(one.left(), one.width(), all.left(), all.width()),
+            by(one.top(), one.height(), all.top(), all.height()),
+        );
         Some(())
     };
-    older();
+    show();
 }
 
 /// Ctrl K leads to the search from everywhere on the page. A browser would

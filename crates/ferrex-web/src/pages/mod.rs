@@ -4,6 +4,7 @@
 mod activity;
 mod backups;
 mod changes;
+mod connections;
 mod found;
 mod jobs;
 mod libraries;
@@ -131,15 +132,17 @@ fn with_tabs(page: Page, bench: Bench) -> Parts {
         return parts;
     }
     let tabs = tabs.into_iter().map(|tab| {
-        let on = tab == desk.tab;
+        let (on, warns) = (tab == desk.tab, desk.warns(tab));
         rsx! {
             button {
                 key: "{tab.title()}",
                 r#type: "button",
                 role: "tab",
                 class: if on { "on" },
+                class: if warns { "warn" },
                 "aria-selected": "{on}",
                 onclick: move |_| bench.act(Message::Tab(tab)),
+                if warns { {crate::controls::sign("triangle-alert")} }
                 "{tab.title()}"
             }
         }
@@ -159,6 +162,7 @@ fn of(page: Page, bench: Bench) -> Parts {
         Page::Log => log::view(bench),
         Page::Playback => playback::view(bench),
         Page::Backups => backups::view(bench),
+        Page::Connections => connections::view(bench),
         Page::People if bench.desk.read().tab == Tab::Accounts => {
             people::view(bench)
         }

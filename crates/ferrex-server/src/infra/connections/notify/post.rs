@@ -6,11 +6,15 @@
 
 use super::{Message, Target, send};
 use crate::infra::{
-    connections::{Connections, Seen, reach::Failure},
+    connections::{Connections, Seen, opens, reach::Failure},
     needs::Found,
 };
 use chrono::{DateTime, TimeDelta, Utc};
-use ferrex_console::{clock::many, connections::Wish, health::Weight};
+use ferrex_console::{
+    clock::many,
+    connections::{Part, Wish},
+    health::Weight,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::{task::JoinSet, time::MissedTickBehavior};
@@ -276,7 +280,7 @@ pub(crate) fn needs(all: &Connections) -> Vec<Found> {
             weight: Weight::Attention,
             title: format!("Messages to {} do not arrive", target.name),
             detail: format!("{}. {waiting}", trouble.why),
-            remedy: None,
+            remedy: opens(Part::Target, id),
             unnamed: None,
         })
     });

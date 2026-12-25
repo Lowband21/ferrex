@@ -6,6 +6,7 @@ use crate::window::Window;
 use ferrex_console::{
     console::Console,
     desk::{Message, Subject},
+    health::Need,
     page::Page,
     settings::{Mark, say, step},
 };
@@ -88,14 +89,23 @@ pub(super) fn needed<'a>(
     desk: &'a Window,
     kit: &Kit,
 ) -> impl Iterator<Item = Element<'a, Message>> {
-    let (kit, clock) = (*kit, *desk.console.clock());
-    desk.needs_on(desk.page()).map(move |need| {
-        let row = attention(&kit, need.title.as_str(), need.said(&clock));
-        match super::overview::remedy(desk, &kit, need) {
-            Some(remedy) => row.action(remedy).into(),
-            None => row.into(),
-        }
-    })
+    let kit = *kit;
+    desk.needs_on(desk.page())
+        .map(move |need| attended(desk, &kit, need))
+}
+
+/// Something that needs somebody, with what can be done about it.
+pub(super) fn attended<'a>(
+    desk: &'a Window,
+    kit: &Kit,
+    need: &'a Need,
+) -> Element<'a, Message> {
+    let said = need.said(desk.console.clock());
+    let row = attention(kit, need.title.as_str(), said);
+    match super::overview::remedy(desk, kit, need) {
+        Some(remedy) => row.action(remedy).into(),
+        None => row.into(),
+    }
 }
 
 /// The rows of some sections, with the bar for what is not applied and the

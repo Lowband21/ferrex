@@ -20,6 +20,7 @@ pub fn view(bench: Bench) -> Parts {
                 Find::Library(_, _, Kind::Films) => "film",
                 Find::Library(_, _, Kind::Series) => "tv",
                 Find::Person(..) => "user",
+                Find::Connection(..) => "plug",
                 Find::Watched(_) => "history",
                 Find::Lines(_) => "text",
             })

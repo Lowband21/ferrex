@@ -20,7 +20,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use ferrex_console::{
-    connections::{May, NewKey, WantedKey},
+    connections::{May, NewKey, Part, WantedKey},
     health::Weight,
 };
 use rand::Rng;
@@ -151,7 +151,7 @@ pub(super) async fn needs(state: &AppState) -> Vec<Found> {
             detail: format!(
                 "{why}. Make a new key for the program and revoke this one."
             ),
-            remedy: None,
+            remedy: super::opens(Part::Key, id),
             unnamed: None,
         })
     });

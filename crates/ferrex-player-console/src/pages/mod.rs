@@ -3,6 +3,7 @@
 mod activity;
 mod backups;
 mod changes;
+mod connections;
 mod found;
 mod jobs;
 mod libraries;
@@ -117,9 +118,13 @@ fn with_tabs<'a>(
         return parts;
     }
     let tabs = tabs.into_iter().map(|tab| {
-        cell(kit, tab.title())
+        let cell = cell(kit, tab.title())
             .selected(desk.tab == tab)
-            .on_press(Message::Tab(tab))
+            .on_press(Message::Tab(tab));
+        match desk.warns(tab) {
+            true => cell.icon(Icon::TriangleAlert).ink(Ink::Attention),
+            false => cell,
+        }
     });
     let main = panel(column![self::tabs(kit, tabs), parts.main]).into();
     Parts { main, ..parts }
@@ -132,6 +137,7 @@ fn of<'a>(page: Page, desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
         Page::Log => log::view(desk, kit),
         Page::Playback => playback::view(desk, kit),
         Page::Backups => backups::view(desk, kit),
+        Page::Connections => connections::view(desk, kit),
         Page::People if desk.tab == Tab::Accounts => people::view(desk, kit),
         Page::People if desk.tab == Tab::Changes => changes::view(desk, kit),
         Page::Libraries if desk.tab == Tab::Libraries => {

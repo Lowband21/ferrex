@@ -6,7 +6,9 @@
 
 use crate::{
     ask::Method::{self, Delete, Get, Post, Put},
-    backup, connections, day,
+    backup,
+    connections::{self, Part},
+    day,
     desk::{Desk, Message, Subject},
     health::{self, Remedy},
     jobs, libraries, log, machine,
@@ -388,7 +390,22 @@ impl Desk {
                     _ => (Post, libraries::LIBRARIES),
                 }
             }
+            Message::FillLibrary(..) => (Post, libraries::LIBRARIES),
             Message::LookInto(_) => (Get, libraries::FOLDERS),
+            Message::Connect(part) => part.saved_at(false),
+            Message::Reconnect(part, _) => part.saved_at(true),
+            Message::Renew(_) => Part::Program.saved_at(true),
+            Message::EditConnection(_) | Message::SaveConnection => {
+                match &self.connection {
+                    Some(draft) => draft.part.saved_at(draft.id.is_some()),
+                    None => return false,
+                }
+            }
+            Message::TryDraft => {
+                let draft = self.connection.as_ref();
+                return draft.is_some_and(|one| self.may_try(one.part, false));
+            }
+            Message::Try(part, _) => return self.may_try(*part, true),
             Message::Scan(..) | Message::ScanAll => (Post, libraries::SCAN),
             Message::Person(_)
             | Message::Title(_)
@@ -438,7 +455,7 @@ impl Desk {
             Remedy::OpenPlayback => access.opens(Page::Playback),
             Remedy::OpenJobs => access.opens(Page::Jobs),
             Remedy::OpenReview => access.opens(Page::Review),
-            Remedy::OpenConnections => access.opens(Page::Connections),
+            Remedy::OpenConnections { .. } => access.opens(Page::Connections),
             Remedy::LookAgain => access.allows(Post, health::LOOK_AGAIN),
             Remedy::Unknown => false,
         }
@@ -455,6 +472,7 @@ impl Desk {
             Question::ResetLibrary { .. } => (Post, libraries::RESET),
             Question::StartFromNothing => (Post, backup::START_FROM_NOTHING),
             Question::RemoveBackup { .. } => (Delete, backup::BACKUP),
+            Question::Disconnect { part, .. } => (Delete, part.ended_at()),
         };
         let theirs = match question {
             // Nobody should lock themselves out by a slip.
@@ -466,6 +484,13 @@ impl Desk {
             _ => true,
         };
         theirs && self.console.access.allows(method, route)
+    }
+
+    /// Whether they may find out if a connection works, before it is saved or
+    /// once it `is_there`.
+    fn may_try(&self, part: Part, is_there: bool) -> bool {
+        let route = part.tried_at(is_there);
+        route.is_some_and(|route| self.console.access.allows(Post, route))
     }
 
     /// Whether they may add an account, or change the one with this id.
@@ -583,6 +608,7 @@ impl Subject {
             Self::Account(_) => people::PEOPLE,
             Self::Library(_) => libraries::LIBRARIES,
             Self::Change(_) => admin::CHANGES,
+            Self::Connection(..) => connections::CONNECTIONS,
         }
     }
 }
@@ -593,8 +619,9 @@ mod tests {
     use crate::{
         changes::Area,
         clock::Clock,
+        connections::draft::{Blank, Edit as Fill, Way},
         desk::{Download, Effect, Place},
-        libraries::{Edit as Change, Order},
+        libraries::{Edit as Change, Kind, Order},
         log::Level,
         review::{Group, Verdict},
         sample,
@@ -697,6 +724,9 @@ mod tests {
         let folder = || "/mnt/media/Films".to_owned();
         let library = Uuid::from_u128(21);
         let words = || "dune".to_owned();
+        let known = sample::connections();
+        let finder = || known.programs[0].id.clone();
+        let phone = || known.targets[0].id.clone();
         for subject in [
             Subject::Setting(every()),
             Subject::Stream(sample::key(1)),
@@ -707,6 +737,7 @@ mod tests {
             Subject::Account(BEN),
             Subject::Library(library),
             Subject::Change(ANNA),
+            Subject::Connection(Part::Program, finder()),
         ] {
             all.push(Message::Look(subject));
         }
@@ -719,7 +750,10 @@ mod tests {
             Remedy::OpenPlayback,
             Remedy::OpenJobs,
             Remedy::OpenReview,
-            Remedy::OpenConnections,
+            Remedy::OpenConnections { one: None },
+            Remedy::OpenConnections {
+                one: Some((Part::Target, phone())),
+            },
             Remedy::LookAgain,
         ] {
             all.push(Message::Remedy(remedy));
@@ -749,6 +783,34 @@ mod tests {
             Message::WriteLibrary(Some(library)),
             Message::LookInto(None),
             Message::SaveLibrary,
+            Message::FillLibrary(Kind::Films, folder()),
+            Message::Open(Page::Connections),
+            Message::Connect(Part::Program),
+            Message::EditConnection(Fill::Text(Blank::Address, words())),
+            Message::EditConnection(Fill::Text(Blank::Key, words())),
+            Message::TryDraft,
+            Message::SaveConnection,
+            Message::Connect(Part::Program),
+            Message::EditConnection(Fill::Way(Way::Hand)),
+            Message::EditConnection(Fill::Text(Blank::Name, words())),
+            Message::SaveConnection,
+            Message::Close,
+            Message::Connect(Part::Target),
+            Message::EditConnection(Fill::Text(Blank::Address, words())),
+            Message::TryDraft,
+            Message::SaveConnection,
+            Message::Connect(Part::Key),
+            Message::EditConnection(Fill::Text(Blank::Name, words())),
+            Message::SaveConnection,
+            Message::Close,
+            Message::Reconnect(Part::Program, finder()),
+            Message::SaveConnection,
+            Message::Try(Part::Program, finder()),
+            Message::Reconnect(Part::Target, phone()),
+            Message::SaveConnection,
+            Message::Try(Part::Target, phone()),
+            Message::Renew(known.programs[2].id.clone()),
+            Message::SaveConnection,
             Message::Scan(library, Order::Start),
             Message::ScanAll,
             Message::Person(Some("Ben".into())),
@@ -826,6 +888,14 @@ mod tests {
                 made: made(),
             },
         ] {
+            all.extend([Message::Ask(question), Message::Yes]);
+        }
+        for part in Part::ALL {
+            let question = Question::Disconnect {
+                part,
+                id: words(),
+                name: name(),
+            };
             all.extend([Message::Ask(question), Message::Yes]);
         }
         all

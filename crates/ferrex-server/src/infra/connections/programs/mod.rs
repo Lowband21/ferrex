@@ -34,7 +34,7 @@ use axum::body::Bytes;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::{
     connections::{
-        self as shared, EVENTS, Folder, Heard, Sight, WantedProgram,
+        self as shared, EVENTS, Folder, Heard, Part, Sight, WantedProgram,
     },
     health::Weight,
     libraries::Kind,
@@ -565,7 +565,7 @@ pub(super) fn needs(all: &Connections) -> Vec<Found> {
             weight: Weight::Attention,
             title,
             detail,
-            remedy: None,
+            remedy: super::opens(Part::Program, id),
             unnamed: None,
         })
     });

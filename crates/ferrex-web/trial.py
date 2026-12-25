@@ -34,6 +34,7 @@ KINDS = {
 # Friday, 25 December 2026, 19:58 in a place one hour ahead of UTC.
 NOW = 1_798_225_080_000
 OURS = "x-ferrex-console"
+CONNECTIONS = "/api/v1/admin/connections"
 # What looks as if it could be pressed, but takes no keyboard. The cells of a table and the
 # row of a library only repeat a button.
 OUT_OF_REACH = """() => {
@@ -65,6 +66,7 @@ FIRST = """() => {
 OF_THE_TEST = "Refused to apply a stylesheet because its hash"
 # What a new server writes into its log.
 CODE = "K7QM-R2XD"
+RENEW = "/api/v1/auth/browser/refresh"
 
 
 class Server(ThreadingHTTPServer):
@@ -80,13 +82,23 @@ class Server(ThreadingHTTPServer):
 
     def start(self, new=False):
         """Everything is as it is in the samples, or as in an empty folder."""
+        self.changes.clear()
         # Without an account, and without a library or a setting.
         self.new = self.empty = new
         self.signed_in = not new
+        # Whether the sign-in has run out, and what comes of going on with it.
+        self.expired, self.renews = False, 200
         # The settings that somebody changed.
         self.set = {}
+        # The programs that are connected, and those that have told nothing yet.
+        self.programs, self.quiet = {"Series finder"}, set()
         # What the account may do, if it is not everything.
         self.rights = None
+
+    def sample(self, path):
+        """What an answer from there says, if there is one."""
+        file = self.samples / path.strip("/") / "answer.json"
+        return json.loads(file.read_bytes())["data"] if file.is_file() else None
 
     @property
     def url(self):
@@ -125,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, file.read_bytes(), "image/jpeg")
         if path == "/api/v1/setup/status":
             return self.tell({"needs_setup": self.server.new})
-        if not self.server.signed_in:
+        if not self.server.signed_in or self.server.expired:
             return self.answer(401)
         parts = path.strip("/").split("/")
         found = list(self.server.samples.glob("/".join(parts) + "/answer.json"))
@@ -140,6 +152,8 @@ class Handler(BaseHTTPRequestHandler):
             first_answer(path, answer["data"])
         if path == "/api/v1/admin/settings":
             apply(answer["data"], self.server.set)
+        if path == CONNECTIONS:
+            connected(answer["data"], self.server)
         if path == "/api/v1/auth/browser/session" and self.server.rights:
             access = {"everything": False, "rights": self.server.rights}
             answer["data"]["access"] = access
@@ -156,8 +170,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, backups.read_bytes())
         body = json.loads(body or b"null")
         self.server.changes.append((self.command, path, body))
-        if path == "/api/v1/auth/browser/refresh":
-            return self.answer(401)
+        if path == RENEW:
+            status = self.server.renews if self.server.signed_in else 401
+            self.server.expired &= status != 200
+            return self.answer(status)
+        if path == "/api/v1/auth/browser/session":
+            if self.server.expired:
+                return self.answer(401)
+            self.server.signed_in = False
+            return self.answer(204)
         if path == "/api/v1/setup/claim/start":
             return self.tell({"claim_code": "AB12CD"})
         if path == "/api/v1/setup/claim/confirm":
@@ -176,6 +197,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(401, json.dumps(wrong).encode())
             person = self.server.samples / "api/v1/auth/browser/session/answer.json"
             return self.answer(200, person.read_bytes())
+        if path.startswith(CONNECTIONS):
+            return self.tell(self.connections(path, body))
         if path == "/api/v1/admin/settings":
             self.server.set |= {one["key"]: one["value"] for one in body["changes"]}
             return self.do_GET()
@@ -186,6 +209,23 @@ class Handler(BaseHTTPRequestHandler):
         self.tell(None)
 
     do_POST = do_PUT = do_DELETE = change
+
+    def connections(self, path, body):
+        """What comes of a change to the connections. A look at a program and a new key have
+        answers of their own. All others tell what is connected."""
+        server, programs = self.server, f"{CONNECTIONS}/programs"
+        is_new = path == programs
+        if not is_new and not (self.command == "PUT" and path.startswith(programs)):
+            return server.sample(path) or connected(server.sample(CONNECTIONS), server)
+        server.programs.add(body["name"])
+        if is_new and not body["address"]:
+            server.quiet.add(body["name"])
+        answer = server.sample(programs)
+        connected(answer["connections"], server)
+        # Only whoever has to enter an address by hand gets one.
+        if body["address"] or not (is_new or body["renew"]):
+            answer["enter"] = None
+        return answer
 
 
 def settings(data):
@@ -201,6 +241,16 @@ def apply(data, wanted):
         if one["secret"]:
             one["secret"], value = {"present": True, "ends_with": value[-4:]}, None
         one.update(value=value, set=value, origin="set")
+
+
+def connected(data, server):
+    """Leaves out the programs that nobody has connected yet. One that somebody set up by hand
+    is there, but nobody knows anything about it before its first message."""
+    data["programs"] = [one for one in data["programs"] if one["name"] in server.programs]
+    for one in data["programs"]:
+        if one["name"] in server.quiet:
+            one.update(brings=[], folders=[], heard_at=None, heard_of=None)
+    return data
 
 
 def first_answer(path, data):
@@ -254,7 +304,7 @@ def visitor(browser, server, picture, **device):
         context.close()
     # Some requests are refused on purpose, and nobody here has artwork. Everything else is
     # a fault.
-    known = ("401", "403", "404", OF_THE_TEST)
+    known = ("401", "403", "404", "503", OF_THE_TEST)
     faults = [line for line in said if not any(one in line for one in known)]
     assert not faults + server.missing, faults + server.missing
 
@@ -306,6 +356,9 @@ def first_day(page, server, pictures, engine):
     account = next(body for _, path, body in reversed(server.changes) if path == "/api/v1/setup/admin")
     expected = {"username": "anna", "display_name": "Anna", "password": "right"}
     assert account == expected | {"setup_token": CODE, "claim_token": "claimed"}, account
+    # The one of the first attempt could be too old by now.
+    claims = [path for _, path, _ in server.changes].count("/api/v1/setup/claim/start")
+    assert claims == 2, claims
 
     # The way to a setting ends in its field.
     choose(page, "Open setting")
@@ -321,6 +374,134 @@ def first_day(page, server, pictures, engine):
     expect(page.get_by_text("Films is there and is being scanned")).to_be_visible()
     choose(page, "Overview")
     expect(page.get_by_text("Watching now")).to_be_visible()
+
+
+def connect(page, server, keep):
+    """A program, a place for messages and a key, as somebody adds them."""
+    details = page.get_by_label("Details")
+
+    def press(name):
+        details.get_by_role("button", name=name, exact=True).click()
+
+    def keep_all(name):
+        """Also where the details lie over the list, and where they take its place."""
+        keep(name)
+        for size, across, down in [("tablet", 900, 700), ("phone", 390, 844)]:
+            page.set_viewport_size({"width": across, "height": down})
+            keep(f"{size}-{name}")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+    keep("connections")
+    page.get_by_role("button", name="Series finder").click()
+    expect(details.get_by_text("Nobody knows what /lessons is called here")).to_be_visible()
+    keep_all("connections-program")
+
+    # A program is looked at before it can be connected, and nobody needs the pointer for it.
+    choose(page, "Connect one")
+    write(page, "Address", "nas:8080")
+    write(page, "API key", "0123456789abcdef")
+    expect(details.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    page.keyboard.press("Enter")
+    expect(details.get_by_text("Film finder 3.14.2 answers")).to_be_visible()
+    keep_all("connections-found")
+    write(page, "What /movies-4k is called here", "/mnt/media/uhd")
+    expect(details.get_by_text("In no library.")).to_be_visible()
+    choose(page, "Connect")
+    # Its details take the place of the form.
+    expect(details.get_by_role("button", name="Disconnect")).to_be_visible()
+    expect(details.get_by_text("By Ferrex", exact=True)).to_be_visible()
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("POST", f"{CONNECTIONS}/programs"), path
+    folders = {"/movies": "/mnt/media/films", "/movies-4k": "/mnt/media/uhd"}
+    assert (body["key"], body["folders"]) == ("0123456789abcdef", folders), body
+
+    # One that Ferrex cannot set up gets an address, and that can be seen once.
+    choose(page, "Connect one")
+    expect(details.get_by_role("heading", name="It is set up")).to_be_visible()
+    expect(details.get_by_text("a program that has an API key in its settings")).to_be_visible()
+    details.get_by_role("radio", name="By hand").click()
+    expect(details.get_by_text("may call that a webhook")).to_be_visible()
+    expect(details.get_by_label("API key")).to_have_count(0)
+    place = details.get_by_label("It finds Ferrex at")
+    expect(place).to_have_attribute("placeholder", "http://192.168.1.5:3000")
+    expect(details.get_by_text("You see the address once")).to_be_visible()
+    keep_all("connections-name")
+    write(page, "Name", "TV recorder")
+    page.keyboard.press("Enter")
+    expect(details.get_by_text("Nobody can see it again")).to_be_visible()
+    expect(details.get_by_text("curl --data-urlencode")).to_be_visible()
+    # Once alone, and once in the line for a script.
+    secret = page.get_by_text("apikey=")
+    expect(secret).to_have_count(2)
+    keep_all("connections-address")
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("POST", f"{CONNECTIONS}/programs"), path
+    assert (body["name"], body["address"], body["key"]) == ("TV recorder", "", None), body
+    choose(page, "Done")
+    expect(secret).to_have_count(0)
+
+    # Its details say what to do until it tells something, and then what that was.
+    expect(page.get_by_text("Waits for its first message")).to_be_visible()
+    expect(details.get_by_text("None yet. Have it send a test.")).to_be_visible()
+    keep_all("connections-waits")
+    server.quiet.clear()
+    expect(details.get_by_text("Stalker (1979)")).to_be_visible()
+    keep_all("connections-by-hand")
+
+    # Whoever lost the address gets another one.
+    choose(page, "New address")
+    expect(details.get_by_text("The old address stops working at once")).to_be_visible()
+    choose(page, "Make a new address")
+    expect(secret).to_have_count(2)
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("PUT", f"{CONNECTIONS}/programs/tv-recorder-k2fe"), path
+    assert body["renew"], body
+    choose(page, "Done")
+    expect(secret).to_have_count(0)
+
+    # A test says what is missing, and then whether it went well.
+    page.get_by_role("tab", name="Messages").click()
+    keep("connections-messages")
+    page.get_by_role("button", name="Add a place").click()
+    details.get_by_role("radio", name="Discord").click()
+    expect(details.get_by_label("Password or token")).to_have_count(0)
+    press("Send a test")
+    expect(details.get_by_text("Enter the address.")).to_be_visible()
+    webhook = "https://discord.com/api/webhooks/2237/secret"
+    details.get_by_label("Address of the webhook").fill(webhook)
+    press("Send a test")
+    expect(details.get_by_text("See whether it arrives")).to_be_visible()
+    keep_all("connections-place")
+    method, path, body = server.changes[-1]
+    assert (method, path) == ("POST", f"{CONNECTIONS}/notify/try"), path
+    assert (body["target"]["by"], body["target"]["address"]) == ("discord", webhook), body
+    press("Cancel")
+
+    # A key says before it is made that it can be seen once, and afterwards that this is it.
+    page.get_by_role("tab", name="Keys").click()
+    choose(page, "Make a key")
+    expect(details.get_by_text("You see the key once")).to_be_visible()
+    write(page, "Name", "Homepage")
+    page.keyboard.press("Enter")
+    expect(details.get_by_text("Nobody can see it again")).to_be_visible()
+    key = "ferrex_q7m2xk5vtd4hn3wza6bcpf2jre5ysg7u"
+    expect(details.get_by_text(key)).to_be_visible()
+    keep_all("connections-key")
+
+    # At home most people come over plain HTTP, where a page has no clipboard. It copies all
+    # the same, and the keyboard stays on the button.
+    page.evaluate("() => { Object.defineProperty(window, 'isSecureContext', { value: false }); }")
+    choose(page, "Copy")
+    expect(page.get_by_text("Copied", exact=True)).to_be_visible()
+    expect(details.get_by_role("button", name="Copy")).to_be_focused()
+    choose(page, "Done")
+    expect(details).to_have_count(0)
+    choose(page, "Make a key")
+    reach(page, "Name", field=True)
+    page.keyboard.press("Control+v")
+    expect(details.get_by_label("Name")).to_have_value(key)
+    choose(page, "Cancel")
+    expect(details).to_have_count(0)
 
 
 def visit(page, server, pictures, engine):
@@ -388,6 +569,9 @@ def visit(page, server, pictures, engine):
     keep("history")
     page.locator(".table").focus()
     expect(page.locator(".table")).to_be_focused()
+
+    open_page("Connections")
+    connect(page, server, keep)
 
     for name in ["Jobs", "Playback", "Metadata", "Network", "Backups", "People", "All settings"]:
         open_page(name)
@@ -548,6 +732,9 @@ def visit(page, server, pictures, engine):
             keep(f"{name}-{place}")
             fits = page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert fits, f"{place} is wider than a {name}"
+            # The menu does not fit everywhere, but the open page is always in sight there.
+            mark = page.get_by_label("Pages").locator("[aria-current]")
+            expect(mark).to_be_in_viewport(ratio=0.9)
 
     # Whoever is signed out signs in again and is back.
     page.set_viewport_size({"width": 1440, "height": 900})
@@ -581,6 +768,57 @@ def visit(page, server, pictures, engine):
         expect(page.get_by_text("Your account may not see this")).to_have_count(0)
 
 
+def bad_moments(page, server, pictures, engine):
+    """A sign-in runs out while the server starts, and somebody deletes everything."""
+    server.start()
+    page.goto(f"{server.url}#libraries")
+    page.get_by_role("tab", name="Folders and scanning").click()
+    page.get_by_label("Time between checks", exact=True).fill("5")
+    waiting = page.get_by_text("1 change not applied yet")
+    expect(waiting).to_be_visible()
+
+    def wait_until(is_so):
+        for _ in range(PATIENCE // 50):
+            if is_so():
+                return
+            page.wait_for_timeout(50)
+        raise AssertionError("it does not happen")
+
+    server.expired, server.renews = True, 503
+    wait_until(lambda: [path for _, path, _ in server.changes].count(RENEW) > 1)
+    expect(waiting).to_be_visible()
+    server.renews = 200
+    wait_until(lambda: not server.expired)
+    expect(waiting).to_be_visible()
+
+    # Whoever signs out is out, even with a sign-in that has run out.
+    server.expired = True
+    page.get_by_role("button", name="Sign out", exact=True).click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    assert not server.signed_in
+    page.get_by_label("Name").fill("anna")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_label("Pages")).to_be_visible()
+
+    # There is no account any more that could sign in.
+    server.start(new=True)
+    expect(page.get_by_role("heading", name="This server is new")).to_be_visible()
+    page.get_by_label("Setup code").fill(CODE)
+    page.get_by_label("Name").fill("Anna")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Create account").click()
+    expect(page.get_by_text("Two steps to the first film")).to_be_visible()
+
+    # A form that nobody has saved does not go away without a question.
+    page.get_by_role("button", name="Add a library").first.click()
+    expect(page.get_by_role("button", name="Take this folder")).to_be_visible()
+    with page.expect_event("dialog") as asked:
+        page.close(run_before_unload=True)
+    assert asked.value.type == "beforeunload", asked.value.type
+    asked.value.accept()
+
+
 def main(console, samples, pictures, artwork=None):
     pictures.mkdir(parents=True, exist_ok=True)
     expect.set_options(timeout=PATIENCE)
@@ -593,7 +831,7 @@ def main(console, samples, pictures, artwork=None):
         for engine in (playwright.chromium, playwright.firefox, playwright.webkit):
             with engine.launch() as browser:
                 print(engine.name, browser.version, flush=True)
-                for part, device in [(first_day, small), (visit, large)]:
+                for part, device in [(first_day, small), (visit, large), (bad_moments, small)]:
                     name = f"{engine.name}-{part.__name__}"
                     try:
                         with visitor(browser, server, pictures / f"{name}-failed.png", **device) as page:

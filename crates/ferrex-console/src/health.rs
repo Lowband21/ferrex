@@ -3,6 +3,7 @@
 use crate::{
     capital,
     clock::{Clock, lasting},
+    connections::Part,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +75,10 @@ pub enum Remedy {
     /// Show files whose match is missing or doubtful.
     OpenReview,
     /// Show other programs, and where messages go.
-    OpenConnections,
+    OpenConnections {
+        /// Which of them it is about, if it is about one.
+        one: Option<(Part, String)>,
+    },
     /// Look again, once someone did something about it.
     LookAgain,
     /// Something a newer server knows.
@@ -133,7 +137,7 @@ impl Remedy {
             Self::OpenLibrary { id } if id.is_empty() => "Add a library",
             Self::OpenLibrary { .. } => "Open library",
             Self::OpenReview => "Look at them",
-            Self::OpenConnections => "Open connections",
+            Self::OpenConnections { .. } => "Open connections",
             Self::OpenPlayback => "Open playback",
             Self::OpenJobs => "Open jobs",
             Self::LookAgain => "Check again",

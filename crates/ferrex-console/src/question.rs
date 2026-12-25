@@ -1,6 +1,6 @@
 //! Questions before something that cannot be taken back.
 
-use crate::libraries::REMEMBERED_DAYS;
+use crate::{connections::Part, libraries::REMEMBERED_DAYS};
 use ferrex_api_types::api::types::playback::WatchingKey;
 use uuid::Uuid;
 
@@ -69,6 +69,15 @@ pub enum Question {
         /// When it was made, in words.
         made: String,
     },
+    /// Ends a connection.
+    Disconnect {
+        /// What kind of connection it is.
+        part: Part,
+        /// Its id.
+        id: String,
+        /// What people call it.
+        name: String,
+    },
 }
 
 impl Question {
@@ -84,6 +93,7 @@ impl Question {
             Self::ResetLibrary { id, .. } => format!("reset {id}"),
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
             Self::StartFromNothing => "start from nothing".into(),
+            Self::Disconnect { id, .. } => format!("disconnect {id}"),
         }
     }
 
@@ -111,6 +121,11 @@ impl Question {
                 format!("Delete the backup from {made}?")
             }
             Self::StartFromNothing => "Start from nothing?".into(),
+            Self::Disconnect { part, name, .. } => match part {
+                Part::Key => format!("Revoke the key of {name}?"),
+                Part::Target => format!("Send nothing more to {name}?"),
+                _ => format!("Disconnect {name}?"),
+            },
         }
     }
 
@@ -158,11 +173,30 @@ impl Question {
             Self::StartFromNothing => {
                 "Every account and library goes, with all that anybody \
                  watched, collected or set up. Private libraries of others go \
-                 as well, if there are any. The server makes a backup first, \
-                 keeps its settings and the record of changes, and starts \
-                 again. Then it asks for a new administrator, with the code \
-                 from its log. Your films and series stay where they are."
+                 as well, if there are any. The server makes a backup first \
+                 and starts again. Its settings, connections and the record \
+                 of changes stay, but keys for other programs stop working. \
+                 Then it asks for a new administrator, with the code from its \
+                 log. Your films and series stay where they are."
                     .into()
+            }
+            Self::Disconnect { part, .. } => {
+                let words = match part {
+                    Part::Key => {
+                        "The next request with it is refused. Nobody can \
+                         bring it back, but you can make a new one."
+                    }
+                    Part::Target => {
+                        "Messages that still wait for it are thrown away."
+                    }
+                    _ => {
+                        "Ferrex hears nothing more from it, and takes out \
+                         what it has entered there itself. New titles still \
+                         get into the library, but only with the regular \
+                         scans."
+                    }
+                };
+                words.into()
             }
         }
     }
@@ -175,6 +209,11 @@ impl Question {
             Self::SignOut { .. } | Self::RemoveDevice { .. } => "Sign out",
             Self::ResetLibrary { .. } => "Forget and scan",
             Self::StartFromNothing => "Delete everything",
+            Self::Disconnect { part, .. } => match part {
+                Part::Key => "Revoke",
+                Part::Program => "Disconnect",
+                _ => "Delete",
+            },
             Self::RemoveBackup { .. }
             | Self::RemoveAccount { .. }
             | Self::RemoveLibrary { .. } => "Delete",

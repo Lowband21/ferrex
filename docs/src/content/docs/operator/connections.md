@@ -7,17 +7,17 @@ sidebar:
 
 ## Programs that bring films and series
 
-If another program downloads films or series for you, records them or copies them from discs, connect it under **Connections**. What it brings is then in the library within seconds instead of with the next scan. It does not matter which program it is. It only has to say which file or folder is new. Many programs can do that with a webhook, which is a message that they send to an address of your choice when something happens. There are two ways to set that up.
+If another program downloads films or series for you, records them or copies them from discs, connect it on the page **Connections** under **Programs**. What it brings is then in the library within seconds instead of with the next scan. It does not matter which program it is. It only has to say which file or folder is new. Many programs can do that with a webhook, which is a message that they send to an address of your choice when something happens. There are two ways to set that up.
 
 ### By Ferrex
 
-Many programs that fetch films or series let others set them up. Enter the [address](#which-address) of the program and its API key, which is often in its settings under **General**. Ferrex does the rest:
+Many programs that fetch films or series let others set them up. Enter the [address](#which-address) of the program and its API key, which is often in its settings under **General**. **Look** shows what is there before anything is saved, and Ferrex does the rest:
 
 - It works out what the folders of the program are called here. In a container, the same folder often has another name. Ferrex looks where a few files lie, shows what it found, and you can correct it. If it does not find a folder or cannot tell two apart, enter the path that the folder has in its library, such as `/media/films`.
 - It adds a webhook to the program, which is called Ferrex there and has a key that opens nothing else. The program then tells Ferrex about every file that it brings, replaces, renames or deletes, and Ferrex looks only at the folder of that title.
 - It remembers which title lies in which folder. Somebody chose the title there, so Ferrex need not guess it from a name. What you decide under **Review** still comes first. If a number in a name, an NFO file or `.plexmatch` is of another title, or if you had chosen another film for an earlier file in the folder, Ferrex goes by the program, and **Review** asks you whether that is right.
 
-Ferrex looks after the connection. If the program loses the webhook, it gets a new one. If the program does not answer for ten minutes, or does not accept the key any more, the console says so, and the regular scans go on without it. **Disconnect** takes the webhook away again. If the program cannot be told, the console says what to delete there.
+Ferrex looks after the connection. If the program loses the webhook, it gets a new one. If the program does not answer for ten minutes, or does not accept the key any more, the console says so, and the regular scans go on without it. **Try** looks at once whether it works. **Disconnect** takes the webhook away again. If the program cannot be told, the console says what to delete there.
 
 If Ferrex cannot set a program up, **Look** says so. Connect it by hand then.
 
@@ -46,7 +46,7 @@ curl --data-urlencode "path=/media/films/Heat (1995)" "$FERREX"
 Ferrex takes no message at its word. It looks at the disk, and only at the folders that belong to a library:
 
 - **New files.** Ferrex looks at the folder of that title. If the file is not there yet, because a share is slow, it waits for it for up to a minute.
-- **Other names for folders.** If the program calls a folder by another name, Ferrex looks for the end of the path in your libraries. If only one place fits, it remembers the name, and you see it in the details. If several fit, it looks at all of them and remembers nothing. If nothing fits, the details list the folder. Enter there what it is called here, or an empty name to leave it out. What you enter counts more than what Ferrex found out.
+- **Other names for folders.** If the program calls a folder by another name, Ferrex looks for the end of the path in your libraries. If only one place fits, it remembers the name, and you see it in the details. If several fit, it looks at all of them and remembers nothing. If nothing fits, the details list the folder. Enter there what it is called here, or leave it out. What you enter counts more than what Ferrex found out.
 - **The right title.** `tmdb`, `tvdb` or `imdb` beside the path say which title it is, also as `tmdbId` or `tmdb_id`. Numbers of episodes, seasons and collections are ignored, and so are those of a series that only stand beside one of its files. Ferrex cannot ask such a program for a list of its titles, so it only knows the numbers that came in messages.
 - **Deleted files.** If a message says that a file was deleted and nothing took its place, the title goes at once. Everything else that is missing stays for the [usual time](/operator/settings/#scanningmissingkeep), in case it comes back.
 - **Tests, and downloads that have only begun,** change nothing.
@@ -55,7 +55,7 @@ Ferrex cannot repair such a connection. After **Disconnect**, delete the address
 
 ### Folders that are in no library
 
-A folder that is meant to stay out of Ferrex gets an empty name.
+If a folder of a program is in no library, the console offers to add one with it. **Leave it out** if it is meant to stay out of Ferrex.
 
 ### Which address
 
@@ -71,7 +71,7 @@ By hand, Ferrex cannot try them. It proposes one, and the address that you get b
 
 ## Keys
 
-A dashboard, a script or any other program uses Ferrex with a key instead of an account. Make one in the console under **Connections** for each program, so that you can revoke one without touching the others. Ferrex shows a key once and keeps only its hash.
+A dashboard, a script or any other program uses Ferrex with a key instead of an account. Make one for each program on the page **Connections** under **Keys**, so that you can revoke one without touching the others. Ferrex shows a key once and keeps only its hash.
 
 | The key opens | What a program can do with it |
 | --- | --- |
@@ -112,7 +112,7 @@ Whoever tries many wrong keys has to wait before the next one. A program that go
 
 ## Notifications
 
-Ferrex can tell you what happens while nobody looks at the console. Add a place under **Connections** and choose what it hears of:
+Ferrex can tell you what happens while nobody looks at the console. Add a place on the page **Connections** under **Messages** and choose what it hears of:
 
 | Choice | When a message comes |
 | --- | --- |
@@ -122,7 +122,7 @@ Ferrex can tell you what happens while nobody looks at the console. Add a place 
 | Sign-in on a new device | Somebody signs in on a device, or in a browser, that the server does not know |
 | New titles | New films and episodes, as one message when a scan is done. Private libraries are left out |
 
-**Try** sends a message and says why if it does not arrive. Later on, a message that cannot be delivered is tried again for a day, and the console says that somebody should look at it. Ferrex follows no redirects, so enter the address that the program really has.
+**Send a test** says at once why if it does not work. Later on, a message that cannot be delivered is tried again for a day, and the console says that somebody should look at it. Ferrex follows no redirects, so enter the address that the program really has.
 
 ### ntfy
 

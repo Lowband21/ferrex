@@ -2,6 +2,7 @@
 
 use crate::{
     access::Access,
+    connections::Part,
     desk::{Desk, Message, Subject},
     libraries::Kind,
     log,
@@ -20,6 +21,8 @@ pub enum Find {
     Library(Uuid, String, Kind),
     /// Somebody with an account.
     Person(Uuid, String),
+    /// Something that is connected, with its kind, its id and its name.
+    Connection(Part, String, String),
     /// Films and series with these words that somebody watched.
     Watched(String),
     /// Lines of the log with these words.
@@ -31,7 +34,9 @@ impl Find {
     pub fn name(&self) -> String {
         match self {
             Self::Page(page) => page.title().into(),
-            Self::Library(_, name, _) | Self::Person(_, name) => name.clone(),
+            Self::Library(_, name, _)
+            | Self::Person(_, name)
+            | Self::Connection(_, _, name) => name.clone(),
             Self::Watched(words) => {
                 format!("\u{201c}{words}\u{201d} in what was watched")
             }
@@ -45,6 +50,9 @@ impl Find {
             Self::Page(_) => "Page",
             Self::Library(..) => "Library",
             Self::Person(..) => "Person",
+            Self::Connection(Part::Program, ..) => "Connected program",
+            Self::Connection(Part::Target, ..) => "Place for messages",
+            Self::Connection(..) => "Key of a program",
             Self::Watched(_) => "Films and series, by title",
             Self::Lines(_) => "What the server wrote down",
         }
@@ -56,9 +64,31 @@ impl Find {
             Self::Page(page) => Message::Open(*page),
             Self::Library(id, ..) => Message::Look(Subject::Library(*id)),
             Self::Person(id, _) => Message::Look(Subject::Account(*id)),
+            Self::Connection(part, id, _) => {
+                Message::Look(Subject::Connection(*part, id.clone()))
+            }
             Self::Watched(words) => Message::FindWatched(words.clone()),
             Self::Lines(words) => Message::FindLines(words.clone()),
         }
+    }
+}
+
+/// What somebody looks for who does not know the title of a page. Names of
+/// what is connected are found as well, but only once it is.
+fn also_about(page: Page) -> &'static [&'static str] {
+    match page {
+        Page::Connections => &[
+            "programs",
+            "downloads",
+            "imports",
+            "webhooks",
+            "API keys",
+            "notifications",
+            "ntfy",
+            "Discord",
+            "email",
+        ],
+        _ => &[],
     }
 }
 
@@ -80,12 +110,13 @@ pub(crate) fn looks_for(access: &Access) -> String {
 }
 
 impl Desk {
-    /// The pages, libraries and people that fit the search.
+    /// The pages, libraries, people and connections that fit the search.
     pub fn found(&self) -> Vec<Find> {
         let wanted = self.search.trim().to_lowercase();
         let fits = |name: &str| name.to_lowercase().contains(&wanted);
         let pages = self.console.access.menu().flat_map(|(_, pages)| pages);
-        let pages = pages.filter(|page| fits(page.title()));
+        let about = |page: &Page| also_about(*page).iter().any(|&it| fits(it));
+        let pages = pages.filter(|page| fits(page.title()) || about(page));
         let mut found: Vec<_> = pages.map(Find::Page).collect();
         let libraries = self.console.libraries.iter().flat_map(|all| &all.all);
         let libraries = libraries.filter(|one| fits(&one.name));
@@ -97,6 +128,14 @@ impl Desk {
         let people =
             people.filter(|one| fits(&one.name) || fits(&one.username));
         found.extend(people.map(|one| Find::Person(one.id, one.name.clone())));
+        let clock = self.console.clock();
+        let connected = self.console.connections.iter().flat_map(|all| {
+            Part::ALL.into_iter().flat_map(move |part| {
+                let rows = all.rows(part, clock).into_iter();
+                rows.map(move |one| Find::Connection(part, one.id, one.name))
+            })
+        });
+        found.extend(connected.filter(|one| fits(&one.name())));
         found
     }
 
@@ -151,11 +190,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_found_by_what_nobody_has_connected_yet() {
+        let mut desk = Desk::new(Place::default(), Access::all());
+        for words in ["download", "webhook", "Discord", "api key"] {
+            desk.update(Message::Search(words.into()));
+            let page = Find::Page(Page::Connections);
+            assert_eq!(desk.found(), [page], "{words}");
+        }
+    }
+
+    #[test]
     fn a_name_leads_to_the_person_and_words_to_the_log() {
         let mut desk = Desk::new(Place::default(), Access::all());
         desk.update(Message::Tick(Clock::new(1_000_000, 0)));
         let effects = desk.update(Message::Search("an".into()));
-        assert_eq!(paths(&effects), ["/api/v1/admin/people"], "who is there");
+        let all = ["/api/v1/admin/people", "/api/v1/admin/connections"];
+        assert_eq!(paths(&effects), all, "who and what is there");
         assert_eq!(desk.update(Message::Search("ann".into())), []);
         let people = r#"{"data":{"roles":[],"libraries":[],"accounts":[{
             "id":"00000000-0000-0000-0000-000000000001","username":"anna",

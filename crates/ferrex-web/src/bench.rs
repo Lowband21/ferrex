@@ -132,7 +132,17 @@ impl Bench {
                 });
             }
             Effect::Copy(text) => {
-                spawn_forever(async move { web::copy(&text).await });
+                let mut desk = self.desk;
+                spawn_forever(async move {
+                    let copied = web::copy(&text).await;
+                    let said = if copied {
+                        "Copied"
+                    } else {
+                        "The browser did not copy it. Select the text and \
+                         copy it yourself."
+                    };
+                    desk.write().console.tell(said.into(), !copied);
+                });
             }
             Effect::Show(key) => {
                 spawn_forever(web::lead_into(settings::place(&key)));

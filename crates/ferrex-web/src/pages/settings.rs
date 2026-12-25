@@ -13,6 +13,7 @@ use crate::{
 use dioxus::prelude::*;
 use ferrex_console::{
     desk::{Message, Subject},
+    health::Need,
     page::Page,
     settings::{Mark, say, step},
 };
@@ -91,16 +92,18 @@ fn of(bench: Bench, sections: &[&SectionView]) -> Parts {
 /// What needs somebody on the open page.
 pub fn needed(bench: Bench) -> Element {
     let desk = bench.desk.read();
-    let clock = desk.console.clock();
-    let needs = desk.needs_on(desk.page()).map(|need| {
-        let remedy = super::overview::remedy(bench, false, need);
-        rsx! {
-            div { key: "{need.key}",
-                {attention(&need.title, &need.said(clock), remedy)}
-            }
-        }
-    });
+    let needs = desk.needs_on(desk.page()).map(|need| attended(bench, need));
     rsx! { {needs} }
+}
+
+/// Something that needs somebody, with what can be done about it.
+pub fn attended(bench: Bench, need: &Need) -> Element {
+    let desk = bench.desk.read();
+    let said = need.said(desk.console.clock());
+    let remedy = super::overview::remedy(bench, false, need);
+    rsx! {
+        div { key: "{need.key}", {attention(&need.title, &said, remedy)} }
+    }
 }
 
 /// Explains the setting that was chosen, if it is in one of these sections.

@@ -6,12 +6,17 @@
 //! is open.
 
 use crate::{
+    Mood,
     access::{self, Access},
     activity,
     ask::{Answer, Ask, Method, Request, done, read},
     backup,
     changes::Area,
     clock::Clock,
+    connections::{
+        self, Connected, Connections, NewKey, Part,
+        draft::{Draft as Link, Edit as How},
+    },
     console::Console,
     find,
     health::{self, Need, Weight},
@@ -62,6 +67,8 @@ pub enum Subject {
     Library(Uuid),
     /// Something that was changed, by its id.
     Change(Uuid),
+    /// Something that is connected, by its kind and its id.
+    Connection(Part, String),
 }
 
 /// What the menu says about a page.
@@ -93,6 +100,8 @@ pub struct Desk {
     pub account: Option<Draft>,
     /// The same for a library.
     pub library: Option<libraries::Draft>,
+    /// The same for something that is connected.
+    pub connection: Option<Link>,
     /// Forms that have no answer yet, and how many were sent in all.
     sent: Vec<Sent>,
     forms: u64,
@@ -184,6 +193,22 @@ pub enum Message {
     LookInto(Option<String>),
     /// Saves it.
     SaveLibrary,
+    /// Begins a new library with a folder that is known already.
+    FillLibrary(libraries::Kind, String),
+    /// Begins something new of this kind.
+    Connect(Part),
+    /// Begins a change of something that is connected.
+    Reconnect(Part, String),
+    /// Begins a new address for a program that was connected by hand.
+    Renew(String),
+    /// Something about it was typed or chosen.
+    EditConnection(How),
+    /// Has the server look at the program, or send a test.
+    TryDraft,
+    /// Saves it.
+    SaveConnection,
+    /// Finds out whether something that is connected works.
+    Try(Part, String),
     /// Does something about the scan of a library.
     Scan(Uuid, Order),
     /// Scans every library.
@@ -351,8 +376,9 @@ impl Desk {
 
     /// Whether something would be lost that nobody has saved.
     pub fn has_drafts(&self) -> bool {
-        let is_writing = self.account.is_some() || self.library.is_some();
-        is_writing || self.console.settings.bar().is_some()
+        self.is_writing()
+            || self.has_new_key()
+            || self.console.settings.bar().is_some()
     }
 
     /// Something happened. Returns what to do about it.
@@ -364,6 +390,13 @@ impl Desk {
             }
             Message::Answered(Ask::Folders(path), answer) => {
                 self.looked_into(&path, answer);
+                Vec::new()
+            }
+            Message::Answered(Ask::Connection(number), answer) => {
+                self.connected(number, answer)
+            }
+            Message::Answered(Ask::Trial(number), answer) => {
+                self.tried(number, answer);
                 Vec::new()
             }
             Message::Answered(ask, answer) => self.console.answer(ask, answer),
@@ -387,16 +420,12 @@ impl Desk {
             }
             Message::Look(subject) => self.look(subject),
             Message::Close => {
-                // Whoever changed something still wants to look at it.
-                let account = self.account.take().is_some();
-                if !(self.library.take().is_some() || account) {
-                    self.subject = None;
-                }
+                self.close();
                 Vec::new()
             }
             Message::Shut => {
                 // What somebody is writing does not go away with a pane.
-                if self.account.is_none() && self.library.is_none() {
+                if !self.is_writing() {
                     self.subject = None;
                 }
                 Vec::new()
@@ -431,8 +460,7 @@ impl Desk {
             Message::Copy(text) => return vec![Effect::Copy(text)],
             Message::Tab(tab) => {
                 self.subject = None;
-                self.account = None;
-                self.library = None;
+                self.drop_drafts();
                 self.tab = tab;
                 self.look_back()
             }
@@ -466,6 +494,47 @@ impl Desk {
             }
             Message::LookInto(path) => look_into(path),
             Message::SaveLibrary => self.save_library(),
+            Message::FillLibrary(kind, folder) => {
+                let mut requests = self.open(Page::Libraries);
+                requests.extend(self.write_library(None));
+                if let Some(draft) = &mut self.library {
+                    draft.edit(libraries::Edit::Kind(kind));
+                    draft.edit(libraries::Edit::Take(folder));
+                }
+                requests
+            }
+            // It would take the place of what can be seen only once.
+            Message::Connect(_)
+            | Message::Reconnect(..)
+            | Message::Renew(_)
+                if self.has_new_key() =>
+            {
+                let words = "Copy what is new first, and then choose Done.";
+                self.console.tell(words.into(), true);
+                Vec::new()
+            }
+            Message::Connect(part) => {
+                self.subject = None;
+                self.revealed = None;
+                self.connection = Some(Link::new(part));
+                Vec::new()
+            }
+            Message::Reconnect(part, id) => {
+                self.revealed = None;
+                let all = self.console.connections.as_ref();
+                self.connection = all.and_then(|all| Link::of(all, part, &id));
+                Vec::new()
+            }
+            Message::Renew(id) => {
+                self.revealed = None;
+                let all = self.console.connections.as_ref();
+                self.connection = all.and_then(|all| Link::renewed(all, &id));
+                Vec::new()
+            }
+            Message::EditConnection(edit) => self.edit_connection(edit),
+            Message::TryDraft => self.send_connection(Link::try_it),
+            Message::SaveConnection => self.send_connection(Link::save),
+            Message::Try(part, id) => self.try_connection(part, &id),
             Message::Scan(id, order) => self.scan(id, order),
             Message::ScanAll => {
                 let known = self.console.libraries.iter();
@@ -637,12 +706,36 @@ impl Desk {
             Page::Backups => &["backup:"],
             Page::Playback => &["conversion:"],
             Page::Jobs => &["jobs:"],
-            Page::Connections => &["connection:", "key:"],
+            Page::Connections => &["connection:"],
             Page::AllSettings => &["settings:", "room:", "kept:"],
             _ => &[],
         };
         let needs = self.console.health.iter().flat_map(|one| &one.needs);
         needs.filter(|need| about.iter().any(|one| need.key.starts_with(one)))
+    }
+
+    /// Whether something in a part of the page does not work, which somebody
+    /// in another part cannot see.
+    pub fn warns(&self, tab: Tab) -> bool {
+        let all = self.console.connections.as_ref();
+        let rows = Part::on(tab)
+            .zip(all)
+            .map(|(part, all)| all.rows(part, self.console.clock()));
+        let mut rows = rows.into_iter().flatten();
+        rows.any(|one| one.mood == Mood::Wrong)
+    }
+
+    /// Mistakes in the file with the connections. Whatever is wrong with one
+    /// of them stands beside its name instead.
+    pub fn mistakes(&self) -> impl Iterator<Item = &Need> {
+        let needs = self.needs_on(Page::Connections);
+        needs.filter(|need| {
+            let one = matches!(
+                need.remedy,
+                Some(health::Remedy::OpenConnections { one: Some(_) })
+            );
+            !one
+        })
     }
 
     /// What the account can do about something, with the word for it, unless
@@ -656,7 +749,7 @@ impl Desk {
             health::Remedy::OpenPlayback => Some(Page::Playback),
             health::Remedy::OpenJobs => Some(Page::Jobs),
             health::Remedy::OpenReview => Some(Page::Review),
-            health::Remedy::OpenConnections => Some(Page::Connections),
+            health::Remedy::OpenConnections { .. } => Some(Page::Connections),
             _ => None,
         };
         let word = remedy.word().filter(|_| there != Some(self.page()))?;
@@ -704,8 +797,7 @@ impl Desk {
         self.revealed = None;
         self.all_rights = false;
         self.subject = None;
-        self.account = None;
-        self.library = None;
+        self.drop_drafts();
         self.wanted = None;
         let access = &self.console.access;
         let opens = access.opens(page);
@@ -794,6 +886,193 @@ impl Desk {
         }
     }
 
+    /// Whether there is a form beside the page.
+    fn is_writing(&self) -> bool {
+        match self.page() {
+            Page::Connections => self.connection.is_some(),
+            _ => self.account.is_some() || self.library.is_some(),
+        }
+    }
+
+    /// Closes the form beside the page, or else what is explained there.
+    fn close(&mut self) {
+        if !self.is_writing() {
+            self.subject = None;
+        } else if self.page() != Page::Connections {
+            // Whoever changed something still wants to look at it.
+            self.drop_drafts();
+        } else if !self.is_making_a_key() {
+            // Whoever closes a new key or a new address has it.
+            self.connection = None;
+        }
+    }
+
+    /// Forgets what somebody typed into a form beside the page. A new key or
+    /// a new address waits there until they come back, because it can be seen
+    /// only once.
+    fn drop_drafts(&mut self) {
+        self.account = None;
+        self.library = None;
+        if !self.has_new_key() {
+            self.connection = None;
+        }
+    }
+
+    /// Whether a key is on its way, by itself or as a part of an address.
+    fn is_making_a_key(&self) -> bool {
+        let draft = self.connection.as_ref();
+        draft.is_some_and(|one| one.makes() && one.sending)
+    }
+
+    /// Whether there is one that nobody may have yet.
+    fn has_new_key(&self) -> bool {
+        let draft = self.connection.as_ref();
+        self.is_making_a_key() || draft.is_some_and(|one| !one.made.is_empty())
+    }
+
+    fn edit_connection(&mut self, edit: How) -> Vec<Request> {
+        let Some(draft) = &mut self.connection else {
+            return Vec::new();
+        };
+        let chosen = matches!(edit, How::Way(_));
+        draft.edit(edit, self.console.libraries.as_ref());
+        if chosen && draft.needs_a_place() {
+            // Nobody has to know by heart where programs find this server.
+            return self.send_connection(Link::try_it);
+        }
+        Vec::new()
+    }
+
+    /// Sends the form about a connection, to save it or only to try it.
+    fn send_connection(
+        &mut self,
+        how: fn(&mut Link, u64) -> Option<Request>,
+    ) -> Vec<Request> {
+        let Some(draft) = &mut self.connection else {
+            return Vec::new();
+        };
+        self.forms += 1;
+        how(draft, self.forms).into_iter().collect()
+    }
+
+    /// What a connection became that was sent to the server.
+    fn connected(&mut self, number: u64, answer: Answer) -> Vec<Request> {
+        let draft = self.connection.as_mut();
+        let Some(draft) = draft.filter(|one| one.expects(number)) else {
+            // Whoever left meanwhile still hears that it did not work.
+            if let Err(trouble) = done(answer) {
+                self.console.tell(format!("{}.", trouble.message), true);
+            }
+            return self.console.open(self.console.page());
+        };
+        draft.sending = false;
+        let part = draft.part;
+        if part == Part::Key {
+            let said = match read::<NewKey>(answer) {
+                Ok(made) => {
+                    draft.made = vec![("The new key", made.key)];
+                    "The new key is on the page Connections. Copy it there, \
+                     because it can be seen only once."
+                        .into()
+                }
+                Err(trouble) => {
+                    let said = format!("{}.", trouble.message);
+                    draft.refused(trouble);
+                    said
+                }
+            };
+            let page = self.console.page();
+            // Whoever left meanwhile still hears what came of it.
+            if page != Page::Connections {
+                self.console.tell(said, true);
+            }
+            // The list should have it at once.
+            return self.console.open(page);
+        }
+        let answer = match part {
+            Part::Program => read::<Connected>(answer)
+                .map(|Connected { connections, enter }| (connections, enter)),
+            _ => read::<Connections>(answer).map(|all| (all, None)),
+        };
+        let is_here = self.console.page() == Page::Connections;
+        match answer {
+            Ok((all, enter)) => {
+                let before = self.console.connections.as_ref();
+                let id = draft.id.clone().or_else(|| all.newest(part, before));
+                // A program without a name of its own has one now.
+                let name = id.as_ref().and_then(|id| all.name(part, id));
+                let name = name.unwrap_or("It");
+                let said = match (part, &draft.id) {
+                    (Part::Program, None) => format!("{name} is connected"),
+                    _ => format!("{name} is saved"),
+                };
+                self.console.connections = Some(all);
+                if let Some(address) = enter {
+                    draft.enter(address);
+                    if !is_here {
+                        let said = "The new address is on the page \
+                                    Connections. Copy it there, because it \
+                                    can be seen only once.";
+                        self.console.tell(said.into(), true);
+                        return Vec::new();
+                    }
+                } else {
+                    self.connection = None;
+                    self.console.tell(said, false);
+                }
+                // It may still lack a library, or something else.
+                self.subject = id.map(|id| Subject::Connection(part, id));
+            }
+            Err(trouble) => {
+                if draft.makes() && !is_here {
+                    self.console.tell(format!("{}.", trouble.message), true);
+                }
+                draft.refused(trouble);
+            }
+        }
+        Vec::new()
+    }
+
+    /// What came of a look at a program, or of a test.
+    fn tried(&mut self, number: u64, answer: Answer) {
+        let draft = self.connection.as_mut();
+        let Some(draft) = draft.filter(|one| one.expects(number)) else {
+            return;
+        };
+        match draft.part {
+            Part::Program => draft.looked(read(answer)),
+            _ => draft.sent(done(answer)),
+        }
+    }
+
+    fn try_connection(&mut self, part: Part, id: &str) -> Vec<Request> {
+        let Some(route) = part.tried_at(true) else {
+            return Vec::new();
+        };
+        let path = route.replace("{id}", id);
+        let about = format!("try {id}");
+        if part == Part::Program {
+            let nothing: Option<&()> = None;
+            let said = Some("It works, and tells Ferrex what it does");
+            return self.console.act(about, Method::Post, path, nothing, said);
+        }
+        // As it is saved, with the password that nobody can see.
+        let all = self.console.connections.as_ref();
+        let draft = all.and_then(|all| Link::of(all, part, id));
+        match draft.map(|draft| draft.trial()) {
+            Some(Ok(trial)) => {
+                let said = Some(connections::draft::SENT);
+                self.console
+                    .act(about, Method::Post, path, Some(&trial), said)
+            }
+            Some(Err(missing)) => {
+                self.console.tell(format!("{missing}."), true);
+                Vec::new()
+            }
+            None => Vec::new(),
+        }
+    }
+
     fn scan(&mut self, id: Uuid, order: Order) -> Vec<Request> {
         let path = libraries::SCAN.replace("{id}", &id.to_string());
         let about = format!("scan {id}");
@@ -870,27 +1149,34 @@ impl Desk {
         self.subject.as_ref() == Some(subject)
     }
 
-    /// Explains something, on the page that it belongs to.
+    /// Explains something, on the page and in the part of it that it belongs
+    /// to.
     fn look(&mut self, subject: Subject) -> Vec<Request> {
         let home = match &subject {
-            Subject::Stream(_) => Some(Page::Activity),
-            Subject::Line(_) => Some(Page::Log),
-            Subject::Account(_) => Some(Page::People),
-            Subject::Library(_) => Some(Page::Libraries),
+            Subject::Stream(_) => Some((Page::Activity, Tab::Now)),
+            Subject::Line(_) => Some((Page::Log, Tab::default())),
+            Subject::Account(_) => Some((Page::People, Tab::Accounts)),
+            Subject::Library(_) => Some((Page::Libraries, Tab::Libraries)),
+            Subject::Connection(part, _) => {
+                Some((Page::Connections, part.tab()))
+            }
             _ => None,
         };
-        let mut requests = match home {
-            Some(page) if page != self.page() => self.open(page),
-            _ => Vec::new(),
-        };
+        let mut requests = Vec::new();
+        if let Some((page, tab)) = home {
+            // Whoever searched for it wants to see it, not the search.
+            if page != self.page() || !self.search.is_empty() {
+                requests = self.open(page);
+            }
+            self.tab = tab;
+        }
         requests.extend(match &subject {
             Subject::Setting(key) => self.console.look_at_setting(key),
             Subject::Device(id) => self.console.look_at_device(id),
             _ => Vec::new(),
         });
         self.subject = Some(subject);
-        self.account = None;
-        self.library = None;
+        self.drop_drafts();
         requests
     }
 
@@ -947,7 +1233,10 @@ impl Desk {
             health::Remedy::OpenPlayback => self.open(Page::Playback),
             health::Remedy::OpenJobs => self.open(Page::Jobs),
             health::Remedy::OpenReview => self.open(Page::Review),
-            health::Remedy::OpenConnections => self.open(Page::Connections),
+            health::Remedy::OpenConnections { one } => match one {
+                Some((part, id)) => self.look(Subject::Connection(part, id)),
+                None => self.open(Page::Connections),
+            },
             health::Remedy::LookAgain => {
                 self.post("look again", health::LOOK_AGAIN, None)
             }
@@ -1027,6 +1316,16 @@ impl Desk {
                 let said = Some("Removed");
                 self.console.act(about, Method::Delete, path, nothing, said)
             }
+            Question::Disconnect { part, id, .. } => {
+                self.subject = None;
+                let path = part.ended_at().replace("{id}", &id);
+                let said = Some(match part {
+                    Part::Program => "Disconnected",
+                    Part::Target => "Deleted",
+                    Part::Key | Part::Unknown => "Revoked",
+                });
+                self.console.act(about, Method::Delete, path, nothing, said)
+            }
         }
     }
 
@@ -1061,6 +1360,11 @@ fn look_into(path: Option<String>) -> Vec<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        connections::draft::{Blank, Edit as Fill, Way},
+        find::Find,
+        sample,
+    };
 
     fn asked(effects: &[Effect]) -> Vec<String> {
         let asked = effects.iter().filter_map(|effect| match effect {
@@ -1314,6 +1618,276 @@ mod tests {
         let sent = request.ask.clone();
         desk.update(Message::Answered(sent, Ok((200, "{}".into()))));
         assert_eq!(desk.library, None);
+    }
+
+    fn ok(data: &impl serde::Serialize) -> Answer {
+        Ok((200, sample::answer(data)))
+    }
+
+    fn typed(blank: Blank, text: &str) -> Message {
+        Message::EditConnection(Fill::Text(blank, text.into()))
+    }
+
+    fn only(effects: Vec<Effect>) -> Request {
+        let [Effect::Ask(request)] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        request.clone()
+    }
+
+    #[test]
+    fn a_program_is_explained_once_it_is_connected() {
+        let mut desk = desk();
+        let effects = desk.update(Message::Open(Page::Connections));
+        assert!(asked(&effects).contains(&connections::CONNECTIONS.into()));
+        let mut all = sample::connections();
+        let finder = all.programs.remove(0);
+        desk.update(Message::Answered(Ask::Connections, ok(&all)));
+        desk.update(Message::Connect(Part::Program));
+        desk.update(typed(Blank::Address, "nas:8080"));
+        assert_eq!(desk.update(Message::TryDraft), [], "it has no key");
+        desk.update(typed(Blank::Key, "0123"));
+        let look = only(desk.update(Message::TryDraft));
+        assert_eq!(look.path, connections::VISIT);
+        let refused = r#"{"error":{"message":"It does not answer"}}"#;
+        let refused = Ok((422, refused.to_owned()));
+        desk.update(Message::Answered(look.ask, refused));
+        let wrong = desk.connection.as_ref().unwrap().wrong.clone();
+        assert_eq!(wrong.unwrap().1, "It does not answer");
+
+        let look = only(desk.update(Message::TryDraft));
+        desk.update(Message::Answered(look.ask, ok(&sample::sight())));
+        assert!(!desk.connection.as_ref().unwrap().needs_a_look());
+        let save = only(desk.update(Message::SaveConnection));
+        assert_eq!(
+            (save.method, &*save.path),
+            (Method::Post, connections::PROGRAMS)
+        );
+        let id = finder.id.clone();
+        all.programs.insert(0, finder);
+        let all = Connected {
+            connections: all,
+            enter: None,
+        };
+        desk.update(Message::Answered(save.ask, ok(&all)));
+        assert_eq!(desk.connection, None);
+        assert!(desk.is_subject(&Subject::Connection(Part::Program, id)));
+
+        // A folder without a library gets one, with its path filled in.
+        let folder = "/mnt/media/anime".to_owned();
+        let kind = libraries::Kind::Series;
+        desk.update(Message::FillLibrary(kind, folder.clone()));
+        assert_eq!(desk.page(), Page::Libraries);
+        let draft = desk.library.as_ref().unwrap();
+        assert_eq!((draft.kind, &draft.folders), (kind, &vec![folder]));
+    }
+
+    #[test]
+    fn whoever_changes_a_connection_comes_back_to_it() {
+        let mut desk = desk();
+        let all = sample::connections();
+        let (part, id) = (Part::Program, all.programs[0].id.clone());
+        let finder = Subject::Connection(part, id.clone());
+        desk.update(Message::Answered(Ask::Connections, ok(&all)));
+        desk.update(Message::Look(finder.clone()));
+        desk.update(Message::Reconnect(part, id));
+        desk.update(Message::Shut);
+        assert!(desk.connection.is_some(), "somebody writes there");
+        assert!(desk.is_subject(&finder));
+        desk.update(Message::Close);
+        assert_eq!(desk.connection, None);
+        assert!(desk.is_subject(&finder));
+        desk.update(Message::Shut);
+        assert_eq!(desk.subject, None);
+    }
+
+    #[test]
+    fn what_does_not_work_is_found_in_its_own_tab() {
+        let mut desk = desk();
+        let mut all = sample::connections();
+        all.programs.remove(1);
+        desk.update(Message::Answered(Ask::Connections, ok(&all)));
+        assert!(!desk.warns(Tab::Programs), "the others are well");
+        assert!(desk.warns(Tab::Messages) && desk.warns(Tab::Keys));
+        assert!(!desk.warns(Tab::Rules), "it is not about connections");
+        let (part, id) = (Part::Target, all.targets[1].id.clone());
+        let subject = Subject::Connection(part, id.clone());
+        let one = Some((part, id));
+        let remedy = health::Remedy::OpenConnections { one };
+        desk.update(Message::Remedy(remedy));
+        assert_eq!((desk.page(), desk.tab), (Page::Connections, Tab::Messages));
+        assert!(desk.is_subject(&subject));
+        // The search leads to another tab of the page that is open.
+        desk.update(Message::Search("script".into()));
+        let [script]: [Find; 1] = desk.found().try_into().unwrap();
+        desk.update(script.message());
+        assert_eq!((desk.search.as_str(), desk.tab), ("", Tab::Keys));
+    }
+
+    /// Sends the form for a new key.
+    fn make_key(desk: &mut Desk, all: &Connections) -> Request {
+        desk.update(Message::Open(Page::Connections));
+        desk.update(Message::Answered(Ask::Connections, ok(all)));
+        desk.update(Message::Connect(Part::Key));
+        desk.update(typed(Blank::Name, "Homepage"));
+        only(desk.update(Message::SaveConnection))
+    }
+
+    #[test]
+    fn a_new_key_stays_until_somebody_has_it() {
+        let mut desk = desk();
+        let all = sample::connections();
+        let save = make_key(&mut desk, &all);
+        assert_eq!(save.path, connections::KEYS);
+        desk.update(Message::Close);
+        assert!(desk.connection.is_some(), "it would be lost");
+        let made = sample::new_key();
+        let effects = desk.update(Message::Answered(save.ask, ok(&made)));
+        assert!(asked(&effects).contains(&connections::CONNECTIONS.into()));
+
+        stays(&mut desk, &made.key);
+        desk.update(Message::Close);
+        assert_eq!((&desk.connection, &desk.subject), (&None, &None));
+        desk.update(Message::Connect(Part::Target));
+        assert!(desk.connection.is_some());
+    }
+
+    /// Whatever somebody looks at instead, it is there when they come back.
+    fn stays(desk: &mut Desk, secret: &str) {
+        let finder = sample::connections().programs[0].id.clone();
+        for elsewhere in [
+            Message::Shut,
+            Message::Look(Subject::Connection(Part::Program, finder.clone())),
+            Message::Tab(Tab::Messages),
+            Message::Connect(Part::Target),
+            Message::Renew(finder),
+            Message::Open(Page::People),
+            Message::Close,
+            Message::Look(Subject::Account(Uuid::from_u128(1))),
+            Message::Close,
+            Message::Type("scanning.watch.every".into(), "5".into()),
+            Message::Open(Page::Connections),
+        ] {
+            desk.update(elsewhere);
+            let draft = desk.connection.as_ref().unwrap();
+            let mut made = draft.made.iter().map(|(_, text)| text);
+            assert!(made.any(|text| text.contains(secret)));
+            assert!(desk.has_drafts());
+        }
+        assert!(!format!("{desk:?}").contains(secret));
+    }
+
+    #[test]
+    fn an_address_to_enter_by_hand_stays_until_somebody_has_it() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::Connections));
+        let mut all = sample::connections();
+        let id = all.programs.remove(2).id;
+        desk.update(Message::Answered(Ask::Connections, ok(&all)));
+        desk.update(Message::Connect(Part::Program));
+        let by_hand = Message::EditConnection(Fill::Way(Way::Hand));
+        let place = only(desk.update(by_hand));
+        assert_eq!(place.path, connections::VISIT);
+        desk.update(Message::Answered(place.ask, ok(&sample::sight())));
+        assert_eq!(desk.update(Message::SaveConnection), [], "no name yet");
+        desk.update(typed(Blank::Name, "TV recorder"));
+        let save = only(desk.update(Message::SaveConnection));
+        desk.update(Message::Close);
+        assert!(desk.connection.is_some(), "it would be lost");
+        let made = sample::connected();
+        desk.update(Message::Answered(save.ask, ok(&made)));
+        let program = Subject::Connection(Part::Program, id.clone());
+        assert!(desk.is_subject(&program), "it says when a message came");
+        let secret = made.enter.unwrap();
+        stays(&mut desk, &secret);
+        desk.update(Message::Close);
+        assert_eq!(desk.connection, None);
+
+        // Whoever lost it gets another one, also if they do not wait for it.
+        desk.update(Message::Renew(id));
+        let save = only(desk.update(Message::SaveConnection));
+        assert_eq!(save.method, Method::Put);
+        desk.update(Message::Open(Page::People));
+        desk.update(Message::Answered(save.ask, ok(&sample::connected())));
+        let notice = desk.console.notices().last().unwrap();
+        assert!(notice.text.starts_with("The new address"), "{notice:?}");
+        assert_eq!(desk.subject, None);
+        stays(&mut desk, &secret);
+    }
+
+    #[test]
+    fn whoever_left_meanwhile_hears_where_their_new_key_is() {
+        let refused = r#"{"error":{"message":"The disk is full"}}"#;
+        let refused = Ok((507, refused.to_owned()));
+        for (answer, said) in [
+            (
+                ok(&sample::new_key()),
+                "The new key is on the page Connections",
+            ),
+            (refused, "The disk is full."),
+        ] {
+            let mut desk = desk();
+            let save = make_key(&mut desk, &sample::connections());
+            desk.update(Message::Open(Page::People));
+            desk.update(Message::Look(Subject::Account(Uuid::from_u128(1))));
+            desk.update(Message::Close);
+            assert_eq!(desk.subject, None, "the key is not in the way");
+            desk.update(Message::Answered(save.ask, answer));
+            let notice = desk.console.notices().last().unwrap();
+            assert!(notice.text.starts_with(said), "{}", notice.text);
+        }
+    }
+
+    #[test]
+    fn a_late_answer_does_not_end_up_in_another_form() {
+        let refused: Answer = Ok((
+            422,
+            r#"{"error":{"message":"It does not answer"}}"#.to_owned(),
+        ));
+        let mut desk = desk();
+        desk.update(Message::Open(Page::Connections));
+        let mut sent = |address: &str, how: Message| {
+            desk.update(Message::Close);
+            desk.update(Message::Connect(Part::Target));
+            desk.update(typed(Blank::Address, address));
+            only(desk.update(how)).ask
+        };
+        let first = sent("https://ntfy.sh/a", Message::SaveConnection);
+        let test = sent("https://ntfy.sh/b", Message::TryDraft);
+        let last = sent("https://ntfy.sh/c", Message::SaveConnection);
+        desk.update(Message::Answered(first, refused.clone()));
+        desk.update(Message::Answered(test, ok(&())));
+        let notice = desk.console.notices().last().unwrap();
+        assert_eq!(notice.text, "It does not answer.");
+        let draft = desk.connection.as_ref().unwrap();
+        assert_eq!(draft.text(Blank::Address), "https://ntfy.sh/c");
+        assert_eq!((&draft.wrong, draft.arrived), (&None, false));
+        assert!(draft.sending, "nobody has answered this one yet");
+        desk.update(Message::Answered(last, refused));
+        let draft = desk.connection.as_ref().unwrap();
+        assert!(draft.wrong.is_some() && !draft.sending);
+    }
+
+    #[test]
+    fn what_a_program_was_not_told_has_to_be_done_by_hand() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::Connections));
+        let question = Question::Disconnect {
+            part: Part::Program,
+            id: "film-finder-5ij2".into(),
+            name: "Film finder".into(),
+        };
+        desk.update(Message::Ask(question));
+        let request = only(desk.update(Message::Yes));
+        assert_eq!(request.method, Method::Delete);
+        let left = "Film finder still has a webhook to this server";
+        let parted = connections::Parted {
+            connections: sample::connections(),
+            left: Some(left.into()),
+        };
+        desk.update(Message::Answered(request.ask, ok(&parted)));
+        let notice = desk.console.notices().last().unwrap();
+        assert_eq!((&*notice.text, notice.wrong), (&*format!("{left}."), true));
     }
 
     #[test]

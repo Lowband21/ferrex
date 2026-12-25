@@ -37,6 +37,7 @@ pub(crate) fn view<'a>(desk: &'a Window, kit: &Kit) -> Parts<'a, Message> {
                 Find::Library(_, _, Kind::Films) => Icon::Film,
                 Find::Library(_, _, Kind::Series) => Icon::Tv,
                 Find::Person(..) => Icon::User,
+                Find::Connection(..) => Icon::Plug,
                 Find::Watched(_) => Icon::History,
                 Find::Lines(_) => Icon::AlignLeft,
             })

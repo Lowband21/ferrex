@@ -8,15 +8,19 @@ use ferrex_console::{
     activity,
     ask::{Answer, Ask},
     clock::Clock,
+    connections::{
+        Connections, Part,
+        draft::{Blank, Edit as Fill, Way},
+    },
     desk::{self, Message as Do, Place, Subject, Tab},
     libraries::Edit as Change,
     page::{MENU, Page},
     people::Edit,
     question::Question,
     sample::{
-        NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
-        news, only_people, only_reads, people, place, poster, reply, settings,
-        statistics,
+        NOW, answer, changes, connections, coverage, devices, history, jobs,
+        key, libraries, news, only_people, only_reads, people, place, poster,
+        reply, settings, statistics,
     },
 };
 use ferrex_player_console::{Effect, Message, Window};
@@ -247,6 +251,60 @@ fn tour(kit: Kit, mut show: impl FnMut(&str, &Window, &Kit, Size)) {
     let first = changes().changes.remove(0).id;
     act(&mut desk, Do::Look(Subject::Change(first)));
     show("people-changes", &desk, &kit, usual);
+
+    let tall = Size::new(1440.0, 1100.0);
+    act(&mut desk, Do::Open(Page::Connections));
+    show("connections", &desk, &kit, usual);
+    show("connections-small", &desk, &kit, Size::new(900.0, 640.0));
+    for (at, name) in [(1, "connections-program"), (2, "connections-by-hand")] {
+        let id = connections().programs[at].id.clone();
+        act(&mut desk, Do::Look(Subject::Connection(Part::Program, id)));
+        show(name, &desk, &kit, usual);
+    }
+    act(&mut desk, Do::Connect(Part::Program));
+    go(&mut desk, Do::EditConnection(Fill::Way(Way::Hand)));
+    act(&mut desk, typed(Blank::Name, "TV recorder"));
+    show("connections-name", &desk, &kit, usual);
+    go(&mut desk, Do::SaveConnection);
+    show("connections-address", &desk, &kit, usual);
+    act(&mut desk, Do::Close);
+    act(&mut desk, Do::Connect(Part::Program));
+    act(&mut desk, typed(Blank::Address, "http://nas:8080"));
+    act(&mut desk, typed(Blank::Key, "0123456789abcdef"));
+    show("connections-new", &desk, &kit, usual);
+    let effects = act(&mut desk, Do::TryDraft);
+    settle(&mut desk, effects);
+    show("connections-found", &desk, &kit, tall);
+    let family = connections().targets[1].id.clone();
+    act(
+        &mut desk,
+        Do::Look(Subject::Connection(Part::Target, family)),
+    );
+    show("connections-messages", &desk, &kit, usual);
+    act(&mut desk, Do::Connect(Part::Target));
+    act(
+        &mut desk,
+        typed(Blank::Address, "https://ntfy.sh/attic-8Fq2v"),
+    );
+    let refused = r#"{"error":{"message":"It does not accept the token"}}"#;
+    let refused = Ok((422, refused.to_owned()));
+    let effects = act(&mut desk, Do::TryDraft);
+    let [desk::Effect::Ask(test)] = effects.as_slice() else {
+        panic!()
+    };
+    act(&mut desk, Do::Answered(test.ask.clone(), refused));
+    show("connections-place", &desk, &kit, tall);
+    act(&mut desk, Do::Tab(Tab::Keys));
+    act(&mut desk, Do::Connect(Part::Key));
+    act(&mut desk, typed(Blank::Name, "Homepage"));
+    show("connections-key", &desk, &kit, usual);
+    let effects = act(&mut desk, Do::SaveConnection);
+    settle(&mut desk, effects);
+    show("connections-key-made", &desk, &kit, usual);
+    act(&mut desk, Do::Close);
+    let nothing = ok(&Connections::default());
+    act(&mut desk, Do::Answered(Ask::Connections, nothing));
+    show("connections-first", &desk, &kit, usual);
 
     for page in [Page::Metadata, Page::Network] {
         act(&mut desk, Do::Open(page));
@@ -836,6 +894,10 @@ fn whoever_only_looks_finds_no_button_that_changes_something() {
     });
 }
 
+fn typed(blank: Blank, text: &str) -> Do {
+    Do::EditConnection(Fill::Text(blank, text.into()))
+}
+
 fn asked(effects: &[Effect]) -> Vec<String> {
     let asked = effects.iter().filter_map(|effect| match effect {
         Effect::Desk(desk::Effect::Ask(request)) => {
@@ -930,6 +992,77 @@ fn a_right_is_denied_to_one_person() {
     });
     let denied = r#""exceptions":[{"right":"media:stream","allowed":false}]"#;
     assert!(bodies.collect::<String>().contains(denied));
+}
+
+#[test]
+fn a_place_for_messages_is_tried_and_added() {
+    let mut stage = Stage::new(1440.0, 1100.0);
+    let mut desk = desk();
+    press(&mut stage, &mut desk, "Connections");
+    assert_eq!(desk.page(), Page::Connections);
+    press(&mut stage, &mut desk, "Messages");
+    press(&mut stage, &mut desk, "Add a place");
+    let kit = Kit::new(1.0);
+    let password = "Password or token";
+    assert!(stage.find(desk.view(&kit), password).is_some(), "for ntfy");
+    press(&mut stage, &mut desk, "Discord");
+    assert!(stage.find(desk.view(&kit), password).is_none(), "not here");
+    let effects = press(&mut stage, &mut desk, "Send a test");
+    assert_eq!(asked(&effects), Vec::<String>::new(), "it has no address");
+    assert!(
+        stage
+            .find(desk.view(&kit), "Something is missing")
+            .is_some()
+    );
+    let address = "https://discord.com/api/webhooks/2237/secret";
+    act(&mut desk, typed(Blank::Address, address));
+    let effects = press(&mut stage, &mut desk, "Send a test");
+    let sent = "POST /api/v1/admin/connections/notify/try";
+    assert_eq!(asked(&effects), [sent]);
+    let effects = press(&mut stage, &mut desk, "Save");
+    assert_eq!(asked(&effects), ["POST /api/v1/admin/connections/notify"]);
+}
+
+#[test]
+fn a_program_that_ferrex_cannot_set_up_gets_an_address() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    press(&mut stage, &mut desk, "Connections");
+    press(&mut stage, &mut desk, "Connect one");
+    let kit = Kit::new(1.0);
+    let shows = |stage: &mut Stage, desk: &Window, words: &str| {
+        stage.find(desk.view(&kit), words).is_some()
+    };
+    assert!(shows(&mut stage, &desk, "It is set up"));
+    assert!(shows(&mut stage, &desk, "API key"));
+    let effects = press(&mut stage, &mut desk, "By hand");
+    let programs = "POST /api/v1/admin/connections/programs";
+    assert_eq!(asked(&effects), [format!("{programs}/look")]);
+    assert!(!shows(&mut stage, &desk, "API key"), "nobody needs it");
+    act(&mut desk, typed(Blank::Name, "TV recorder"));
+    let effects = press(&mut stage, &mut desk, "Make the address");
+    assert_eq!(asked(&effects), [programs]);
+    let effects = effects.into_iter().filter_map(|effect| match effect {
+        Effect::Desk(effect) => Some(effect),
+        Effect::KeepPanes(_) => None,
+    });
+    settle(&mut desk, effects.collect());
+    let script = "For a script, with your own path";
+    assert!(shows(&mut stage, &desk, script));
+    press(&mut stage, &mut desk, "Done");
+    assert_eq!(desk.connection, None);
+}
+
+#[test]
+fn a_folder_without_a_library_gets_one() {
+    let mut stage = Stage::new(1440.0, 900.0);
+    let mut desk = desk();
+    act(&mut desk, Do::Open(Page::Connections));
+    press(&mut stage, &mut desk, "Series finder");
+    press(&mut stage, &mut desk, "Add a library");
+    assert_eq!(desk.page(), Page::Libraries);
+    let draft = desk.library.as_ref().unwrap();
+    assert_eq!(draft.folders, ["/mnt/media/anime"]);
 }
 
 #[test]

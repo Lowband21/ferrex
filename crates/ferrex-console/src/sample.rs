@@ -8,6 +8,10 @@ use crate::{
     backup::{self, Backup, Backups, Holds, Why},
     browser::{self, Person},
     clock::Clock,
+    connections::{
+        self, By, Connected, Connections, Heard, Key, May, NewKey, Program,
+        Sight, Target, Used, Wish,
+    },
     day::{self, Work as Done},
     desk::{self, Desk, Message},
     health::{self, Health, Need, Remedy, Weight},
@@ -951,6 +955,170 @@ pub fn changes() -> ServerChangesPage {
     }
 }
 
+/// One program works, another has a folder that nobody knows here, a third
+/// one was set up by hand, messages to a channel do not arrive, and one key
+/// has lost whoever made it.
+pub fn connections() -> Connections {
+    let folder = |there: &str, here: Option<&str>, library: Option<&str>| {
+        connections::Folder {
+            there: there.into(),
+            here: here.map(str::to_owned),
+            library: library.map(str::to_owned),
+        }
+    };
+    let films = Program {
+        id: "film-finder-5ij2".into(),
+        name: "Film finder".into(),
+        brings: vec![Kind::Films],
+        version: Some("3.14.2".into()),
+        address: "http://nas:8080".into(),
+        reach: "http://192.168.1.5:3000".into(),
+        folders: vec![
+            folder("/movies", Some("/mnt/media/films"), Some("Films")),
+            folder(
+                "/children",
+                Some("/mnt/archive/children"),
+                Some("Children"),
+            ),
+        ],
+        hidden: 0,
+        heard_at: Some("2026-12-25T18:45:00Z".into()),
+        heard_of: Some(Heard {
+            title: "Heat (1995)".into(),
+            found: true,
+        }),
+        problem: None,
+    };
+    let series = Program {
+        id: "series-finder-b7xq".into(),
+        name: "Series finder".into(),
+        brings: vec![Kind::Series],
+        version: Some("2.0.11".into()),
+        address: "http://nas:8081".into(),
+        folders: vec![
+            folder("/tv", Some("/mnt/media/series"), Some("Series")),
+            folder("/anime", Some("/mnt/media/anime"), None),
+            folder("/lessons", None, None),
+        ],
+        heard_at: None,
+        heard_of: None,
+        ..films.clone()
+    };
+    let recorder = Program {
+        id: "tv-recorder-k2fe".into(),
+        name: "TV recorder".into(),
+        brings: vec![Kind::Films, Kind::Series],
+        version: None,
+        address: String::new(),
+        folders: vec![folder(
+            "D:\\Recordings",
+            Some("/mnt/archive/films"),
+            Some("Films"),
+        )],
+        heard_at: Some("2026-12-23T17:20:00Z".into()),
+        heard_of: Some(Heard {
+            title: "Stalker (1979)".into(),
+            found: true,
+        }),
+        ..films.clone()
+    };
+    let phone = Target {
+        id: "phone-7abc".into(),
+        name: "Phone".into(),
+        by: By::Ntfy,
+        address: "https://ntfy.sh/attic-8Fq2v".into(),
+        user: String::new(),
+        has_password: true,
+        from: String::new(),
+        to: Vec::new(),
+        wants: vec![Wish::Needs, Wish::Well, Wish::Device],
+        arrived_at: Some("2026-12-25T18:42:40Z".into()),
+        waiting: 0,
+        problem: None,
+    };
+    let family = Target {
+        id: "family-q2mn".into(),
+        name: "Family".into(),
+        by: By::Discord,
+        address: "https://discord.com/api/webhooks/2237/...".into(),
+        has_password: false,
+        wants: vec![Wish::Titles],
+        arrived_at: Some("2026-12-22T20:10:00Z".into()),
+        waiting: 3,
+        problem: Some(
+            "Discord does not know this webhook any more. Make a new one"
+                .into(),
+        ),
+        ..phone.clone()
+    };
+    let key = |id: &str, name: &str, may| Key {
+        id: id.into(),
+        name: name.into(),
+        may,
+        made_at: Some("2026-11-03T10:00:00Z".into()),
+        made_by: Some("Anna".into()),
+        used: None,
+        problem: None,
+    };
+    let homepage = Key {
+        used: Some(Used {
+            at: "2026-12-25T18:57:40Z".into(),
+            from: Some("192.168.1.20".into()),
+            by: Some("Homepage/1.0".into()),
+        }),
+        ..key("homepage-k3f9", "Homepage", May::Look)
+    };
+    let script = Key {
+        made_by: Some("Guest".into()),
+        problem: Some("Guest, who made it, is no administrator now".into()),
+        ..key("nightly-script-t4ze", "Nightly script", May::Scan)
+    };
+    Connections {
+        file: "/var/lib/ferrex/connections.toml".into(),
+        keys: vec![homepage, script],
+        targets: vec![phone, family],
+        programs: vec![films, series, recorder],
+    }
+}
+
+/// What becomes of the program that somebody sets up by hand.
+pub fn connected() -> Connected {
+    let key = "ferrex_v3tn8dy4rw6kp2mhx7qcz5bgj9fsa3eu";
+    let events = connections::EVENTS.replace("{id}", "tv-recorder-k2fe");
+    Connected {
+        connections: connections(),
+        enter: Some(format!("http://192.168.1.5:3000{events}?apikey={key}")),
+    }
+}
+
+/// What a look at the first program finds, before it is connected.
+pub fn sight() -> Sight {
+    let films = connections().programs.remove(0);
+    let mut folders = films.folders;
+    folders[1] = connections::Folder {
+        there: "/movies-4k".into(),
+        here: None,
+        library: None,
+    };
+    Sight {
+        brings: films.brings,
+        name: films.name,
+        version: films.version.unwrap_or_default(),
+        address: films.address,
+        reach: films.reach,
+        folders,
+        hidden: films.hidden,
+    }
+}
+
+/// A key that was just made.
+pub fn new_key() -> NewKey {
+    NewKey {
+        id: "homepage-k3f9".into(),
+        key: "ferrex_q7m2xk5vtd4hn3wza6bcpf2jre5ysg7u".into(),
+    }
+}
+
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -1010,8 +1178,23 @@ pub fn reply(request: &Request) -> Option<Answer> {
     static ANSWERS: LazyLock<Vec<(String, String)>> = LazyLock::new(answers);
     let address = request.path.split('?').next()?;
     let mut all = ANSWERS.iter();
-    let (_, answer) = all.find(|(known, _)| known == address)?;
-    (request.method == Method::Get).then(|| Ok((200, answer.clone())))
+    let (_, known) = all.find(|(known, _)| known == address)?;
+    let by_hand = || {
+        let body = request.body.as_deref().unwrap_or_default();
+        body.contains(r#""address":"""#)
+    };
+    let answer = match (request.method, address) {
+        (Method::Get, _) => known.clone(),
+        // These have an answer that is worth seeing, although they are sent.
+        (_, connections::VISIT | connections::KEYS) => known.clone(),
+        (_, connections::PROGRAMS) if by_hand() => known.clone(),
+        (_, connections::PROGRAMS) => answer(&Connected {
+            enter: None,
+            ..connected()
+        }),
+        _ => return None,
+    };
+    Some(Ok((200, answer)))
 }
 
 /// Has that server answer what a desk asks, and what it asks because of that.
@@ -1042,6 +1225,7 @@ pub fn news() -> Vec<Message> {
         (Ask::Devices, answer(&devices())),
         (Ask::People, answer(&people())),
         (Ask::Libraries, answer(&libraries())),
+        (Ask::Connections, answer(&connections())),
         (Ask::Day, answer(&day())),
         (Ask::Statistics, answer(&statistics())),
     ];
@@ -1071,6 +1255,10 @@ pub fn answers() -> Vec<(String, String)> {
         (people::PEOPLE, answer(&people())),
         (libraries::LIBRARIES, answer(&libraries())),
         (libraries::FOLDERS, answer(&place())),
+        (connections::CONNECTIONS, answer(&connections())),
+        (connections::VISIT, answer(&sight())),
+        (connections::KEYS, answer(&new_key())),
+        (connections::PROGRAMS, answer(&connected())),
         (day::DAY, answer(&day())),
         (backup::BACKUPS, answer(&backups())),
         (jobs::JOBS, answer(&jobs())),

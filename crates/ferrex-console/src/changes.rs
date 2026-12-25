@@ -45,6 +45,8 @@ pub enum Area {
     Playback,
     /// Backups that were made or restored.
     Backups,
+    /// Other programs, their keys, and where messages go.
+    Connections,
     /// Regular tasks that somebody started.
     Jobs,
     /// The server itself.
@@ -53,7 +55,7 @@ pub enum Area {
 
 impl Area {
     /// All of them, as they are listed.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Everything,
         Self::Accounts,
         Self::Libraries,
@@ -61,6 +63,7 @@ impl Area {
         Self::Settings,
         Self::Playback,
         Self::Backups,
+        Self::Connections,
         Self::Jobs,
         Self::Server,
     ];
@@ -75,6 +78,7 @@ impl Area {
             Self::Settings => "Settings",
             Self::Playback => "Playback",
             Self::Backups => "Backups",
+            Self::Connections => "Connections",
             Self::Jobs => "Jobs",
             Self::Server => "Server",
         }
@@ -96,6 +100,7 @@ impl Area {
             Self::Settings => "settings.",
             Self::Playback => "playback.",
             Self::Backups => "backup.",
+            Self::Connections => "connection.",
             Self::Jobs => "task.",
             Self::Server => "server.",
         })

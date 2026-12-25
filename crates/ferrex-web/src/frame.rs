@@ -6,6 +6,7 @@ use crate::{
     controls::{action, sign},
     pages,
     seam::{Line, RAIL, STRIP},
+    web,
 };
 use dioxus::prelude::*;
 use ferrex_console::{clock::Clock, desk::Message, log::LOG, page::Page};
@@ -17,6 +18,11 @@ pub const ANSWER: &str = "answer";
 #[component]
 pub fn Frame() -> Element {
     let bench = use_context::<Bench>();
+    let page = use_memo(move || bench.desk.read().page());
+    use_effect(move || {
+        page();
+        web::show_open_page();
+    });
     let panes = bench.panes.read();
     let logs = bench.desk.read().console.access.reads(LOG);
     let open = *bench.log.read();

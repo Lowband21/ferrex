@@ -85,6 +85,14 @@ pub enum Ask {
     /// Files whose match is missing or doubtful. The number tells a late
     /// answer from one that still matters.
     Review(u64, About),
+    /// Everything that is connected.
+    Connections,
+    /// To connect something or to change it. The number tells the forms
+    /// apart.
+    Connection(u64),
+    /// To look at a program or to send a test, before anything is saved. The
+    /// number tells it from an earlier one.
+    Trial(u64),
     /// All backups.
     Backups,
     /// What works in the background.

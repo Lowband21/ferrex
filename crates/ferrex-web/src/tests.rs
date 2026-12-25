@@ -8,12 +8,16 @@ use ferrex_console::{
     ask::Ask,
     browser::Person,
     clock::Clock,
+    connections::{
+        By, Connections, Part,
+        draft::{Blank, Edit, Way},
+    },
     desk::{Desk, Message, Place, Subject, Tab},
     page::Page,
     question::Question,
     sample::{
         NOW, answer, changes, coverage, devices, history, jobs, key, libraries,
-        news, only_people, only_reads, people, place, settle,
+        new_key, news, only_people, only_reads, people, place, settle,
     },
 };
 
@@ -291,6 +295,100 @@ fn a_name_finds_somebody_and_words_can_be_looked_for_elsewhere() {
     );
     let drawn = draw(vec![Message::Search("series".into())]);
     shows(&drawn, &["Library", "Look for it elsewhere"]);
+}
+
+#[test]
+fn a_connection_says_what_is_wrong_and_what_helps() {
+    let look = |part, id: &str| {
+        let subject = Subject::Connection(part, id.into());
+        draw(vec![Message::Look(subject)])
+    };
+    let drawn = look(Part::Program, "series-finder-b7xq");
+    shows(
+        &drawn,
+        &["Nobody knows what /lessons is called here", "Enter it"],
+    );
+    shows(
+        &drawn,
+        &["/mnt/media/anime is in no library", "Add a library"],
+    );
+    // Nobody can ask one that somebody set up by hand whether it works.
+    let drawn = look(Part::Program, "tv-recorder-k2fe");
+    shows(&drawn, &["By hand", "Stalker (1979)", "New address"]);
+    let drawn = look(Part::Target, "family-q2mn");
+    shows(
+        &drawn,
+        &["Messages do not arrive", "Ferrex keeps 3 messages"],
+    );
+    let drawn = look(Part::Key, "nightly-script-t4ze");
+    shows(&drawn, &["is no administrator now", "Revoke"]);
+    // With nothing connected, a tab says what it is good for.
+    for part in Part::ALL {
+        let nothing = Ok((200, answer(&Connections::default())));
+        let drawn = draw(vec![
+            Message::Open(Page::Connections),
+            Message::Tab(part.tab()),
+            Message::Answered(Ask::Connections, nothing),
+        ]);
+        shows(&drawn, &[part.title(), &part.invites(), part.add()]);
+    }
+}
+
+#[test]
+fn a_form_asks_for_what_it_needs_and_says_what_was_found() {
+    let typed = |blank, text: &str| {
+        Message::EditConnection(Edit::Text(blank, text.into()))
+    };
+    let form = |part: Part, more: Vec<Message>| {
+        let open = [
+            Message::Open(Page::Connections),
+            Message::Tab(part.tab()),
+            Message::Connect(part),
+        ];
+        draw(open.into_iter().chain(more).collect())
+    };
+    let discord = Message::EditConnection(Edit::By(By::Discord));
+    let drawn = form(Part::Target, vec![discord]);
+    shows(&drawn, &["open Integrations, then Webhooks", "Send a test"]);
+    assert!(!drawn.contains("connection-password"), "Discord needs none");
+
+    let address = typed(Blank::Address, "nas:8080");
+    let mut look = vec![address, typed(Blank::Key, "0123"), Message::TryDraft];
+    let drawn = form(Part::Program, look.clone());
+    shows(&drawn, &["It is set up", "an API key in its settings"]);
+    shows(
+        &drawn,
+        &["Film finder 3.14.2 answers", "In Films", "Connect"],
+    );
+    shows(&drawn, &["Ferrex did not find it", "Leave it out"]);
+    let wrong = Edit::Folder("/movies-4k".into(), "/movies".into());
+    look.push(Message::EditConnection(wrong));
+    let drawn = form(Part::Program, look);
+    shows(&drawn, &["In no library", "Leave it out"]);
+
+    let by_hand = Message::EditConnection(Edit::Way(Way::Hand));
+    let name = typed(Blank::Name, "TV recorder");
+    let mut enter = vec![by_hand, name];
+    let drawn = form(Part::Program, enter.clone());
+    shows(
+        &drawn,
+        &["You see the address once", "http://192.168.1.5:3000"],
+    );
+    shows(&drawn, &["For all other programs", "call that a webhook"]);
+    assert!(
+        !drawn.contains("connection-key"),
+        "it needs none from there"
+    );
+    enter.push(Message::SaveConnection);
+    let drawn = form(Part::Program, enter);
+    shows(&drawn, &["For a script", "Nobody can see it again", "Copy"]);
+    shows(&drawn, &["Webhook or Notifications", "choose POST"]);
+
+    let name = typed(Blank::Name, "Homepage");
+    let drawn = form(Part::Key, vec![name.clone()]);
+    shows(&drawn, &["You see the key once", "Make the key"]);
+    let drawn = form(Part::Key, vec![name, Message::SaveConnection]);
+    shows(&drawn, &[&new_key().key, "Nobody can see it again", "Copy"]);
 }
 
 #[test]

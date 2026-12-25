@@ -13,6 +13,9 @@ pub fn drawing(name: &str) -> &'static str {
             r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>"#
         }
         "arrow-up" => r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#,
+        "bell" => {
+            r#"<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>"#
+        }
         "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
         "chevron-down" => r#"<path d="m6 9 6 6 6-6"/>"#,
         "chevron-right" => r#"<path d="m9 18 6-6-6-6"/>"#,
@@ -72,6 +75,12 @@ pub fn drawing(name: &str) -> &'static str {
         "log-out" => {
             r#"<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>"#
         }
+        "mail" => {
+            r#"<path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/>"#
+        }
+        "message-square" => {
+            r#"<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>"#
+        }
         "minus" => r#"<path d="M5 12h14"/>"#,
         "monitor" => {
             r#"<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>"#
@@ -123,6 +132,9 @@ pub fn drawing(name: &str) -> &'static str {
         "users" => {
             r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/>"#
         }
+        "webhook" => {
+            r#"<path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>"#
+        }
         "x" => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
         _ => "",
     }
@@ -131,12 +143,30 @@ pub fn drawing(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrex_console::page::MENU;
+    use ferrex_console::{
+        clock::Clock,
+        connections::Part,
+        page::MENU,
+        sample::{NOW, connections},
+    };
 
     #[test]
     fn every_page_has_a_sign() {
         for page in MENU.iter().flat_map(|group| group.pages) {
             assert_ne!(drawing(page.icon()), "", "{page:?}");
+        }
+    }
+
+    #[test]
+    fn everything_that_is_connected_has_a_sign() {
+        let clock = Clock::new(NOW, 60);
+        for part in Part::ALL {
+            for one in connections().rows(part, &clock) {
+                assert_ne!(drawing(one.sign), "", "{one:?}");
+            }
+        }
+        for by in ferrex_console::connections::By::ALL {
+            assert_ne!(drawing(by.sign()), "", "{by:?}");
         }
     }
 }

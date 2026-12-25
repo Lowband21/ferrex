@@ -561,7 +561,7 @@ fn choose_in<'a>(
 }
 
 /// A name and what it means, with a switch at its end.
-fn turned<'a>(
+pub(super) fn turned<'a>(
     kit: &Kit,
     name: &'static str,
     help: &'static str,

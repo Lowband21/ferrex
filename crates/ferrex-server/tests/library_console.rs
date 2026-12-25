@@ -4,6 +4,7 @@ use anyhow::Result;
 use axum::http::{Method, StatusCode};
 use console::{Console, data};
 use ferrex_console::{
+    connections::{CONNECTIONS, Connections},
     day::{DAY, Day, Kind as Work},
     health::{HEALTH, Health, LOOK_AGAIN},
     jobs::{JOBS, Jobs, TRY_AGAIN},
@@ -281,6 +282,22 @@ async fn a_library_that_an_administrator_may_not_see_is_never_named(
     .execute(&pool)
     .await?;
 
+    // A program puts its files into both, and one of its folders only holds
+    // the hidden one.
+    let connections = console.state.connections();
+    let text = format!(
+        "[programs.films]\nname = \"Film finder\"\n\
+         address = \"http://nowhere.invalid:8080\"\nkey = \"0123456789\"\n\
+         folders = {{ \"/movies\" = {films:?}, \"/home\" = {wedding:?}, \
+         \"/all\" = {private:?} }}\n"
+    );
+    fs::create_dir_all(connections.path().parent().unwrap())?;
+    fs::write(connections.path(), text)?;
+    assert!(connections.refresh(), "{:?}", connections.problems());
+    let program = console.get::<Connections>(CONNECTIONS).await;
+    let program = program.programs.into_iter().next().unwrap();
+    assert_eq!((program.folders.len(), program.hidden), (1, 2));
+
     let id = hidden.id.to_string();
     let gone = "There is no such library";
     for (method, path, body, words) in [
@@ -367,6 +384,7 @@ async fn a_library_that_an_administrator_may_not_see_is_never_named(
         CHANGES,
         HISTORY,
         STATISTICS,
+        CONNECTIONS,
         &in_private,
     ] {
         let request = console.server.get(path);
