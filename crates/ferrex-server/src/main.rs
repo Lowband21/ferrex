@@ -325,6 +325,7 @@ async fn load_runtime_config(
     let mut demo_coordinator: Option<Arc<DemoCoordinator>> = None;
 
     ferrex_server::infra::log::start(&config.settings);
+    ferrex_server::infra::log::keep::remember(store.home());
     info!(folder = %store.home().display(), "settings are kept here");
 
     if config.metadata.env_file_loaded {
@@ -1289,6 +1290,12 @@ where
     let direct_listener =
         ferrex_server::infra::direct_connect::start(&state).await?;
     let shutdown = context.shutdown_token();
+    // It ends last, so that nothing the others say is missing.
+    let log_ends = tokio_util::sync::CancellationToken::new();
+    let log = tokio::spawn(ferrex_server::infra::log::keep::write(
+        state.settings_store().home().to_path_buf(),
+        log_ends.clone(),
+    ));
     let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
         context.postgres().pool().clone(), shutdown.child_token());
     let inspection = ferrex_server::infra::playback::inspector::spawn(
@@ -1396,6 +1403,8 @@ where
     );
     signal_task.abort();
     let _ = signal_task.await;
+    log_ends.cancel();
+    let _ = log.await;
     result
 }
 

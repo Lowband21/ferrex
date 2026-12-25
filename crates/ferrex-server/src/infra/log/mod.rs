@@ -1,5 +1,11 @@
 //! What the server writes to its log, and how much of it.
 
+pub mod keep;
+pub mod report;
+mod secrets;
+
+pub use secrets::learn;
+
 use ferrex_settings::{Settings, catalog::log};
 use std::sync::OnceLock;
 use tracing_subscriber::{
@@ -10,14 +16,29 @@ static DETAIL: OnceLock<reload::Handle<EnvFilter, Registry>> = OnceLock::new();
 
 /// Starts writing. Only the first call in a process counts.
 pub fn start(settings: &Settings) {
+    learn(settings);
     let (filter, handle) = reload::Layer::new(filter(settings));
     let started = tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_writer(|| secrets::Clean))
+        .with(keep::Keeping)
         .try_init();
     if started.is_ok() {
         let _ = DETAIL.set(handle);
+        write_down_panics();
     }
+}
+
+/// A part of the server that breaks says so in the log and not only on the
+/// error output, which nobody may see.
+fn write_down_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let place = panic.location().map(ToString::to_string);
+        let reason = panic.payload_as_str().unwrap_or("no reason given");
+        tracing::error!(place, reason, "a part of the server broke down");
+        usual(panic);
+    }));
 }
 
 /// Changes the detail while the server runs.

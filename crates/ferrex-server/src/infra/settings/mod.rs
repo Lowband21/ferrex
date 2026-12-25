@@ -164,6 +164,8 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
     let section = |setting: &&Setting| setting.key.split('.').next();
     let sections: BTreeSet<_> = changed.iter().filter_map(section).collect();
     let settings = state.settings();
+    // New keys must not get into the log, whatever else happens with them.
+    log::learn(&settings);
     if sections.contains(metadata::SECTION.id) {
         state.metadata_provider().choose(metadata_choice(&settings));
     }
