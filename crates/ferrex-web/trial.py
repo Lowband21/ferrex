@@ -43,6 +43,26 @@ OUT_OF_REACH = """() => {
     const lost = all.filter(one => getComputedStyle(one).cursor === "pointer" && !one.closest(takes));
     return lost.map(one => one.outerHTML.slice(0, 160));
 }"""
+# Whatever is wider than its place although nothing says that it goes on there.
+TOO_WIDE = """() => {
+    const meant = ".rail, .tabs, .tiles, .across, .groups .scroll";
+    const all = [...document.querySelectorAll("body *")].filter(one => !one.matches(meant));
+    const moves = one => ["auto", "scroll"].includes(getComputedStyle(one).overflowX);
+    const wide = all.filter(one => one.scrollWidth > one.clientWidth + 1 && moves(one));
+    return wide.map(one => one.className);
+}"""
+# Rows of a table that end before their place does, or behind it.
+UNEVEN = """() => [...document.querySelectorAll(".table .row")].filter(row => {
+    const last = [...row.children].findLast(one => one.getClientRects().length);
+    const place = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight);
+    return Math.abs(last.getBoundingClientRect().right - place) > 1;
+}).map(row => row.innerText).slice(0, 2)"""
+# What a table does not show to its end.
+CUT = """() => {
+    const all = [...document.querySelectorAll(".table .row > *")];
+    const cut = all.filter(one => one.scrollWidth > one.clientWidth + 1);
+    return cut.map(one => one.innerText).slice(0, 2);
+}"""
 # What has the keyboard, as somebody hears it who does not see it, whether it takes text,
 # and where it stands. In some browsers that can be a part that scrolls. It has no name.
 FOCUSED = """() => {
@@ -67,6 +87,15 @@ OF_THE_TEST = "Refused to apply a stylesheet because its hash"
 # What a new server writes into its log.
 CODE = "K7QM-R2XD"
 RENEW = "/api/v1/auth/browser/refresh"
+STATUS = "/api/v1/setup/status"
+
+
+class Late:
+    """An answer that is on its way until the trial lets it arrive. It says what was true
+    when somebody asked."""
+
+    def __init__(self):
+        self.asked, self.arrives = threading.Event(), threading.Event()
 
 
 class Server(ThreadingHTTPServer):
@@ -86,6 +115,8 @@ class Server(ThreadingHTTPServer):
         # Without an account, and without a library or a setting.
         self.new = self.empty = new
         self.signed_in = not new
+        # Whether the browser keeps what it gets when somebody signs in.
+        self.keeps = True
         # Whether the sign-in has run out, and what comes of going on with it.
         self.expired, self.renews = False, 200
         # The settings that somebody changed.
@@ -94,6 +125,12 @@ class Server(ThreadingHTTPServer):
         self.programs, self.quiet = {"Series finder"}, set()
         # What the account may do, if it is not everything.
         self.rights = None
+        # The next answer from these paths comes late.
+        self.late = {}
+
+    def hold(self, path):
+        self.late[path] = late = Late()
+        return late
 
     def sample(self, path):
         """What an answer from there says, if there is one."""
@@ -110,6 +147,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def answer(self, status, content=b"", kind="application/json"):
+        late = self.server.late.pop(urlsplit(self.path).path, None)
+        if late:
+            late.asked.set()
+            late.arrives.wait()
         self.send_response(status)
         self.send_header("content-type", kind)
         self.send_header("content-length", str(len(content)))
@@ -119,6 +160,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def tell(self, data):
         self.answer(200, json.dumps({"status": "success", "data": data}).encode())
+
+    def refuse(self, status, message):
+        self.answer(status, json.dumps({"error": {"message": message}}).encode())
 
     def do_GET(self):
         address = urlsplit(self.path)
@@ -135,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             if not file or not file.is_file():
                 return self.answer(404)
             return self.answer(200, file.read_bytes(), "image/jpeg")
-        if path == "/api/v1/setup/status":
+        if path == STATUS:
             return self.tell({"needs_setup": self.server.new})
         if not self.server.signed_in or self.server.expired:
             return self.answer(401)
@@ -180,21 +224,21 @@ class Handler(BaseHTTPRequestHandler):
             self.server.signed_in = False
             return self.answer(204)
         if path == "/api/v1/setup/claim/start":
+            if not self.server.new:
+                return self.refuse(410, "Setup has already been completed")
             return self.tell({"claim_code": "AB12CD"})
         if path == "/api/v1/setup/claim/confirm":
             assert body == {"claim_code": "AB12CD"}, body
             return self.tell({"claim_token": "claimed"})
         if path == "/api/v1/setup/admin":
             if body["setup_token"] != CODE:
-                wrong = {"error": {"message": "That is not the setup code"}}
-                return self.answer(403, json.dumps(wrong).encode())
+                return self.refuse(403, "That is not the setup code")
             self.server.new = False
             return self.tell({})
         if path == "/api/v1/auth/browser/login":
-            self.server.signed_in = body["password"] == "right"
-            if not self.server.signed_in:
-                wrong = {"error": {"message": "Invalid username or password"}}
-                return self.answer(401, json.dumps(wrong).encode())
+            if body["password"] != "right" or self.server.new:
+                return self.refuse(401, "Invalid username or password")
+            self.server.signed_in = self.server.keeps
             person = self.server.samples / "api/v1/auth/browser/session/answer.json"
             return self.answer(200, person.read_bytes())
         if path.startswith(CONNECTIONS):
@@ -304,7 +348,7 @@ def visitor(browser, server, picture, **device):
         context.close()
     # Some requests are refused on purpose, and nobody here has artwork. Everything else is
     # a fault.
-    known = ("401", "403", "404", "503", OF_THE_TEST)
+    known = ("401", "403", "404", "410", "503", OF_THE_TEST)
     faults = [line for line in said if not any(one in line for one in known)]
     assert not faults + server.missing, faults + server.missing
 
@@ -508,12 +552,19 @@ def visit(page, server, pictures, engine):
     server.start()
     page.clock.install(time=NOW / 1000)
 
+    misplaced = {}
+
     def keep(name):
         # Buttons change their colour within a tenth of a second.
         page.wait_for_timeout(150)
         page.screenshot(path=pictures / f"{engine}-{name}.png")
         lost = page.evaluate(OUT_OF_REACH)
         assert not lost, f"{name}: the keyboard does not get to {lost}"
+        wrong = page.evaluate(TOO_WIDE) + page.evaluate(UNEVEN)
+        if name.startswith("wide"):
+            wrong += page.evaluate(CUT)
+        if wrong:
+            misplaced[name] = wrong
 
     def open_page(name):
         page.get_by_label("Pages").get_by_role("button", name=name).click()
@@ -735,6 +786,10 @@ def visit(page, server, pictures, engine):
             # The menu does not fit everywhere, but the open page is always in sight there.
             mark = page.get_by_label("Pages").locator("[aria-current]")
             expect(mark).to_be_in_viewport(ratio=0.9)
+            for tab in page.get_by_role("tab").all()[1:]:
+                tab.click()
+                page.wait_for_timeout(200)
+                keep(f"{name}-{place}-{tab.inner_text().strip().lower().replace(' ', '-')}")
 
     # Whoever is signed out signs in again and is back.
     page.set_viewport_size({"width": 1440, "height": 900})
@@ -766,6 +821,7 @@ def visit(page, server, pictures, engine):
             page.wait_for_timeout(300)
             keep(f"{who}-{page.evaluate('location.hash.slice(1)')}")
         expect(page.get_by_text("Your account may not see this")).to_have_count(0)
+    assert not misplaced, misplaced
 
 
 def bad_moments(page, server, pictures, engine):
@@ -819,6 +875,99 @@ def bad_moments(page, server, pictures, engine):
     asked.value.accept()
 
 
+def other_form(page, server, pictures, engine):
+    """Somebody sets the server up, or starts it over, while this page shows a form."""
+    server.start(new=True)
+    page.goto(server.url)
+    page.get_by_label("Setup code").fill(CODE)
+    page.get_by_label("Name").fill("Anna")
+    page.get_by_label("Password").fill("right")
+    server.new = False
+    page.get_by_role("button", name="Create account").click()
+    meanwhile = "This server has been set up meanwhile. Sign in with your account."
+    expect(page.get_by_text(meanwhile)).to_be_visible()
+    expect(page.get_by_label("Password")).to_be_focused()
+    page.screenshot(path=pictures / f"{engine}-set-up-meanwhile.png")
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_label("Pages")).to_be_visible()
+
+    page.get_by_role("button", name="Sign out", exact=True).click()
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    page.get_by_label("Name").fill("Anna")
+    page.get_by_label("Password").fill("right")
+    server.start(new=True)
+    page.get_by_role("button", name="Sign in").click()
+    gone = "This server has no account any more. Create the first one."
+    expect(page.get_by_text(gone)).to_be_visible()
+    expect(page.get_by_label("Setup code")).to_be_focused()
+
+
+def no_cookies(page, server, pictures, engine):
+    """The browser does not keep the sign-in. It allows cookies, so they have to be meant for
+    HTTPS."""
+    server.start(new=True)
+    server.keeps = False
+    page.goto(server.url)
+    page.get_by_label("Setup code").fill(CODE)
+    page.get_by_label("Name").fill("Anna")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Create account").click()
+    not_kept = "Your browser did not keep the sign-in, because the server takes this address"
+    expect(page.get_by_text(f"Your account is there. {not_kept}")).to_be_visible()
+    page.screenshot(path=pictures / f"{engine}-no-cookies.png")
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_text("Your account is there")).to_have_count(0)
+    expect(page.get_by_text(not_kept)).to_be_visible()
+    server.keeps = True
+    page.get_by_role("button", name="Sign in").click()
+    expect(page.get_by_label("Pages")).to_be_visible()
+
+
+def late_answers(page, server, pictures, engine):
+    """A bad connection brings some answers when somebody has long gone on."""
+    server.start()
+    draft = page.get_by_text("1 change not applied yet")
+
+    def write_a_draft():
+        page.get_by_label("Pages").get_by_role("button", name="Libraries").click()
+        page.get_by_role("tab", name="Folders and scanning").click()
+        page.get_by_label("Time between checks", exact=True).fill("5")
+        expect(draft).to_be_visible()
+
+    def arrive(late, path):
+        with page.expect_response(lambda answer: answer.url.endswith(path)):
+            late.arrives.set()
+        # Whatever comes of it shows a little later.
+        page.wait_for_timeout(300)
+        expect(draft).to_be_visible()
+
+    # The page looks by itself whether the server is back. One look hangs, and somebody
+    # looks again.
+    server.expired, server.renews = True, 503
+    page.goto(server.url)
+    expect(page.get_by_role("heading", name="The server does not answer")).to_be_visible()
+    late = server.hold(RENEW)
+    assert late.asked.wait(PATIENCE / 1000), "the page does not look by itself"
+    server.renews = 200
+    page.get_by_role("button", name="Try again").click()
+    write_a_draft()
+    with page.expect_request(lambda request: "/api/v1/admin/log" in request.url):
+        pass  # What is shown stays up to date without that answer.
+    arrive(late, RENEW)
+
+    # Several requests notice that the sign-in is gone. One of them learns what that means
+    # when somebody is back.
+    late = server.hold(STATUS)
+    server.signed_in = False
+    assert late.asked.wait(PATIENCE / 1000), "nobody asks what it means"
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    page.get_by_label("Name").fill("anna")
+    page.get_by_label("Password").fill("right")
+    page.get_by_role("button", name="Sign in").click()
+    write_a_draft()
+    arrive(late, STATUS)
+
+
 def main(console, samples, pictures, artwork=None):
     pictures.mkdir(parents=True, exist_ok=True)
     expect.set_options(timeout=PATIENCE)
@@ -826,12 +975,14 @@ def main(console, samples, pictures, artwork=None):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     small = {"viewport": {"width": 1280, "height": 800}}
     large = {"viewport": {"width": 1440, "height": 900}, "timezone_id": "Europe/Berlin"}
+    parts = [(first_day, small), (visit, large)]
+    parts += [(part, small) for part in (bad_moments, other_form, no_cookies, late_answers)]
     failed = []
     with sync_playwright() as playwright:
         for engine in (playwright.chromium, playwright.firefox, playwright.webkit):
             with engine.launch() as browser:
                 print(engine.name, browser.version, flush=True)
-                for part, device in [(first_day, small), (visit, large), (bad_moments, small)]:
+                for part, device in parts:
                     name = f"{engine.name}-{part.__name__}"
                     try:
                         with visitor(browser, server, pictures / f"{name}-failed.png", **device) as page:
