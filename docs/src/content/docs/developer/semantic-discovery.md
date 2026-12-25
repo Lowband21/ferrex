@@ -20,7 +20,7 @@ On the player and Android, **Lock** keeps a title through refinements. **Also co
 
 ## Recover an interrupted draft
 
-On the player, open **Collection drafts** in the builder to revisit previous ideas. **Search history** lists library queries separately. Clearing one history leaves the other intact.
+On the player, select **All drafts** in the builder to open **Collection drafts**. In Search, **All searches** opens **Search history**. Clearing one history leaves the other intact.
 
 On Android, open **Collections** and choose the action shown for your draft.
 
@@ -29,7 +29,9 @@ On Android, open **Collections** and choose the action shown for your draft.
 - **Check draft** opens recovery. Choose **Check again** to read the original request without sending a new one.
 - **Set aside** asks for confirmation, keeps a copy on this device and frees the editor for a new idea. The server may still finish the build. To return to it, open **Stored drafts** in the idea editor under the same account.
 
-If the server cannot accept new builds, Android keeps the description editable. If a collection save is unconfirmed, check its receipt before retrying that save.
+If the server cannot accept new builds, Android keeps the description editable. If the draft is ready but its save is unconfirmed, choose **Check collection save**. Use **Check saved result** on the phone or **Check save** on TV before retrying that save.
+
+On iOS, return to **Collections** during the same session and choose **View draft progress** or **Resume draft**. **New draft** asks before discarding the current picks. An unconfirmed save stays separate. Look under **Pending saves** for **Collection from draft** to check it, including after reopening the app.
 
 ## Calling the API
 
