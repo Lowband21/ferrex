@@ -403,8 +403,10 @@ mod tests {
         sign_in::read_every_default();
         network::read_every_default();
         remote::read_every_default();
+        history::read_every_default();
         subtitles::read_every_default();
         discovery::read_every_default();
+        backup::read_every_default();
         database::read_every_default();
         log::read_every_default();
     }
