@@ -370,13 +370,16 @@ pub async fn admin_middleware(request: Request, next: Next) -> Response {
 }
 
 /// What a request signs in with: the header of an app, or the cookie of a
-/// browser.
+/// browser. If a proxy in front of us has a password of its own, a browser
+/// sends that one in the same header.
 fn session_token(request: &Request) -> Result<String, StatusCode> {
-    let Some(header) = request.headers().get(header::AUTHORIZATION) else {
-        return super::browser::token(request).ok_or(StatusCode::UNAUTHORIZED);
-    };
-    let bearer = header.to_str().ok().and_then(|v| v.strip_prefix("Bearer "));
-    bearer.map(str::to_owned).ok_or(StatusCode::UNAUTHORIZED)
+    let header = request.headers().get(header::AUTHORIZATION);
+    let header = header.and_then(|header| header.to_str().ok());
+    let bearer = header.and_then(|header| header.strip_prefix("Bearer "));
+    bearer
+        .map(str::to_owned)
+        .or_else(|| super::browser::token(request))
+        .ok_or(StatusCode::UNAUTHORIZED)
 }
 
 fn map_authentication_error_to_status(err: AuthenticationError) -> StatusCode {

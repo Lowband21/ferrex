@@ -69,6 +69,10 @@ async fn a_browser_signs_in_goes_on_and_leaves(pool: PgPool) -> Result<()> {
 
     let who = server.get(SESSION).add_header("cookie", &first).await;
     assert_eq!(data::<Person>(who.json()), anna);
+    // A proxy in front of the server may ask for a password of its own.
+    let proxied = server.get(SESSION).add_header("cookie", &first);
+    let proxied = proxied.add_header("authorization", "Basic YTpi").await;
+    proxied.assert_status_ok();
     // A page of another program can make the browser send its cookies.
     let look = || server.post(health::LOOK_AGAIN).add_header("cookie", &first);
     let foreign = look().await;
