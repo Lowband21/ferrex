@@ -141,7 +141,7 @@ ul { list-style: none; }
 .cell.server span:nth-child(2) { font-weight: 600; }
 .cell.server span:nth-child(2)::before { content: "/"; margin-right: 10px; color: var(--dim); font-weight: 400; }
 .cell.search { flex: 1; min-width: 0; color: var(--dim); }
-.cell.search:focus-within { background: var(--well); }
+.cell.search:focus-within { background: var(--well); outline: 2px solid var(--live); outline-offset: -2px; }
 .cell.search input { flex: 1; min-width: 0; height: 100%; color: var(--text); outline: 0; appearance: none; }
 .cell.search input::placeholder { color: var(--dim); }
 .cell.person { border: 0; padding-right: 0; }
@@ -407,7 +407,7 @@ button.entry:hover { background: var(--hover); }
 .field input::placeholder { font-weight: 400; color: var(--dim); }
 .field > .sign { color: var(--dim); }
 .field > .sign:last-child { margin-right: 12px; }
-.field.wrong { border-color: var(--attention); }
+.field.wrong:not(:focus-within) { border-color: var(--attention); }
 .field.locked { background: none; box-shadow: none; }
 .unit { font-size: 13px; color: var(--dim); }
 .steps { display: flex; height: 100%; }
@@ -516,6 +516,8 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .tile { flex: 1 0 210px; position: relative; overflow: hidden; background: var(--panel); }
 .tile .picture { position: absolute; inset: 0; }
 .tile::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 20%, rgb(10 17 23 / .6) 55%, rgb(10 17 23 / .94)); }
+/* Its own ring lies below the picture. */
+.tile:focus-visible::after { box-shadow: inset 0 0 0 2px var(--live); }
 .tile .words { position: absolute; z-index: 1; inset: auto var(--edge) 20px; display: grid; gap: 2px; font-size: 13px; }
 .tile .words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .words > b { font-size: 20px; line-height: 26px; }
@@ -671,7 +673,8 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .thumb.tall { width: 32px; }
 
 .compared { border-top: 1px solid var(--seam-strong); }
-.across { overflow-x: auto; }
+/* The names stay in place. What gets the keyboard must not stop below them. */
+.across { overflow-x: auto; scroll-padding-left: 122px; }
 .across table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; box-shadow: 1px 0 var(--seam); }
 .across td, .across th { height: 42px; padding: 0 16px; border-bottom: 1px solid var(--seam); text-align: left; }
 .across td + *, .across th + * { border-left: 1px solid var(--seam); }
@@ -716,7 +719,7 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .still p { font-size: 13px; color: var(--soft); }
 .still + .facts { padding-top: 4px; }
 
-.table { flex: 1; min-height: 0; overflow: auto; font-size: 13px; container: table / inline-size; }
+.table { flex: 1; min-height: 0; overflow: auto; scroll-padding-top: 32px; font-size: 13px; container: table / inline-size; }
 .table .row { display: grid; grid-template-columns: var(--columns); align-items: center; gap: 0 16px; padding: 0 var(--edge); border-bottom: 1px solid var(--seam); }
 .table .row > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table .head { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--track); color: var(--dim); }
@@ -745,6 +748,8 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .legend { display: flex; flex-wrap: wrap; gap: 6px var(--edge); margin-top: 10px; font-size: 13px; color: var(--soft); }
 .legend li { display: flex; align-items: center; gap: 8px; }
 .legend i { width: 9px; height: 9px; }
+/* The words above it need room, wherever the keyboard comes from. */
+[data-words] { scroll-margin-top: 40px; }
 [data-words]:hover::after, [data-words]:focus-visible::after, .values > i:focus::after { content: attr(data-words); position: absolute; z-index: 3; bottom: calc(100% + 6px); left: var(--beside, 50%); transform: translateX(calc(-1 * var(--beside, 50%))); padding: 4px 10px; background: var(--raised); border: 1px solid var(--seam-strong); color: var(--text); font-size: 13px; line-height: 20px; font-style: normal; white-space: nowrap; pointer-events: none; }
 .day { display: grid; grid-template-columns: 84px 1fr; align-items: center; margin-bottom: 2px; }
 .day span { font-size: 13px; color: var(--dim); }
@@ -852,6 +857,7 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .groups .scroll button { width: auto; flex: none; height: 44px; gap: 10px; padding: 0 14px; }
   .groups .scroll button + button { border: 0; border-left: 1px solid var(--seam); }
   .groups .scroll .selected { box-shadow: inset 0 -2px var(--live); }
+  .across { scroll-padding-left: 88px; }
   .across tr > :first-child { width: 88px; }
   .another { grid-template-columns: 1fr auto; }
   .another > .dim { display: none; }
