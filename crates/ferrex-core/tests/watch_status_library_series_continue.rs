@@ -124,9 +124,10 @@ impl TestDatabase {
 
         ensure_connected_to(&pool, &database_name).await?;
 
-        ferrex_core::MIGRATOR.run(&pool).await.with_context(|| {
-            "failed to migrate isolated test database; ensure the PostgreSQL server has the pg_uuidv7 extension available"
-        })?;
+        ferrex_core::MIGRATOR
+            .run(&pool)
+            .await
+            .context("failed to migrate the isolated test database")?;
 
         Ok(Self {
             admin_database_url,

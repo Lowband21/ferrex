@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT current_setting('server_version') AS \"version!\",\n                  current_setting('server_version_num')::int AS \"number!\",\n                  current_user::text AS \"role!\",\n                  current_database()::text AS \"database!\",\n                  has_database_privilege(current_database(), 'CREATE')\n                      AS \"may_extend!\",\n                  coalesce(has_schema_privilege(\n                      coalesce(\n                          to_regnamespace('ferrex'),\n                          to_regnamespace('public')\n                      )::oid,\n                      'CREATE'\n                  ), false) AS \"may_create!\",\n                  (SELECT pg_get_userbyid(nspowner)::text FROM pg_namespace\n                   WHERE nspname = 'ferrex') AS \"creator?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "number!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "role!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "database!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "may_extend!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "may_create!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "creator?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c6c805c0a2642bcf02992050aefd612affcf9cb3e5cf403f66c431aced00d03c"
+}

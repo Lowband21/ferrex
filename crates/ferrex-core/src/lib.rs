@@ -89,8 +89,11 @@ pub mod infra;
 pub mod database;
 
 #[cfg(feature = "database")]
-/// Embedded SQLx migrations for the core database schema.
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+/// Every migration, in a form that runs on any PostgreSQL.
+pub static MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
+    std::sync::LazyLock::new(|| {
+        database::ordinary::without_extension(sqlx::migrate!("./migrations"))
+    });
 
 /// Error types and error handling utilities.
 pub mod error;

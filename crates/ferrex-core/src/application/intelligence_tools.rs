@@ -482,6 +482,7 @@ impl IntelligenceToolError {
             | MediaError::RetryableTransaction(_)
             | MediaError::Http(_)
             | MediaError::HttpStatus { .. }
+            | MediaError::UnfitDatabase(_)
             | MediaError::Internal(_) => Self::new(
                 IntelligenceToolErrorCode::StorageError,
                 "Ferrex tool backend operation failed",

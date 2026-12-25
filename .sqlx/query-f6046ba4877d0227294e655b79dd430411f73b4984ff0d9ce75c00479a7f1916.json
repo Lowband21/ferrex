@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT wanted AS \"name!\",\n                  EXISTS (SELECT 1 FROM pg_available_extensions\n                          WHERE name = wanted) AS \"available!\"\n           FROM unnest($1::text[]) AS wanted\n           WHERE NOT EXISTS (SELECT 1 FROM pg_extension\n                             WHERE extname = wanted)\n           ORDER BY wanted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "available!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "f6046ba4877d0227294e655b79dd430411f73b4984ff0d9ce75c00479a7f1916"
+}

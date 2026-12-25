@@ -319,6 +319,10 @@ async fn an_interrupted_restore_leaves_what_was_there(
     let before = everything(&pool).await?;
     let (_home, store) = home_with(EVERY_5)?;
     let cut_off = [
+        // When only the first migration of the new schema had run.
+        "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
+         CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
+         ALTER FUNCTION public.uuid_generate_v7() SET SCHEMA ferrex",
         // While the backup came in.
         "ALTER SCHEMA ferrex RENAME TO ferrex_replaced; \
          CREATE SCHEMA ferrex; CREATE TABLE ferrex.restoring (); \
@@ -340,6 +344,8 @@ async fn an_interrupted_restore_leaves_what_was_there(
         .fetch_one(&pool)
         .await?;
         assert!(!left);
+        // Every new row needs one.
+        sqlx::query("SELECT uuidv7()").execute(&pool).await?;
     }
     Ok(())
 }

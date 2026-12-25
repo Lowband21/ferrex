@@ -58,6 +58,11 @@ pub enum MediaError {
     #[error("Concurrency limit exceeded: {0}")]
     ConcurrencyLimit(String),
 
+    /// Only the administrator of the database server can change it. The
+    /// sentence says how.
+    #[error("{0}")]
+    UnfitDatabase(String),
+
     #[error("Internal error: {0}")]
     Internal(String),
 }

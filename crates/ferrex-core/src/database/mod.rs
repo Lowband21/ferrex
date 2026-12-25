@@ -8,6 +8,7 @@ pub mod catalog_migrations;
 /// Background scalar catalog maintenance, separate from request execution.
 pub mod catalog_projection;
 mod migration_bootstrap;
+pub(crate) mod ordinary;
 
 /// Database context and connection management.
 pub mod context;

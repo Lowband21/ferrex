@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Puts back what was there before a restore that is not complete.\nDO $$\nBEGIN\n    -- The first migration takes this function into its schema, and the second\n    -- one returns it. What was there before needs it, so it must not go along.\n    IF to_regprocedure('ferrex.uuid_generate_v7()') IS NOT NULL\n        AND to_regprocedure('public.uuid_generate_v7()') IS NULL\n    THEN\n        ALTER FUNCTION ferrex.uuid_generate_v7() SET SCHEMA public;\n    END IF;\n    DROP SCHEMA ferrex CASCADE;\n    IF to_regnamespace('ferrex_replaced') IS NOT NULL THEN\n        ALTER SCHEMA ferrex_replaced RENAME TO ferrex;\n    END IF;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "27e8d6d48ff699204b1b27e50052524ccdf58f71f374580c5ebbfdbea531b47c"
+}
