@@ -1127,7 +1127,8 @@ async fn title_counts_again(
                 (known.before->'said'->>'at')::timestamptz, known.decided_at
             ),
             file_size = NULL, file_modified = NULL,
-            before = known.before - ARRAY['problems','said']
+            -- After a lost database there was no way back before either.
+            before = NULLIF(known.before - ARRAY['problems','said'], '{}')
         WHERE known.id = ANY($1) AND known.verdict = 'ignore'
           AND known.tmdb_id IS NOT NULL
         "#,

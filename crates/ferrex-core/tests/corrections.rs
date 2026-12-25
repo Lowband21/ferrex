@@ -1209,6 +1209,42 @@ async fn an_ignored_title_is_not_a_choice(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_ignored_choice_counts_again_as_it_was(pool: PgPool) {
+    let shelf = Shelf::films(pool).await;
+    shelf.doubt(Subject::Film, FILE, RIGHT).await;
+    shelf.choose(Subject::Film, FILE, RIGHT).await;
+    shelf.store(FILE, RIGHT).await.unwrap();
+    let row = async || -> Value {
+        sqlx::query_scalar("SELECT to_jsonb(said) FROM match_verdicts said")
+            .fetch_one(&shelf.pool)
+            .await
+            .unwrap()
+    };
+    let ignore_and_undo = async || {
+        let ignored =
+            shelf.verdicts.ignore(shelf.library, FILE, None, shelf.ben);
+        ignored.await.unwrap();
+        shelf.verdicts.note_titles().await.unwrap();
+        let (said, all) = shelf.said(Subject::Film, FILE).await;
+        assert_eq!(said.verdict, Verdict::Ignore);
+        assert_eq!(said.was, None, "it had no title before the choice");
+        let again = shelf.verdicts.forget(&said, &all).await.unwrap();
+        assert!(again.is_empty());
+    };
+    let before = row().await;
+    ignore_and_undo().await;
+    assert_eq!(row().await, before);
+
+    // After a lost database nobody knows how it was before the choice.
+    let lose = "UPDATE match_verdicts SET before=NULL";
+    shelf.run(lose, &[]).await;
+    let before = row().await;
+    ignore_and_undo().await;
+    assert_eq!(row().await, before);
+    assert_eq!(shelf.take_back(FILE).await, [FILE], "a scan finds it out");
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn a_scan_knows_which_ignored_files_have_a_title(pool: PgPool) {
     let shelf = Shelf::of(pool, "tvshows", "/series").await;
     let problems = MediaProblems::new(shelf.pool.clone());
