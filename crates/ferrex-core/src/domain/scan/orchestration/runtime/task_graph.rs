@@ -246,6 +246,7 @@ where
 async fn finalize_worker_transition<E>(
     transition: WorkerTransition,
     lease: &JobLease,
+    took: Option<std::time::Duration>,
     reserved_library_id: LibraryId,
     scheduler: &WeightedFairScheduler,
     events: &E,
@@ -400,13 +401,14 @@ async fn finalize_worker_transition<E>(
             .fetch_persisted_or_generate(job_id, lease.job.correlation_id)
             .await
     };
-    let event = JobEvent::from_job(
+    let mut event = JobEvent::from_job(
         Some(correlation_id),
         library_id,
         lease.job.dedupe_key.clone(),
         stable_path_key(&lease.job.payload),
         payload,
     );
+    event.meta.took = took;
     if let Err(err) = events.publish(event).await {
         tracing::error!(job = %job_id.0, "publish worker transition event failed: {err}");
     }
@@ -1109,6 +1111,7 @@ impl RuntimeTaskGraph {
                                     lease_cfg.dispatch_timeout_ms.max(1),
                                 );
                             let mut token = None;
+                            let mut started = None;
                             let run = async {
                                 match b
                                     .acquire(
@@ -1129,6 +1132,8 @@ impl RuntimeTaskGraph {
                                         };
                                     }
                                 }
+                                // The wait for the budget is not the job's.
+                                started = Some(std::time::Instant::now());
                                 match tokio::time::timeout(
                                     dispatch_timeout,
                                     d.dispatch(&lease),
@@ -1159,6 +1164,7 @@ impl RuntimeTaskGraph {
                                     job_id,
                                 ) => DispatchStatus::Cancelled,
                             };
+                            let took = started.map(|at| at.elapsed());
 
                             renew_task.stop().await;
 
@@ -1204,6 +1210,7 @@ impl RuntimeTaskGraph {
                             finalize_worker_transition(
                                 transition,
                                 &lease,
+                                took,
                                 reservation.library_id,
                                 &scheduler,
                                 e.as_ref(),

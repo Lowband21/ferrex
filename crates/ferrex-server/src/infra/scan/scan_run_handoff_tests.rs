@@ -806,8 +806,19 @@ async fn a_paused_scan_waits_through_a_restart_and_then_finishes(pool: PgPool) {
     let restored = control.snapshot(&scan).await.unwrap();
     assert_eq!(restored.status, ScanLifecycleStatus::Paused);
 
+    let mut frames = control.subscribe_scan(scan).await.unwrap();
     let resumed = control.resume_scan(library_id, &scan).await.unwrap();
     assert_eq!(resumed.status, ScanLifecycleStatus::Running);
+    let last = loop {
+        let frame = frames.recv().await.unwrap();
+        if matches!(frame.event, ScanEventKind::Completed) {
+            break frame.payload;
+        }
+    };
+    // Only folders were read, so nothing is claimed about the other stages.
+    let latencies = last.p95_stage_latencies_ms;
+    assert!(latencies.scan > 0);
+    assert_eq!((latencies.analyze, latencies.index), (0, 0));
     assert_eq!(ended(&pool, scan).await, "completed");
     assert!(active_jobs(&pool, library_id).await.is_empty());
     orchestrator.shutdown().await.unwrap();

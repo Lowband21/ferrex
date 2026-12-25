@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ferrex_model::SubjectKey;
@@ -24,6 +26,9 @@ pub struct EventMeta {
     pub library_id: LibraryId,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_key: Option<SubjectKey>,
+    /// How long a worker was busy with the job, if this event ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<Duration>,
 }
 
 impl EventMeta {
@@ -40,6 +45,7 @@ impl EventMeta {
             idempotency_key: idempotency_key.into(),
             library_id,
             path_key,
+            took: None,
         }
     }
 }

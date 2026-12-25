@@ -65,11 +65,8 @@ const UNPLANNED_ITEM: &str = "unplanned:";
 const EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_HISTORY_CAPACITY: usize = 512;
 const MEDIA_EVENT_BROADCAST_CAPACITY: usize = 512;
-const DEFAULT_LATENCIES: ScanStageLatencySummary = ScanStageLatencySummary {
-    scan: 12,
-    analyze: 210,
-    index: 44,
-};
+/// Enough jobs for a 95th percentile that also follows a disk that slows down.
+const LATENCY_WINDOW: usize = 512;
 const DEFAULT_QUIESCENCE: Duration = Duration::from_secs(3);
 const STALLED_SCAN_TIMEOUT_MULTIPLIER: u32 = 5;
 const SERIES_BUNDLE_TRACKER_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -271,7 +268,8 @@ fn final_frame(run: FinishedScanRun) -> Option<ScanBroadcastFrame> {
                 .clone()
                 .and_then(|path| SubjectKey::path(path).ok()),
             current_path: run.current_path,
-            p95_stage_latencies_ms: DEFAULT_LATENCIES,
+            // Only a running scan measures its jobs.
+            p95_stage_latencies_ms: StageLatencies::default().summary(),
             correlation_id: run.correlation_id,
             idempotency_key: format!("scan:{}:{}", run.scan_id, run.sequence),
             emitted_at: run.terminal_at,
@@ -1239,6 +1237,46 @@ struct ScanRun {
     finalization: Mutex<bool>,
 }
 
+/// How long the latest finished jobs of a run took, in milliseconds.
+#[derive(Debug, Default)]
+struct StageLatencies {
+    scan: VecDeque<u64>,
+    analyze: VecDeque<u64>,
+    index: VecDeque<u64>,
+}
+
+impl StageLatencies {
+    fn record(&mut self, kind: JobKind, took: Duration) {
+        let stage = match kind {
+            JobKind::FolderScan => &mut self.scan,
+            JobKind::MediaAnalyze => &mut self.analyze,
+            JobKind::IndexUpsert => &mut self.index,
+            _ => return,
+        };
+        if stage.len() == LATENCY_WINDOW {
+            stage.pop_front();
+        }
+        // A part of a millisecond counts as one, because 0 stands for a stage
+        // without a finished job.
+        stage.push_back(took.as_micros().div_ceil(1000).max(1) as u64);
+    }
+
+    fn summary(&self) -> ScanStageLatencySummary {
+        ScanStageLatencySummary {
+            scan: Self::p95(&self.scan),
+            analyze: Self::p95(&self.analyze),
+            index: Self::p95(&self.index),
+        }
+    }
+
+    fn p95(stage: &VecDeque<u64>) -> u64 {
+        let mut sorted: Vec<u64> = stage.iter().copied().collect();
+        sorted.sort_unstable();
+        let rank = (sorted.len() * 95).div_ceil(100);
+        rank.checked_sub(1).map_or(0, |index| sorted[index])
+    }
+}
+
 #[derive(Debug)]
 struct ScanRunState {
     scan_id: Uuid,
@@ -1263,6 +1301,7 @@ struct ScanRunState {
     tracked_job_ids: HashSet<JobId>,
     item_states: HashMap<String, ScanItemState>,
     folder_outcomes_by_path: HashMap<String, FolderScanOutcome>,
+    latencies: StageLatencies,
     historical_cursor_count: u64,
     seed_completed: bool,
     durable_rebuild_pending: bool,
@@ -2115,6 +2154,7 @@ impl ScanRun {
         job_id: JobId,
         kind: JobKind,
         path_key: Option<SubjectKey>,
+        took: Option<Duration>,
     ) {
         let event_time = Utc::now();
         let path = path_key.clone();
@@ -2133,6 +2173,9 @@ impl ScanRun {
                     kind = ?kind,
                     "record_job_completed"
                 );
+                if let Some(took) = took {
+                    state.latencies.record(kind, took);
+                }
                 let mut frames = Vec::new();
                 let target_status = if kind == JobKind::FolderScan {
                     path.as_ref()
@@ -2861,6 +2904,7 @@ impl ScanRunState {
             tracked_job_ids: HashSet::new(),
             item_states: HashMap::new(),
             folder_outcomes_by_path: HashMap::new(),
+            latencies: StageLatencies::default(),
             historical_cursor_count: 0,
             seed_completed: false,
             durable_rebuild_pending: false,
@@ -3470,7 +3514,7 @@ impl ScanRunState {
             sequence: self.event_sequence,
             current_path: self.current_path.clone(),
             path_key: self.path_key.clone(),
-            p95_stage_latencies_ms: DEFAULT_LATENCIES,
+            p95_stage_latencies_ms: self.latencies.summary(),
             correlation_id: self.correlation_id,
             idempotency_key,
             emitted_at: Utc::now(),
@@ -5158,6 +5202,24 @@ mod tests {
     }
 
     #[test]
+    fn latencies_are_measured_and_follow_the_latest_jobs() {
+        let mut latencies = StageLatencies::default();
+        assert_eq!(latencies.summary().scan, 0);
+        for millis in 1..=100 {
+            latencies
+                .record(JobKind::FolderScan, Duration::from_millis(millis));
+        }
+        latencies.record(JobKind::MediaAnalyze, Duration::from_micros(10));
+        let summary = latencies.summary();
+        assert_eq!((summary.scan, summary.analyze, summary.index), (95, 1, 0));
+
+        for _ in 0..LATENCY_WINDOW {
+            latencies.record(JobKind::FolderScan, Duration::from_millis(7));
+        }
+        assert_eq!(latencies.summary().scan, 7);
+    }
+
+    #[test]
     fn the_outcome_of_a_run_keeps_its_final_numbers() {
         let mut state = test_state();
         let now = Utc::now();
@@ -6281,6 +6343,7 @@ impl ScanRunAggregatorInner {
                         *job_id,
                         *kind,
                         event.meta.path_key.clone(),
+                        event.meta.took,
                     )
                     .await;
                     terminalization_allowed
