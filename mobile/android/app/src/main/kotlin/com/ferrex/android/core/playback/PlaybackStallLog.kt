@@ -81,17 +81,19 @@ internal class PlaybackStallLog(private val emit: (String) -> Unit = { PlaybackD
     }
 
     /**
-     * The film's position follows the sound output, which Media3 reads every ten seconds while a film plays on. It falls
-     * behind by the time for which the output had nothing to play, though the app had given it enough, and runs ahead by
-     * what is missing from the soundtrack. One line at most for each of those readings. [plays] at the usual speed.
+     * The film's position follows the sound output. It falls behind by the time for which the output had nothing to
+     * play, though the app had given it enough, and runs ahead by what is missing from the soundtrack. [plays] at the
+     * usual speed.
      */
     fun soundClock(nowMs: Long, positionMs: Long, plays: Boolean) {
         if (!plays || silentSinceMs != null || nowMs - movedAtMs < 3_000) { clock = null; return } // It is still settling.
         val (since, from) = clock ?: (nowMs to positionMs).also { clock = it }
         val shift = positionMs - from - (nowMs - since)
-        if (abs(shift) < 10 && nowMs - since < 60_000) return // No two clocks run alike.
+        // A SHIELD with USB speakers takes 10 ms off and puts them back every few seconds. Nothing is lost by that.
+        val lost = abs(shift) >= 20
+        if (!lost && nowMs - since < 60_000) return // No two clocks run alike.
         clock = nowMs to positionMs
-        if (abs(shift) >= 10) emit("sound_shift ms=$shift afterMs=${nowMs - since}")
+        if (lost) emit("sound_shift ms=$shift afterMs=${nowMs - since}")
     }
 
     /** Repeating the current state is harmless: an open episode is never reopened. */

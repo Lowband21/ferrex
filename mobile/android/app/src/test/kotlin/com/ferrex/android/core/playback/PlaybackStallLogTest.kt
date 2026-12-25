@@ -76,7 +76,12 @@ class PlaybackStallLogTest {
         lines.clear()
         // Media3 closes in on the right position within a second.
         position = -80; play(0, 1_000); position = 1_000
-        play(1_000, 180_000, lost = 40)
+        // Some outputs take a few milliseconds off and put them back.
+        play(1_000, 60_000, lost = 11)
+        play(60_000, 63_000, lost = -12)
+        play(63_000, 90_000, lost = 10)
+        play(90_000, 91_000, lost = -10)
+        play(91_000, 180_000, lost = 40)
         assertEquals(emptyList<String>(), lines)
         play(180_000, 181_000, lost = -150)
         play(181_000, 182_000)
