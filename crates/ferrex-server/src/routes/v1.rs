@@ -732,8 +732,20 @@ fn create_image_routes(state: AppState) -> Router<AppState> {
         ))
 }
 
-/// Create admin routes that require admin role
+/// Create the administrative routes, for those who have the permission
 fn create_admin_routes(state: AppState) -> Router<AppState> {
+    admin_routes()
+        // route_layer applies inside-out; add admin guard first so auth runs before it
+        .route_layer(middleware::from_fn(auth::middleware::admin_middleware))
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            auth::middleware::auth_middleware,
+        ))
+}
+
+/// `admin_route_policy` says which permission each of them needs; add new ones
+/// there too.
+pub(crate) fn admin_routes() -> Router<AppState> {
     let router = Router::new()
         .route(
             v1::discovery::BUDGET,
@@ -741,7 +753,7 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
                 .put(semantic_discovery::update_budget),
         )
         .route(
-            "/api/v1/admin/users/{id}/content-access",
+            v1::admin::USER_CONTENT_ACCESS,
             get(crate::handlers::users::content_access::get_policy)
                 .put(crate::handlers::users::content_access::update_policy),
         )
@@ -810,7 +822,7 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             axum::routing::delete(admin_handlers::remove_admin_session),
         )
         .route(
-            "/api/v1/admin/discovery/model",
+            v1::discovery::MODEL,
             get(crate::handlers::discovery_settings::get_model_settings)
                 .put(crate::handlers::discovery_settings::update_model_settings)
                 .layer(axum::extract::DefaultBodyLimit::max(4 * 1024)),
@@ -864,6 +876,14 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
             v1::admin::security::SETTINGS,
             get(security_settings_handlers::get_security_settings)
                 .put(security_settings_handlers::update_security_settings),
+        )
+        .route(
+            v1::admin::dev::RESET_CHECK,
+            get(dev_handlers::check_reset_status),
+        )
+        .route(
+            v1::admin::dev::RESET_DATABASE,
+            post(dev_handlers::reset_database),
         );
 
     #[cfg(feature = "demo")]
@@ -872,32 +892,7 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         .route(v1::admin::demo::RESET, post(demo_handlers::reset))
         .route(v1::admin::demo::RESIZE, post(demo_handlers::resize));
 
-    let admin_router = router
-        // route_layer applies inside-out; add admin guard first so auth runs before it
-        .route_layer(middleware::from_fn(auth::middleware::admin_middleware))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::middleware::auth_middleware,
-        ));
-
-    // Reset handlers enforce the dedicated server:reset_database permission.
-    // Keeping them outside the broad user-admin guard allows a deliberately
-    // delegated reset operator to use the capability without users:* access.
-    let reset_router = Router::new()
-        .route(
-            v1::admin::dev::RESET_CHECK,
-            get(dev_handlers::check_reset_status),
-        )
-        .route(
-            v1::admin::dev::RESET_DATABASE,
-            post(dev_handlers::reset_database),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            state,
-            auth::middleware::auth_middleware,
-        ));
-
-    admin_router.merge(reset_router)
+    router
 }
 
 /// Create role management routes

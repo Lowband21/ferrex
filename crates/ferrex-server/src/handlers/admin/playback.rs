@@ -20,8 +20,12 @@ use ferrex_core::{
     },
     database::repositories::playbacks::Watched,
     domain::{
+        content_access::AuthorizedCorpus,
         server_changes::{Author, Change, Target},
-        users::user::User,
+        users::{
+            rbac::{UserPermissions, permissions::SERVER_READ_SETTINGS},
+            user::User,
+        },
     },
     error::MediaError,
 };
@@ -44,6 +48,7 @@ pub async fn limit(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(permissions): Extension<UserPermissions>,
     Json(limits): Json<ConversionLimits>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
     if !limits.is_valid() {
@@ -51,7 +56,20 @@ pub async fn limit(
     }
     let changes = settings::conversion_changes(&limits);
     settings::change(&state, None, &changes, &user, &author).await??;
-    activity(State(state), Extension(user)).await
+    outcome(&state, &user, &permissions).await
+}
+
+/// Whoever may change something here need not know who is watching.
+async fn outcome(
+    state: &AppState,
+    user: &User,
+    permissions: &UserPermissions,
+) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
+    let mut activity = state.playbacks().activity(user.id).await?;
+    if !permissions.allows(SERVER_READ_SETTINGS) {
+        activity.watching.clear();
+    }
+    Ok(Json(ApiResponse::success(activity)))
 }
 
 /// Ends what someone watches. Their app says why, and they can start it again
@@ -60,6 +78,7 @@ pub async fn stop(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(permissions): Extension<UserPermissions>,
     Json(key): Json<WatchingKey>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
     let stopped = state.playbacks().stop(user.id, key).await?;
@@ -71,7 +90,7 @@ pub async fn stop(
     record_stop(&state, &author, key.user, &watched)
         .await
         .map_err(unrecorded)?;
-    activity(State(state), Extension(user)).await
+    outcome(&state, &user, &permissions).await
 }
 
 async fn record_stop(
@@ -95,6 +114,7 @@ pub async fn test(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(permissions): Extension<UserPermissions>,
 ) -> AppResult<Json<ApiResponse<PlaybackActivity>>> {
     let change = Change::new(
         "server.test_hardware",
@@ -107,7 +127,7 @@ pub async fn test(
         tests.then_some(()).ok_or_else(|| AppError::conflict(busy))
     });
     test.await??;
-    activity(State(state), Extension(user)).await
+    outcome(&state, &user, &permissions).await
 }
 
 /// Devices whose abilities are known, the last seen first.
@@ -127,6 +147,7 @@ pub async fn devices(
 /// How the whole library would play on one of them.
 pub async fn coverage(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(device): Path<Uuid>,
 ) -> AppResult<Json<ApiResponse<PlaybackCoverage>>> {
     let settings = state.settings();
@@ -135,7 +156,8 @@ pub async fn coverage(
         region: settings.get(&metadata::REGION),
         ..PlaybackDefaults::default()
     };
-    let coverage = state.playbacks().coverage(device, defaults).await?;
+    let coverage = state.playbacks().coverage(device, defaults, &corpus);
+    let coverage = coverage.await?;
     let coverage = coverage.ok_or_else(|| {
         AppError::not_found("This device has not played anything yet")
     })?;

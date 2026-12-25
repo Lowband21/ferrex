@@ -11,7 +11,10 @@ use ferrex_core::{
     },
     domain::{
         content_access::AuthorizedCorpus,
-        users::{rbac::UserPermissions, user::User},
+        users::{
+            rbac::{UserPermissions, permissions::LIBRARIES_SCAN},
+            user::User,
+        },
     },
     types::LibraryId,
 };
@@ -35,7 +38,7 @@ pub(super) async fn require_scan_library(
             "library_not_found",
         ));
     }
-    if !permissions.has_permission("libraries:scan") {
+    if !permissions.allows(LIBRARIES_SCAN) {
         return Err(ScanHttpError::new(
             StatusCode::FORBIDDEN,
             "scan_permission_required",

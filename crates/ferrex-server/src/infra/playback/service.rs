@@ -20,6 +20,7 @@ use ferrex_core::{
         },
         viewings::{Seen, Viewings},
     },
+    domain::content_access::AuthorizedCorpus,
     error::MediaError,
     types::LibraryId,
 };
@@ -655,17 +656,20 @@ impl Playbacks {
         self.store.devices().await
     }
 
-    /// How the library would play on one of them.
+    /// How the library would play on one of them. Files are only named where
+    /// `reader` may see them.
     pub async fn coverage(
         &self,
         device: Uuid,
         defaults: PlaybackDefaults,
+        reader: &AuthorizedCorpus,
     ) -> Result<Option<PlaybackCoverage>, MediaError> {
         let devices = self.store.devices().await?;
         match devices.into_iter().find(|one| one.id == device) {
             Some(known) => {
                 let now = self.routes.now(Path::new("")).await.idle();
-                coverage(&self.inspector, now, known.device, defaults)
+                let device = known.device;
+                coverage(&self.inspector, now, device, defaults, reader)
                     .await
                     .map(Some)
             }

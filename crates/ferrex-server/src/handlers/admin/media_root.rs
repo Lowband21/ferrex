@@ -4,21 +4,26 @@ use std::{
 };
 
 use axum::{
+    Extension,
     extract::{Query, State},
     response::Json,
 };
-use ferrex_core::api::types::{
-    ApiResponse,
-    admin::{
-        MediaRootBreadcrumb, MediaRootBrowseRequest, MediaRootBrowseResponse,
-        MediaRootEntry, MediaRootEntryKind,
+use ferrex_core::{
+    api::types::{
+        ApiResponse,
+        admin::{
+            MediaRootBreadcrumb, MediaRootBrowseRequest,
+            MediaRootBrowseResponse, MediaRootEntry, MediaRootEntryKind,
+        },
     },
+    domain::content_access::AuthorizedCorpus,
 };
 use tokio::fs;
 
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
+    folders::LibraryFolders,
 };
 
 /// List folders/files beneath the configured media root for admin-oriented UX.
@@ -27,6 +32,7 @@ use crate::infra::{
 /// transparent to the UI without leaking host-only locations.
 pub async fn browse_media_root(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(request): Query<MediaRootBrowseRequest>,
 ) -> AppResult<Json<ApiResponse<MediaRootBrowseResponse>>> {
     let configured_root =
@@ -65,13 +71,21 @@ pub async fn browse_media_root(
         current_dir.push(segment);
     }
 
+    let missing = || {
+        AppError::bad_request(format!(
+            "Path '{}' does not exist within the media root.",
+            display_path
+        ))
+    };
+    let folders =
+        LibraryFolders::load(state.postgres().pool(), &corpus).await?;
+    if !relative_segments.is_empty() && folders.hide(&current_dir).await {
+        return Err(missing());
+    }
     let mut entries = match fs::read_dir(&current_dir).await {
-        Ok(dir) => collect_entries(dir, &relative_segments).await?,
+        Ok(dir) => collect_entries(dir, &relative_segments, &folders).await?,
         Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Err(AppError::bad_request(format!(
-                "Path '{}' does not exist within the media root.",
-                display_path
-            )));
+            return Err(missing());
         }
         Err(err) => {
             return Err(AppError::internal(format!(
@@ -168,11 +182,15 @@ fn normalise_relative_path(
 async fn collect_entries(
     mut dir: fs::ReadDir,
     current_segments: &[String],
+    folders: &LibraryFolders,
 ) -> AppResult<Vec<MediaRootEntry>> {
     let mut entries = Vec::new();
     while let Some(entry) = dir.next_entry().await.map_err(|err| {
         AppError::internal(format!("Failed to enumerate directory: {}", err))
     })? {
+        if folders.hide(&entry.path()).await {
+            continue;
+        }
         let file_name = entry.file_name();
         let file_name = file_name.to_string_lossy().to_string();
 
@@ -257,9 +275,11 @@ mod tests {
         symlink(root.join("f.mkv"), root.join("link_file")).unwrap();
         symlink(root.join("missing"), root.join("dangling")).unwrap();
 
-        let entries = collect_entries(fs::read_dir(root).await.unwrap(), &[])
-            .await
-            .unwrap();
+        let folders = LibraryFolders::default();
+        let entries =
+            collect_entries(fs::read_dir(root).await.unwrap(), &[], &folders)
+                .await
+                .unwrap();
         let expected = [
             ("real", MediaRootEntryKind::Directory, false),
             ("f.mkv", MediaRootEntryKind::File, false),
@@ -275,10 +295,9 @@ mod tests {
         }
 
         let segments = vec!["sub".to_string()];
+        let listed = fs::read_dir(root).await.unwrap();
         let entries =
-            collect_entries(fs::read_dir(root).await.unwrap(), &segments)
-                .await
-                .unwrap();
+            collect_entries(listed, &segments, &folders).await.unwrap();
         assert_eq!(find(&entries, "link_dir").relative_path, "sub/link_dir");
         let parent = find(&entries, "..");
         assert_eq!(parent.kind, MediaRootEntryKind::Directory);

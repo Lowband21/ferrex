@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use ferrex_model::playback::facts::MediaFacts;
+use ferrex_model::{LibraryId, playback::facts::MediaFacts};
 use ferrex_transcode::{
     inspect::{FACTS_VERSION, Inspection, Stamp},
     keyframes::KeyframeIndex,
@@ -43,6 +43,7 @@ pub struct Facts {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Film {
     pub media_file_id: Uuid,
+    pub library_id: LibraryId,
     pub filename: String,
     pub facts: MediaFacts,
     pub keyframes: Option<KeyframeIndex>,
@@ -120,7 +121,8 @@ impl MediaInspections {
     ) -> Result<Vec<Film>> {
         let rows = sqlx::query!(
             r#"
-            SELECT mf.id, mf.filename, i.facts AS "facts!", i.keyframes
+            SELECT mf.id, mf.library_id, mf.filename, i.facts AS "facts!",
+                   i.keyframes
             FROM media_inspections i
             JOIN media_files mf ON mf.id = i.media_file_id
             WHERE i.facts IS NOT NULL
@@ -141,6 +143,7 @@ impl MediaInspections {
             .map(|row| {
                 Ok(Film {
                     media_file_id: row.id,
+                    library_id: LibraryId(row.library_id),
                     filename: row.filename,
                     facts: serde_json::from_value(row.facts)?,
                     keyframes: row

@@ -13,13 +13,15 @@ use ferrex_core::{
     domain::server_changes::Author,
     domain::users::{
         auth::domain::services::{PasswordChangeActor, PasswordChangeRequest},
-        rbac::UserPermissions,
+        rbac::{UserPermissions, permissions::USERS_MANAGE_ROLES},
         user::User,
     },
 };
 use uuid::Uuid;
 
-use crate::handlers::users::user_management::map_auth_facade_error;
+use crate::handlers::users::user_management::{
+    map_auth_facade_error, require_permission,
+};
 use crate::handlers::users::{CreateUserParams, UpdateUserParams, UserService};
 use crate::infra::app_state::AppState;
 use crate::infra::errors::{AppError, AppResult};
@@ -32,10 +34,12 @@ pub async fn admin_create_user(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
     Extension(author): Extension<Author>,
-    // Admin permissions are enforced by route layer middleware; keep signature to make it explicit.
-    Extension(_perms): Extension<UserPermissions>,
+    Extension(permissions): Extension<UserPermissions>,
     Json(request): Json<CreateUserRequest>,
 ) -> AppResult<Json<ApiResponse<AdminUserInfo>>> {
+    if !request.role_ids.is_empty() {
+        require_permission(&permissions, &[USERS_MANAGE_ROLES])?;
+    }
     let service = UserService::new(&state).by(author);
     let created = service
         .create_user(CreateUserParams {
@@ -82,10 +86,13 @@ pub async fn admin_update_user(
     State(state): State<AppState>,
     Extension(admin): Extension<User>,
     Extension(author): Extension<Author>,
-    Extension(_perms): Extension<UserPermissions>,
+    Extension(permissions): Extension<UserPermissions>,
     Path(user_id): Path<Uuid>,
     Json(request): Json<UpdateUserRequest>,
 ) -> AppResult<Json<ApiResponse<AdminUserInfo>>> {
+    if request.role_ids.is_some() {
+        require_permission(&permissions, &[USERS_MANAGE_ROLES])?;
+    }
     let service = UserService::new(&state).by(author);
     let user = service
         .update_user(

@@ -116,6 +116,12 @@ impl UserPermissions {
         self.permissions.get(permission).copied().unwrap_or(false)
     }
 
+    /// Whether the account may do this. The admin role may do everything,
+    /// whatever single permissions say.
+    pub fn allows(&self, permission: &str) -> bool {
+        self.has_role(roles::ADMIN) || self.has_permission(permission)
+    }
+
     /// Check if the user has any of the specified permissions
     pub fn has_any_permission(&self, permissions: &[&str]) -> bool {
         permissions.iter().any(|p| self.has_permission(p))
@@ -213,6 +219,7 @@ pub mod permissions {
     pub const SERVER_UPDATE_SETTINGS: &str = "server:update_settings";
     pub const SERVER_READ_LOGS: &str = "server:read_logs";
     pub const SERVER_MANAGE_TASKS: &str = "server:manage_tasks";
+    pub const SERVER_RESET_DATABASE: &str = "server:reset_database";
 
     // Sync Sessions
     pub const SYNC_CREATE: &str = "sync:create";

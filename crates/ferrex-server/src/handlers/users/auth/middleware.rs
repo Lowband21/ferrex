@@ -13,7 +13,7 @@ use ferrex_core::{
             services::{AuthenticationError, ValidatedSession},
             value_objects::SessionScope,
         },
-        rbac::UserPermissions,
+        rbac::{UserPermissions, permissions::LIBRARIES_SCAN},
         user::User,
     },
 };
@@ -203,23 +203,16 @@ pub async fn auth_middleware(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    // Scanning is an administrative operation. Global monitoring contains
-    // paths/counts for the full server and is unavailable to restricted accounts.
+    // Scanning is an administrative operation. The handlers leave out what
+    // concerns libraries that the reader may not see.
     let path = request.uri().path();
-    let scan = path.starts_with("/api/v1/scan/");
-    if scan && !permissions.has_permission("libraries:scan") {
+    if path.starts_with("/api/v1/scan/") && !permissions.allows(LIBRARIES_SCAN)
+    {
         return Err(StatusCode::FORBIDDEN);
     }
-    let unscoped = scan
-        || path.starts_with("/api/v1/intelligence")
-        || path.starts_with("/api/v1/lab")
-        || path == ferrex_core::api::routes::v1::admin::STATS
-        || path == ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER
-        || path.starts_with("/api/v1/admin/dev/")
-        || path.starts_with("/api/v1/admin/demo/")
-        || path.starts_with(
-            ferrex_core::api::routes::v1::admin::playback::DEVICES,
-        );
+    // These work on the media of every library at once.
+    let unscoped = path.starts_with("/api/v1/intelligence")
+        || path.starts_with("/api/v1/lab");
     if unscoped
         && !state
             .unit_of_work()
@@ -236,9 +229,7 @@ pub async fn auth_middleware(
         if !corpus.permits_library(ferrex_core::types::LibraryId(id)) {
             return Err(StatusCode::NOT_FOUND);
         }
-        if rest.contains("/scans:")
-            && !permissions.has_permission("libraries:scan")
-        {
+        if rest.contains("/scans:") && !permissions.allows(LIBRARIES_SCAN) {
             return Err(StatusCode::FORBIDDEN);
         }
     }
@@ -304,6 +295,7 @@ pub async fn optional_auth_middleware(
     next.run(request).await
 }
 
+/// Lets those through who have what the route asks for.
 pub async fn admin_middleware(request: Request, next: Next) -> Response {
     if request.extensions().get::<User>().is_none() {
         return (
@@ -334,20 +326,23 @@ pub async fn admin_middleware(request: Request, next: Next) -> Response {
         return *response;
     }
 
-    if !permissions.has_role("admin")
-        && !permissions.has_all_permissions(&[
-            "users:read",
-            "users:create",
-            "users:update",
-            "users:delete",
-            "users:manage_roles",
-        ])
+    let route = request.extensions().get::<MatchedPath>();
+    let needed = route
+        .and_then(|route| {
+            super::admin_route_policy::needed(request.method(), route.as_str())
+        })
+        .unwrap_or_default();
+    if !needed.iter().any(|one| permissions.allows(one))
+        && !permissions.has_role("admin")
     {
+        let refusal = if needed.is_empty() {
+            "Only an administrator may do this".to_string()
+        } else {
+            format!("This needs the permission {}", needed.join(" or "))
+        };
         return (
             StatusCode::FORBIDDEN,
-            axum::Json(ApiResponse::<()>::error(
-                "Admin access required".to_string(),
-            )),
+            axum::Json(ApiResponse::<()>::error(refusal)),
         )
             .into_response();
     }

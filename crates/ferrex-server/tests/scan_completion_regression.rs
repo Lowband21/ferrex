@@ -11,6 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use axum::{
+    Extension,
     body::to_bytes,
     extract::{Query, State},
     response::{IntoResponse, Sse},
@@ -158,8 +159,19 @@ async fn persisted_cursor_unchanged_scan_completes_and_replays_terminal_progress
         "terminal scan should be removed from the active run map"
     );
 
+    let reader = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users (id, username, display_name) \
+         VALUES ($1, 'reader', 'Reader')",
+    )
+    .bind(reader)
+    .execute(&pool)
+    .await?;
+    let access = &state.unit_of_work().content_access;
+    let corpus = access.resolve_corpus(reader).await?;
     let latest_response = latest_progress_handler(
         State(state.clone()),
+        Extension(corpus),
         Query(ProgressQuery { scan_id }),
     )
     .await

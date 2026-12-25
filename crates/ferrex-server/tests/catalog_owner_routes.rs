@@ -4,8 +4,8 @@ use anyhow::Result;
 use axum::http::{StatusCode, header};
 use axum_test::{TestResponse, TestServer};
 use ferrex_core::api::{
-    routes::v1::catalog as routes,
-    types::{ApiResponse, catalog::*},
+    routes::v1::{admin::MEDIA_ROOT_BROWSER, catalog as routes},
+    types::{ApiResponse, admin::MediaRootBrowseResponse, catalog::*},
 };
 use ferrex_server::infra::startup::NoopStartupHooks;
 use sqlx::PgPool;
@@ -256,11 +256,26 @@ async fn only_an_owner_can_manage_private_sources_and_reviewed_accounts(
     manage(&server, &guest_login, &admin.scope, folders("Family/Trips"))
         .await
         .assert_status(StatusCode::NOT_FOUND);
-    server
-        .get(ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER)
-        .add_header(header::AUTHORIZATION, &guest_login)
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
+    let browse = async |folder: &str| {
+        server
+            .get(&format!("{MEDIA_ROOT_BROWSER}?path={folder}"))
+            .add_header(header::AUTHORIZATION, &guest_login)
+            .await
+    };
+    for (folder, shown) in [
+        ("", &["Family"][..]),
+        ("Family", &["..", "Other", "private-note.txt"]),
+    ] {
+        let response = browse(folder).await;
+        response.assert_status_ok();
+        let listed = response.json::<ApiResponse<MediaRootBrowseResponse>>();
+        let entries = listed.data.unwrap().entries;
+        let names = entries.iter().map(|entry| entry.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), shown);
+    }
+    for hidden in ["Family/Trips", "Photos", "Link"] {
+        browse(hidden).await.assert_status(StatusCode::BAD_REQUEST);
+    }
     state
         .scan_control()
         .orchestrator()

@@ -4,12 +4,16 @@ use super::inspector::Inspector;
 use ferrex_core::{
     api::types::playback::{CoverageReason, PlaybackCoverage, UnplayableFile},
     database::repositories::media_inspections::Film,
+    domain::content_access::AuthorizedCorpus,
     error::MediaError,
 };
-use ferrex_model::playback::{
-    defaults::{Kept, PlaybackDefaults},
-    device::Device,
-    plan::{Method, PlaybackRequest, Quality, Reason},
+use ferrex_model::{
+    LibraryId,
+    playback::{
+        defaults::{Kept, PlaybackDefaults},
+        device::Device,
+        plan::{Method, PlaybackRequest, Quality, Reason},
+    },
 };
 use ferrex_transcode::{
     hardware::Now,
@@ -26,6 +30,7 @@ pub(super) async fn coverage(
     now: Now,
     device: Device,
     defaults: PlaybackDefaults,
+    reader: &AuthorizedCorpus,
 ) -> Result<PlaybackCoverage, MediaError> {
     let request = Arc::new(PlaybackRequest {
         device,
@@ -42,6 +47,7 @@ pub(super) async fn coverage(
     });
     let mut count = Count {
         defaults,
+        named: reader.library_ids().to_vec(),
         ..Count::default()
     };
     let mut after = None;
@@ -74,6 +80,8 @@ pub(super) async fn coverage(
 struct Count {
     /// Those of an account that never changed them.
     defaults: PlaybackDefaults,
+    /// Libraries whose files the reader may know by name.
+    named: Vec<LibraryId>,
     coverage: PlaybackCoverage,
     reasons: HashMap<Reason, u32>,
 }
@@ -102,7 +110,9 @@ impl Count {
                 (files, plan.reasons)
             }
             Err(refused) => {
-                if coverage.unplayable_files.len() < LISTED {
+                if coverage.unplayable_files.len() < LISTED
+                    && self.named.contains(&film.library_id)
+                {
                     coverage.unplayable_files.push(UnplayableFile {
                         media_file_id: film.media_file_id,
                         filename: film.filename,

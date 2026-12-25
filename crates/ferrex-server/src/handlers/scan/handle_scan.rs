@@ -363,12 +363,14 @@ mod tests {
 
 pub async fn active_scans_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> Result<Json<ApiResponse<ActiveScansResponse>>, ScanHttpError> {
-    let scans = state.scan_control().active_scans().await;
+    let mut scans = state.scan_control().active_scans().await;
+    scans.retain(|scan| corpus.permits_library(scan.library_id));
     let count = scans.len();
     let dto_scans: Vec<ScanSnapshotDto> =
         scans.into_iter().map(Into::into).collect();
-    let incremental = incremental_status(&state).await?;
+    let incremental = incremental_status(&state, &corpus).await?;
     Ok(Json(ApiResponse::success(ActiveScansResponse {
         scans: dto_scans,
         count,
@@ -378,16 +380,25 @@ pub async fn active_scans_handler(
 
 pub async fn scan_history_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<ApiResponse<ScanHistoryResponse>>, ScanHttpError> {
     let limit = query
         .limit
         .unwrap_or(DEFAULT_HISTORY_PAGE)
         .clamp(1, MAX_HISTORY_PAGE);
-    let page = state
-        .scan_control()
-        .history(limit, query.cursor.as_deref())
-        .await?;
+    let scans = state.scan_control();
+    let mut cursor = query.cursor;
+    let page = loop {
+        let mut page = scans.history(limit, cursor.as_deref()).await?;
+        page.history
+            .retain(|scan| corpus.permits_library(scan.library_id));
+        // Only the last page may be empty, or it would look like the end.
+        if !page.history.is_empty() || page.next_cursor.is_none() {
+            break page;
+        }
+        cursor = page.next_cursor;
+    };
     Ok(Json(ApiResponse::success(ScanHistoryResponse {
         count: page.history.len(),
         history: page.history,
@@ -395,11 +406,32 @@ pub async fn scan_history_handler(
     })))
 }
 
+/// What a scan reported. One of a library that the reader may not see is not
+/// there for them.
+async fn visible_events(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    scan_id: &Uuid,
+) -> Result<Vec<ScanBroadcastFrame>, ScanControlError> {
+    let scans = state.scan_control();
+    let events = scans.events(scan_id).await?;
+    // One that has just started has a library, but nothing to report yet.
+    let library = match events.first() {
+        Some(frame) => Some(frame.payload.library_id),
+        None => scans.snapshot(scan_id).await.map(|scan| scan.library_id),
+    };
+    if library.is_some_and(|library| !corpus.permits_library(library)) {
+        return Err(ScanControlError::ScanNotFound);
+    }
+    Ok(events)
+}
+
 pub async fn latest_progress_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(query): Query<ProgressQuery>,
 ) -> Result<Json<ApiResponse<LatestProgressResponse>>, ScanHttpError> {
-    let frames = state.scan_control().events(&query.scan_id).await?;
+    let frames = visible_events(&state, &corpus, &query.scan_id).await?;
     let latest = frames.last().map(|frame| frame.payload.clone());
     Ok(Json(ApiResponse::success(LatestProgressResponse {
         scan_id: query.scan_id,
@@ -409,9 +441,10 @@ pub async fn latest_progress_handler(
 
 pub async fn scan_events_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(scan_id): Path<Uuid>,
 ) -> Result<Json<ApiResponse<ScanEventsResponse>>, ScanHttpError> {
-    let events = state.scan_control().events(&scan_id).await?;
+    let events = visible_events(&state, &corpus, &scan_id).await?;
     Ok(Json(ApiResponse::success(ScanEventsResponse {
         scan_id,
         events,
@@ -431,6 +464,7 @@ pub async fn scan_progress_sse_handler(
         .get(LAST_EVENT_ID_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(|raw| raw.trim().parse::<u64>().ok());
+    visible_events(&state, &corpus, &scan_id).await?;
     let stream = build_scan_progress_stream(
         Arc::clone(&state.scan_control()),
         scan_id,
@@ -467,7 +501,7 @@ pub async fn refresh_transcript_handler(
     >,
     Path((media_type, media_id)): Path<(String, Uuid)>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
-    if !permissions.has_permission("libraries:scan") {
+    if !permissions.allows("libraries:scan") {
         return Err(ScanHttpError::new(
             StatusCode::FORBIDDEN,
             "scan_permission_required",
@@ -747,6 +781,7 @@ pub async fn rebuild_transcript_handler(
 
 pub async fn scan_metrics_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> Result<Json<ApiResponse<ScanMetrics>>, ScanHttpError> {
     let depths: ScanQueueDepths = state
         .scan_control()
@@ -758,8 +793,8 @@ pub async fn scan_metrics_handler(
             message: e.to_string(),
         })?;
     let active = state.scan_control().active_scans().await.len();
-    let incremental = incremental_status(&state).await?;
-    let transcripts = state
+    let incremental = incremental_status(&state, &corpus).await?;
+    let mut transcripts = state
         .scan_control()
         .orchestrator()
         .transcript_scan_status()
@@ -768,6 +803,9 @@ pub async fn scan_metrics_handler(
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: e.to_string(),
         })?;
+    transcripts
+        .recent_failures
+        .retain(|failure| corpus.permits_library(failure.library_id));
     Ok(Json(ApiResponse::success(ScanMetrics {
         queue_depths: depths,
         active_scans: active,
@@ -924,16 +962,29 @@ pub async fn scan_config_handler(
 
 async fn incremental_status(
     state: &AppState,
+    corpus: &AuthorizedCorpus,
 ) -> Result<IncrementalScanStatusView, ScanHttpError> {
-    state
+    let mut status = state
         .scan_control()
         .orchestrator()
         .incremental_status()
         .await
-        .map_err(|err| ScanHttpError {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: err.to_string(),
-        })
+        .map_err(internal_scan_error)?;
+    // The error names the folder it is about, but not the library.
+    if status.last_watcher_error.is_some()
+        && !state
+            .unit_of_work()
+            .content_access
+            .can_read_all_libraries(corpus.account_id())
+            .await?
+    {
+        status.last_watcher_error = Some(
+            "A folder could not be watched. Only somebody who may see every \
+             library can read which one."
+                .into(),
+        );
+    }
+    Ok(status)
 }
 
 fn watch_strategy_label(

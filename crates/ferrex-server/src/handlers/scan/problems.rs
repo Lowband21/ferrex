@@ -9,7 +9,10 @@ use ferrex_core::{
     database::repositories::media_problems::{
         MediaProblemFilter, MediaProblems,
     },
-    domain::{content_access::AuthorizedCorpus, users::rbac::UserPermissions},
+    domain::{
+        content_access::AuthorizedCorpus,
+        users::rbac::{UserPermissions, permissions::LIBRARIES_SCAN},
+    },
     types::LibraryId,
 };
 use serde::Deserialize;
@@ -40,7 +43,7 @@ pub async fn list(
     Extension(permissions): Extension<UserPermissions>,
     Query(query): Query<ProblemsQuery>,
 ) -> Result<Json<ApiResponse<MediaProblemsResponse>>, ScanHttpError> {
-    if !permissions.has_permission("libraries:scan") {
+    if !permissions.allows(LIBRARIES_SCAN) {
         return Err(ScanHttpError::new(
             StatusCode::FORBIDDEN,
             "scan_permission_required",

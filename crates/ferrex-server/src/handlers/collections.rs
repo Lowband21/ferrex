@@ -9,10 +9,7 @@ use ferrex_core::{
     api::{ApiResponse, types::*},
     database::repository_ports::collections::CollectionReadMode,
     domain::users::{
-        rbac::{
-            UserPermissions, permissions as rbac_permissions,
-            roles as rbac_roles,
-        },
+        rbac::{UserPermissions, roles as rbac_roles},
         user::User,
     },
 };
@@ -530,13 +527,6 @@ fn parse_collection_read_mode(
 
 pub(crate) fn is_admin_user(permissions: &UserPermissions) -> bool {
     permissions.has_role(rbac_roles::ADMIN)
-        || permissions.has_all_permissions(&[
-            rbac_permissions::USERS_READ,
-            rbac_permissions::USERS_CREATE,
-            rbac_permissions::USERS_UPDATE,
-            rbac_permissions::USERS_DELETE,
-            rbac_permissions::USERS_MANAGE_ROLES,
-        ])
 }
 
 fn normalize_optional_string(value: Option<String>) -> Option<String> {

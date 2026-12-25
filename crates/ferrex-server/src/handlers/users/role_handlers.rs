@@ -137,9 +137,15 @@ pub async fn override_user_permission_handler(
     Path(user_id): Path<Uuid>,
     Extension(admin): Extension<User>,
     Extension(author): Extension<Author>,
+    Extension(own): Extension<UserPermissions>,
     Json(request): Json<OverridePermissionRequest>,
 ) -> AppResult<Json<ApiResponse<()>>> {
     require_permission(&state, admin.id, "users:manage_roles").await?;
+    if request.granted && !own.allows(&request.permission) {
+        return Err(AppError::forbidden(
+            "You can only give permissions that you have yourself",
+        ));
+    }
     require_user(&state, user_id).await?;
     PostgresRbacRepository::new(state.postgres().pool().clone())
         .by(author)

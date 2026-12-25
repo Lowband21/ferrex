@@ -337,15 +337,7 @@ impl AppState {
             .get_user_permissions(user.id)
             .await
             .map_err(|err| anyhow!("Failed to load user permissions: {err}"))?;
-        if !perms.has_role("admin")
-            && !perms.has_all_permissions(&[
-                "users:read",
-                "users:create",
-                "users:update",
-                "users:delete",
-                "users:manage_roles",
-            ])
-        {
+        if !perms.has_role("admin") {
             return Err(anyhow!(
                 "Admin access required to register admin sessions"
             ));

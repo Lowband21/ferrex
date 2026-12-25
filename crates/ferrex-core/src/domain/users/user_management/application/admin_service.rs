@@ -326,6 +326,9 @@ impl UserAdministrationService {
             .map_err(UserAdminError::from)?;
 
         let is_admin = role_map.values().any(|role| role.name == "admin");
+        if is_admin && let Some(actor) = command.created_by {
+            self.require_administrator(actor).await?;
+        }
         let policy = if is_admin {
             security_settings.admin_password_policy
         } else {
@@ -421,6 +424,9 @@ impl UserAdministrationService {
             .map_or(current_permissions.has_role("admin"), |roles| {
                 roles.values().any(|r| r.name == "admin")
             });
+        if remains_admin != current_permissions.has_role("admin") {
+            self.require_administrator(command.updated_by).await?;
+        }
         if current_permissions.has_role("admin")
             && (!remains_admin || command.is_active == Some(false))
         {
@@ -574,6 +580,20 @@ impl UserAdministrationService {
             session_count,
         };
         Ok((record, change))
+    }
+
+    /// Otherwise whoever may assign roles could take every other right too.
+    async fn require_administrator(
+        &self,
+        actor: Uuid,
+    ) -> Result<(), UserAdminError> {
+        if self.rbac.user_has_role(actor, "admin").await? {
+            return Ok(());
+        }
+        Err(UserAdminError::PermissionDenied(
+            "Only an administrator can give or take the administrator role"
+                .into(),
+        ))
     }
 
     pub async fn delete_user(

@@ -324,7 +324,7 @@ fn user_record_to_response(record: UserAdminRecord) -> UserResponse {
     }
 }
 
-fn require_permission(
+pub(super) fn require_permission(
     perms: &UserPermissions,
     required: &[&str],
 ) -> AppResult<()> {

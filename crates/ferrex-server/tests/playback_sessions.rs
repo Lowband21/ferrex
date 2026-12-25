@@ -488,18 +488,44 @@ async fn what_cannot_be_played_is_explained(pool: PgPool) -> Result<()> {
         .assert_status_ok();
     let devices = server.state.playbacks().devices().await?;
     assert_eq!(devices.len(), 1);
-    let coverage = server
-        .state
-        .playbacks()
-        .coverage(devices[0].id, Default::default())
-        .await?;
-    let coverage = coverage.unwrap();
-    assert_eq!((coverage.original, coverage.audio_converted), (0, 1));
-    assert_eq!((coverage.unreadable, coverage.waiting), (0, 1));
+    let reader =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'viewer'");
+    let reader: Uuid = reader.fetch_one(&pool).await?;
+    let coverage = async || {
+        let access = &server.state.unit_of_work().content_access;
+        let corpus = access.resolve_corpus(reader).await?;
+        let (playbacks, device) = (server.state.playbacks(), devices[0].id);
+        let coverage = playbacks.coverage(device, Default::default(), &corpus);
+        anyhow::Ok(coverage.await?.unwrap())
+    };
+    let coverage_now = coverage().await?;
+    let counted = (coverage_now.original, coverage_now.audio_converted);
+    assert_eq!(counted, (0, 1));
+    assert_eq!((coverage_now.unreadable, coverage_now.waiting), (0, 1));
     assert_eq!(
-        coverage.reasons[0].detail.as_deref(),
+        coverage_now.reasons[0].detail.as_deref(),
         Some("Dolby Digital 5.1")
     );
+
+    // Files nothing plays are named, but only to those who may see them.
+    let helpless = television("aac", false);
+    server
+        .open(&token, damaged, &helpless)
+        .await
+        .assert_status_ok();
+    let listed = coverage().await?;
+    assert_eq!(listed.unplayable, 1);
+    assert_eq!(listed.unplayable_files[0].filename, "film.mkv");
+    sqlx::query(
+        "UPDATE account_content_policies SET all_libraries = false \
+         WHERE account_id = $1",
+    )
+    .bind(reader)
+    .execute(&pool)
+    .await?;
+    let kept_back = coverage().await?;
+    assert_eq!(kept_back.unplayable, 1);
+    assert_eq!(kept_back.unplayable_files, []);
     let refused = server
         .http
         .get(v1::admin::playback::DEVICES)

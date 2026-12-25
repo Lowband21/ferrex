@@ -23,6 +23,14 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 - Admin-only routes require full scope. Playback/PIN sessions are rejected by admin middleware even when the user has an admin role.
 - The default security setting `device_trust_policy.admin_pin_unlock_enabled` is `false`. Attempts to enable it through the settings API are rejected; if this ever changes it must be an explicit persisted setting and UI label.
 
+## Who may administer
+
+- The admin role may do everything. Only somebody who has it can give it to others or take it away.
+- Other accounts can be given single permissions, and every administrative route asks for its own. Accounts need the `users:*` permissions, libraries and scans need `libraries:*`, and server settings need `server:read_settings` or `server:update_settings`. Jobs, tests and new backups need `server:manage_tasks`, which also shows them. The log and the record of changes need `server:read_logs`.
+- Only the admin role may download, upload, delete or restore a backup, because it holds everything.
+- Somebody who manages accounts can only pass on permissions that they have themselves.
+- Restricted library access does not get in the way of administration. Names, folders and files of libraries that the account may not see are left out.
+
 ## Record of changes
 
 - The server records every administrative change: who made it, from which address and device, and the values before and after. Passwords and other secrets are left out.

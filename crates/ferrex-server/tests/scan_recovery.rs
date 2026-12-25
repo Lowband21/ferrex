@@ -211,7 +211,7 @@ async fn durable_lookup_and_receipt_replay_work_without_any_runtime_history_or_d
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn limited_library_scan_admin_can_recover_without_global_monitoring_or_caller_leakage(
+async fn limited_library_scan_admin_can_recover_without_caller_leakage(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _dir) = server(&pool).await?;
@@ -274,11 +274,13 @@ async fn limited_library_scan_admin_can_recover_without_global_monitoring_or_cal
             mode: ScanRunMode::Manual,
         })
         .await?;
-    server
+    // The list of all scans is open to them. In this process none runs.
+    let all = server
         .get(v1::scan::ACTIVE)
         .add_header("authorization", scoped_auth.as_str())
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
+        .await;
+    all.assert_status_ok();
+    assert_eq!(all.json::<Value>()["data"]["count"], 0);
     let active = server
         .get(&format!("{}/scans:active", base(allowed)))
         .add_header("authorization", scoped_auth.as_str())
