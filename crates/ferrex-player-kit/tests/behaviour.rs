@@ -585,6 +585,31 @@ fn the_keyboard_scrolls_a_table_without_a_selection() {
     }
 }
 
+#[test]
+fn a_narrow_table_leaves_a_column_out() {
+    let view = || -> Element<'static, Said> {
+        let columns = [
+            column("name", "Name", 200.0),
+            column("device", "Device", 200.0).leaves(1),
+        ];
+        let cells = |_: usize, kit: &Kit| {
+            let cell =
+                |name: &'static str| action(kit, name).on_press(Said::Row);
+            vec![cell("Film").into(), cell("Phone").into()]
+        };
+        table(&kit(), "rows", columns, 3, cells).into()
+    };
+    let mut stage = Stage::new(500.0, 300.0);
+    for (width, fits) in [(500.0, true), (300.0, false)] {
+        stage.reset(Size::new(width, 300.0));
+        stage.draw(view());
+        assert!(stage.find(view(), "Film").is_some());
+        for word in ["Device", "Phone"] {
+            assert_eq!(stage.find(view(), word).is_some(), fits, "{word}");
+        }
+    }
+}
+
 fn asking(open: bool) -> Element<'static, Said> {
     let kit = kit();
     let page = Column::new()

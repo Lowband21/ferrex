@@ -1217,7 +1217,7 @@ pub(crate) fn draw<Message>(
     }
 }
 
-fn overlays<'b, Message>(
+pub(crate) fn overlays<'b, Message>(
     children: &'b mut [Element<'_, Message>],
     tree: &'b mut Tree,
     layout: Layout<'b>,

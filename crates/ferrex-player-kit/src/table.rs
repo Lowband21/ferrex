@@ -967,7 +967,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Table<'_, Message> {
             .zip(&mut tree.children)
             .zip(layout.children())
             .filter_map(|((cells, tree), line)| {
-                overlay::from_children(
+                crate::arrange::overlays(
                     cells,
                     tree,
                     line,
