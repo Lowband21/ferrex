@@ -438,7 +438,7 @@ SERVER_HOST=localhost
         let initdb = "--auth-host=scram-sha-256 --auth-local=scram-sha-256";
         let tricky = [
             ("MEDIA_ROOT", "/srv/My Media"),
-            ("RATE_LIMITS_JSON", r#"{"login": {"limit": 5}}"#),
+            ("FERREX_DEMO_OPTIONS", r#"{"movies": {"count": 5}}"#),
             ("SCANNER_CONFIG_JSON", r#"{"name":"it's"}"#),
             ("TLS_CIPHER_SUITES", r"C:\Media\"),
             ("FERREX_DEMO_PASSWORD", "pa$word"),

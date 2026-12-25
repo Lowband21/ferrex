@@ -17,9 +17,8 @@ use crate::{
         DatabaseConfig, FfmpegConfig, HstsSettings,
         IntelligenceDiscoveryConfig, IntelligenceProviderConfig,
         IntelligenceRetryConfig, IntelligenceRuntimeConfig,
-        IntelligenceRuntimeLimits, MediaConfig, RateLimiterSettings,
-        RedisConfig, SecurityConfig, ServerConfig, direct::DirectConfig,
-        scanner::ScannerConfig, sources::EnvConfig,
+        IntelligenceRuntimeLimits, MediaConfig, SecurityConfig, ServerConfig,
+        direct::DirectConfig, scanner::ScannerConfig, sources::EnvConfig,
     },
     older,
     store::{self, Store},
@@ -134,18 +133,9 @@ fn compose(
     };
     let (base, scanner_source) =
         ScannerConfig::load_from_env().map_err(ConfigLoadError::Scanner)?;
-    let rate_limiter = match &env.rate_limits {
-        Some(spec) => {
-            let (config, source) =
-                spec.load_from_env().map_err(ConfigLoadError::RateLimiter)?;
-            Some(RateLimiterSettings { config, source })
-        }
-        None => None,
-    };
     let metadata = ConfigMetadata {
         env_file_loaded,
         scanner_source,
-        rate_limit_source: rate_limiter.as_ref().map(|one| one.source.clone()),
     };
 
     let mut config = Config {
@@ -156,7 +146,6 @@ fn compose(
         direct: DirectConfig::from_settings(&settings)
             .map_err(ConfigLoadError::Direct)?,
         database: DatabaseConfig { primary_url },
-        redis: env.redis_url.clone().map(|url| RedisConfig { url }),
         media: MediaConfig {
             root: settings.get(&folders::MEDIA),
             catalog_rehearsal: false,
@@ -187,7 +176,6 @@ fn compose(
         },
         intelligence: intelligence(&settings),
         scanner: older::scanner_config(&settings, base),
-        rate_limiter,
         metadata,
         settings,
     };

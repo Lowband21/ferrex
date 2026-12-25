@@ -2,8 +2,6 @@
 
 /// Opt-in direct remote listener configuration.
 pub mod direct;
-/// Rate-limit config models.
-pub mod rate_limits;
 /// Scanner config models.
 pub mod scanner;
 /// Value-source metadata for configuration diagnostics.
@@ -14,7 +12,6 @@ use crate::{
     loader::db_url::redact_database_url,
 };
 
-use rate_limits::{RateLimitSource, RateLimiterConfig};
 use scanner::{ScannerConfig, ScannerConfigSource};
 
 use ferrex_settings::Settings;
@@ -30,7 +27,6 @@ pub struct Config {
     pub server: ServerConfig,
     pub direct: direct::DirectConfig,
     pub database: DatabaseConfig,
-    pub redis: Option<RedisConfig>,
     pub media: MediaConfig,
     pub cache: CacheConfig,
     pub ffmpeg: FfmpegConfig,
@@ -40,7 +36,6 @@ pub struct Config {
     pub auth: AuthConfig,
     pub intelligence: IntelligenceRuntimeConfig,
     pub scanner: ScannerConfig,
-    pub rate_limiter: Option<RateLimiterSettings>,
     pub metadata: ConfigMetadata,
     /// The settings that all of this was made from at start.
     pub settings: Arc<Settings>,
@@ -90,11 +85,6 @@ impl fmt::Debug for DatabaseConfig {
             .field("primary_url", &address)
             .finish()
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct RedisConfig {
-    pub url: String,
 }
 
 #[derive(Debug, Clone)]
@@ -309,16 +299,9 @@ impl Default for IntelligenceRetryConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct RateLimiterSettings {
-    pub config: RateLimiterConfig,
-    pub source: RateLimitSource,
-}
-
-#[derive(Debug, Clone)]
 pub struct ConfigMetadata {
     pub env_file_loaded: bool,
     pub scanner_source: ScannerConfigSource,
-    pub rate_limit_source: Option<RateLimitSource>,
 }
 
 impl Default for ConfigMetadata {
@@ -326,7 +309,6 @@ impl Default for ConfigMetadata {
         Self {
             env_file_loaded: false,
             scanner_source: ScannerConfigSource::Default,
-            rate_limit_source: None,
         }
     }
 }

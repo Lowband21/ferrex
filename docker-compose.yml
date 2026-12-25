@@ -2,7 +2,6 @@ version: '3.9'
 
 volumes:
   postgres-data:
-  redis-data:
 
 services:
   db:
@@ -75,16 +74,6 @@ services:
       retries: 20
       start_period: 5s
 
-  # Redis for caching
-  cache:
-    image: redis:8-alpine
-    container_name: ferrex_media_cache
-    ports:
-      - "6379:6379"
-    command: redis-server --appendonly yes
-    volumes:
-      - redis-data:/data
-
   # Ferrex server (built locally; exposes port 3000)
   ferrex:
     image: ${FERREX_SERVER_IMAGE:-ghcr.io/lowband21/ferrex-server:latest}
@@ -92,8 +81,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      cache:
-        condition: service_started
     # Load environment for server container
     env_file:
       - ${FERREX_ENV_FILE:-.env}
@@ -106,7 +93,6 @@ services:
       DATABASE_APP_USER: ${DATABASE_APP_USER:-ferrex_app}
       DATABASE_APP_PASSWORD: ${DATABASE_APP_PASSWORD}
       RUST_LOG: ${RUST_LOG:-info}
-      REDIS_URL: ${REDIS_URL_CONTAINER:-redis://cache:6379}
       MEDIA_ROOT: /media
       TMDB_API_KEY: ${TMDB_API_KEY}
     ports:

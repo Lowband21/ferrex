@@ -241,10 +241,6 @@ impl AppState {
         self.context.config_handle()
     }
 
-    pub fn cache_enabled(&self) -> bool {
-        self.context.cache_enabled()
-    }
-
     pub fn unit_of_work(&self) -> Arc<AppUnitOfWork> {
         self.context.unit_of_work()
     }

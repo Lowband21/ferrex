@@ -24,7 +24,6 @@ fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
 #[derive(Clone, Copy)]
 struct Ports {
     db: u16,
-    redis: u16,
     app: u16,
 }
 
@@ -43,7 +42,6 @@ impl Harness {
 
         let ports = Ports {
             db: find_free_port()?,
-            redis: find_free_port()?,
             app: find_free_port()?,
         };
 
@@ -66,7 +64,6 @@ impl Harness {
                 FERREX_SERVER_URL=http://localhost:{app}
                 DATABASE_PORT={db}
                 DATABASE_HOST=localhost
-                REDIS_URL=redis://127.0.0.1:{redis}
                 MEDIA_ROOT={}
                 CACHE_DIR={}
                 IMAGE_CACHE_DIR={}
@@ -75,8 +72,7 @@ impl Harness {
                 cache_dir.display(),
                 image_cache_dir.display(),
                 app = ports.app,
-                db = ports.db,
-                redis = ports.redis
+                db = ports.db
             ),
         )?;
 
@@ -272,7 +268,7 @@ impl Harness {
     }
 
     fn check(&self) -> anyhow::Result<()> {
-        eprintln!("  → Running connectivity checks (DB, Redis, etc.)...");
+        eprintln!("  → Running connectivity checks...");
         let status = self
             .bin()
             .arg("check")
@@ -378,7 +374,6 @@ fn sanitize_compose(contents: &str, ports: Ports) -> String {
 
     // Rebind host repository_ports to the randomly assigned ones.
     out = replace_port(out, 5432, ports.db);
-    out = replace_port(out, 6379, ports.redis);
     out = replace_port(out, 3000, ports.app);
     out
 }

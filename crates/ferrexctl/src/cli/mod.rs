@@ -24,10 +24,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use dialoguer::console::Term;
 use rand::{Rng, SeedableRng, distr::Alphanumeric, rng, rngs::StdRng};
-use redis::{AsyncCommands, aio::ConnectionManager};
 use sqlx::postgres::PgPoolOptions;
 use url::Url;
-use uuid::Uuid;
 
 pub use options::*;
 
@@ -112,9 +110,6 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
         existing_env.get("DATABASE_URL_ADMIN").cloned();
     let env_database_url_container =
         existing_env.get("DATABASE_URL_CONTAINER").cloned();
-    let env_redis_url_host = existing_env.get("REDIS_URL").cloned();
-    let env_redis_url_container =
-        existing_env.get("REDIS_URL_CONTAINER").cloned();
 
     let sqlx_offline = existing_env
         .get("SQLX_OFFLINE")
@@ -320,27 +315,6 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
         )),
     };
 
-    let default_redis_url_host = env_redis_url_host
-        .or_else(|| Some("redis://127.0.0.1:6379".to_string()));
-
-    let redis_url_host: Option<String> = default_redis_url_host;
-
-    let redis_internal_host =
-        if opts.tailscale { "127.0.0.1" } else { "cache" };
-    let redis_url_container = env_redis_url_container
-        .or_else(|| {
-            redis_url_host.as_deref().and_then(|url| {
-                derive_internal_connection_url(url, redis_internal_host)
-            })
-        })
-        .or_else(|| {
-            if opts.tailscale {
-                Some("redis://127.0.0.1:6379".to_string())
-            } else {
-                None
-            }
-        });
-
     let cors_origins: Vec<String> = state
         .cors_allowed_origins
         .split(',')
@@ -478,16 +452,6 @@ pub async fn gen_init_merge_env(opts: &InitOptions) -> Result<InitOutcome> {
     if let Some(ref preset) = opts.postgres_preset {
         apply_postgres_preset(preset, &existing_env, &mut push)?;
     }
-
-    push("REDIS_URL", redis_url_host.clone().unwrap_or_default());
-    push(
-        "REDIS_URL_CONTAINER",
-        redis_url_container.clone().unwrap_or_default(),
-    );
-    let rate_limits_path = state.rate_limits_path.clone();
-    let rate_limits_json = state.rate_limits_json.clone();
-    push("RATE_LIMITS_PATH", rate_limits_path);
-    push("RATE_LIMITS_JSON", rate_limits_json);
 
     let scanner_path = state.scanner_config_path.clone();
     let scanner_json = state.scanner_config_json.clone();
@@ -724,29 +688,6 @@ fn read_secret_file(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn derive_internal_connection_url(
-    url: &str,
-    internal_host: &str,
-) -> Option<String> {
-    let mut parsed = Url::parse(url).ok()?;
-    if let Some(host) = parsed.host_str()
-        && !is_loopback_host(host)
-    {
-        return Some(url.to_string());
-    }
-    parsed.set_host(Some(internal_host)).ok()?;
-    Some(parsed.to_string())
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    normalized == "localhost"
-        || normalized == "::1"
-        || normalized == "[::1]"
-        || normalized == "0.0.0.0"
-        || normalized.starts_with("127.")
-}
-
 pub async fn run_config_check(opts: &CheckOptions) -> Result<()> {
     let loader = ConfigLoader::with_options(ConfigLoaderOptions {
         home: None,
@@ -780,17 +721,6 @@ pub async fn run_config_check(opts: &CheckOptions) -> Result<()> {
             }
         },
         None => failures.push("no database configuration found".to_string()),
-    }
-
-    match resolve_redis_url(&config) {
-        Some(url) => match check_redis(&url).await {
-            Ok(()) => successes.push("redis connectivity".to_string()),
-            Err(err) => {
-                failures.push(format!("redis connectivity failed: {err}"))
-            }
-        },
-        None => successes
-            .push("redis not configured (rate limiting disabled)".to_string()),
     }
 
     match check_tls_strategy(&config, opts) {
@@ -892,14 +822,6 @@ fn resolve_database_url(config: &Config) -> Option<String> {
         .or_else(derive_database_url_from_env)
 }
 
-fn resolve_redis_url(config: &Config) -> Option<String> {
-    config
-        .redis
-        .as_ref()
-        .map(|redis| redis.url.clone())
-        .or_else(|| std::env::var("REDIS_URL").ok())
-}
-
 fn derive_database_url_from_env() -> Option<String> {
     let database = std::env::var("PGDATABASE")
         .or_else(|_| std::env::var("DATABASE_NAME"))
@@ -930,24 +852,6 @@ async fn check_database(url: &str) -> Result<()> {
         .await
     {
         return Err(anyhow!("failed to execute test query: {err}"));
-    }
-
-    Ok(())
-}
-
-async fn check_redis(url: &str) -> Result<()> {
-    let client = redis::Client::open(url)
-        .with_context(|| format!("failed to parse redis url {url}"))?;
-    let mut connection = ConnectionManager::new(client)
-        .await
-        .map_err(|err| anyhow!("failed to connect to redis: {err}"))?;
-
-    let check_key = format!("ferrex:config-check:{}", Uuid::new_v4());
-    if let Err(err) = connection
-        .set_ex::<String, &str, ()>(check_key, "ok", 30)
-        .await
-    {
-        return Err(anyhow!("failed to write probe key to redis: {err}"));
     }
 
     Ok(())

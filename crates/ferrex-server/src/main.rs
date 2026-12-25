@@ -16,7 +16,6 @@
 //!
 //! The server is built on Axum and uses:
 //! - PostgreSQL for persistent storage
-//! - Redis for caching and session management
 //! - FFmpeg to inspect and convert videos
 //! - TMDB for metadata
 // ```
@@ -69,7 +68,7 @@ use ferrex_server::{
         app_state::AppState,
         cache::{MovieBatchesCache, SeriesBundlesCache},
         config::{
-            Config, ConfigLoad, ConfigLoader, RateLimitSource,
+            Config, ConfigLoad, ConfigLoader,
             loader::db_url::{
                 DatabaseUrlSource, redact_database_url,
                 resolve_effective_database_url_with_source,
@@ -357,7 +356,6 @@ struct ConfigBootstrap {
     settings: Arc<Store>,
     tmdb_provider: Arc<TmdbApiProvider>,
     database_url: String,
-    with_cache: bool,
     #[cfg(feature = "demo")]
     demo_coordinator: Option<Arc<DemoCoordinator>>,
 }
@@ -413,23 +411,6 @@ async fn load_runtime_config(
 
     if config.metadata.env_file_loaded {
         info!("loaded .env file");
-    }
-
-    if let Some(source) = config.metadata.rate_limit_source.as_ref() {
-        match source {
-            RateLimitSource::EnvPath(path) => {
-                info!(path = %path.display(), "rate limiter config loaded from env path")
-            }
-            RateLimitSource::EnvInline => {
-                info!("rate limiter config loaded from inline environment json")
-            }
-            RateLimitSource::FilePath(path) => {
-                info!(path = %path.display(), "rate limiter config loaded from file")
-            }
-            RateLimitSource::FileInline(path) => {
-                info!(path = %path.display(), "rate limiter config loaded inline from file")
-            }
-        }
     }
 
     if !config_warnings.is_empty() {
@@ -525,14 +506,12 @@ async fn load_runtime_config(
     config.database.primary_url = Some(database_url.clone());
 
     let config = Arc::new(config);
-    let with_cache = config.redis.is_some();
 
     Ok(ConfigBootstrap {
         config,
         settings: store,
         tmdb_provider,
         database_url,
-        with_cache,
         #[cfg(feature = "demo")]
         demo_coordinator,
     })
@@ -551,7 +530,6 @@ async fn wire_app_resources(
     database_url: &str,
     tuning_statements: Option<Vec<String>>,
     tmdb_provider: Arc<TmdbApiProvider>,
-    with_cache: bool,
     #[cfg(feature = "demo")] demo_coordinator: Option<Arc<DemoCoordinator>>,
 ) -> anyhow::Result<ResourceBootstrap> {
     let db_context = match DatabaseContext::connect_postgres(
@@ -865,7 +843,6 @@ async fn wire_app_resources(
         auth_crypto,
         setup_claim_service,
         Some(intelligence_runtime),
-        with_cache,
         #[cfg(feature = "demo")]
         demo_coordinator,
     ));
@@ -1329,7 +1306,6 @@ where
         settings,
         tmdb_provider,
         database_url,
-        with_cache,
         #[cfg(feature = "demo")]
         demo_coordinator,
     } = load_runtime_config(&args).await?;
@@ -1347,7 +1323,6 @@ where
         &database_url,
         tuning_statements,
         tmdb_provider,
-        with_cache,
         #[cfg(feature = "demo")]
         demo_coordinator.clone(),
     )

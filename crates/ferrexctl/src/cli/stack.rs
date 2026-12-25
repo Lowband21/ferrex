@@ -174,15 +174,15 @@ mod tests {
     }
 
     #[test]
-    fn compose_up_services_spec_targets_db_cache() {
+    fn compose_up_services_spec_targets_only_those_services() {
         let opts = sample_opts();
         let spec = compose_up_services_spec(
             &opts,
             "ferrex-test",
-            &["db", "cache"],
+            &["db"],
             &compose_root(),
         );
-        assert!(spec.args.ends_with(&["db".into(), "cache".into()]));
+        assert!(spec.args.ends_with(&["db".into()]));
         assert!(spec.args.contains(&"up".into()));
     }
 

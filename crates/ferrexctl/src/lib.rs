@@ -30,10 +30,6 @@ pub mod validation;
 
 /// Config loader entry points and load errors.
 pub use loader::{ConfigLoad, ConfigLoader, error::ConfigLoadError};
-/// Rate-limit configuration model re-exports.
-pub use models::rate_limits::{
-    RateLimitSource, RateLimitSpec, RateLimiterConfig,
-};
 /// Scanner configuration model re-exports.
 pub use models::scanner::{ScannerConfig, ScannerConfigSource};
 /// Top-level server configuration model re-exports.
@@ -42,7 +38,7 @@ pub use models::{
     DatabaseConfig, FfmpegConfig, HstsLayerConfig, HstsSettings,
     IntelligenceProviderConfig, IntelligenceRetryConfig,
     IntelligenceRuntimeConfig, IntelligenceRuntimeLimits, MediaConfig,
-    RateLimiterSettings, RedisConfig, SecurityConfig, ServerConfig,
+    SecurityConfig, ServerConfig,
 };
 /// Packaging configuration model re-exports.
 pub use packaging_config::{

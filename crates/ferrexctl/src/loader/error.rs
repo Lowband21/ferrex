@@ -26,8 +26,6 @@ pub enum ConfigLoadError {
     },
     #[error("failed to load scanner configuration: {0}")]
     Scanner(#[source] anyhow::Error),
-    #[error("failed to load rate limiter configuration: {0}")]
-    RateLimiter(#[source] anyhow::Error),
     #[error("filesystem initialization failed")]
     Filesystem { source: anyhow::Error },
     #[error(transparent)]

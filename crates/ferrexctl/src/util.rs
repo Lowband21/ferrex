@@ -3,28 +3,6 @@
 //! Utilities in this module normalize paths and parse compact configuration
 //! strings into strongly typed Ferrex config values.
 
-use std::path::PathBuf;
-
-use crate::models::rate_limits::RateLimitSpec;
-
-pub fn rate_limit_spec_from_env() -> Option<RateLimitSpec> {
-    if let Ok(path) = std::env::var("RATE_LIMITS_PATH")
-        && !path.trim().is_empty()
-    {
-        return Some(RateLimitSpec::Path(PathBuf::from(path)));
-    }
-
-    if let Ok(raw) = std::env::var("RATE_LIMITS_JSON") {
-        if raw.trim().is_empty() {
-            None
-        } else {
-            Some(RateLimitSpec::Inline(raw))
-        }
-    } else {
-        None
-    }
-}
-
 /// Parse a boolean value from a raw string, accepting common env-style forms.
 ///
 /// Accepted truthy values (case-insensitive): `"1"`, `"true"`, `"yes"`, `"on"`.

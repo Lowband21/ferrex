@@ -18,8 +18,6 @@ fn clear_host_overrides() {
     for key in [
         "FERREX_CONFIG_INIT_DATABASE_URL",
         "FERREX_CONFIG_INIT_HOST_DATABASE_URL",
-        "FERREX_CONFIG_INIT_REDIS_URL",
-        "FERREX_CONFIG_INIT_HOST_REDIS_URL",
         "DATABASE_APP_PASSWORD_FILE",
         "DATABASE_ADMIN_PASSWORD_FILE",
         "FERREX_APP_PASSWORD_FILE",
@@ -96,7 +94,6 @@ DATABASE_HOST=db
 DATABASE_URL=postgresql://ferrex_app:secret@db:5432/ferrex
 DATABASE_ADMIN_PASSWORD=changeme_admin
 DATABASE_APP_PASSWORD=changeme_app
-REDIS_URL=redis://10.0.0.20:6379
 ",
     )
     .expect("write env");
@@ -112,7 +109,6 @@ REDIS_URL=redis://10.0.0.20:6379
 
     assert!(rendered.contains("DATABASE_HOST=db"));
     assert!(rendered.contains("DATABASE_URL=postgresql://ferrex_app:"));
-    assert!(rendered.contains("REDIS_URL=redis://10.0.0.20:6379"));
     assert!(rendered.contains("HSTS_MAX_AGE=31536000"));
     assert!(rendered.contains("DATABASE_ADMIN_PASSWORD="));
     assert!(rendered.contains("DATABASE_APP_PASSWORD="));
@@ -135,7 +131,6 @@ async fn tailscale_mode_overrides_container_hosts() {
     let rendered = render_kv(&kv);
 
     assert!(rendered.contains("DATABASE_HOST_CONTAINER=127.0.0.1"));
-    assert!(rendered.contains("REDIS_URL_CONTAINER=redis://127.0.0.1:6379"));
 }
 
 #[tokio::test]

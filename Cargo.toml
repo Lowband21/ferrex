@@ -271,12 +271,6 @@ sqlx = { version = "0.8.6", features = [
   "ipnetwork",
   "json",
 ] }
-redis = { version = "1.0", default-features = false, features = [
-  "tokio-comp",
-  "connection-manager",
-  "aio",
-  "script",
-] }
 ipnetwork = "0.20"
 
 # Media processing

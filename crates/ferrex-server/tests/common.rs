@@ -247,7 +247,6 @@ async fn build_test_app_internal<H: StartupHooks>(
         .load()
         .context("failed to load test config")?;
     config.database.primary_url = None;
-    config.redis = None;
     if media_root.is_some() {
         config.media.catalog_rehearsal = true;
     }
@@ -258,7 +257,6 @@ async fn build_test_app_internal<H: StartupHooks>(
     config.cors.allow_credentials = false;
     config.auth.setup_token = None;
     config.scanner = ScannerConfig::default();
-    config.rate_limiter = None;
     if enforce_transport_security {
         config.dev_mode = false;
         config.security.enforce_https = true;
@@ -431,7 +429,6 @@ async fn build_test_app_internal<H: StartupHooks>(
         auth_crypto.clone(),
         setup_claim_service.clone(),
         intelligence_runtime,
-        false,
         #[cfg(feature = "demo")]
         demo_coordinator.clone(),
     ));

@@ -33,7 +33,7 @@ ferrexctl check
 # to use a device that the server is not.
 ferrexctl hardware
 
-# Start the Ferrex stack (Postgres, Redis, server)
+# Start the Ferrex stack (Postgres and the server)
 ferrexctl stack up
 
 # Stop the Ferrex stack

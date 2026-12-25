@@ -8,7 +8,7 @@ sidebar:
 > **Drift-prevention:** This Starlight page is the canonical docs-site version. The legacy `docs/*.md` path now points here instead of carrying a second copy.
 
 Ferrex targets Docker-first self-hosting, and Unraid is a great fit. The smoothest
-path today is running the provided Compose stack (server + Postgres + Redis).
+path today is running the provided Compose stack (server + Postgres).
 
 ## Recommended: Compose stack
 
@@ -79,6 +79,6 @@ Notes:
 
 ## Alternative: single-container template
 
-Ferrex depends on Postgres + Redis. If you prefer Unraid Community Applications,
-you can run Ferrex as a single container and point it at separate Postgres/Redis
-containers, but Compose remains the most turnkey path.
+Ferrex depends on Postgres. If you prefer Unraid Community Applications, you can
+run Ferrex as a single container and point it at a separate Postgres container,
+but Compose remains the most turnkey path.

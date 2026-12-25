@@ -28,11 +28,10 @@ use serde::de::DeserializeOwned;
 /// error bodies are classified by their status alone.
 pub const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
 
-/// The longest wait a `Retry-After` hint is read as: one day, the longest
-/// window of the server's default rate-limit rules (device registration,
-/// ferrex-model `rate_limit.rs`). Retrying before the limiter's wait is over
-/// counts as another violation, so the bound is no shorter than any wait the
-/// server gives. It only keeps a broken value from overflowing a host's timer.
+/// The longest wait a `Retry-After` hint is read as: one day. Trying again
+/// before the server's wait is over is refused once more, so the bound is
+/// longer than any wait the server gives. It only keeps a broken value from
+/// overflowing a host's timer.
 pub const RETRY_AFTER_MAX_SECONDS: u64 = 24 * 60 * 60;
 
 /// Why a response cannot be used.

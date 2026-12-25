@@ -15,7 +15,7 @@ This guide explains how Ferrex is configured for local development and self‑ho
 - Derived assets and caches: `cache/`
 - Optional demo seed data: `demo/` (when using demo mode)
 
-Back up `.env` if you keep long‑lived credentials. The generator creates strong Postgres/Redis passwords.
+Back up `.env` if you keep long‑lived credentials. The generator creates strong Postgres passwords.
 
 ## Core Environment Variables
 
@@ -25,7 +25,6 @@ These are the most commonly used variables. See `.env.example` for the authorita
 - `SERVER_HOST` / `SERVER_PORT` – Bind address and port (defaults: `0.0.0.0` / `3000`).
 - `FERREX_SERVER_URL` – The URL clients use to reach the server (e.g., `http://localhost:3000`).
 - `DATABASE_URL` – Postgres connection URL (host/local use) plus `DATABASE_URL_CONTAINER` for in-container commands.
-- `REDIS_URL` – Redis connection URL (plus `REDIS_URL_CONTAINER` for in-container access).
 - `RUST_LOG` – Server logging filter, e.g. `sqlx=trace,ferrex=debug`.
 - TLS options – Paths can be provided via env (if you terminate TLS at the app). If you use a reverse proxy, terminate TLS there instead.
 - Player URL – Run the player against a custom server with `FERREX_SERVER_URL=https://host:port`.
@@ -64,7 +63,7 @@ From the repo root:
 # Generate/refresh config without starting services
 just config
 
-# Start the full stack (DB, Redis, ferrex-server)
+# Start the full stack (database and ferrex-server)
 just start
 # (same as: ferrexctl stack up)
 # Bring the stack down:
@@ -122,7 +121,7 @@ Run the stack with the Tailscale sidecar; no extra `.env` is required:
 just start --mode tailscale
 ```
 
-`just start --mode tailscale` automatically overrides the container endpoints to `127.0.0.1` for Postgres and Redis inside the shared Tailnet namespace while keeping your base `.env` intact.
+`just start --mode tailscale` automatically overrides the container endpoint to `127.0.0.1` for Postgres inside the shared Tailnet namespace while keeping your base `.env` intact.
 
 ## Scanner / Incremental Scans
 

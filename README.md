@@ -67,7 +67,7 @@ Before the first start, also replace the `changeme_*` placeholders and choose an
 
 From a source checkout, `just config` (`ferrexctl init`) can write `.env` with fresh secrets instead. It defaults to dev mode, so turn that off for a real deployment.
 
-2) Start the stack (Postgres, Redis, Ferrex server):
+2) Start the stack (Postgres and the Ferrex server):
 
 ```bash
 docker compose up -d

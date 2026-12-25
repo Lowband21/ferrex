@@ -24,8 +24,6 @@ pub struct PromptState {
     pub hsts_preload: bool,
     pub tls_min_version: String,
     pub tls_cipher_suites: String,
-    pub rate_limits_path: String,
-    pub rate_limits_json: String,
     pub scanner_config_path: String,
     pub scanner_config_json: String,
     pub ffmpeg_path: String,
@@ -105,10 +103,6 @@ impl PromptState {
             .unwrap_or_else(|| "1.3".to_string());
         let tls_cipher_suites =
             env.get("TLS_CIPHER_SUITES").cloned().unwrap_or_default();
-        let rate_limits_path =
-            env.get("RATE_LIMITS_PATH").cloned().unwrap_or_default();
-        let rate_limits_json =
-            env.get("RATE_LIMITS_JSON").cloned().unwrap_or_default();
         let scanner_config_path =
             env.get("SCANNER_CONFIG_PATH").cloned().unwrap_or_default();
         let scanner_config_json =
@@ -172,8 +166,6 @@ impl PromptState {
             hsts_preload,
             tls_min_version,
             tls_cipher_suites,
-            rate_limits_path,
-            rate_limits_json,
             scanner_config_path,
             scanner_config_json,
             ffmpeg_path,
@@ -214,8 +206,6 @@ pub enum MenuItem {
     HstsPreload,
     TlsMinVersion,
     TlsCipherSuites,
-    RateLimitsPath,
-    RateLimitsJson,
     ScannerPath,
     ScannerJson,
     FfmpegPath,

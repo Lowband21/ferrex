@@ -34,7 +34,7 @@ use tracing::{debug, error, info, trace, warn};
 
 /// Compose service keys (not container or image names) that host server mode
 /// starts and then waits for.
-const HOST_MODE_SERVICES: [&str; 2] = ["db", "cache"];
+const HOST_MODE_SERVICES: [&str; 1] = ["db"];
 
 /// Abstract command representation so we can test without spawning processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -684,7 +684,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
             (None, None)
         }
         ServerMode::Host => {
-            // Bring up only db/cache.
+            // Bring up only the database.
             if opts.clean || opts.reset_db {
                 let down = compose_down_services_spec(
                     opts,
@@ -708,7 +708,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
                     "docker compose up failed - see output above for details"
                 );
             }
-            // Wait briefly for db/cache to reach running state; warn on timeout but continue.
+            // Wait briefly for the database to reach running state; warn on timeout but continue.
             if let Err(err) = wait_for_services(
                 opts,
                 &project_name,
@@ -719,7 +719,7 @@ pub async fn stack_up(opts: &options::StackOptions) -> Result<StackOutcome> {
             .await
             {
                 warn!(
-                    "Warning: db/cache may not be ready yet ({err}). \
+                    "Warning: the database may not be ready yet ({err}). \
              Check status with: docker compose --project-name {project_name} ps"
                 );
             }

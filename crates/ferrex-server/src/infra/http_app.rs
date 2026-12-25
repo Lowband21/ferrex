@@ -281,14 +281,6 @@ async fn health_handler(
         }
     }
 
-    // Check cache if available
-    if state.cache_enabled() {
-        health_status["checks"]["cache"] = json!({
-            "status": "healthy",
-            "type": "redis"
-        });
-    }
-
     // Check disk space for cache directories
     health_status["checks"]["cache_directories"] = json!({
         "status": "healthy",

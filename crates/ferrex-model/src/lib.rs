@@ -65,8 +65,6 @@ pub mod numbers;
 pub mod playback;
 /// Player/UI focused re-export surface.
 pub mod prelude;
-/// Rate-limit policy DTOs shared by configuration and server state.
-pub mod rate_limit;
 /// rkyv wrappers for external dependency types.
 #[cfg(feature = "rkyv")]
 pub mod rkyv_wrappers;
@@ -127,10 +125,6 @@ pub use media_id::ArchivedMediaID;
 pub use media_id::MediaID;
 pub use media_type::ImageMediaType;
 pub use media_type::VideoMediaType;
-pub use rate_limit::{
-    EndpointLimits, RateLimitAlgorithm, RateLimitKey, RateLimitRule,
-    TrustedSources,
-};
 pub use subject_key::{NormalizedPathKey, OpaqueSubjectKey, SubjectKey};
 pub use watch::{
     EpisodeKey, EpisodeStatus, NextEpisode, NextReason, SeasonKey,

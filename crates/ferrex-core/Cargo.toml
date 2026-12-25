@@ -45,7 +45,6 @@ chrono.workspace = true
 # UUID generation
 uuid.workspace = true
 sqlx = { workspace = true, optional = true }
-redis = { workspace = true, optional = true }
 ipnetwork = { workspace = true, optional = true }
 
 # Media processing
@@ -117,7 +116,7 @@ num-bigint = "0.4.6"
 [features]
 default = ["ffmpeg", "database", "compat", "scan-runtime", "rkyv"]
 ffmpeg = ["dep:ffmpeg-next", "dep:image"]
-database = ["dep:sqlx", "dep:redis", "dep:ipnetwork", "dep:image", "dep:notify", "dep:fuzzy-matcher", "ferrex-model/sqlx", "ferrex-api-types/database"]
+database = ["dep:sqlx", "dep:ipnetwork", "dep:image", "dep:notify", "dep:fuzzy-matcher", "ferrex-model/sqlx", "ferrex-api-types/database"]
 compat = []
 demo = []
 rkyv = ["ferrex-model/rkyv", "ferrex-contracts/rkyv", "ferrex-api-types/rkyv"]

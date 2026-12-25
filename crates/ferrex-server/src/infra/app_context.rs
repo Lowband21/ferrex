@@ -39,7 +39,6 @@ pub struct AppContext {
     auth_crypto: Arc<AuthCrypto>,
     setup_claim_service: Arc<SetupClaimService<dyn SetupClaimsRepository>>,
     intelligence_runtime: Option<Arc<IntelligenceRunManager>>,
-    cache_enabled: bool,
     #[cfg(feature = "demo")]
     demo: Option<Arc<DemoCoordinator>>,
 }
@@ -64,7 +63,6 @@ impl AppContext {
         auth_crypto: Arc<AuthCrypto>,
         setup_claim_service: Arc<SetupClaimService<dyn SetupClaimsRepository>>,
         intelligence_runtime: Option<Arc<IntelligenceRunManager>>,
-        cache_enabled: bool,
         #[cfg(feature = "demo")] demo: Option<Arc<DemoCoordinator>>,
     ) -> Self {
         let remote = crate::infra::remote::RemoteHub::spawn();
@@ -86,7 +84,6 @@ impl AppContext {
             auth_crypto,
             setup_claim_service,
             intelligence_runtime,
-            cache_enabled,
             #[cfg(feature = "demo")]
             demo,
         }
@@ -111,10 +108,6 @@ impl AppContext {
 
     pub fn config_handle(&self) -> Arc<Config> {
         Arc::clone(&self.config)
-    }
-
-    pub fn cache_enabled(&self) -> bool {
-        self.cache_enabled
     }
 
     pub fn unit_of_work(&self) -> Arc<AppUnitOfWork> {

@@ -25,7 +25,7 @@ Prerequisites:
 
 - Rust toolchain (stable, `rustc 1.91+`, edition 2024)
 - just (command runner): https://github.com/casey/just
-- Docker + Docker Compose (for DB/Redis and full stack)
+- Docker + Docker Compose (for the database and the full stack)
 - pre-commit (to run tracked git hooks)
 - Node.js `>=22.12.0` with Corepack, or the Nix dev shell, for documentation work
 
@@ -50,12 +50,12 @@ pre-commit run --all-files   # optional warmup
 
 ## Running the Project
 
-Generate configuration and start the local stack (Postgres, Redis, server):
+Generate configuration and start the local stack (Postgres and the server):
 
 ```bash
 # from repo root
 just config      # interactive generator for .env in project root
-just start            # boots DB/Redis + ferrex-server
+just start            # boots the database + ferrex-server
 ```
 
 Common development tasks:

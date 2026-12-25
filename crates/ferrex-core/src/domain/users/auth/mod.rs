@@ -8,7 +8,6 @@ pub mod crypto;
 pub mod domain;
 #[cfg(feature = "database")]
 pub mod infrastructure;
-pub mod rate_limit;
 
 /// Device platforms and the device-trust and PIN policies live in
 /// `ferrex-api-types`.

@@ -1,7 +1,5 @@
 //! Domain layer entry modules.
 
-#[cfg(feature = "database")]
-pub mod cache;
 /// Demo-mode helpers for quickly seeding fake media libraries.
 #[cfg(feature = "demo")]
 pub mod demo;

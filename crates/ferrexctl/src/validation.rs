@@ -1,12 +1,12 @@
 //! Configuration guard rails and warnings.
 //!
 //! Validation checks keep generated and loaded configuration safe before the
-//! server starts, including auth secrets, CORS, rate limits, and security headers.
+//! server starts, including auth secrets, CORS, and security headers.
 
 use axum::http::{Method, header::HeaderName};
 use thiserror::Error;
 
-use super::models::{AuthConfig, Config, CorsConfig, RateLimiterSettings};
+use super::models::{AuthConfig, Config, CorsConfig};
 
 /// Errors returned when configuration violates non-negotiable safety checks.
 #[derive(Debug, Error)]
@@ -28,11 +28,6 @@ pub enum ConfigGuardRailError {
         /// A human-readable explanation of the invalid setting.
         reason: String,
     },
-    /// Rate limiting was enabled without a production-safe backend.
-    #[error(
-        "rate limiter configured but no supported backend is available in non-dev mode"
-    )]
-    MissingRateLimiterBackend,
 }
 
 /// A non-fatal configuration issue along with an optional remediation hint.
@@ -98,22 +93,6 @@ pub fn apply_guard_rails(
 
     validate_cors(&config.cors)?;
 
-    if config.redis.is_none() {
-        if !config.dev_mode && rate_limiter_configured(&config.rate_limiter) {
-            // In production posture, do not allow an enabled limiter without a proper backend.
-            return Err(ConfigGuardRailError::MissingRateLimiterBackend);
-        }
-        warnings.push_with_hint(
-            "REDIS_URL not configured; Redis-backed rate limiting and caching are disabled",
-            "Set REDIS_URL or disable limiter in prod; memory fallback is not allowed in non-dev",
-        );
-    } else if !rate_limiter_configured(&config.rate_limiter) {
-        warnings.push_with_hint(
-            "Rate limiter not configured; auth endpoints will run without throttling",
-            "Provide RATE_LIMITS_PATH or RATE_LIMITS_JSON, or add a rate_limiter section to the config file",
-        );
-    }
-
     if config.security.enforce_https && !config.security.trust_proxy_headers {
         warnings.push_with_hint(
             "ENFORCE_HTTPS is true but TRUST_PROXY_HEADERS is false",
@@ -162,10 +141,6 @@ fn enforce_secret(auth: &AuthConfig) -> Result<(), ConfigGuardRailError> {
     }
 
     Ok(())
-}
-
-fn rate_limiter_configured(rate_limiter: &Option<RateLimiterSettings>) -> bool {
-    rate_limiter.as_ref().map(|_| true).unwrap_or(false)
 }
 
 fn validate_cors(cors: &CorsConfig) -> Result<(), ConfigGuardRailError> {

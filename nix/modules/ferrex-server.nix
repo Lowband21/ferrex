@@ -47,9 +47,6 @@ let
     DATABASE_URL = cfg.database.url;
     SQLX_OFFLINE = "true";
 
-    # Redis
-    REDIS_URL = cfg.redis.url;
-
     # Media
     MEDIA_ROOT = toString cfg.mediaRoot;
 
@@ -255,17 +252,21 @@ in
     };
 
     # ── Redis ────────────────────────────────────────────────────────
+    # Ferrex no longer uses Redis. Configurations that still name these
+    # options keep working, and nothing comes of them.
 
     redis.url = lib.mkOption {
       type = lib.types.str;
-      default = "redis://127.0.0.1:6379";
-      description = "Redis connection string (REDIS_URL).";
+      default = "";
+      visible = false;
+      description = "Does nothing. Ferrex no longer uses Redis.";
     };
 
     redis.createLocally = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Enable a local Redis instance for ferrex.";
+      default = false;
+      visible = false;
+      description = "Does nothing. Ferrex no longer uses Redis.";
     };
 
     # ── TMDB ─────────────────────────────────────────────────────────
@@ -481,13 +482,6 @@ in
       "d ${toString cfg.cacheDir}/thumbnails 0750 ${cfg.user} ${cfg.group} -"
     ];
 
-    # ── Redis (optional local instance) ──────────────────────────────
-
-    services.redis.servers.ferrex = lib.mkIf cfg.redis.createLocally {
-      enable = true;
-      port = 6379;
-    };
-
     # ── Secret generation service ────────────────────────────────────
 
     systemd.services.ferrex-secrets-init = lib.mkIf (cfg.autoGenerateSecrets && cfg.secretsFile == null) {
@@ -580,7 +574,6 @@ in
     systemd.services.ferrex-server = {
       description = "Ferrex Media Server";
       after = [ "network.target" "postgresql.service" ]
-        ++ lib.optional cfg.redis.createLocally "redis-ferrex.service"
         ++ lib.optional cfg.database.runMigrations "ferrex-db-migrate.service"
         ++ lib.optional (cfg.autoGenerateSecrets && cfg.secretsFile == null) "ferrex-secrets-init.service";
       requires =

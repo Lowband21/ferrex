@@ -34,8 +34,6 @@ pub fn run_prompt_menu(
             MenuItem::HstsPreload,
             MenuItem::TlsMinVersion,
             MenuItem::TlsCipherSuites,
-            MenuItem::RateLimitsPath,
-            MenuItem::RateLimitsJson,
             MenuItem::ScannerPath,
             MenuItem::ScannerJson,
             MenuItem::FfmpegPath,
@@ -180,20 +178,6 @@ pub fn run_prompt_menu(
                     .with_prompt("TLS cipher suites (comma separated, blank for defaults)")
                     .allow_empty(true)
                     .default(state.tls_cipher_suites.clone())
-                    .interact_text_on(&Term::stderr())?;
-            }
-            MenuItem::RateLimitsPath => {
-                state.rate_limits_path = Input::new()
-                    .with_prompt("Rate limiter config path (optional)")
-                    .allow_empty(true)
-                    .default(state.rate_limits_path.clone())
-                    .interact_text_on(&Term::stderr())?;
-            }
-            MenuItem::RateLimitsJson => {
-                state.rate_limits_json = Input::new()
-                    .with_prompt("Rate limiter inline JSON (optional)")
-                    .allow_empty(true)
-                    .default(state.rate_limits_json.clone())
                     .interact_text_on(&Term::stderr())?;
             }
             MenuItem::ScannerPath => {
@@ -368,23 +352,6 @@ pub fn menu_label(state: &state::PromptState, item: MenuItem) -> String {
                 "(defaults)".into()
             } else {
                 state.tls_cipher_suites.clone()
-            }
-        ),
-        MenuItem::RateLimitsPath => format!(
-            "Rate limits path: {}  — file with rate rules",
-            if state.rate_limits_path.is_empty() {
-                "(unset)"
-            } else {
-                &state.rate_limits_path
-            }
-        )
-        .to_string(),
-        MenuItem::RateLimitsJson => format!(
-            "Rate limits inline JSON: {}  — overrides path",
-            if state.rate_limits_json.is_empty() {
-                "(unset)"
-            } else {
-                "(set)"
             }
         ),
         MenuItem::ScannerPath => format!(

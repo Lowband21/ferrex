@@ -793,8 +793,6 @@ fn build_items(advanced: bool) -> Vec<MenuItem> {
             MenuItem::HstsPreload,
             MenuItem::TlsMinVersion,
             MenuItem::TlsCipherSuites,
-            MenuItem::RateLimitsPath,
-            MenuItem::RateLimitsJson,
             MenuItem::ScannerPath,
             MenuItem::ScannerJson,
             MenuItem::FfmpegPath,
@@ -833,7 +831,6 @@ fn item_category(item: MenuItem) -> &'static str {
         | MenuItem::HstsPreload
         | MenuItem::TlsMinVersion
         | MenuItem::TlsCipherSuites => "HTTPS & TLS",
-        MenuItem::RateLimitsPath | MenuItem::RateLimitsJson => "Rate limiting",
         MenuItem::ScannerPath
         | MenuItem::ScannerJson
         | MenuItem::FfmpegPath
@@ -863,12 +860,12 @@ fn field_type_hint(item: MenuItem) -> &'static str {
         | MenuItem::DemoMode => "Type: boolean (true/false/1/0/yes/no)",
         MenuItem::ServerPort => "Type: integer port (0-65535)",
         MenuItem::HstsMaxAge => "Type: integer seconds (0 disables HSTS)",
-        MenuItem::MediaRoot
-        | MenuItem::RateLimitsPath
-        | MenuItem::ScannerPath => "Type: filesystem path (blank allowed)",
-        MenuItem::RateLimitsJson
-        | MenuItem::ScannerJson
-        | MenuItem::DemoOptions => "Type: JSON object (blank allowed)",
+        MenuItem::MediaRoot | MenuItem::ScannerPath => {
+            "Type: filesystem path (blank allowed)"
+        }
+        MenuItem::ScannerJson | MenuItem::DemoOptions => {
+            "Type: JSON object (blank allowed)"
+        }
         MenuItem::DemoDeviationRate => "Type: decimal fraction 0-1 (e.g., 0.1)",
         MenuItem::DemoMovieCount | MenuItem::DemoSeriesCount => {
             "Type: integer count (blank keeps default)"
@@ -940,8 +937,6 @@ fn current_value(item: MenuItem, state: &PromptState) -> String {
         MenuItem::HstsPreload => state.hsts_preload.to_string(),
         MenuItem::TlsMinVersion => state.tls_min_version.clone(),
         MenuItem::TlsCipherSuites => state.tls_cipher_suites.clone(),
-        MenuItem::RateLimitsPath => state.rate_limits_path.clone(),
-        MenuItem::RateLimitsJson => state.rate_limits_json.clone(),
         MenuItem::ScannerPath => state.scanner_config_path.clone(),
         MenuItem::ScannerJson => state.scanner_config_json.clone(),
         MenuItem::FfmpegPath => state.ffmpeg_path.clone(),
@@ -1017,8 +1012,6 @@ fn apply_input(
         MenuItem::TlsCipherSuites => {
             state.tls_cipher_suites = input.to_string()
         }
-        MenuItem::RateLimitsPath => state.rate_limits_path = input.to_string(),
-        MenuItem::RateLimitsJson => state.rate_limits_json = input.to_string(),
         MenuItem::ScannerPath => state.scanner_config_path = input.to_string(),
         MenuItem::ScannerJson => state.scanner_config_json = input.to_string(),
         MenuItem::FfmpegPath => state.ffmpeg_path = input.to_string(),
@@ -1086,12 +1079,6 @@ fn help_text(item: MenuItem) -> &'static str {
         MenuItem::TlsMinVersion => "TLS minimum version (1.2 or 1.3).",
         MenuItem::TlsCipherSuites => {
             "Comma-separated cipher suites (blank = defaults)."
-        }
-        MenuItem::RateLimitsPath => {
-            "Path to rate limiter config file (optional)."
-        }
-        MenuItem::RateLimitsJson => {
-            "Inline JSON for rate limiter (overrides path)."
         }
         MenuItem::ScannerPath => "Path to scanner config file (optional).",
         MenuItem::ScannerJson => {
