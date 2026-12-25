@@ -83,6 +83,26 @@ class PlaybackStreamDataSourceTest {
         assertEquals(1, cancelled)
     }
 
+    @Test fun `a film comes at the pace that is asked for and at once when none is`() {
+        server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(2 shl 20))))
+        var pace: Long? = 4L shl 20
+        val source = PlaybackStreamDataSource.Factory(client).setUserAgent("test").setPace { pace }.createDataSource()
+        source.open(spec("/film"))
+        fun read(bytes: Int): Long {
+            val started = System.nanoTime()
+            val part = ByteArray(16 * 1024)
+            var left = bytes
+            while (left > 0) left -= source.read(part, 0, minOf(part.size, left)).also { assertTrue(it > 0) }
+            return (System.nanoTime() - started) / 1_000_000
+        }
+        val paced = read(1 shl 20)
+        assertTrue("A megabyte took $paced ms", paced >= 200)
+        pace = null
+        val free = read(1 shl 20)
+        assertTrue("The next one took $free ms", free < paced)
+        source.close()
+    }
+
     @Test fun `a range read to its end leaves its connection for the next request`() {
         server.enqueue(MockResponse().setBody("first"))
         server.enqueue(MockResponse().setBody("second"))

@@ -50,6 +50,20 @@ class PlaybackBufferReadinessTest {
         assertTrue(tv.shouldContinueLoading(params))
     }
 
+    @Test fun aFilmWithEnoughInStoreLoadsHalfAsFastAgainAsItPlays() {
+        fun pace(bufferUs: Long, speed: Float = 1f): Long? {
+            control.shouldContinueLoading(LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),
+                0, bufferUs, speed, true, false, C.TIME_UNSET))
+            return control.pace
+        }
+        val film = List(1_600) { allocator.allocate() } // 100 MB
+        assertNull("After a jump it loads as fast as it can", pace(11_000_000))
+        assertEquals(allocator.totalBytesAllocated * 3L / 2 / 12, pace(12_000_000))
+        assertNull("At twice the speed it lasts half as long", pace(20_000_000, speed = 2f))
+        film.forEach(allocator::release)
+        assertEquals("A small film may as well be there soon", 8_000_000L, pace(30_000_000))
+    }
+
     private fun record(bufferUs: Long, rebuffer: Boolean = false, speed: Float = 1f,
         liveOffsetUs: Long = C.TIME_UNSET, now: Long = 0): Boolean {
         val params = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaPeriodId(Any()),

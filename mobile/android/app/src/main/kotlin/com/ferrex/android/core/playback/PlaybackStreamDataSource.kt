@@ -8,6 +8,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import okhttp3.Call
 import okhttp3.Request
+import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -31,23 +32,26 @@ import java.util.concurrent.ConcurrentHashMap
 internal class PlaybackStreamDataSource(
     private val upstream: DataSource,
     private val cancelOpenCall: () -> Unit = {},
+    private val pace: () -> Long? = { null },
 ) : DataSource {
     private val ahead = ByteArray(SEGMENT_BYTES)
     private var aheadStart = 0
     private var aheadEnd = 0
+    private var came = 0L
+    private var cameSinceNs = 0L
 
     override fun addTransferListener(transferListener: TransferListener) = upstream.addTransferListener(transferListener)
 
     override fun open(dataSpec: DataSpec): Long {
-        aheadStart = 0; aheadEnd = 0
+        aheadStart = 0; aheadEnd = 0; came = 0
         return upstream.open(dataSpec)
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (aheadStart == aheadEnd) {
-            if (length >= SEGMENT_BYTES) return upstream.read(buffer, offset, length)
-            val read = upstream.read(ahead, 0, ahead.size)
+            if (length >= SEGMENT_BYTES) return upstream.read(buffer, offset, length).also(::hold)
+            val read = upstream.read(ahead, 0, ahead.size).also(::hold)
             if (read <= 0) return read // C.RESULT_END_OF_INPUT
             aheadStart = 0; aheadEnd = read
         }
@@ -55,6 +59,21 @@ internal class PlaybackStreamDataSource(
         System.arraycopy(ahead, aheadStart, buffer, offset, copied)
         aheadStart += copied
         return copied
+    }
+
+    /** Waits after every [BLOCK_BYTES] for as long as they should have taken. */
+    private fun hold(read: Int) {
+        val pace = pace()
+        if (pace == null || read <= 0) { came = 0; return }
+        if (came == 0L) cameSinceNs = System.nanoTime()
+        came += read
+        if (came < BLOCK_BYTES) return
+        val restMs = came * 1_000 / pace - (System.nanoTime() - cameSinceNs) / 1_000_000
+        came = 0
+        if (restMs > 0) try { Thread.sleep(restMs) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Loading was cancelled")
+        }
     }
 
     override fun getUri(): Uri? = upstream.uri
@@ -71,9 +90,12 @@ internal class PlaybackStreamDataSource(
         private val open: MutableSet<Call> = ConcurrentHashMap.newKeySet()
         private var userAgent: String? = null
         private var listener: TransferListener? = null
+        private var pace: () -> Long? = { null }
         private var requestProperties = emptyMap<String, String>()
         fun setUserAgent(value: String) = apply { userAgent = value }
         fun setTransferListener(value: TransferListener) = apply { listener = value }
+        /** Bytes a second at which to read on, asked for all the time. Null is as fast as they come. */
+        fun setPace(value: () -> Long?) = apply { pace = value }
         fun setDefaultRequestProperties(value: Map<String, String>) = apply { requestProperties = value }
 
         /**
@@ -86,7 +108,7 @@ internal class PlaybackStreamDataSource(
             val calls = OpenedCall(client, open)
             val http = OkHttpDataSource.Factory(calls).setUserAgent(userAgent).setTransferListener(listener)
                 .setDefaultRequestProperties(requestProperties).createDataSource()
-            return PlaybackStreamDataSource(http, calls::cancel)
+            return PlaybackStreamDataSource(http, calls::cancel, pace)
         }
     }
 
@@ -99,5 +121,6 @@ internal class PlaybackStreamDataSource(
 
     private companion object {
         const val SEGMENT_BYTES = 8 * 1024
+        const val BLOCK_BYTES = 64 * 1024
     }
 }

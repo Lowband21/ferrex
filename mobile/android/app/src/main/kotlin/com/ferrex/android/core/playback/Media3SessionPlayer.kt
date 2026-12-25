@@ -81,6 +81,7 @@ internal interface SessionPlayer {
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
+    private val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
     private val renderers = FerrexRenderersFactory(context)
     private val selector = FerrexTrackSelector(context, outputChanged = renderers::outputChanged)
     private var preparedMediaId: String? = null
@@ -89,7 +90,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     private var film: FilmStart? = null
     private var shownSubtitles: androidx.media3.common.TrackSelectionParameters? = null
     private val telemetry = PlaybackStreamTelemetry(SystemClock::elapsedRealtime)
-    private var fastest = 0L
+    @Volatile private var fastest = 0L
     private val bandwidth = FilmBandwidth()
     private var original: String? = null
     private var measuring: okhttp3.Call? = null
@@ -161,7 +162,6 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                     .build(),
             )
         }
-        val tv = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
         val activityManager = context.getSystemService(android.app.ActivityManager::class.java)
         // Only the TV manifest asks for a large heap; a phone build on a TV keeps the normal one.
         val largeHeap = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
@@ -258,6 +258,8 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // The server names the parts of a film without a credential. The ticket goes along as a header.
         val ticket = original.getQueryParameter(PLAYBACK_TICKET_QUERY_PARAMETER).orEmpty()
         fun network() = PlaybackStreamDataSource.Factory(client).setUserAgent("Ferrex-Android/0.1")
+        // Not before the connection has shown that it carries much more: the next film goes by its speed.
+        fun file() = network().setPace { loadControl.pace?.takeIf { tv && fastest > it * 16 } }
         fun parts() = network().setDefaultRequestProperties(mapOf("Authorization" to "Bearer $ticket"))
         fun part(address: String) = original.buildUpon().encodedQuery(address.removePrefix("?")).build()
         val stream = playback.film?.stream
@@ -266,7 +268,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         // Recordings say DTS with a number that American cable gives to something else. Media3 plays it when told to.
         val extractors = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
         // Reaches the progressive extractors and HLS alike; PGS subtitles stay raw for the renderer.
-        val main = DefaultMediaSourceFactory((if (stream == null) network() else parts()).setTransferListener(telemetry).also { reads = it }, extractors)
+        val main = DefaultMediaSourceFactory((if (stream == null) file() else parts()).setTransferListener(telemetry).also { reads = it }, extractors)
             .setSubtitleParserFactory(ExtractionSubtitleParsers)
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy(telemetry)).createMediaSource(item)
         val added = playback.film?.addedSubtitles(parts(), ::part).orEmpty()
@@ -540,6 +542,14 @@ internal class PlaybackReadinessLoadControl(
     private var full = false
 
     /**
+     * Bytes a second that are enough once a film has [ENOUGH_MS] in store, or null as long as it has not. At full speed
+     * a large film comes in bursts. A TV that mixes, converts and copies its sound on the way to the speakers holds a
+     * few hundredths of a second of it there, and is busy with the film meanwhile.
+     */
+    @Volatile var pace: Long? = null
+        private set
+
+    /**
      * Media3 asks a hundred times a second. A large film fills [targetBytes] long before it has the least time that is
      * wanted, and then Media3 by itself loads another megabyte for each one that has played. It tells everyone each time
      * that it begins and that it stops, twenty times a second in all, on the thread that also answers the remote. An
@@ -548,6 +558,7 @@ internal class PlaybackReadinessLoadControl(
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         val buffered = playoutMs(parameters)
         note(buffered)
+        pace = if (buffered < ENOUGH_MS) null else maxOf(LEAST_PACE, allocator.totalBytesAllocated * 1_500L / buffered)
         if (full && buffered > 2_000 && allocator.totalBytesAllocated > targetBytes - targetBytes / 8) return false
         return super.shouldContinueLoading(parameters).also { full = !it && allocator.totalBytesAllocated >= targetBytes }
     }
@@ -573,6 +584,11 @@ internal class PlaybackReadinessLoadControl(
         readiness.record(parameters, ready, allocator.totalBytesAllocated,
             targetBytes, startBufferMs, rebufferMs, nowMs())
         return ready
+    }
+
+    private companion object {
+        const val ENOUGH_MS = 12_000L
+        const val LEAST_PACE = 8_000_000L
     }
 }
 
