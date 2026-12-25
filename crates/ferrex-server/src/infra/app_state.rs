@@ -16,7 +16,8 @@ use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
 use crate::infra::{
-    backup::Backups, machine::Machine, needs::Needs, regular::Regular,
+    backup::Backups, folders::Folders, machine::Machine, needs::Needs,
+    regular::Regular,
 };
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
@@ -54,6 +55,7 @@ pub struct AppState {
     metadata_provider: Arc<TmdbApiProvider>,
     settings: Arc<Store>,
     needs: Needs,
+    folders: Folders,
     machine: Machine,
     backups: Backups,
     regular: Regular,
@@ -128,6 +130,7 @@ impl AppState {
             metadata_provider,
             settings,
             needs: Needs::default(),
+            folders: Folders::default(),
             machine: Machine::default(),
             backups: Backups::default(),
             regular: Regular::default(),
@@ -186,6 +189,11 @@ impl AppState {
     /// What the server needs from its operator.
     pub fn needs(&self) -> &Needs {
         &self.needs
+    }
+
+    /// What the folders of libraries said last.
+    pub fn folders(&self) -> &Folders {
+        &self.folders
     }
 
     /// What was measured on the machine under the server.

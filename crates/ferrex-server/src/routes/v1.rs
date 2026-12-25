@@ -3,7 +3,9 @@ use axum::{
     routing::{get, post, put},
 };
 
-use ferrex_console::{backup, health, jobs, log, machine, people, viewing};
+use ferrex_console::{
+    backup, day, health, jobs, libraries, log, machine, people, viewing,
+};
 use ferrex_core::api::routes::v1;
 use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
 use ferrex_settings::wire;
@@ -29,9 +31,9 @@ use crate::{
     handlers::{
         admin::{
             backup as admin_backup, dev_handlers, health as admin_health,
-            jobs as admin_jobs, log as admin_log, machine as admin_machine,
-            media_root, people as admin_people, settings as admin_settings,
-            viewing as admin_viewing,
+            jobs as admin_jobs, libraries as admin_libraries, log as admin_log,
+            machine as admin_machine, media_root, people as admin_people,
+            settings as admin_settings, viewing as admin_viewing,
         },
         handle_websocket::websocket_handler,
         intelligence as intelligence_handlers,
@@ -819,8 +821,20 @@ fn create_admin_routes(state: AppState) -> Router<AppState> {
         .route(log::LOG, get(admin_log::read))
         .route(log::REPORT, get(admin_log::report))
         .route(people::PEOPLE, get(admin_people::everybody))
+        .route(
+            libraries::LIBRARIES,
+            get(admin_libraries::read).post(admin_libraries::add),
+        )
+        .route(
+            libraries::LIBRARY,
+            put(admin_libraries::change).delete(admin_libraries::remove),
+        )
+        .route(libraries::SCAN, post(admin_libraries::scan))
+        .route(libraries::RESET, post(admin_libraries::reset))
+        .route(libraries::FOLDERS, get(admin_libraries::folders))
         .route(viewing::HISTORY, get(admin_viewing::history))
         .route(viewing::STATISTICS, get(admin_viewing::statistics))
+        .route(day::DAY, get(admin_jobs::last_day))
         .route(jobs::JOBS, get(admin_jobs::read))
         .route(jobs::TRY_AGAIN, post(admin_jobs::try_again))
         .route(jobs::FORGET, post(admin_jobs::forget))

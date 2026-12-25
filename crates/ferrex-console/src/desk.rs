@@ -6,12 +6,13 @@
 //! is open.
 
 use crate::{
-    ask::{Answer, Ask, Method, Request, done},
+    ask::{Answer, Ask, Method, Request, done, read},
     backup,
     clock::Clock,
     console::Console,
-    health::{self, Weight},
+    health::{self, Need, Weight},
     jobs::{self, Which},
+    libraries::{self, Order, Place as Folder},
     log::Level,
     page::{MENU, Page},
     people::{self, Draft},
@@ -52,6 +53,8 @@ pub enum Subject {
     Line(u64),
     /// An account, by its id.
     Account(Uuid),
+    /// A library, by its id.
+    Library(Uuid),
 }
 
 /// What the menu says about a page.
@@ -81,6 +84,8 @@ pub struct Desk {
     /// An account that somebody adds or changes, beside the page instead of
     /// an explanation.
     pub account: Option<Draft>,
+    /// The same for a library.
+    pub library: Option<libraries::Draft>,
     /// What is typed into the search of the log.
     pub find: String,
     /// The one field with a secret whose text can be read at the moment.
@@ -136,6 +141,19 @@ pub enum Message {
     EditAccount(people::Edit),
     /// Saves it.
     SaveAccount,
+    /// Begins a new library, or a change of the one with this id.
+    WriteLibrary(Option<Uuid>),
+    /// Something about it was typed or chosen.
+    EditLibrary(libraries::Edit),
+    /// Shows the folders in a folder of the server, to choose one for it.
+    /// Without a path, it begins where films usually are.
+    LookInto(Option<String>),
+    /// Saves it.
+    SaveLibrary,
+    /// Does something about the scan of a library.
+    Scan(Uuid, Order),
+    /// Scans every library.
+    ScanAll,
     /// Shows what one person watched, or everybody.
     Person(Option<String>),
     /// Something was typed into the search for a film or series.
@@ -229,6 +247,13 @@ impl Desk {
         let requests = match message {
             Message::Tick(clock) => self.console.tick(clock),
             Message::Answered(Ask::Account, answer) => self.saved(answer),
+            Message::Answered(Ask::Library, answer) => {
+                self.saved_library(answer)
+            }
+            Message::Answered(Ask::Folders(path), answer) => {
+                self.looked_into(&path, answer);
+                Vec::new()
+            }
             Message::Answered(ask, answer) => self.console.answer(ask, answer),
             Message::Leave => return vec![Effect::Leave],
             Message::Open(page) => self.open(page),
@@ -250,8 +275,9 @@ impl Desk {
             }
             Message::Look(subject) => self.look(subject),
             Message::Close => {
-                // Whoever changed somebody still wants to look at them.
-                if self.account.take().is_none() {
+                // Whoever changed something still wants to look at it.
+                let account = self.account.take().is_some();
+                if !(self.library.take().is_some() || account) {
                     self.subject = None;
                 }
                 Vec::new()
@@ -287,10 +313,12 @@ impl Desk {
             Message::Tab(tab) => {
                 self.subject = None;
                 self.account = None;
+                self.library = None;
                 self.tab = tab;
                 self.look_back()
             }
             Message::WriteAccount(id) => {
+                self.subject = self.subject.take().filter(|_| id.is_some());
                 if let Some(all) = &self.console.people {
                     let known = id.and_then(|id| all.account(id));
                     let draft =
@@ -306,6 +334,23 @@ impl Desk {
                 Vec::new()
             }
             Message::SaveAccount => self.save_account(),
+            Message::WriteLibrary(id) => self.write_library(id),
+            Message::EditLibrary(edit) => {
+                if let Some(draft) = &mut self.library {
+                    draft.edit(edit);
+                }
+                Vec::new()
+            }
+            Message::LookInto(path) => look_into(path),
+            Message::SaveLibrary => self.save_library(),
+            Message::Scan(id, order) => self.scan(id, order),
+            Message::ScanAll => {
+                let known = self.console.libraries.iter();
+                let idle = known.flat_map(|known| known.idle());
+                let idle: Vec<_> = idle.map(|library| library.id).collect();
+                let scans = idle.into_iter();
+                scans.flat_map(|id| self.scan(id, Order::Start)).collect()
+            }
             Message::Person(person) => {
                 let title = self.console.viewing.title().to_owned();
                 self.console.viewing.look_for(person, title)
@@ -393,14 +438,40 @@ impl Desk {
         effects
     }
 
+    /// What needs somebody on a page, the heaviest first.
+    pub fn needs_on(&self, page: Page) -> impl Iterator<Item = &Need> {
+        let about: &[&str] = match page {
+            Page::Libraries => &["folder:"],
+            Page::Metadata => &["metadata:"],
+            Page::Backups => &["backup:"],
+            Page::Playback => &["conversion:"],
+            Page::Jobs => &["jobs:"],
+            Page::AllSettings => &["settings:", "room:"],
+            _ => &[],
+        };
+        let needs = self.console.health.iter().flat_map(|one| &one.needs);
+        needs.filter(|need| about.iter().any(|one| need.key.starts_with(one)))
+    }
+
+    /// What can be done about something, with the word for it, unless that
+    /// only leads to the page that is open.
+    pub fn remedy(
+        &self,
+        need: &Need,
+    ) -> Option<(health::Remedy, &'static str)> {
+        let remedy = need.remedy.clone()?;
+        let there = match remedy {
+            health::Remedy::OpenPlayback => Some(Page::Playback),
+            health::Remedy::OpenJobs => Some(Page::Jobs),
+            _ => None,
+        };
+        let word = remedy.word().filter(|_| there != Some(self.page()))?;
+        Some((remedy, word))
+    }
+
     /// What the menu says about a page.
     pub fn news(&self, page: Page) -> News {
         let console = &self.console;
-        let needs = |start: &str| {
-            let needs = console.health.iter().flat_map(|one| &one.needs);
-            let mut heavy = needs.filter(|n| n.weight >= Weight::Attention);
-            heavy.any(|need| need.key.starts_with(start))
-        };
         let count = match page {
             Page::Activity => {
                 let now = console.activity.as_ref();
@@ -412,14 +483,8 @@ impl Desk {
             }
             _ => 0,
         };
-        let warns = match page {
-            Page::Libraries => needs("folder:"),
-            Page::Metadata => needs("metadata:"),
-            Page::Backups => needs("backup:"),
-            Page::Playback => needs("conversion:"),
-            Page::AllSettings => needs("settings:"),
-            _ => false,
-        };
+        let mut needs = self.needs_on(page);
+        let warns = needs.any(|need| need.weight >= Weight::Attention);
         News { count, warns }
     }
 
@@ -446,6 +511,7 @@ impl Desk {
         self.revealed = None;
         self.subject = None;
         self.account = None;
+        self.library = None;
         self.tab = page.tabs().first().copied().unwrap_or_default();
         self.console.open(page)
     }
@@ -499,6 +565,95 @@ impl Desk {
         }
     }
 
+    fn scan(&mut self, id: Uuid, order: Order) -> Vec<Request> {
+        let path = libraries::SCAN.replace("{id}", &id.to_string());
+        let about = format!("scan {id}");
+        self.console
+            .act(about, Method::Post, path, Some(&order), None)
+    }
+
+    fn write_library(&mut self, id: Option<Uuid>) -> Vec<Request> {
+        let Some(id) = id else {
+            // The new one lies where another was explained.
+            self.subject = None;
+            self.library = Some(libraries::Draft::new());
+            // Nobody knows by heart where the folders are.
+            return look_into(None);
+        };
+        let known = self.console.libraries.as_ref();
+        let known = known.and_then(|known| known.library(id));
+        self.library = known.map(libraries::Draft::of);
+        Vec::new()
+    }
+
+    fn looked_into(&mut self, path: &str, answer: Answer) {
+        let Some(draft) = &mut self.library else {
+            return;
+        };
+        match read::<Folder>(answer) {
+            Ok(place) => {
+                draft.place = Some(place);
+                draft.wrong = None;
+            }
+            // Where it begins, a path can still be typed.
+            Err(_) if path.is_empty() => {}
+            Err(trouble) => draft.wrong = Some(trouble.message),
+        }
+    }
+
+    fn save_library(&mut self) -> Vec<Request> {
+        let Some(draft) = self.library.as_mut().filter(|one| !one.sending)
+        else {
+            return Vec::new();
+        };
+        let wanted = match draft.wanted() {
+            Ok(wanted) => wanted,
+            Err(missing) => {
+                draft.wrong = Some(missing.into());
+                return Vec::new();
+            }
+        };
+        draft.sending = true;
+        draft.wrong = None;
+        let (method, path) = match draft.id {
+            None => (Method::Post, libraries::LIBRARIES.to_owned()),
+            Some(id) => {
+                let id = id.to_string();
+                (Method::Put, libraries::LIBRARY.replace("{id}", &id))
+            }
+        };
+        let body = serde_json::to_string(&wanted).ok();
+        vec![Request {
+            ask: Ask::Library,
+            method,
+            path,
+            body,
+        }]
+    }
+
+    fn saved_library(&mut self, answer: Answer) -> Vec<Request> {
+        let Some(draft) = &mut self.library else {
+            return Vec::new();
+        };
+        draft.sending = false;
+        match done(answer) {
+            Ok(()) => {
+                let name = draft.name.trim();
+                let said = match draft.id {
+                    None => format!("{name} is there and is being scanned"),
+                    Some(_) => format!("{name} is saved"),
+                };
+                self.library = None;
+                self.console.tell(said, false);
+                self.console.open(self.console.page())
+            }
+            Err(trouble) => {
+                draft.wrong = Some(trouble.message);
+                Vec::new()
+            }
+        }
+    }
+
     /// Whether the inspector explains this.
     pub fn is_subject(&self, subject: &Subject) -> bool {
         self.subject.as_ref() == Some(subject)
@@ -510,6 +665,7 @@ impl Desk {
             Subject::Stream(_) => Some(Page::Activity),
             Subject::Line(_) => Some(Page::Log),
             Subject::Account(_) => Some(Page::People),
+            Subject::Library(_) => Some(Page::Libraries),
             _ => None,
         };
         let mut requests = match home {
@@ -523,6 +679,7 @@ impl Desk {
         });
         self.subject = Some(subject);
         self.account = None;
+        self.library = None;
         requests
     }
 
@@ -542,7 +699,7 @@ impl Desk {
                 viewing.look_for(person, title)
             }
             Tab::Statistics => Vec::new(),
-            Tab::Accounts | Tab::Rules => return Vec::new(),
+            _ => return Vec::new(),
         };
         // Both show who watches.
         requests.extend(self.console.add_up(days));
@@ -562,19 +719,38 @@ impl Desk {
 
     fn help(&mut self, remedy: health::Remedy) -> Vec<Request> {
         match remedy {
-            health::Remedy::OpenSetting { key } => {
-                let mut requests = self.open(Page::AllSettings);
-                self.section = key.split('.').next().map(str::to_owned);
-                requests.extend(self.update_setting(key));
-                requests
-            }
-            health::Remedy::OpenLibrary { .. } => self.open(Page::Libraries),
+            health::Remedy::OpenSetting { key } => self.open_setting(key),
+            health::Remedy::OpenLibrary { id } => match id.parse() {
+                Ok(id) => self.look(Subject::Library(id)),
+                Err(_) => {
+                    let mut requests = self.open(Page::Libraries);
+                    requests.extend(self.write_library(None));
+                    requests
+                }
+            },
             health::Remedy::OpenPlayback => self.open(Page::Playback),
+            health::Remedy::OpenJobs => self.open(Page::Jobs),
             health::Remedy::LookAgain => {
                 self.post("look again", health::LOOK_AGAIN, None)
             }
             health::Remedy::Unknown => Vec::new(),
         }
+    }
+
+    /// Shows a setting on the page that it belongs to.
+    fn open_setting(&mut self, key: String) -> Vec<Request> {
+        let section = key.split('.').next().unwrap_or_default().to_owned();
+        let mut requests = match Page::with(&section) {
+            Some((page, tab)) => {
+                let requests = self.open(page);
+                self.tab = tab;
+                requests
+            }
+            None => self.open(Page::AllSettings),
+        };
+        self.section = Some(section);
+        requests.extend(self.update_setting(key));
+        requests
     }
 
     fn carry_out(&mut self, question: Question) -> Vec<Request> {
@@ -611,6 +787,16 @@ impl Desk {
                 let said = Some("Signed out");
                 self.console.act(about, Method::Delete, path, nothing, said)
             }
+            Question::RemoveLibrary { id, .. } => {
+                self.subject = None;
+                let path = libraries::LIBRARY.replace("{id}", &id.to_string());
+                let said = Some("Deleted");
+                self.console.act(about, Method::Delete, path, nothing, said)
+            }
+            Question::ResetLibrary { id, .. } => {
+                let path = libraries::RESET.replace("{id}", &id.to_string());
+                self.console.act(about, Method::Post, path, nothing, None)
+            }
             Question::RemoveBackup { name, .. } => {
                 self.subject = None;
                 let path = backup::BACKUP.replace("{name}", &name);
@@ -626,6 +812,22 @@ impl Desk {
         let shown = watching.filter_map(|one| one.backdrop);
         shown.filter(|id| self.pictures.insert(*id)).collect()
     }
+}
+
+/// Asks for the folders in a folder of the server.
+fn look_into(path: Option<String>) -> Vec<Request> {
+    let path = path.unwrap_or_default();
+    let place = match path.as_str() {
+        "" => libraries::FOLDERS.to_owned(),
+        path => format!("{}?in={}", libraries::FOLDERS, crate::escape(path)),
+    };
+    let ask = Ask::Folders(path);
+    vec![Request {
+        ask,
+        method: Method::Get,
+        path: place,
+        body: None,
+    }]
 }
 
 #[cfg(test)]
@@ -655,6 +857,23 @@ mod tests {
         desk.update(Message::Look(Subject::Line(7)));
         assert_eq!(desk.subject, None, "whoever chooses it again is done");
         assert_eq!(desk.page(), Page::Log);
+    }
+
+    #[test]
+    fn a_setting_that_helps_is_shown_where_it_belongs() {
+        let mut desk = desk();
+        for (key, page, tab) in [
+            ("metadata.tmdb_key", Page::Metadata, Tab::default()),
+            ("scanning.watch.every", Page::Libraries, Tab::Scanning),
+            ("database.address", Page::AllSettings, Tab::default()),
+        ] {
+            let key = key.to_owned();
+            let remedy = health::Remedy::OpenSetting { key: key.clone() };
+            desk.update(Message::Remedy(remedy));
+            assert_eq!((desk.page(), desk.tab), (page, tab), "{key}");
+            assert!(desk.is_subject(&Subject::Setting(key)));
+        }
+        assert_eq!(desk.section.as_deref(), Some("database"));
     }
 
     #[test]
@@ -701,6 +920,50 @@ mod tests {
             .update(Message::Answered(Ask::Account, Ok((200, "{}".into()))));
         assert_eq!(desk.account, None);
         assert_eq!(asked(&effects), [people::PEOPLE], "the list has it now");
+    }
+
+    #[test]
+    fn a_library_is_put_together_from_folders_that_are_there() {
+        let mut desk = desk();
+        desk.update(Message::Open(Page::Libraries));
+        let effects = desk.update(Message::WriteLibrary(None));
+        assert_eq!(asked(&effects), [libraries::FOLDERS]);
+        let answer = |path: &str, folders: &str| {
+            let body = format!(
+                r#"{{"data":{{"path":"{path}","above":null,"folders":{folders},
+                    "files":0}}}}"#
+            );
+            Ok((200, body))
+        };
+        let begin = Ask::Folders(String::new());
+        let news = answer("/media", r#"["Films & more"]"#);
+        desk.update(Message::Answered(begin, news));
+        let place = desk.library.as_ref().unwrap().place.clone().unwrap();
+        let inside = place.inside("Films & more");
+        assert_eq!(inside, "/media/Films & more");
+        let effects = desk.update(Message::LookInto(Some(inside.clone())));
+        let expected = "/api/v1/admin/folders?in=%2Fmedia%2FFilms%20%26%20more";
+        assert_eq!(asked(&effects), [expected]);
+        // A folder that cannot be read leaves the others to choose from.
+        let refused = r#"{"error":{"message":"The server may not read it"}}"#;
+        let refused = Ok((403, refused.to_owned()));
+        desk.update(Message::Answered(Ask::Folders(inside.clone()), refused));
+        let draft = desk.library.as_ref().unwrap();
+        assert!(draft.wrong.is_some() && draft.place.is_some());
+
+        desk.update(Message::EditLibrary(libraries::Edit::Take(inside)));
+        let effects = desk.update(Message::SaveLibrary);
+        let [Effect::Ask(request)] = effects.as_slice() else {
+            panic!()
+        };
+        assert_eq!(request.method, Method::Post);
+        let body = request.body.as_deref().unwrap();
+        assert!(
+            body.contains(r#""folders":["/media/Films & more"]"#),
+            "{body}"
+        );
+        desk.update(Message::Answered(Ask::Library, Ok((200, "{}".into()))));
+        assert_eq!(desk.library, None);
     }
 
     #[test]

@@ -5,9 +5,13 @@ use crate::{
     ask::Ask,
     backup::{self, Backup, Backups, Holds, Why},
     clock::Clock,
+    day::{self, Work as Done},
     desk::Message,
     health::{self, Health, Need, Remedy, Weight},
     jobs::{self, Failure, Jobs, Regular, Which, Work},
+    libraries::{
+        self, Disk, Ended, Folder, How, Kind, Libraries, Place, Scan, State,
+    },
     log::{self, Level, Line, Page as LogPage},
     machine::{self, Lane, Measurements, Unit},
     people::{self, Account, Device, Library, People, Role},
@@ -493,6 +497,185 @@ pub fn people() -> People {
     }
 }
 
+/// Three libraries on two disks. One is being scanned, and one has a folder
+/// that does not answer.
+pub fn libraries() -> Libraries {
+    let terabytes = |count: f64| (count * (1_u64 << 40) as f64) as u64;
+    let folder = |path: &str, size: f64, disk| Folder {
+        path: path.into(),
+        wrong: None,
+        bytes: terabytes(size),
+        disk: Some(disk),
+    };
+    let ended = |began: &str, at: &str| Ended {
+        how: How::Done,
+        asked: false,
+        began: format!("2026-12-25T{began}Z"),
+        at: format!("2026-12-25T{at}Z"),
+        folders: 412,
+        unchanged: Some(412),
+        problems: 0,
+        why: None,
+        times: 1,
+    };
+    let library = |id: u128, name: &str, kind| libraries::Library {
+        id: Uuid::from_u128(id),
+        name: name.into(),
+        kind,
+        on: true,
+        watches: true,
+        regular: true,
+        every_minutes: 60,
+        folders: Vec::new(),
+        titles: 0,
+        episodes: 0,
+        bytes: 0,
+        problems: 0,
+        scan: None,
+        ended: Vec::new(),
+        people: [(1, "Anna"), (2, "Ben")]
+            .map(|(id, name)| libraries::Person {
+                id: Uuid::from_u128(id),
+                name: name.into(),
+            })
+            .into(),
+    };
+    let disk = |place: &str, size: f64, free: f64| Disk {
+        place: place.into(),
+        size: terabytes(size),
+        free: terabytes(free),
+    };
+    let all = vec![
+        libraries::Library {
+            folders: vec![folder("/mnt/archive/children", 3.4, 1)],
+            titles: 318,
+            bytes: terabytes(3.4),
+            ended: vec![
+                Ended {
+                    times: 14,
+                    ..ended("04:00:00", "18:00:09")
+                },
+                Ended {
+                    how: How::Stopped,
+                    asked: true,
+                    folders: 120,
+                    unchanged: Some(118),
+                    ..ended("03:51:00", "03:52:30")
+                },
+            ],
+            ..library(21, "Children", Kind::Films)
+        },
+        libraries::Library {
+            folders: vec![folder("/mnt/media/films", 5.1, 0)],
+            titles: 1_204,
+            bytes: terabytes(5.1),
+            problems: 14,
+            scan: Some(Scan {
+                state: State::Running,
+                since: "2026-12-25T18:56:00Z".into(),
+                done: 312,
+                total: 1_204,
+                now: Some("/mnt/media/films/Paddington 2 (2017)".into()),
+                problems: 2,
+            }),
+            ended: vec![Ended {
+                folders: 1_201,
+                unchanged: Some(1_189),
+                problems: 12,
+                asked: true,
+                ..ended("16:10:00", "16:14:20")
+            }],
+            ..library(20, "Films", Kind::Films)
+        },
+        libraries::Library {
+            folders: vec![
+                folder("/mnt/media/series", 4.6, 0),
+                Folder {
+                    wrong: Some("does not answer".into()),
+                    disk: None,
+                    ..folder("/mnt/media/series-2", 1.9, 0)
+                },
+            ],
+            titles: 87,
+            episodes: 3_411,
+            bytes: terabytes(6.5),
+            ended: vec![Ended {
+                how: How::Failed,
+                why: Some("a folder does not answer".into()),
+                unchanged: None,
+                ..ended("18:41:00", "18:42:00")
+            }],
+            ..library(22, "Series", Kind::Series)
+        },
+    ];
+    let disks = vec![
+        disk("/mnt/media", 14.0, 2.4),
+        disk("/mnt/archive", 4.0, 0.07),
+    ];
+    Libraries { all, disks }
+}
+
+/// A day on which one backup failed.
+pub fn day() -> day::Day {
+    let work = |kind, about: &str, began: &str, ended: &str| Done {
+        kind,
+        about: about.into(),
+        began: began.into(),
+        ended: Some(ended.into()),
+        failed: false,
+        times: 1,
+    };
+    let scan = |about: &str, began: &str, ended: &str, times| Done {
+        times,
+        ..work(day::Kind::Scan, about, began, ended)
+    };
+    let film = |about: &str, began: &str, ended: &str| {
+        work(day::Kind::Conversion, about, began, ended)
+    };
+    let night = "2026-12-25T03:00:00Z";
+    day::Day {
+        done: vec![
+            scan("Series", "2026-12-24T19:12:00Z", "2026-12-25T17:12:00Z", 23),
+            Done {
+                ended: None,
+                ..scan("Films", "2026-12-25T18:30:00Z", "", 1)
+            },
+            film(
+                "Arrival for Ben",
+                "2026-12-24T20:50:00Z",
+                "2026-12-24T22:02:00Z",
+            ),
+            film(
+                "Dark for Clara",
+                "2026-12-25T11:50:00Z",
+                "2026-12-25T13:20:00Z",
+            ),
+            Done {
+                ended: None,
+                ..film("Spirited Away for Ben", "2026-12-25T18:12:00Z", "")
+            },
+            work(day::Kind::Upkeep, "Upkeep", night, night),
+            Done {
+                failed: true,
+                ..work(day::Kind::Backup, "Backup", night, night)
+            },
+        ],
+    }
+}
+
+/// Where somebody chooses a folder for a new library.
+pub fn place() -> Place {
+    Place {
+        path: "/mnt/media".into(),
+        above: None,
+        folders: ["Concerts", "Films", "Series", "Series-2"]
+            .map(String::from)
+            .into(),
+        more: 0,
+        files: 0,
+    }
+}
+
 /// Devices that have played something.
 pub fn devices() -> Vec<PlaybackDevice> {
     let names = [
@@ -559,6 +742,8 @@ pub fn news() -> Vec<Message> {
         (Ask::Jobs, answer(&jobs())),
         (Ask::Devices, answer(&devices())),
         (Ask::People, answer(&people())),
+        (Ask::Libraries, answer(&libraries())),
+        (Ask::Day, answer(&day())),
         (Ask::Statistics, answer(&statistics())),
     ];
     let heard = heard.into_iter();
@@ -580,6 +765,9 @@ pub fn answers() -> Vec<(&'static str, String)> {
         (wire::HISTORY, answer(&Vec::<HistoryEntry>::new())),
         (log::LOG, answer(&log())),
         (people::PEOPLE, answer(&people())),
+        (libraries::LIBRARIES, answer(&libraries())),
+        (libraries::FOLDERS, answer(&place())),
+        (day::DAY, answer(&day())),
         (backup::BACKUPS, answer(&backups())),
         (jobs::JOBS, answer(&jobs())),
         (viewing::HISTORY, answer(&history())),

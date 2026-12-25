@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id AS library, p.path AS \"path!\",\n               (SELECT COALESCE(sum(f.file_size), 0)::bigint\n                FROM media_files f\n                WHERE f.library_id = l.id AND f.is_available\n                  AND starts_with(f.file_path, rtrim(p.path, '/') || '/')\n               ) AS \"bytes!\"\n        FROM libraries l\n        CROSS JOIN LATERAL unnest(l.paths) AS p(path)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "path!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "bytes!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "12a8141f1adc6c1cc3027dcb4664e085846efbca961b4ac03413aed68975aba4"
+}

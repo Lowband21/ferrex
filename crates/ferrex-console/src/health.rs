@@ -62,13 +62,15 @@ pub enum Remedy {
         /// Its key.
         key: String,
     },
-    /// Show a library.
+    /// Show a library, or all of them to somebody who has none yet.
     OpenLibrary {
-        /// Its number.
+        /// Its id, or nothing.
         id: String,
     },
     /// Show what films are converted with.
     OpenPlayback,
+    /// Show what the server does in the background, and what failed.
+    OpenJobs,
     /// Look again, once someone did something about it.
     LookAgain,
     /// Something a newer server knows.
@@ -124,8 +126,10 @@ impl Remedy {
     pub fn word(&self) -> Option<&'static str> {
         Some(match self {
             Self::OpenSetting { .. } => "Open setting",
+            Self::OpenLibrary { id } if id.is_empty() => "Add a library",
             Self::OpenLibrary { .. } => "Open library",
             Self::OpenPlayback => "Open playback",
+            Self::OpenJobs => "Open jobs",
             Self::LookAgain => "Check again",
             Self::Unknown => return None,
         })

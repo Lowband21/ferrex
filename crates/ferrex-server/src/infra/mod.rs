@@ -20,6 +20,7 @@ pub mod config;
 pub mod constants;
 /// HTTP content negotiation for JSON and FlatBuffers responses.
 pub mod content_negotiation;
+pub mod day;
 /// Demo-mode runtime flags and helpers.
 pub mod demo_mode;
 /// Opt-in direct encrypted ingress for native Ferrex clients.
@@ -30,9 +31,11 @@ pub mod direct_status;
 pub mod errors;
 /// FlatBuffers request body parsing helpers.
 pub mod fb_request_parsing;
+pub mod folders;
 pub mod jobs;
 /// The identity, libraries and accounts in files, in case the database is lost.
 pub mod keep;
+pub mod libraries;
 /// Bounded HTTP/HTTPS draining using the shared shutdown owner.
 pub mod lifecycle;
 pub mod log;

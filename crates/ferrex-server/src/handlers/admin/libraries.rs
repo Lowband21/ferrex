@@ -1,0 +1,333 @@
+//! Looking after libraries: their folders, their scans and what is in them.
+
+use crate::{
+    handlers::media::handle_library::{
+        add_library, change_library, delete_library_with_runtime_cleanup,
+        reset_library_with_runtime_cleanup,
+    },
+    infra::{
+        app_state::AppState,
+        demo_mode,
+        errors::{AppError, AppResult},
+        folders::{self, Closed},
+        libraries,
+        scan::scan_manager::ScanControlError,
+    },
+};
+use axum::{
+    Extension, Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use chrono::Utc;
+use ferrex_console::libraries::{Kind, Libraries, Order, Place, Wanted};
+use ferrex_core::{
+    api::types::{ApiResponse, ScanRunMode},
+    domain::users::user::User,
+    infra::media::catalog_file::resolve_configured_root,
+    types::{Library, LibraryId, LibraryType, ids::MovieReferenceBatchSize},
+};
+use serde::Deserialize;
+use std::path::PathBuf;
+use tracing::info;
+use uuid::Uuid;
+
+type Answer = AppResult<Json<ApiResponse<Libraries>>>;
+
+/// Retries of a file that cannot be read. Nobody ever changed the default.
+const RETRIES: u32 = 3;
+/// Longer names do not fit into the database.
+const LONGEST_NAME: usize = 255;
+
+/// Every library that this account may see.
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Answer {
+    let all = libraries::read(&state, user.id).await.map_err(|error| {
+        AppError::internal_logged("The libraries cannot be read", error)
+    })?;
+    Ok(Json(ApiResponse::success(all)))
+}
+
+/// Adds a library and scans it.
+pub async fn add(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(wanted): Json<Wanted>,
+) -> Answer {
+    if demo_mode::is_demo_mode(&state) {
+        return Err(AppError::conflict("The demo has its own libraries"));
+    }
+    let paths = checked(&state, &wanted, None).await?;
+    let now = Utc::now();
+    let library = Library {
+        id: LibraryId::new(),
+        name: wanted.name.trim().to_owned(),
+        library_type: match wanted.kind {
+            Kind::Films => LibraryType::Movies,
+            Kind::Series => LibraryType::Series,
+        },
+        paths,
+        scan_interval_minutes: wanted.every_minutes,
+        last_scan: None,
+        enabled: wanted.on,
+        auto_scan: wanted.regular,
+        watch_for_changes: wanted.watches,
+        analyze_on_scan: false,
+        max_retry_attempts: RETRIES,
+        movie_ref_batch_size: MovieReferenceBatchSize::default(),
+        created_at: now,
+        updated_at: now,
+        media: None,
+    };
+    info!(
+        name = library.name,
+        by = user.display_name,
+        "adding a library"
+    );
+    add_library(&state, library, true).await?;
+    state.needs().soon();
+    read(State(state), Extension(user)).await
+}
+
+/// Changes a library. What is in it stays what it was at first.
+pub async fn change(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(wanted): Json<Wanted>,
+) -> Answer {
+    let was = known(&state, id).await?;
+    let paths = checked(&state, &wanted, Some(&was)).await?;
+    let library = Library {
+        name: wanted.name.trim().to_owned(),
+        paths,
+        scan_interval_minutes: wanted.every_minutes,
+        enabled: wanted.on,
+        auto_scan: wanted.regular,
+        watch_for_changes: wanted.watches,
+        ..was.clone()
+    };
+    let mut paths = library.paths.iter();
+    let new = library.enabled && paths.any(|one| !was.paths.contains(one));
+    info!(
+        name = library.name,
+        by = user.display_name,
+        "changing a library"
+    );
+    change_library(&state, &was, library).await?;
+    if new {
+        // Whoever adds a folder waits for what is in it.
+        order(&state, LibraryId(id), Order::Start).await?;
+    }
+    state.needs().soon();
+    read(State(state), Extension(user)).await
+}
+
+/// Forgets a library. Its files stay where they are.
+pub async fn remove(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> Answer {
+    let library = known(&state, id).await?;
+    info!(
+        name = library.name,
+        by = user.display_name,
+        "deleting a library"
+    );
+    let done = delete_library_with_runtime_cleanup(&state, library.id).await;
+    done.map_err(|error| {
+        AppError::internal_logged("The library cannot be deleted", error)
+    })?;
+    state.needs().soon();
+    read(State(state), Extension(user)).await
+}
+
+/// Forgets what is in a library and scans it from the start.
+pub async fn reset(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> Answer {
+    let library = known(&state, id).await?;
+    let by = user.display_name.as_str();
+    info!(name = library.name, by, "scanning a library from the start");
+    let once = Uuid::now_v7();
+    reset_library_with_runtime_cleanup(&state, library.id, once)
+        .await
+        .map_err(|error| {
+            AppError::internal_logged("The library cannot be emptied", error)
+        })?;
+    read(State(state), Extension(user)).await
+}
+
+/// Starts, pauses, continues or stops the scan of a library.
+pub async fn scan(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(wanted): Json<Order>,
+) -> Answer {
+    let library = known(&state, id).await?;
+    let by = user.display_name.as_str();
+    info!(name = library.name, by, order = ?wanted, "scanning on request");
+    order(&state, library.id, wanted).await?;
+    read(State(state), Extension(user)).await
+}
+
+async fn order(
+    state: &AppState,
+    library: LibraryId,
+    order: Order,
+) -> AppResult<()> {
+    let scans = state.scan_control();
+    if order == Order::Start {
+        let mode = ScanRunMode::Manual;
+        let started = scans.start_library_scan(library, None, mode).await;
+        return started.map(drop).map_err(refused);
+    }
+    let all = scans.active_scans().await;
+    let running = all.iter().find(|scan| scan.library_id == library);
+    let running = running
+        .ok_or_else(|| AppError::conflict("The scan is over already"))?;
+    let done = match order {
+        Order::Start => return Ok(()),
+        Order::Pause => scans.pause_scan(library, &running.scan_id).await,
+        Order::Resume => scans.resume_scan(library, &running.scan_id).await,
+        Order::Stop => scans.cancel_scan(library, &running.scan_id).await,
+    };
+    done.map(drop).map_err(refused)
+}
+
+fn refused(error: ScanControlError) -> AppError {
+    let words = match &error {
+        ScanControlError::LibraryNotFound => "There is no such library",
+        ScanControlError::LibraryDisabled => {
+            "This library is switched off. Switch it on first"
+        }
+        ScanControlError::ScanNotFound
+        | ScanControlError::ScanNotRunning
+        | ScanControlError::ScanTerminal => "The scan is over already",
+        _ => {
+            let words = "The scan does not do that. The log says why";
+            return AppError::internal_logged(words, error);
+        }
+    };
+    AppError::new(error.status_code(), words)
+}
+
+/// Which folder to look into.
+#[derive(Debug, Deserialize)]
+pub struct Where {
+    #[serde(rename = "in")]
+    folder: Option<PathBuf>,
+}
+
+/// The folders in a folder of the server, to choose one for a library.
+pub async fn folders(
+    State(state): State<AppState>,
+    Query(Where { folder }): Query<Where>,
+) -> AppResult<Json<ApiResponse<Place>>> {
+    // Whoever named a folder for media meant that all of it is in there.
+    let root = state.config().media.root.clone();
+    let usual = PathBuf::from("/media");
+    let folder = folder.or_else(|| root.clone()).unwrap_or_else(|| {
+        if usual.is_dir() {
+            usual
+        } else {
+            PathBuf::from("/")
+        }
+    });
+    let root = root.unwrap_or_else(|| PathBuf::from("/"));
+    let name = folder.display().to_string();
+    let place = folders::inside(root.clone(), folder).await;
+    let place = place.map_err(|closed| match closed {
+        Closed::Outside => AppError::forbidden(format!(
+            "Only folders in {} can be looked at",
+            root.display()
+        )),
+        Closed::Said(why) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("The folder {name} {why}"),
+        ),
+    })?;
+    Ok(Json(ApiResponse::success(place)))
+}
+
+async fn known(state: &AppState, id: Uuid) -> AppResult<Library> {
+    let id = LibraryId(id);
+    let hidden =
+        demo_mode::is_demo_mode(state) && !demo_mode::is_demo_library(&id);
+    let library = state.unit_of_work().libraries.get_library(id).await?;
+    library
+        .filter(|_| !hidden)
+        .ok_or_else(|| AppError::not_found("There is no such library"))
+}
+
+/// Whether a library can be like that. Returns where its folders really are.
+async fn checked(
+    state: &AppState,
+    wanted: &Wanted,
+    was: Option<&Library>,
+) -> AppResult<Vec<PathBuf>> {
+    let refuse =
+        |words: String| AppError::new(StatusCode::UNPROCESSABLE_ENTITY, words);
+    let name = wanted.name.trim();
+    if name.is_empty() || name.chars().count() > LONGEST_NAME {
+        return Err(refuse("Give it a name that is not too long".into()));
+    }
+    if wanted.folders.is_empty() {
+        return Err(refuse("Choose at least one folder".into()));
+    }
+    if wanted.every_minutes == 0 {
+        return Err(refuse("Choose at least one minute between scans".into()));
+    }
+    let all = state.unit_of_work().libraries.list_libraries().await?;
+    let other = move |one: &&Library| was.is_none_or(|was| was.id != one.id);
+    let others = || all.iter().filter(other);
+    let taken = |one: &&Library| one.name.to_lowercase() == name.to_lowercase();
+    if let Some(other) = others().find(taken) {
+        let words = format!("There is a library called {} already", other.name);
+        return Err(AppError::conflict(words));
+    }
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for folder in &wanted.folders {
+        let path = PathBuf::from(folder);
+        // What it has already may be away for a moment.
+        if was.is_some_and(|was| was.paths.contains(&path)) {
+            paths.push(path);
+            continue;
+        }
+        if !path.is_absolute() {
+            let words = "A folder of the server begins with /";
+            return Err(refuse(words.into()));
+        }
+        // An empty folder can still be filled.
+        let said = state.folders().ask(&path).await;
+        if let Some(why) = said.wrong.filter(|why| *why != folders::EMPTY) {
+            return Err(refuse(format!("The folder {folder} {why}")));
+        }
+        let path = resolve_configured_root(&path).await.map_err(|error| {
+            refuse(format!("The folder {folder} cannot be used: {error}"))
+        })?;
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    // A file can only be in one library.
+    for other in others() {
+        let shared = other.paths.iter().find(|theirs| {
+            let mut mine = paths.iter();
+            mine.any(|one| one.starts_with(theirs) || theirs.starts_with(one))
+        });
+        if let Some(shared) = shared {
+            let place = shared.display();
+            let words =
+                format!("{} has the folder {place} already", other.name);
+            return Err(AppError::conflict(words));
+        }
+    }
+    Ok(paths)
+}

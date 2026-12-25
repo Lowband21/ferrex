@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id AS library, r.status AS \"status!\", r.mode AS \"mode!\",\n               r.started_at AS \"started_at!\", r.terminal_at AS \"ended_at!\",\n               r.completed_items AS \"folders!\",\n               r.known_unchanged_items AS unchanged,\n               r.dead_lettered_items AS \"problems!\", r.last_error AS error,\n               r.repeats AS \"repeats!\"\n        FROM libraries l\n        CROSS JOIN LATERAL (\n            SELECT * FROM library_scan_runs one\n            WHERE one.library_id = l.id AND one.terminal_at IS NOT NULL\n            ORDER BY one.terminal_at DESC, one.scan_id DESC\n            LIMIT $2\n        ) r\n        WHERE ferrex.content_account_can_read_library($1, l.id)\n        ORDER BY r.terminal_at DESC, r.scan_id DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "status!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "mode!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "started_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "ended_at!",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "folders!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "unchanged",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "problems!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "repeats!",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "66c043ba5750a203950da211e3573afcfa26bfac0f40a9abbbfcb29e84fd152c"
+}

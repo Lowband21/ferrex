@@ -1,0 +1,299 @@
+//! What the folders of libraries and the disks under them say.
+//!
+//! A share that is gone can block whoever asks it for minutes. So nobody
+//! waits long for a folder, none is asked twice at a time, and the console
+//! reads what each of them said last.
+
+use ferrex_console::libraries::{Disk, Place};
+use ferrex_core::{
+    database::repositories::library_facts::{self, FolderSize},
+    error::Result,
+};
+use sqlx::PgPool;
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
+
+/// A folder that takes longer does not answer.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+/// What a folder said counts for so long. The server asks them all twice a
+/// minute.
+const FRESH: Duration = Duration::from_secs(90);
+/// Adding up every file takes a moment in a large library.
+const SIZES_FRESH: Duration = Duration::from_secs(15);
+/// More folders than that are no use to choose from.
+const NAMES: usize = 500;
+/// Folders that computers make for themselves.
+const NOT_FOR_PEOPLE: [&str; 5] = [
+    "lost+found",
+    "@eaDir",
+    "#recycle",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+];
+
+/// What a folder says that has nothing in it.
+pub const EMPTY: &str = "is empty";
+const SILENT: &str = "does not answer";
+
+/// What the folders of libraries said the last time.
+#[derive(Debug, Clone, Default)]
+pub struct Folders(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    /// Folders that were asked and have not answered yet.
+    asked: Mutex<HashSet<PathBuf>>,
+    said: Mutex<HashMap<PathBuf, (Said, Instant)>>,
+    sizes: tokio::sync::Mutex<Option<(Instant, Arc<[FolderSize]>)>>,
+}
+
+/// What a folder said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// Why it cannot be used, as in `is missing`.
+    pub wrong: Option<&'static str>,
+    /// The disk it is on, with the number that the computer gives it.
+    pub disk: Option<(u64, Disk)>,
+}
+
+impl Folders {
+    /// Asks a folder how it is.
+    pub async fn ask(&self, path: &Path) -> Said {
+        let silent = Said {
+            wrong: Some(SILENT),
+            disk: None,
+        };
+        if !lock(&self.0.asked).insert(path.to_owned()) {
+            return silent;
+        }
+        let (folders, place) = (self.clone(), path.to_owned());
+        let look = tokio::task::spawn_blocking(move || {
+            let said = look(&place);
+            lock(&folders.0.asked).remove(&place);
+            said
+        });
+        let said = match timeout(PATIENCE, look).await {
+            Ok(Ok(said)) => said,
+            Ok(Err(_)) | Err(_) => silent,
+        };
+        let now = Instant::now();
+        lock(&self.0.said).insert(path.to_owned(), (said.clone(), now));
+        said
+    }
+
+    /// What a folder said a moment ago, or says now.
+    pub async fn recent(&self, path: &Path) -> Said {
+        let known = lock(&self.0.said).get(path).cloned();
+        match known {
+            Some((said, at)) if at.elapsed() < FRESH => said,
+            _ => self.ask(path).await,
+        }
+    }
+
+    /// How large the files from each folder are.
+    pub async fn sizes(&self, pool: &PgPool) -> Result<Arc<[FolderSize]>> {
+        // Whoever comes meanwhile waits for the same answer.
+        let mut sizes = self.0.sizes.lock().await;
+        if let Some((at, known)) = &*sizes
+            && at.elapsed() < SIZES_FRESH
+        {
+            return Ok(Arc::clone(known));
+        }
+        let known: Arc<[_]> = library_facts::sizes(pool).await?.into();
+        *sizes = Some((Instant::now(), Arc::clone(&known)));
+        Ok(known)
+    }
+}
+
+fn look(path: &Path) -> Said {
+    let read = fs::read_dir(path).and_then(|mut all| all.next().transpose());
+    let wrong = match read {
+        Ok(Some(_)) => None,
+        // An empty folder is what a share that is not mounted looks like.
+        Ok(None) => Some(EMPTY),
+        Err(error) => Some(why(&error)),
+    };
+    let disk = match wrong {
+        // Of a share that is gone, only the empty place for it is left.
+        Some(_) => None,
+        None => disk(path).ok(),
+    };
+    Said { wrong, disk }
+}
+
+fn why(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::NotFound => "is missing",
+        io::ErrorKind::PermissionDenied => "may not be read",
+        io::ErrorKind::NotADirectory => "is not a folder",
+        _ => SILENT,
+    }
+}
+
+fn disk(path: &Path) -> io::Result<(u64, Disk)> {
+    let path = fs::canonicalize(path)?;
+    let about = rustix::fs::statvfs(&path)?;
+    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+    let place = mount_of(&path, &mounts);
+    let disk = Disk {
+        place: place.as_ref().unwrap_or(&path).display().to_string(),
+        size: about.f_blocks.saturating_mul(about.f_frsize),
+        free: about.f_bavail.saturating_mul(about.f_frsize),
+    };
+    Ok((fs::metadata(&path)?.dev(), disk))
+}
+
+/// Where the disk of a folder is mounted: the longest of all mount points
+/// that the folder is in.
+fn mount_of(path: &Path, mounts: &str) -> Option<PathBuf> {
+    let points = mounts.lines().filter_map(|line| line.split(' ').nth(4));
+    // The kernel writes the characters that separate the fields as octal
+    // numbers.
+    let points = points.map(|point| {
+        let plain = point.replace("\\040", " ").replace("\\011", "\t");
+        PathBuf::from(plain.replace("\\012", "\n").replace("\\134", "\\"))
+    });
+    points
+        .filter(|point| path.starts_with(point))
+        .max_by_key(|point| point.as_os_str().len())
+}
+
+/// Why nobody can look into a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// It lies outside of what may be looked at.
+    Outside,
+    /// What it said, as in `is missing`.
+    Said(&'static str),
+}
+
+/// The folders in a folder. Nothing outside of `root` can be looked at.
+pub async fn inside(
+    root: PathBuf,
+    path: PathBuf,
+) -> std::result::Result<Place, Closed> {
+    let climbs = path.components().any(|one| one == Component::ParentDir);
+    if climbs || !path.is_absolute() || !path.starts_with(&root) {
+        return Err(Closed::Outside);
+    }
+    let read = tokio::task::spawn_blocking(move || list(&root, &path));
+    match timeout(PATIENCE, read).await {
+        Ok(Ok(Ok(place))) => Ok(place),
+        Ok(Ok(Err(error))) => Err(Closed::Said(why(&error))),
+        Ok(Err(_)) | Err(_) => Err(Closed::Said(SILENT)),
+    }
+}
+
+fn list(root: &Path, path: &Path) -> io::Result<Place> {
+    let (mut folders, mut files) = (Vec::new(), 0);
+    for entry in fs::read_dir(path)?.flatten() {
+        // A name that is not text could not be sent back.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || NOT_FOR_PEOPLE.contains(&name.as_str()) {
+            continue;
+        }
+        let kind = entry.file_type().and_then(|kind| {
+            // A link counts as what it leads to.
+            if kind.is_symlink() {
+                fs::metadata(entry.path()).map(|to| to.file_type())
+            } else {
+                Ok(kind)
+            }
+        });
+        match kind {
+            Ok(kind) if kind.is_dir() => folders.push(name),
+            Ok(kind) if kind.is_file() => files += 1,
+            _ => {}
+        }
+    }
+    folders.sort_by_cached_key(|name| name.to_lowercase());
+    let more = folders.len().saturating_sub(NAMES) as u64;
+    folders.truncate(NAMES);
+    let above = path.parent().filter(|above| above.starts_with(root));
+    Ok(Place {
+        path: path.display().to_string(),
+        above: above.map(|above| above.display().to_string()),
+        folders,
+        more,
+        files,
+    })
+}
+
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOUNTS: &str = "\
+22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
+30 22 0:26 / /mnt/media rw - zfs tank/media rw
+31 22 0:27 / /mnt/media/old\\040films rw - nfs4 nas:/films rw
+32 22 0:28 / /mnt/me rw - tmpfs tmpfs rw
+";
+
+    #[test]
+    fn a_folder_is_on_the_disk_that_is_mounted_closest() {
+        let mount = |path: &str| mount_of(Path::new(path), MOUNTS).unwrap();
+        assert_eq!(mount("/mnt/media/films"), Path::new("/mnt/media"));
+        assert_eq!(mount("/home/anna"), Path::new("/"));
+        let share = Path::new("/mnt/media/old films");
+        assert_eq!(mount("/mnt/media/old films/a"), share);
+    }
+
+    #[tokio::test]
+    async fn only_folders_to_choose_from_are_shown() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        for name in ["Series", "films", ".hidden", "@eaDir", "films/a"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        fs::write(root.join("notes.txt"), "").unwrap();
+        std::os::unix::fs::symlink("films", root.join("link")).unwrap();
+        let all = inside(root.clone(), root.clone()).await.unwrap();
+        assert_eq!(all.folders, ["films", "link", "Series"]);
+        assert_eq!((all.files, all.more, all.above), (1, 0, None));
+        let films = inside(root.clone(), root.join("films")).await.unwrap();
+        assert_eq!(films.above.as_deref(), root.to_str());
+
+        for outside in [root.join("films/../.."), "/".into(), "films".into()] {
+            let refused = inside(root.clone(), outside).await;
+            assert_eq!(refused, Err(Closed::Outside));
+        }
+        let gone = inside(root.clone(), root.join("gone")).await;
+        assert_eq!(gone, Err(Closed::Said("is missing")));
+    }
+
+    #[tokio::test]
+    async fn a_folder_says_what_is_wrong_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let folders = Folders::default();
+        let wrong =
+            async |name: &str| folders.ask(&home.path().join(name)).await.wrong;
+        assert_eq!(wrong("").await, Some("is empty"));
+        assert_eq!(wrong("films").await, Some("is missing"));
+        fs::write(home.path().join("a.mkv"), "a film").unwrap();
+        assert_eq!(wrong("a.mkv").await, Some("is not a folder"));
+        let said = folders.ask(home.path()).await;
+        assert_eq!(said.wrong, None);
+        let (_, disk) = said.disk.unwrap();
+        assert!(disk.size > disk.free, "{disk:?}");
+        fs::remove_file(home.path().join("a.mkv")).unwrap();
+        let recent = folders.recent(home.path()).await;
+        assert_eq!(recent.wrong, None, "it was asked a moment ago");
+        // One that hangs is not asked again before it answers.
+        lock(&folders.0.asked).insert(home.path().to_owned());
+        assert_eq!(folders.ask(home.path()).await.wrong, Some(SILENT));
+    }
+}

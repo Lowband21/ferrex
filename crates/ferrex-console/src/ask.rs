@@ -72,6 +72,14 @@ pub enum Ask {
     People,
     /// To add an account or to change one.
     Account,
+    /// Every library.
+    Libraries,
+    /// What the server did in the last 24 hours.
+    Day,
+    /// To add a library or to change one.
+    Library,
+    /// The folders in a folder of the server.
+    Folders(String),
     /// All backups.
     Backups,
     /// What works in the background.

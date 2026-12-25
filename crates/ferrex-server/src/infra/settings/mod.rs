@@ -188,6 +188,8 @@ pub fn apply(state: &AppState, changed: &[&'static Setting]) {
     if sections.contains(conversion::SECTION.id) {
         state.playbacks().limit(conversion_limits(&settings));
     }
+    // What was missing may be there now.
+    state.needs().soon();
 }
 
 /// Notices edits of the settings files.

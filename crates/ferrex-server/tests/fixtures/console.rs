@@ -28,6 +28,13 @@ impl Console {
         let app = common::build_test_app_with_hooks(pool.clone(), hooks);
         let (router, state, folder) = app.await?.into_parts();
         let router: Router<()> = router.with_state(state.clone());
+        // It takes orders for scans, but nobody works on them.
+        state
+            .scan_control()
+            .orchestrator()
+            .runtime()
+            .start_mailbox_runner()
+            .await?;
         let server = TestServer::builder()
             .http_transport()
             .build(router.into_make_service_with_connect_info::<SocketAddr>())

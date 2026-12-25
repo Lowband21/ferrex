@@ -4,18 +4,20 @@
 //! is kept, with the time it began, until it is right again, so that nobody
 //! has to find it in the log.
 
-use crate::infra::app_state::AppState;
+use crate::infra::{app_state::AppState, folders::PATIENCE};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
-use ferrex_core::infra::media::providers::tmdb_api_provider::ProviderError;
+use ferrex_core::{
+    database::repositories::library_facts,
+    infra::media::providers::tmdb_api_provider::ProviderError,
+};
 use ferrex_settings::{
     catalog::{self, folders, metadata::TMDB_KEY},
     write_size,
 };
 use std::{
-    collections::{BTreeMap, HashSet},
-    io,
-    path::{Path, PathBuf},
+    collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -27,8 +29,6 @@ use tracing::{info, warn};
 const PAUSE: Duration = Duration::from_secs(30);
 /// A key that worked keeps working.
 const KEY_TRUSTED: Duration = Duration::from_secs(6 * 3_600);
-/// A folder that takes longer does not answer.
-const PATIENCE: Duration = Duration::from_secs(10);
 /// Below this, a disk fills up within days.
 const LITTLE_ROOM: u64 = 5 << 30;
 /// Below this, the server cannot work for long.
@@ -53,8 +53,6 @@ struct Inner {
     all: Mutex<BTreeMap<String, (Found, DateTime<Utc>)>>,
     look: Notify,
     looked: Notify,
-    /// Folders that were asked and have not answered yet.
-    asked: Mutex<HashSet<PathBuf>>,
 }
 
 impl Needs {
@@ -77,10 +75,15 @@ impl Needs {
             .collect()
     }
 
+    /// Something changed that may help, so it is time for another look.
+    pub fn soon(&self) {
+        self.0.look.notify_one();
+    }
+
     /// Looks again right now, and waits a moment for the result.
     pub async fn look_again(&self) {
         let looked = self.0.looked.notified();
-        self.0.look.notify_one();
+        self.soon();
         let _ = timeout(PATIENCE + Duration::from_secs(2), looked).await;
     }
 
@@ -117,10 +120,11 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
     loop {
         needs.report("settings", settings(&state));
         needs.report("metadata", key.look(&state).await);
-        needs.report("folder", library_folders(&state, &needs).await);
+        needs.report("folder", library_folders(&state).await);
         needs.report("room", room(&state));
         needs.report("backup", backups(&state));
         needs.report("conversion", conversions(&state));
+        needs.report("jobs", jobs(&state).await);
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,
@@ -157,6 +161,46 @@ fn backups(state: &AppState) -> Vec<Found> {
         }),
     });
     failed.into_iter().collect()
+}
+
+/// Work that the server itself could not finish. Files that cannot be used
+/// are no such thing: those are listed where files are.
+async fn jobs(state: &AppState) -> Vec<Found> {
+    let failed = state.regular().list().into_iter().filter(|task| {
+        // A backup says more about itself.
+        task.failed && task.task != "backup"
+    });
+    let mut found: Vec<_> = failed
+        .map(|task| Found {
+            key: format!("jobs:{}", task.task),
+            weight: Weight::Attention,
+            title: format!("{} failed", task.title),
+            detail: format!(
+                "{}. The server tries again by itself.",
+                task.result.unwrap_or_default().trim_end_matches('.')
+            ),
+            remedy: Some(Remedy::OpenJobs),
+        })
+        .collect();
+    let postgres = state.postgres();
+    let crash = library_facts::crashes(postgres.pool()).await;
+    // A database that does not answer is told already.
+    if let Ok(Some(crash)) = crash {
+        found.push(Found {
+            key: "jobs:crashed".into(),
+            weight: Weight::Attention,
+            title: match crash.count {
+                1 => "The server could not finish a job".into(),
+                count => format!("The server could not finish {count} jobs"),
+            },
+            detail: format!(
+                "The latest was about {}. {}",
+                crash.path, crash.message
+            ),
+            remedy: Some(Remedy::OpenJobs),
+        });
+    }
+    found
 }
 
 /// Films that broke while they were converted. Several of them usually have
@@ -278,7 +322,7 @@ impl KeyCheck {
     }
 }
 
-async fn library_folders(state: &AppState, needs: &Needs) -> Vec<Found> {
+async fn library_folders(state: &AppState) -> Vec<Found> {
     let libraries = state.unit_of_work().libraries.list_libraries().await;
     let libraries = match libraries {
         Ok(libraries) => libraries,
@@ -292,10 +336,21 @@ async fn library_folders(state: &AppState, needs: &Needs) -> Vec<Found> {
             }];
         }
     };
+    if libraries.is_empty() {
+        return vec![Found {
+            key: "folder:none".into(),
+            weight: Weight::Notice,
+            title: "There is no library yet".into(),
+            detail: "Add one with your films or series, so that there is \
+                     something to watch."
+                .into(),
+            remedy: Some(Remedy::OpenLibrary { id: String::new() }),
+        }];
+    }
     let mut found = Vec::new();
     for library in libraries.iter().filter(|library| library.enabled) {
         for path in &library.paths {
-            let Err(why) = answers(needs, path).await else {
+            let Some(why) = state.folders().ask(path).await.wrong else {
                 continue;
             };
             let path = path.display();
@@ -314,32 +369,6 @@ async fn library_folders(state: &AppState, needs: &Needs) -> Vec<Found> {
         }
     }
     found
-}
-
-/// Whether a folder can be read. A share that is gone can block for minutes,
-/// so nobody waits for it, and it is not asked twice at a time.
-async fn answers(needs: &Needs, path: &Path) -> Result<(), &'static str> {
-    const SILENT: &str = "does not answer";
-    if !lock(&needs.0.asked).insert(path.to_owned()) {
-        return Err(SILENT);
-    }
-    let (needs, path) = (needs.clone(), path.to_owned());
-    let look = tokio::task::spawn_blocking(move || {
-        let read = std::fs::read_dir(&path).map(|mut all| all.next());
-        lock(&needs.0.asked).remove(&path);
-        read.map(|first| first.is_some())
-    });
-    match timeout(PATIENCE, look).await {
-        // An empty folder is what a share that is not mounted looks like.
-        Ok(Ok(Ok(false))) => Err("is empty"),
-        Ok(Ok(Ok(true))) => Ok(()),
-        Ok(Ok(Err(error))) => Err(match error.kind() {
-            io::ErrorKind::NotFound => "is missing",
-            io::ErrorKind::PermissionDenied => "may not be read",
-            _ => SILENT,
-        }),
-        Ok(Err(_)) | Err(_) => Err(SILENT),
-    }
 }
 
 /// Whether the disks with the server's own files have room.
@@ -425,20 +454,5 @@ mod tests {
         assert_eq!(lock(&needs.0.all)["folder:/a"].1, since);
         needs.report("folder", Vec::new());
         assert_eq!(keys(&needs), ["room:/config"], "other looks stay");
-    }
-
-    #[tokio::test]
-    async fn a_folder_says_what_is_wrong_with_it() {
-        let needs = Needs::default();
-        let folder = tempfile::tempdir().unwrap();
-        let share = folder.path().join("share");
-        assert_eq!(answers(&needs, &share).await, Err("is missing"));
-        std::fs::create_dir(&share).unwrap();
-        assert_eq!(answers(&needs, &share).await, Err("is empty"));
-        std::fs::write(share.join("film.mkv"), b"").unwrap();
-        assert_eq!(answers(&needs, &share).await, Ok(()));
-        // One that hangs is not asked again before it answers.
-        lock(&needs.0.asked).insert(share.clone());
-        assert_eq!(answers(&needs, &share).await, Err("does not answer"));
     }
 }

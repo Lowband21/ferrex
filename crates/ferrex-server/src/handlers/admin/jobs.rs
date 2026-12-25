@@ -2,6 +2,7 @@
 
 use crate::infra::{
     app_state::AppState,
+    day,
     errors::{AppError, AppResult},
     jobs::{self, Then},
     regular::Task,
@@ -10,7 +11,10 @@ use axum::{
     Extension, Json,
     extract::{Path, State},
 };
-use ferrex_console::jobs::{Jobs, Which};
+use ferrex_console::{
+    day::Day,
+    jobs::{Jobs, Which},
+};
 use ferrex_core::{api::types::ApiResponse, domain::users::user::User};
 use tracing::info;
 
@@ -22,6 +26,17 @@ pub async fn read(State(state): State<AppState>) -> Answer {
         AppError::internal_logged("The jobs cannot be read", error)
     })?;
     Ok(Json(ApiResponse::success(jobs)))
+}
+
+/// What the server did in the last 24 hours.
+pub async fn last_day(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> AppResult<Json<ApiResponse<Day>>> {
+    let day = day::read(&state, user.id).await.map_err(|error| {
+        AppError::internal_logged("The last day cannot be read", error)
+    })?;
+    Ok(Json(ApiResponse::success(day)))
 }
 
 /// Has a group of failed work done once more.

@@ -37,6 +37,7 @@ use crate::infra::{
     app_state::AppState,
     content_negotiation::{AcceptedFormat, RKYV_OCTET_STREAM_MIME, WireFormat},
     demo_mode,
+    errors::AppError,
 };
 
 use ferrex_core::domain::scan::orchestration::LibraryActorConfig;
@@ -276,7 +277,7 @@ async fn reset_library_data(
     Ok(true)
 }
 
-async fn reset_library_with_runtime_cleanup(
+pub(crate) async fn reset_library_with_runtime_cleanup(
     state: &AppState,
     library_id: LibraryId,
     operation_id: Uuid,
@@ -1169,88 +1170,50 @@ pub async fn create_library_handler(
         movie_ref_batch_size,
     };
 
-    info!(
-        "Storing library with ID: {} and type: {:?}",
-        library.id, library.library_type
-    );
+    match add_library(&state, library, request.start_scan).await {
+        Ok(()) => Ok(Json(ApiResponse::success(library_id.to_string()))),
+        Err(error) => Ok(Json(ApiResponse::error(error.message))),
+    }
+}
 
-    let libraries_repo = state.unit_of_work().libraries.clone();
-    let orchestrator = state.scan_control().orchestrator();
+/// Stores a new library and starts to look after it. If that fails, nothing
+/// is left of it.
+pub(crate) async fn add_library(
+    state: &AppState,
+    library: Library,
+    start_scan: bool,
+) -> Result<(), AppError> {
+    let (id, name) = (library.id, library.name.clone());
+    let watch = library.watch_for_changes;
+    let scan = start_scan && library.enabled;
+    let actor_config = actor_config_for_library(state, &library);
+    let libraries = state.unit_of_work().libraries.clone();
+    libraries.create_library(library).await?;
 
-    match libraries_repo.create_library(library.clone()).await {
-        Ok(id) => {
-            info!("Library successfully created in database with ID: {}", id);
-
-            let actor_config = LibraryActorConfig {
-                library: LibraryReference {
-                    id: library.id,
-                    name: library.name.clone(),
-                    library_type: library.library_type,
-                    paths: library.paths.clone(),
-                },
-                root_paths: library.paths.clone(),
-                max_outstanding_jobs: state
-                    .config()
-                    .scanner
-                    .library_actor_max_outstanding_jobs,
-            };
-
-            if let Err(err) = orchestrator
-                .register_library(actor_config, library.watch_for_changes)
-                .await
-            {
-                error!(
-                    "Failed to register library {} with orchestrator: {}",
-                    library.id, err
-                );
-
-                if let Err(delete_err) =
-                    libraries_repo.delete_library(library.id).await
-                {
-                    error!(
-                        "Failed to roll back library {} after orchestrator error: {}",
-                        library.id, delete_err
-                    );
-                }
-
-                return Ok(Json(ApiResponse::error(
-                    "failed_to_register_library".to_string(),
-                )));
-            }
-
-            if request.start_scan && library.enabled {
-                match state
-                    .scan_control()
-                    .start_library_scan(library.id, None, ScanRunMode::Manual)
-                    .await
-                {
-                    Ok(accepted) => {
-                        info!(
-                            "Immediate scan started for library {} with scan ID: {}",
-                            library.id, accepted.scan_id
-                        );
-                    }
-                    Err(e) => {
-                        warn!(
-                            "Failed to trigger immediate scan for library {}: {}",
-                            library.id, e
-                        );
-                    }
-                }
-            } else {
-                info!(
-                    "Initial scan skipped for library {} (enabled={}, start_scan={})",
-                    library.id, library.enabled, request.start_scan
-                );
-            }
-
-            Ok(Json(ApiResponse::success(id.to_string())))
+    let scans = state.scan_control();
+    let registered = scans
+        .orchestrator()
+        .register_library(actor_config, watch)
+        .await;
+    if let Err(error) = registered {
+        error!(%id, %error, "cannot look after the new library");
+        if let Err(error) = libraries.delete_library(id).await {
+            error!(%id, %error, "cannot take the new library back");
         }
-        Err(e) => {
-            error!("Failed to create library: {}", e);
-            Ok(Json(ApiResponse::error(e.to_string())))
+        return Err(AppError::internal(
+            "The server cannot look after these folders. Its log says why",
+        ));
+    }
+    info!(%id, name, scan, "library created");
+    if scan {
+        let started = scans
+            .start_library_scan(id, None, ScanRunMode::Manual)
+            .await;
+        if let Err(error) = started {
+            warn!(%id, %error, "cannot scan the new library yet");
         }
     }
+    Ok(())
 }
 
 /// Update an existing library
@@ -1292,8 +1255,7 @@ pub async fn update_library_handler(
         }
     };
 
-    let previous_paths = library.paths.clone();
-    let previous_watch_for_changes = library.watch_for_changes;
+    let was = library.clone();
 
     // Update fields if provided
     if let Some(name) = request.name {
@@ -1303,7 +1265,7 @@ pub async fn update_library_handler(
         if !paths
             .iter()
             .map(std::path::Path::new)
-            .eq(previous_paths.iter().map(PathBuf::as_path))
+            .eq(was.paths.iter().map(PathBuf::as_path))
         {
             library.paths = configured_roots(paths).await?;
         }
@@ -1339,59 +1301,40 @@ pub async fn update_library_handler(
     }
     library.updated_at = chrono::Utc::now();
 
-    let actor_config = LibraryActorConfig {
-        library: LibraryReference {
-            id: library.id,
-            name: library.name.clone(),
-            library_type: library.library_type,
-            paths: library.paths.clone(),
-        },
-        root_paths: library.paths.clone(),
-        max_outstanding_jobs: state
-            .config()
-            .scanner
-            .library_actor_max_outstanding_jobs,
-    };
-    let watch_runtime_changed = previous_paths != library.paths
-        || previous_watch_for_changes != library.watch_for_changes;
-    let watch_for_changes = library.watch_for_changes;
-
-    match libraries_repo
-        .update_library(LibraryId(uuid), library)
-        .await
-    {
-        Ok(_) => {
-            if watch_runtime_changed {
-                state
-                    .scan_control()
-                    .orchestrator()
-                    .unregister_library_watch(LibraryId(uuid))
-                    .await;
-            }
-
-            if let Err(err) = state
-                .scan_control()
-                .orchestrator()
-                .register_library(actor_config, watch_for_changes)
-                .await
-            {
-                error!(
-                    "Failed to refresh library {} scan runtime after update: {}",
-                    id, err
-                );
-                return Ok(Json(ApiResponse::error(
-                    "failed_to_refresh_library_scan_runtime".to_string(),
-                )));
-            }
-
-            info!("Library updated: {}", id);
-            Ok(Json(ApiResponse::success("Library updated".to_string())))
-        }
-        Err(e) => {
-            error!("Failed to update library: {}", e);
-            Ok(Json(ApiResponse::error(e.to_string())))
-        }
+    match change_library(&state, &was, library).await {
+        Ok(()) => Ok(Json(ApiResponse::success("Library updated".into()))),
+        Err(error) => Ok(Json(ApiResponse::error(error.message))),
     }
+}
+
+/// Stores a changed library and looks after it as it is now.
+pub(crate) async fn change_library(
+    state: &AppState,
+    was: &Library,
+    library: Library,
+) -> Result<(), AppError> {
+    let (id, watch) = (library.id, library.watch_for_changes);
+    let moved = was.paths != library.paths || was.watch_for_changes != watch;
+    let actor_config = actor_config_for_library(state, &library);
+    let orchestrator = state.scan_control().orchestrator();
+    state
+        .unit_of_work()
+        .libraries
+        .update_library(id, library)
+        .await?;
+    if moved {
+        orchestrator.unregister_library_watch(id).await;
+    }
+    if let Err(error) = orchestrator.register_library(actor_config, watch).await
+    {
+        error!(%id, %error, "cannot look after the changed library");
+        return Err(AppError::internal(
+            "It is saved, but the server cannot look after its folders. Its \
+             log says why",
+        ));
+    }
+    info!(%id, "library changed");
+    Ok(())
 }
 
 /// Delete a library

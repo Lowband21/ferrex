@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.id AS library, u.id, u.display_name AS name\n        FROM libraries l\n        CROSS JOIN users u\n        WHERE u.is_active\n          AND ferrex.content_account_can_read_library($1, l.id)\n          AND ferrex.content_account_can_read_library(u.id, l.id)\n        ORDER BY lower(u.display_name), u.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8573ab55c02f66102409b305b0cc680185d715b716b3f6ffc80a7d65441b9d05"
+}

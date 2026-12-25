@@ -46,6 +46,10 @@ pub enum Tab {
     Accounts,
     /// How people sign in.
     Rules,
+    /// Every library.
+    Libraries,
+    /// How folders are looked after.
+    Scanning,
 }
 
 impl Tab {
@@ -57,6 +61,8 @@ impl Tab {
             Self::Statistics => "Statistics",
             Self::Accounts => "Accounts",
             Self::Rules => "Sign-in rules",
+            Self::Libraries => "Libraries",
+            Self::Scanning => "Folders and scanning",
         }
     }
 }
@@ -143,6 +149,7 @@ impl Page {
     pub fn tabs(self) -> &'static [Tab] {
         match self {
             Self::Activity => &[Tab::Now, Tab::History, Tab::Statistics],
+            Self::Libraries => &[Tab::Libraries, Tab::Scanning],
             Self::People => &[Tab::Accounts, Tab::Rules],
             _ => &[],
         }
@@ -159,6 +166,18 @@ impl Page {
             Self::Backups => &["backup"],
             _ => &[],
         }
+    }
+
+    /// Where the settings of a section are, unless only among all settings.
+    pub fn with(section: &str) -> Option<(Self, Tab)> {
+        let mut pages = MENU.iter().flat_map(|group| group.pages);
+        let page = pages.find(|page| page.sections().contains(&section))?;
+        let tab = match page {
+            Self::Libraries => Tab::Scanning,
+            Self::People => Tab::Rules,
+            _ => Tab::default(),
+        };
+        Some((*page, tab))
     }
 
     /// Its name in the browser's address and in what a device remembers.

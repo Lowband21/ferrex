@@ -8,8 +8,10 @@ use crate::{
     ask::{Answer, Ask, Method, Request, Trouble, done, read},
     backup::{self, Backups},
     clock::Clock,
+    day::{self, Day},
     health::{self, Health},
     jobs::{self, Jobs},
+    libraries::{self, Libraries, Library},
     log::{Level, Line, Page as LogPage, Question},
     machine::{self, Machine, Measurements},
     page::Page,
@@ -60,6 +62,10 @@ pub struct Console {
     pub log: LogDesk,
     /// Everybody with an account.
     pub people: Option<People>,
+    /// Every library.
+    pub libraries: Option<Libraries>,
+    /// What the server did in the last 24 hours.
+    pub day: Option<Day>,
     /// All backups.
     pub backups: Option<Backups>,
     /// What works in the background.
@@ -78,6 +84,8 @@ enum Feed {
     Backups,
     Jobs,
     People,
+    Libraries,
+    Day,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -98,7 +106,7 @@ const PATIENCE: i64 = 30_000;
 const TELL_AFTER: u32 = 2;
 
 impl Feed {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Health,
         Self::Machine,
         Self::Activity,
@@ -108,33 +116,9 @@ impl Feed {
         Self::Backups,
         Self::Jobs,
         Self::People,
+        Self::Libraries,
+        Self::Day,
     ];
-
-    /// How often to ask, in milliseconds, while a page is open.
-    fn every(self, page: Page, log: bool) -> Option<i64> {
-        let watched = matches!(page, Page::Overview | Page::Activity);
-        Some(match self {
-            Self::Health => 10_000,
-            Self::Machine if page == Page::Overview => 2_000,
-            Self::Machine => return None,
-            Self::Activity if watched || page == Page::Playback => 3_000,
-            // The menu says how many are watching.
-            Self::Activity => 15_000,
-            Self::Devices if page == Page::Playback => 60_000,
-            Self::Devices => return None,
-            Self::Settings => 10_000,
-            Self::Log if log || page == Page::Log => 1_500,
-            // The line at the bottom shows the latest.
-            Self::Log => 5_000,
-            Self::Backups if page == Page::Backups => 3_000,
-            Self::Backups => return None,
-            Self::People if page == Page::People => 10_000,
-            Self::People => return None,
-            Self::Jobs if page == Page::Jobs => 2_000,
-            // The menu says whether something failed.
-            Self::Jobs => 30_000,
-        })
-    }
 
     fn of(ask: &Ask) -> Option<Self> {
         Some(match ask {
@@ -146,6 +130,8 @@ impl Feed {
             Ask::LogNews => Self::Log,
             Ask::Backups => Self::Backups,
             Ask::People => Self::People,
+            Ask::Libraries => Self::Libraries,
+            Ask::Day => Self::Day,
             Ask::Jobs => Self::Jobs,
             _ => return None,
         })
@@ -192,8 +178,8 @@ impl Console {
     pub fn open(&mut self, page: Page) -> Vec<Request> {
         self.page = page;
         for feed in Feed::ALL {
-            let timing = self.feeds.entry(feed).or_default();
-            if feed.every(page, self.log_open).is_some() {
+            if self.every(feed).is_some() {
+                let timing = self.feeds.entry(feed).or_default();
                 timing.due_at = timing.due_at.min(self.clock.now_ms());
             }
         }
@@ -214,12 +200,63 @@ impl Console {
         self.due()
     }
 
+    /// How often to ask, in milliseconds, while the page is open.
+    fn every(&self, feed: Feed) -> Option<i64> {
+        let (page, log) = (self.page, self.log_open);
+        let watched = matches!(page, Page::Overview | Page::Activity);
+        Some(match feed {
+            Feed::Health => 10_000,
+            Feed::Machine if page == Page::Overview => 2_000,
+            Feed::Machine => return None,
+            Feed::Activity if watched || page == Page::Playback => 3_000,
+            // The menu says how many are watching.
+            Feed::Activity => 15_000,
+            Feed::Devices if page == Page::Playback => 60_000,
+            Feed::Devices => return None,
+            Feed::Settings => 10_000,
+            Feed::Log if log || page == Page::Log => 1_500,
+            // The line at the bottom shows the latest.
+            Feed::Log => 5_000,
+            Feed::Backups if page == Page::Backups => 3_000,
+            Feed::Backups => return None,
+            Feed::People if page == Page::People => 10_000,
+            Feed::People => return None,
+            Feed::Libraries if page == Page::Libraries => {
+                if self.is_scanning() { 2_000 } else { 10_000 }
+            }
+            // The strip at the bottom says what is being scanned.
+            Feed::Libraries => {
+                if self.is_scanning() {
+                    5_000
+                } else {
+                    30_000
+                }
+            }
+            Feed::Day if page == Page::Overview => 60_000,
+            Feed::Day => return None,
+            Feed::Jobs if page == Page::Jobs => 2_000,
+            // The menu says whether something failed.
+            Feed::Jobs => 30_000,
+        })
+    }
+
+    fn is_scanning(&self) -> bool {
+        self.scanned().next().is_some()
+    }
+
+    /// Libraries that are being scanned.
+    pub fn scanned(&self) -> impl Iterator<Item = &Library> {
+        let all = self.libraries.iter().flat_map(|known| &known.all);
+        all.filter(|one| one.scan.is_some())
+    }
+
     fn due(&mut self) -> Vec<Request> {
         let now = self.clock.now_ms();
         let mut requests = Vec::new();
         for feed in Feed::ALL {
-            let every = feed.every(self.page, self.log_open);
-            let Some(every) = every else { continue };
+            let Some(every) = self.every(feed) else {
+                continue;
+            };
             if feed == Feed::Log && !self.log.is_followed() {
                 continue;
             }
@@ -249,6 +286,10 @@ impl Console {
                 Feed::Log => (Ask::LogNews, self.log.news().address()),
                 Feed::Backups => (Ask::Backups, backup::BACKUPS.to_owned()),
                 Feed::People => (Ask::People, people::PEOPLE.to_owned()),
+                Feed::Libraries => {
+                    (Ask::Libraries, libraries::LIBRARIES.to_owned())
+                }
+                Feed::Day => (Ask::Day, day::DAY.to_owned()),
                 Feed::Jobs => (Ask::Jobs, jobs::JOBS.to_owned()),
             };
             requests.push(get(ask, path));
@@ -263,8 +304,10 @@ impl Console {
             Ask::Activity => put(&mut self.activity, answer),
             Ask::Backups => put(&mut self.backups, answer),
             Ask::People => put(&mut self.people, answer),
+            Ask::Libraries => put(&mut self.libraries, answer),
+            Ask::Day => put(&mut self.day, answer),
             // Whoever draws the form hears of it, not the console.
-            Ask::Account => None,
+            Ask::Account | Ask::Library | Ask::Folders(_) => None,
             Ask::Jobs => put(&mut self.jobs, answer),
             Ask::Devices => put(&mut self.devices, answer),
             Ask::Viewing(number) => {
@@ -360,6 +403,7 @@ impl Console {
             Page::Backups => Feed::Backups,
             Page::Jobs => Feed::Jobs,
             Page::People => Feed::People,
+            Page::Libraries => Feed::Libraries,
             _ => Feed::Settings,
         };
         self.feeds.get(&feed).is_some_and(|timing| timing.denied)

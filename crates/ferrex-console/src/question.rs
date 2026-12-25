@@ -45,6 +45,20 @@ pub enum Question {
         /// What it is called.
         name: String,
     },
+    /// Forgets a library.
+    RemoveLibrary {
+        /// The library.
+        id: Uuid,
+        /// Its name.
+        name: String,
+    },
+    /// Forgets what is in a library and scans it from the start.
+    ResetLibrary {
+        /// The library.
+        id: Uuid,
+        /// Its name.
+        name: String,
+    },
     /// Deletes a backup.
     RemoveBackup {
         /// The backup.
@@ -61,9 +75,10 @@ impl Question {
             Self::Stop { key, .. } => format!("stop {} {}", key.user, key.file),
             Self::Restore { name, .. } => format!("restore {name}"),
             Self::SignOut { id, .. } => format!("sign out {id}"),
-            Self::RemoveAccount { id, .. } | Self::RemoveDevice { id, .. } => {
-                format!("remove {id}")
-            }
+            Self::RemoveAccount { id, .. }
+            | Self::RemoveDevice { id, .. }
+            | Self::RemoveLibrary { id, .. } => format!("remove {id}"),
+            Self::ResetLibrary { id, .. } => format!("reset {id}"),
             Self::RemoveBackup { name, .. } => format!("remove {name}"),
         }
     }
@@ -82,6 +97,12 @@ impl Question {
                 format!("Delete the account of {name}?")
             }
             Self::RemoveDevice { name, .. } => format!("Sign {name} out?"),
+            Self::RemoveLibrary { name, .. } => {
+                format!("Delete the library {name}?")
+            }
+            Self::ResetLibrary { name, .. } => {
+                format!("Scan {name} from the start?")
+            }
             Self::RemoveBackup { made, .. } => {
                 format!("Delete the backup from {made}?")
             }
@@ -112,6 +133,18 @@ impl Question {
             Self::RemoveDevice { .. } => {
                 "It asks for the password when somebody uses it again.".into()
             }
+            Self::RemoveLibrary { .. } => {
+                "Your files stay where they are. Ferrex forgets all it knows \
+                 about them, and where people stopped watching."
+                    .into()
+            }
+            Self::ResetLibrary { .. } => {
+                "Your files and the library's settings stay. Ferrex forgets \
+                 all it knows about the files, and where people stopped \
+                 watching films, and finds everything again. That can take \
+                 hours."
+                    .into()
+            }
             Self::RemoveBackup { .. } => {
                 "The file is gone for good. The others stay.".into()
             }
@@ -124,7 +157,10 @@ impl Question {
             Self::Stop { .. } => "Stop",
             Self::Restore { .. } => "Restore",
             Self::SignOut { .. } | Self::RemoveDevice { .. } => "Sign out",
-            Self::RemoveBackup { .. } | Self::RemoveAccount { .. } => "Delete",
+            Self::ResetLibrary { .. } => "Forget and scan",
+            Self::RemoveBackup { .. }
+            | Self::RemoveAccount { .. }
+            | Self::RemoveLibrary { .. } => "Delete",
         }
     }
 }

@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.name AS library, r.status AS \"status!\", r.started_at,\n               r.terminal_at AS ended_at, r.repeats\n        FROM library_scan_runs r\n        JOIN libraries l ON l.id = r.library_id\n        WHERE (r.terminal_at IS NULL OR r.terminal_at >= $2)\n          AND ferrex.content_account_can_read_library($1, l.id)\n        ORDER BY r.started_at DESC\n        LIMIT 2000\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "status!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "started_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "ended_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "repeats",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "6f2c1fd58c713994f28ffccd555436b6fc7376bf219835c02e164f519c8eb5cb"
+}
