@@ -287,7 +287,7 @@ impl OpenFilm {
     }
 
     /// The qualities that the viewer can choose from.
-    pub(crate) fn scale(&self) -> FilmScale {
+    pub(crate) fn scale(&self) -> Option<FilmScale> {
         let fastest = self.film.fastest.load(Ordering::Relaxed);
         let speed = Some(fastest).filter(|speed| *speed > 0);
         lock(&self.film.playback).scale(None, speed)

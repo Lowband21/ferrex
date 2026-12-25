@@ -435,6 +435,23 @@ class FilmOpeningTest {
         controller.onStruggle(picture)
         advanceUntilIdle()
         assertEquals(3, requests.size)
+
+        // It does not play after all, and what comes instead is also too much for the decoder.
+        answers.clear(); answer(200, fixture("converted"))
+        controller.onPlayerError(PlaybackFailure(PlaybackFailureKind.VideoDecoder, "The video decoder stopped (H.264)."), 0)
+        advanceUntilIdle()
+        assertTrue(controller.prepared.film!!.stream != null)
+        controller.onStruggle(picture)
+        advanceUntilIdle()
+        assertEquals(setOf("h264"), described.last())
+
+        // Asked for once more, it gets another try.
+        answers.clear(); answer(200, fixture("original"))
+        controller.choose(FilmQuality.ORIGINAL) { error("It comes") }
+        advanceUntilIdle()
+        assertNull(controller.prepared.film!!.stream)
+        assertEquals(emptySet<String>(), described.last())
+        assertNull(body(5)["failed"])
     }
 
     /** Says for [seconds] that the film does not come fast enough, or that it plays. */

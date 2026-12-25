@@ -168,8 +168,8 @@ class FilmOpening internal constructor(
     /** This device does not show [picture] in time. Whether to ask again how to play the film. */
     internal fun struggles(picture: DecodedPicture): Boolean {
         PlaybackDiagnosticLog.warn(FILM_TAG, "The decoder is too slow for $picture")
-        // Whoever chose the original by hand wants it all the same.
-        return film.scale(null, null, null).chosen != FilmQuality.ORIGINAL && limits.lower(picture)
+        // Whoever chose the original by hand wants it all the same, but not what they get where it does not play.
+        return !film.insists() && limits.lower(picture)
     }
 
     /**
@@ -196,7 +196,7 @@ class FilmOpening internal constructor(
      * [speed] bits a second, and with the [soundtrack] at this place in the file.
      */
     internal fun view(size: Pair<Int, Int>?, speed: Long?, soundtrack: UInt?) = FilmView(film.details(soundtrack),
-        film.scale(size?.first?.toUInt(), size?.second?.toUInt(), speed?.toULong()).takeIf { it.steps.size > 1 })
+        film.scale(size?.first?.toUInt(), size?.second?.toUInt(), speed?.toULong()))
 
     /** The stream that was asked for plays. */
     internal fun replaced() { settled = shown }

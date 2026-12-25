@@ -59,7 +59,8 @@ pub enum SubtitleChoice {
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
 )]
 pub enum Quality {
-    /// The original, however slow the connection.
+    /// The original, however slow the connection and whatever the device says
+    /// about it, unless it has failed there.
     #[serde(rename = "original")]
     Original,
     #[serde(rename = "2160p")]

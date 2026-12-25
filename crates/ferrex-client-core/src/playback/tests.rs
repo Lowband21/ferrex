@@ -789,6 +789,40 @@ fn another_network_gets_the_original_first() {
 }
 
 #[test]
+fn the_original_is_tried_again_for_whoever_asks_for_it() {
+    use FilmQuality::{Auto, Original};
+    for before in [Auto, Original] {
+        let mut film = film();
+        ask(&mut film, 0);
+        answer(&mut film, &original());
+        film.choose_quality(before);
+        assert!(!film.choose_quality(before));
+        let fails = |film: &mut FilmPlayback, known: usize| {
+            let trouble = FilmTrouble::Video;
+            assert_eq!(film.stopped("media3", trouble, 0), NOW);
+            let failed = ask(film, 0)["failed"].as_array().map(Vec::len);
+            assert_eq!(failed, Some(known));
+            answer(film, &converted());
+        };
+        fails(&mut film, 1);
+        fails(&mut film, 2);
+        // However often they ask. What failed of the converted ones still did.
+        for _ in 0..TRIES {
+            assert!(film.choose_quality(Original));
+            let asked = ask(&mut film, 0);
+            assert_eq!(asked["quality"], "original");
+            assert_eq!(asked["failed"][0]["method"], "video_converted");
+            assert_eq!(asked["failed"][1], json!(null));
+            answer(&mut film, &original());
+            assert!(!film.choose_quality(Original));
+            assert!(film.insists());
+            fails(&mut film, 2);
+            assert!(!film.insists());
+        }
+    }
+}
+
+#[test]
 fn a_quality_that_the_server_does_not_give_is_not_chosen() {
     let mut film = film();
     ask(&mut film, 0);

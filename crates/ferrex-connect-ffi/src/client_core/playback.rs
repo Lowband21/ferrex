@@ -375,6 +375,12 @@ impl FilmPlaybackHandle {
         self.film().choose_quality(quality)
     }
 
+    /// Whether the original picture plays because the viewer chose it. It then
+    /// stays, even where the device does not keep up with it.
+    pub fn insists(&self) -> bool {
+        self.film().insists()
+    }
+
     /// The app has given up on the last request, or could not even send it, and
     /// the film goes on. What the viewer chose since is void.
     pub fn kept(&self) {
@@ -399,15 +405,16 @@ impl FilmPlaybackHandle {
         self.film().busy()
     }
 
-    /// The qualities to choose from, along a line of a thousand parts. `width`
-    /// and `height` are those of the picture on the screen, and `speed` the
-    /// bits a second that the app itself has seen the connection carry.
+    /// The qualities to choose from, along a line of a thousand parts, if there
+    /// is another than the one that plays. `width` and `height` are those of
+    /// the picture on the screen, and `speed` the bits a second that the app
+    /// itself has seen the connection carry.
     pub fn scale(
         &self,
         width: Option<u32>,
         height: Option<u32>,
         speed: Option<u64>,
-    ) -> FilmScale {
+    ) -> Option<FilmScale> {
         self.film().scale(width.zip(height), speed)
     }
 

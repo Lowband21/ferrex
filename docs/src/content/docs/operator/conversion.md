@@ -17,7 +17,7 @@ Ferrex plays a film as it is wherever it can. When a device cannot play a file, 
 
 A converted picture has at most 60 frames a second, since few screens show more.
 
-The player says in a few words what it shows. Its info icon tells the details and the reason.
+The player says in a few words what it shows. Its info icon tells the details and the reason. With the gauge icon a viewer chooses another quality. **Original** plays the file itself, even where the device says that it cannot. If the file really does not play, the film goes on converted.
 
 Converting a picture is hard work. Graphics hardware from Intel, AMD, NVIDIA or Apple does it several times faster than a processor, and the server uses it without any settings as soon as it has access. Without graphics hardware the processor does everything. One with eight threads, such as a Core i7-8700K, manages two HD films at a time, or one 4K film that then comes in HD. With a slower one the picture gets smaller.
 
@@ -191,3 +191,10 @@ ferrexctl hardware --ffmpeg $folder/ffmpeg --ffprobe $folder/ffprobe
 | `rests after failures` | The device failed while someone watched, so the next films go elsewhere for ten minutes. If it happens again, look for messages of the graphics driver in the kernel's log. |
 
 **Limits** on the same page turn conversion off, set how many films are converted at the same time, and set the largest picture.
+
+## When a Dolby Vision film is converted although the TV can show it
+
+A TV box can send Dolby Vision and HDR only in some output modes, and it tells Ferrex what the present one carries. In any other mode HDR10 films lose their HDR, and films in nothing but Dolby Vision are converted.
+
+1. Let the TV's HDMI input take the full data rate. LG calls that **HDMI Deep Color**, under **General → Devices → HDMI Settings**, and it has to be **4K**. Samsung calls it **HDMI UHD Color**, and Sony the **Enhanced** signal format.
+2. Choose a mode with Dolby Vision on the box. On an NVIDIA Shield these are marked **Dolby Vision Ready**, under **Settings → Device Preferences → Display & Sound → Resolution**.

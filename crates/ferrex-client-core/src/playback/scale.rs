@@ -8,7 +8,7 @@ use ferrex_api_types::types::playback::names;
 /// A line of a thousand parts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilmScale {
-    /// The original last. With no other there is nothing to choose.
+    /// The original last.
     pub steps: Vec<FilmStep>,
     pub connection: Option<FilmSpeed>,
     /// Auto unless the viewer chose one of them.
@@ -25,7 +25,8 @@ pub struct FilmStep {
     /// Megabits a second: `10`. Absent where the file does not say.
     pub rate: Option<String>,
     pub at: u32,
-    /// What the viewer sees now is this, or closest to it.
+    /// What the viewer sees now is this, or closest to it. A picture made
+    /// anew as large as the original is none of them.
     pub plays: bool,
 }
 
@@ -63,13 +64,13 @@ pub(super) struct Offer {
 
 impl Offer {
     /// `size` is what the player shows, where it moves between qualities by
-    /// itself.
+    /// itself. None where there is nothing to choose.
     pub(super) fn scale(
         &self,
         size: Option<(u32, u32)>,
         speed: Option<u64>,
         chosen: FilmQuality,
-    ) -> FilmScale {
+    ) -> Option<FilmScale> {
         let mut steps = Vec::new();
         let reduced = self.qualities.iter().rev();
         for (quality, limits) in
@@ -77,20 +78,22 @@ impl Offer {
         {
             steps.push((quality, limits.height, limits.bit_rate));
         }
+        if steps.is_empty() && self.lines.is_none() {
+            return None;
+        }
         // It needs the most of all, even if the file does not say how much.
         let most = steps.last().map_or(1, |(.., rate)| rate * 2);
         let original = self.bit_rate.unwrap_or(most).max(1);
         let lines = self.lines.map(|made| size.map_or(made, names::lines));
-        let plays = lines.and_then(|lines| {
+        let plays = lines.map_or(Some(FilmQuality::Original), |lines| {
             let whole = self.height.map(|own| (FilmQuality::Original, own));
             let reduced = steps.iter().map(|one| (one.0, one.1));
             // Of two alike the first: what is made anew is not the original.
             let nearest = reduced
                 .chain(whole)
                 .min_by_key(|(_, height)| height.abs_diff(lines))?;
-            Some(nearest.0)
+            Some(nearest.0).filter(|one| *one != FilmQuality::Original)
         });
-        let plays = plays.unwrap_or(FilmQuality::Original);
 
         let mut rates = steps.iter().map(|step| step.2).collect::<Vec<_>>();
         rates.push(original);
@@ -118,7 +121,7 @@ impl Offer {
                 about: None,
                 rate: megabits(rate),
                 at: 0,
-                plays: quality == plays,
+                plays: plays == Some(quality),
             })
             .collect::<Vec<_>>();
         steps.push(FilmStep {
@@ -127,16 +130,16 @@ impl Offer {
             about: self.original.clone(),
             rate: self.bit_rate.and_then(megabits),
             at: 0,
-            plays: plays == FilmQuality::Original,
+            plays: plays == Some(FilmQuality::Original),
         });
         for (step, place) in steps.iter_mut().zip(&places) {
             step.at = place.round() as u32;
         }
-        FilmScale {
+        Some(FilmScale {
             steps,
             connection,
             chosen,
-        }
+        })
     }
 }
 
@@ -201,7 +204,7 @@ mod tests {
     fn a_slow_connection_shows_why_the_film_is_smaller() {
         let mut offer = offer(Some(62_000_000));
         let auto = FilmQuality::Auto;
-        let scale = offer.scale(None, None, auto);
+        let scale = offer.scale(None, None, auto).unwrap();
         let names = scale.steps.iter().map(|step| step.name.as_str());
         let names = names.collect::<Vec<_>>();
         assert_eq!(names, ["480p", "720p", "1080p", "Original"]);
@@ -212,7 +215,8 @@ mod tests {
         assert!(scale.steps[3].plays);
 
         offer.lines = Some(1080);
-        let scale = offer.scale(None, Some(18_000_000), auto);
+        let speed = Some(18_000_000);
+        let scale = offer.scale(None, speed, auto).unwrap();
         let connection = scale.connection.as_ref().unwrap();
         assert_eq!(connection.rate, "18 Mb/s");
         let plays = scale.steps.iter().position(|step| step.plays);
@@ -224,17 +228,22 @@ mod tests {
         assert_eq!(connection.label_at, Some(connection.at));
 
         // An app that moves between them says where it is.
-        let scale = offer.scale(Some((1280, 536)), None, FilmQuality::P1080);
+        let size = Some((1280, 536));
+        let chosen = FilmQuality::P1080;
+        let scale = offer.scale(size, None, chosen).unwrap();
         assert!(scale.steps[1].plays);
-        assert_eq!(scale.chosen, FilmQuality::P1080);
+        assert_eq!(scale.chosen, chosen);
     }
 
     #[test]
-    fn a_film_made_anew_in_full_is_not_shown_as_a_smaller_one() {
+    fn a_film_made_anew_in_full_is_shown_as_what_it_is() {
+        let auto = FilmQuality::Auto;
         let all = offer(None).qualities;
         // Smaller qualities that would take more than the original are not
         // offered.
-        for (height, offered, plays) in [(720, 1, 1), (1080, 3, 2)] {
+        for (height, offered, plays) in
+            [(720, 0, None), (720, 1, None), (1080, 3, Some(2))]
+        {
             let mut qualities = vec![FilmQuality::Original];
             qualities.extend(&all[all.len() - offered..]);
             let offer = Offer {
@@ -243,11 +252,10 @@ mod tests {
                 lines: Some(height),
                 ..offer(Some(12_000_000))
             };
-            let scale = offer.scale(None, None, FilmQuality::Auto);
-            let steps = scale.steps.iter().map(|step| step.plays);
-            let shown = steps.enumerate().filter(|(_, plays)| *plays);
-            let shown = shown.map(|(n, _)| n).collect::<Vec<_>>();
-            assert_eq!(shown, [plays], "{height}: {scale:?}");
+            let scale = offer.scale(None, None, auto).unwrap();
+            assert_eq!(scale.steps.len(), offered + 1);
+            let shown = scale.steps.iter().position(|step| step.plays);
+            assert_eq!(shown, plays, "{height}: {scale:?}");
         }
     }
 
@@ -256,7 +264,7 @@ mod tests {
         let offer = offer(Some(12_000_000));
         let connection = |speed| {
             let scale = offer.scale(None, Some(speed), FilmQuality::Auto);
-            scale.connection.unwrap()
+            scale.unwrap().connection.unwrap()
         };
         let speeds = [1, 700_000, 20_000_000, 9_000_000_000];
         let ends = speeds.map(connection);
@@ -272,6 +280,7 @@ mod tests {
         let offer = offer(Some(12_000_000));
         for speed in [1_510_000, 3_990_000, 4_010_000, 11_900_000] {
             let scale = offer.scale(None, Some(speed), FilmQuality::Auto);
+            let scale = scale.unwrap();
             let label = scale.connection.as_ref().unwrap().label_at.unwrap();
             let near = places(&scale).into_iter().map(|at| at.abs_diff(label));
             assert!(near.min() >= Some(79), "{speed}: {scale:?}");
@@ -280,10 +289,10 @@ mod tests {
 
     #[test]
     fn a_file_that_says_little_can_be_chosen_all_the_same() {
-        let scale = offer(None).scale(None, None, FilmQuality::Auto);
+        let auto = FilmQuality::Auto;
+        let scale = offer(None).scale(None, None, auto).unwrap();
         assert_eq!(scale.steps[3].rate, None);
         assert_eq!(places(&scale).last(), Some(&920));
-        let alone = Offer::default().scale(None, None, FilmQuality::Auto);
-        assert_eq!(alone.steps.len(), 1);
+        assert_eq!(Offer::default().scale(None, None, auto), None);
     }
 }

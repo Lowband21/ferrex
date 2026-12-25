@@ -762,10 +762,9 @@ impl PlayerDomainState {
         self.current_source.as_ref()?.film()
     }
 
-    /// The qualities of the film, if there are several to choose from.
+    /// The qualities of the film, if there are any to choose from.
     pub fn quality_scale(&self) -> Option<FilmScale> {
-        let scale = self.film()?.scale();
-        (scale.steps.len() > 1).then_some(scale)
+        self.film()?.scale()
     }
 
     /// The same while the viewer looks at it.

@@ -109,7 +109,7 @@ final class NativeFilm {
         let heard = zip(own, indices(own)).first { $0.0.selected }?.1
         let shown = size.width >= 1 && size.height >= 1
         let scale = playback.scale(width: shown ? UInt32(size.width) : nil, height: shown ? UInt32(size.height) : nil, speed: fastest)
-        return NativeFilmView(details: playback.details(soundtrack: heard), scale: scale.steps.count > 1 ? scale : nil)
+        return NativeFilmView(details: playback.details(soundtrack: heard), scale: scale)
     }
 
     // MARK: The connection

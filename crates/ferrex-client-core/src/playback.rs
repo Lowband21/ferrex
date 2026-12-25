@@ -617,7 +617,18 @@ impl FilmPlayback {
     /// choice is void.
     pub fn choose_quality(&mut self, quality: FilmQuality) -> bool {
         let old = std::mem::replace(&mut self.quality, quality);
-        old != quality && self.current.is_some()
+        let Some(current) = &self.current else {
+            return false;
+        };
+        let again = quality == FilmQuality::Original
+            && current.method == Method::VideoConverted;
+        if again {
+            // It may have failed here. They want to see for themselves.
+            self.failed
+                .retain(|one| one.method == Method::VideoConverted);
+            self.stop = None;
+        }
+        old != quality || again
     }
 
     /// The app has given up on the last request, or could not even send it, and
@@ -633,6 +644,14 @@ impl FilmPlayback {
 
     pub fn quality(&self) -> FilmQuality {
         self.quality
+    }
+
+    /// Whether the original picture plays because the viewer chose it. It then
+    /// stays, even where the device does not keep up with it.
+    pub fn insists(&self) -> bool {
+        let current = self.current.as_ref();
+        self.quality == FilmQuality::Original
+            && current.is_some_and(|one| one.method != Method::VideoConverted)
     }
 
     /// What the server last said to play.
@@ -663,19 +682,17 @@ impl FilmPlayback {
         self.busy
     }
 
-    /// The qualities to choose from. `size` is that of the picture on the
-    /// screen, and `speed` the bits a second that the app itself has seen the
-    /// connection carry.
+    /// The qualities to choose from, if there is another than the one that
+    /// plays. `size` is that of the picture on the screen, and `speed` the
+    /// bits a second that the app itself has seen the connection carry.
     pub fn scale(
         &self,
         size: Option<(u32, u32)>,
         speed: Option<u64>,
-    ) -> FilmScale {
+    ) -> Option<FilmScale> {
         let speed = self.connection.seen(self.seen_ms).or(speed);
-        let current = self.current.as_ref();
-        let offer = current.map(|current| &current.offer);
-        let nothing = Offer::default();
-        offer.unwrap_or(&nothing).scale(size, speed, self.quality)
+        let current = self.current.as_ref()?;
+        current.offer.scale(size, speed, self.quality)
     }
 
     /// What there is to know about what plays with this soundtrack, by its
