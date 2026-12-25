@@ -3,8 +3,12 @@
 use crate::infra::{
     app_state::AppState,
     author::{recorded, unrecorded},
-    backup,
+    backup::{
+        self,
+        nothing::{self, Refused},
+    },
     config::store,
+    demo_mode,
     errors::{AppError, AppResult},
     lifecycle::{start_again, stream_body},
 };
@@ -18,7 +22,7 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
-use ferrex_console::backup::{Backups, Why};
+use ferrex_console::backup::{Backups, StartedFromNothing, Why};
 use ferrex_core::{
     api::types::ApiResponse,
     domain::{
@@ -29,7 +33,7 @@ use ferrex_core::{
 use futures::TryStreamExt;
 use std::{fs, io};
 use tokio::io::AsyncWriteExt;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 type Answer = Json<ApiResponse<Backups>>;
 
@@ -169,6 +173,71 @@ pub async fn restore(
 fn about(action: &'static str, words: &str, name: &str) -> Change {
     let summary = format!("{words} the backup {name}");
     Change::new(action, Target::backup(name), summary)
+}
+
+/// Deletes every account, every library and everything that anybody did. The
+/// server starts anew after that, and waits for its first administrator.
+pub async fn start_from_nothing(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(author): Extension<Author>,
+) -> AppResult<Json<ApiResponse<StartedFromNothing>>> {
+    let gone = delete_all(&state, &user, author).await?;
+    let backup::Made { name, holds } = gone;
+    let message = format!(
+        "Every account and library is gone, and {name} has them. The \
+         settings stay, because they belong to this machine. The server \
+         starts again and asks for its first administrator."
+    );
+    let gone = StartedFromNothing {
+        backup: name,
+        had: holds,
+    };
+    let mut answer = ApiResponse::success(gone);
+    answer.message = Some(message);
+    Ok(Json(answer))
+}
+
+/// What an older app asks for with another address is the same.
+pub(super) async fn delete_all(
+    state: &AppState,
+    user: &User,
+    author: Author,
+) -> AppResult<backup::Made> {
+    may_reset(state, user).await?;
+    if demo_mode::is_demo_mode(state) {
+        return Err(AppError::conflict("The demo has a reset of its own"));
+    }
+    info!(by = user.display_name, "starting from nothing");
+    let gone = nothing::start_from_nothing(state, author).await;
+    gone.map_err(|refused| {
+        let status = match &refused {
+            Refused::Busy | Refused::Files(_) => StatusCode::CONFLICT,
+            Refused::NoBackup(_) => StatusCode::INSUFFICIENT_STORAGE,
+            Refused::Database(_) | Refused::Broken(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        warn!("{refused}");
+        AppError::new(status, refused.to_string())
+    })
+}
+
+/// An administrator can give somebody else the right to do this. They have to
+/// see every library for it, since all of them go.
+pub(super) async fn may_reset(state: &AppState, user: &User) -> AppResult<()> {
+    let unknown =
+        |error| AppError::internal_logged("Cannot look up your rights", error);
+    let work = state.unit_of_work();
+    let rights = work.rbac.get_user_permissions(user.id).await;
+    let rights = rights.map_err(unknown)?;
+    let sees_all = work.content_access.can_read_all_libraries(user.id).await;
+    let given = rights.has_permission("server:reset_database")
+        && sees_all.map_err(unknown)?;
+    if given || rights.has_role("admin") {
+        return Ok(());
+    }
+    Err(AppError::forbidden("You may not delete everything here"))
 }
 
 fn existing(state: &AppState, name: &str) -> AppResult<std::path::PathBuf> {

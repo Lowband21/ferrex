@@ -708,6 +708,25 @@ async fn an_administrator_ends_what_someone_watches(
         (summary, json!({"title": "film.mkv", "device": device}))
     };
     assert_eq!(recorded, [stopped("viewer"), stopped("other")]);
+
+    // Before a server forgets everybody, it ends all of it at once.
+    let [third, fourth] =
+        [server.login("third").await?, server.login("fourth").await?];
+    part(third.clone())
+        .await
+        .assert_status(StatusCode::PARTIAL_CONTENT);
+    let playback = opened(&server.open(&fourth, media, &stream).await);
+    let address = playback.stream.unwrap();
+    server
+        .get(&fourth, media, &address)
+        .await
+        .assert_status_ok();
+    server.state.playbacks().stop_all().await?;
+    let now: PlaybackActivity = data(&server.activity(&owner).await);
+    assert_eq!(now.watching, []);
+    part(third).await.assert_status(StatusCode::FORBIDDEN);
+    let ended = server.get(&fourth, media, &address).await;
+    assert!(ended.status_code().is_client_error());
     Ok(())
 }
 

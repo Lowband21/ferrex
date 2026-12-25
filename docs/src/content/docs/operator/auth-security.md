@@ -15,7 +15,7 @@ A new server has no accounts. Creating the first one needs a code, so being on t
 
 - The server makes up a setup code at every start until an account exists, and writes it to its log. Read it with `docker compose logs ferrex`, the log view of your NAS, or `journalctl -u ferrex-server`.
 - If you set `FERREX_SETUP_TOKEN`, that token is asked for instead and no code is made up.
-- Clearing all accounts brings the code back, without a restart.
+- When the last account is gone, for example after [starting from nothing](/operator/backups/#start-from-nothing), a code is asked for again.
 
 ## Password login and full scope
 

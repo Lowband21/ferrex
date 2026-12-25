@@ -872,7 +872,8 @@ async fn wire_app_resources(
         Arc::new(MovieBatchesCache::new()),
     )
     .with_discovery_runtime(discovery_runtime)
-    .with_local_discovery_runtime(local_discovery_runtime);
+    .with_local_discovery_runtime(local_discovery_runtime)
+    .with_keeper(keeper.clone());
     ferrex_server::handlers::users::setup::announce_code(&state).await?;
 
     ferrex_server::handlers::live_collections::spawn_live_refresh_worker(

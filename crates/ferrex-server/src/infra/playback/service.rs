@@ -721,22 +721,38 @@ impl Playbacks {
         let Some((_, watched)) = watched.pop() else {
             return Ok(None);
         };
-        // First of all: a request in between would bring it back.
-        lock(&self.stopped).insert(viewer, Instant::now());
-        let streams: Vec<Uuid> = lock(&self.live)
-            .iter()
-            .filter(|(_, one)| one.viewer == viewer)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in streams {
-            self.end(viewer.user_id, id).await?;
-        }
-        if let Some(load) = lock(&self.originals).get_mut(&viewer) {
-            load.over = true;
-            load.stop.cancel();
-            load.stop = CancellationToken::new();
-        }
+        self.end_for(&[viewer]).await?;
         Ok(Some(watched))
+    }
+
+    /// Ends whatever anybody watches, before a server forgets all of them.
+    pub async fn stop_all(&self) -> Result<(), MediaError> {
+        let mut all: Vec<_> = lock(&self.originals).keys().copied().collect();
+        all.extend(lock(&self.live).values().map(|one| one.viewer));
+        self.end_for(&all).await
+    }
+
+    async fn end_for(&self, viewers: &[Viewer]) -> Result<(), MediaError> {
+        // First of all: a request in between would bring it back.
+        let now = Instant::now();
+        lock(&self.stopped).extend(viewers.iter().map(|one| (*one, now)));
+        let streams: Vec<(Uuid, Uuid)> = lock(&self.live)
+            .iter()
+            .filter(|(_, one)| viewers.contains(&one.viewer))
+            .map(|(id, one)| (*id, one.viewer.user_id))
+            .collect();
+        for (id, user) in streams {
+            self.end(user, id).await?;
+        }
+        let mut originals = lock(&self.originals);
+        for viewer in viewers {
+            if let Some(load) = originals.get_mut(viewer) {
+                load.over = true;
+                load.stop.cancel();
+                load.stop = CancellationToken::new();
+            }
+        }
+        Ok(())
     }
 
     fn is_stopped(&self, viewer: &Viewer) -> bool {

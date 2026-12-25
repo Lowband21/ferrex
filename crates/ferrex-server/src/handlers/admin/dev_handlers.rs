@@ -13,6 +13,7 @@ use ferrex_core::{
     domain::users::user::User,
 };
 
+use super::backup::{delete_all, may_reset};
 use crate::{
     handlers::media::handle_library::delete_library_with_runtime_cleanup,
     infra::{
@@ -47,14 +48,6 @@ pub struct ResetCheckResponse {
 struct UserCleanupCounts {
     sessions: usize,
     watch_status: usize,
-}
-
-#[derive(Debug, Default)]
-struct FullClearCounts {
-    intelligence_root_rows: u64,
-    collection_root_rows: u64,
-    maintenance_rows: u64,
-    media_cache_root_rows: u64,
 }
 
 fn is_full_clear(request: &ResetDatabaseRequest) -> bool {
@@ -119,102 +112,6 @@ async fn count_media_items(
     .map_err(AppError::from)?;
 
     checked_i64_count(count, "media")
-}
-
-async fn clear_full_wipe_roots(pool: &PgPool) -> AppResult<FullClearCounts> {
-    let mut tx = pool.begin().await.map_err(AppError::from)?;
-    let mut counts = FullClearCounts::default();
-
-    // Provenance edges have kind-specific CHECK constraints. Delete them
-    // before any referenced intelligence row can be nulled by an FK action.
-    counts.intelligence_root_rows +=
-        sqlx::query!("DELETE FROM intelligence_artifact_sources")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.intelligence_root_rows +=
-        sqlx::query!("DELETE FROM intelligence_artifacts")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.intelligence_root_rows +=
-        sqlx::query!("DELETE FROM intelligence_runs")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.intelligence_root_rows +=
-        sqlx::query!("DELETE FROM intelligence_search_documents")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.intelligence_root_rows +=
-        sqlx::query!("DELETE FROM intelligence_media_context")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-
-    // Shelf placements and imported sources intentionally outlive collection
-    // definitions, so they are roots rather than collection-owned children.
-    counts.collection_root_rows +=
-        sqlx::query!("DELETE FROM collection_shelf_placements")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.collection_root_rows +=
-        sqlx::query!("DELETE FROM collection_sources")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.collection_root_rows +=
-        sqlx::query!("DELETE FROM collection_definitions")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-
-    counts.maintenance_rows +=
-        sqlx::query!("DELETE FROM library_maintenance_operations")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-
-    tx.commit().await.map_err(AppError::from)?;
-    Ok(counts)
-}
-
-async fn clear_global_media_caches(
-    pool: &PgPool,
-    counts: &mut FullClearCounts,
-) -> AppResult<()> {
-    let mut tx = pool.begin().await.map_err(AppError::from)?;
-
-    counts.media_cache_root_rows += sqlx::query!("DELETE FROM cached_images")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::from)?
-        .rows_affected();
-    counts.media_cache_root_rows +=
-        sqlx::query!("DELETE FROM tmdb_image_variants")
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::from)?
-            .rows_affected();
-    counts.media_cache_root_rows += sqlx::query!("DELETE FROM persons")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::from)?
-        .rows_affected();
-
-    tx.commit().await.map_err(AppError::from)?;
-    Ok(())
 }
 
 async fn prepare_user_reset(
@@ -429,7 +326,38 @@ pub async fn check_reset_status(
     Ok(Json(ApiResponse::success(response)))
 }
 
-/// Reset the database for testing
+/// What `admin::backup::start_from_nothing` does, for apps that know only this
+/// address. They get the counts that they expect.
+async fn clear_everything(
+    state: &AppState,
+    user: &User,
+    author: Author,
+) -> AppResult<Json<ApiResponse<ResetDatabaseResult>>> {
+    let postgres = state.postgres();
+    let pool = postgres.pool();
+    let libraries = sqlx::query_scalar!("SELECT id FROM libraries")
+        .fetch_all(pool)
+        .await
+        .map_err(AppError::from)?;
+    let media_deleted = count_media_items(pool, &libraries).await?;
+    let sessions = sqlx::query_scalar!(
+        r#"SELECT COUNT(*)::bigint AS "count!" FROM auth_sessions"#
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)?;
+    let had = delete_all(state, user, author).await?.holds;
+    Ok(Json(ApiResponse::success(ResetDatabaseResult {
+        users_deleted: checked_u64_count(had.people, "user")?,
+        sessions_deleted: checked_i64_count(sessions, "session")?,
+        libraries_deleted: checked_u64_count(had.libraries, "library")?,
+        media_deleted,
+        watch_status_deleted: checked_u64_count(had.watched, "watch status")?,
+        ..ResetDatabaseResult::default()
+    })))
+}
+
+/// Reset parts of the database for testing
 ///
 /// This endpoint allows resetting various parts of the database
 /// to restore the first-run experience. Requires admin permissions.
@@ -439,23 +367,7 @@ pub async fn reset_database(
     Extension(author): Extension<Author>,
     Json(request): Json<ResetDatabaseRequest>,
 ) -> AppResult<Json<ApiResponse<ResetDatabaseResult>>> {
-    // Check permissions
-    let perms = state
-        .unit_of_work()
-        .rbac
-        .get_user_permissions(user.id)
-        .await
-        .map_err(|e| {
-            AppError::internal(format!("Failed to get permissions: {}", e))
-        })?;
-
-    if !perms.has_permission("server:reset_database")
-        && !perms.has_role("admin")
-    {
-        return Err(AppError::forbidden(
-            "Database reset requires admin permissions",
-        ));
-    }
+    may_reset(&state, &user).await?;
 
     // Verify confirmation
     if request.confirmation != "RESET_DATABASE" {
@@ -475,7 +387,10 @@ pub async fn reset_database(
         request.reset_users, request.reset_libraries, request.reset_media
     );
 
-    let full_clear = is_full_clear(&request);
+    if is_full_clear(&request) {
+        return clear_everything(&state, &user, author).await;
+    }
+
     let invoking_user_id = user.id;
     let postgres = state.postgres();
     let pool = postgres.pool();
@@ -523,15 +438,6 @@ pub async fn reset_database(
         )
         .await?;
 
-    // Full clear includes detached/global roots which do not cascade from a
-    // library or user. Removing provenance/collection roots first also avoids
-    // their restrictive CHECK/FK combinations blocking the owner deletions.
-    let mut full_clear_counts = if full_clear {
-        Some(clear_full_wipe_roots(pool).await?)
-    } else {
-        None
-    };
-
     // Delete library-owned data before users. A failed library cascade must not
     // leave the installation without the administrator who can repair it.
     if request.reset_libraries {
@@ -554,12 +460,6 @@ pub async fn reset_database(
             "Library data reset complete. {} libraries and {} media items deleted",
             result.libraries_deleted, result.media_deleted
         );
-    }
-
-    if let Some(counts) = full_clear_counts.as_mut() {
-        // Global image/person caches are no longer referenced after all library
-        // rows have been removed, so they can now be deleted transactionally.
-        clear_global_media_caches(pool, counts).await?;
     }
 
     if request.reset_users {
@@ -600,16 +500,6 @@ pub async fn reset_database(
         info!(
             "Media reset completed through library-owned cascades: {} logical media items deleted",
             result.media_deleted
-        );
-    }
-
-    if let Some(counts) = full_clear_counts {
-        info!(
-            intelligence_root_rows = counts.intelligence_root_rows,
-            collection_root_rows = counts.collection_root_rows,
-            maintenance_rows = counts.maintenance_rows,
-            media_cache_root_rows = counts.media_cache_root_rows,
-            "Detached/global clear-all data deleted"
         );
     }
 

@@ -14,13 +14,16 @@
 //!
 //! Only a database that came back from a backup is behind the files. Whoever
 //! restores it says so with [`files_are_newer`], and it catches up with them.
+//! Whoever empties the database for good says so with [`files_follow`], and
+//! nothing comes back from them.
 
 mod database;
 mod files;
 
 pub use files::Trouble;
 
-use sqlx::{PgExecutor, PgPool, postgres::PgListener};
+use crate::infra::folders::PATIENCE;
+use sqlx::{PgConnection, PgExecutor, PgPool, postgres::PgListener};
 use std::{
     future::pending,
     path::Path,
@@ -59,6 +62,15 @@ pub async fn files_are_newer(on: impl PgExecutor<'_>) -> Result<(), Trouble> {
     Ok(database::files_are_newer(on).await?)
 }
 
+/// Notes that this database goes with the files, whatever is in them. It has
+/// to be in the transaction that empties a database on purpose: without the
+/// note, the next [`Keeper::start`] would take it for one that was lost.
+pub async fn files_follow(
+    connection: &mut PgConnection,
+) -> Result<(), Trouble> {
+    Ok(database::join(connection).await?)
+}
+
 /// How the database and the files came together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
@@ -77,6 +89,8 @@ pub struct Keeper {
     folder: Arc<Path>,
     started: Result<Start, Trouble>,
     trouble: Arc<Mutex<Option<Trouble>>>,
+    /// Whoever holds it writes the files.
+    writing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Keeper {
@@ -120,6 +134,7 @@ impl Keeper {
             pool: pool.clone(),
             folder: folder.into(),
             trouble: Arc::new(Mutex::new(started.clone().err())),
+            writing: Arc::default(),
             started,
         }
     }
@@ -136,12 +151,28 @@ impl Keeper {
 
     /// Writes the files whose content changed, and returns their names.
     pub async fn write(&self) -> Result<Vec<&'static str>, Trouble> {
+        let _writing = self.writing.lock().await;
+        self.update().await
+    }
+
+    async fn update(&self) -> Result<Vec<&'static str>, Trouble> {
         if let Err(trouble) = &self.started {
             return Err(trouble.clone());
         }
         let kept = database::read(&self.pool).await?;
         let kept = kept.ok_or(Trouble::Replaced)?;
         blocking(&self.folder, move |folder| files::update(folder, &kept)).await
+    }
+
+    /// Gives the files what a server has that started from nothing. That goes
+    /// for files that were of no use as well, and nothing of what was in them
+    /// stays beside them: a backup has it.
+    pub async fn write_anew(&self) -> Result<(), Trouble> {
+        let _writing = self.writing.lock().await;
+        let kept = database::read(&self.pool).await?;
+        let kept = kept.ok_or(Trouble::Replaced)?;
+        blocking(&self.folder, move |folder| files::write_anew(folder, &kept))
+            .await
     }
 
     /// Follows the database until the server stops.
@@ -167,9 +198,24 @@ impl Keeper {
         }
     }
 
+    /// Tries again right now, for someone who just repaired something, and
+    /// waits a moment for the result. What was wrong at the start needs
+    /// another start.
+    pub async fn try_again(&self) {
+        if self.started.is_err() || self.trouble().is_none() {
+            return;
+        }
+        let keeper = self.clone();
+        // It goes on to the end, even if the folder does not answer in time.
+        let tried = tokio::spawn(async move { keeper.write_and_tell().await });
+        let _ = timeout(PATIENCE, tried).await;
+    }
+
     /// The log hears once of trouble, and once when it is over.
     async fn write_and_tell(&self) -> bool {
-        let written = self.write().await;
+        // Whoever tried last is also the last to say how it went.
+        let _writing = self.writing.lock().await;
+        let written = self.update().await;
         let mut known = self.lock();
         match written {
             Ok(names) => {

@@ -2,18 +2,24 @@
 //! nothing.
 
 use anyhow::Result;
-use ferrex_console::backup::{Backup, Why};
+use ferrex_console::backup::{Backup, Holds, Why};
 use ferrex_core::{
     MIGRATOR,
     domain::server_changes::{Author, Change, Target},
 };
 use ferrex_server::infra::{
-    backup::{Backups, before_start},
+    backup::{Backups, Made, before_start, nothing},
     config::store::Store,
 };
 use serde_json::json;
 use sqlx::{PgPool, migrate::Migrator};
-use std::{borrow::Cow, collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Duration,
+};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -437,6 +443,84 @@ async fn a_restore_takes_nothing_out_of_the_record_of_changes(
         let afterwards = ("Afterwards".into(), Some("ben".into()), None);
         assert_eq!(rows, [("Before".into(), None, None), afterwards]);
     }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn starting_from_nothing_leaves_a_new_database_with_its_settings(
+    pool: PgPool,
+) -> Result<()> {
+    let mut new = everything(&pool).await?;
+    fill(&pool).await?;
+    sqlx::raw_sql(
+        "INSERT INTO settings_moved DEFAULT VALUES;
+         INSERT INTO conversion_limits (limits, updated_by)
+         SELECT '{\"convert\": false}', id FROM users;
+         INSERT INTO auth_security_settings
+             (admin_password_policy, user_password_policy, pin_policy,
+              device_trust_policy, updated_by)
+         SELECT '{}', '{}', '{}', '{}', id FROM users;
+         UPDATE semantic_discovery_budget SET monthly_token_budget = 5;
+         UPDATE discovery_model_settings SET model = 'a', provider = 'b';
+         CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE 'not this one'; END $$;
+         CREATE TRIGGER refuse BEFORE DELETE ON users
+         FOR EACH ROW EXECUTE FUNCTION public.refuse();",
+    )
+    .execute(&pool)
+    .await?;
+    let server = "SELECT server_id, corpus_revision FROM content_access_server";
+    let before: (Uuid, i64) = sqlx::query_as(server).fetch_one(&pool).await?;
+
+    let backup = Made {
+        name: "before.tar".into(),
+        holds: Holds::default(),
+    };
+    let author = Author::default();
+    let empty = || nothing::empty(&pool, &author, &backup);
+
+    // Accounts go last. If one of them stays, so does everything.
+    let full = everything(&pool).await?;
+    let refused = empty().await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("not this one"),
+        "{refused:#}"
+    );
+    let still = everything(&pool).await?;
+    assert_eq!(differences(&full, &still), Vec::<String>::new());
+
+    sqlx::raw_sql("DROP FUNCTION public.refuse() CASCADE")
+        .execute(&pool)
+        .await?;
+    empty().await?;
+    let mut now = everything(&pool).await?;
+    // Counters go on, so that no number is given out twice.
+    for all in [&mut new, &mut now] {
+        all.retain(|_, state| *state != "None" && !state.starts_with("Some("));
+    }
+    let differ: BTreeSet<_> = differences(&new, &now)
+        .iter()
+        .filter_map(|one| Some(one.split_once(':')?.0.to_owned()))
+        .collect();
+    let stays = [
+        "ferrex.auth_security_settings",
+        "ferrex.catalog_index_state",
+        "ferrex.content_access_server",
+        "ferrex.conversion_limits",
+        "ferrex.discovery_model_settings",
+        "ferrex.kept_outside",
+        "ferrex.semantic_discovery_budget",
+        "ferrex.server_changes",
+        "ferrex.settings_moved",
+    ];
+    assert_eq!(
+        differ,
+        stays.map(String::from).into(),
+        "name a table in empty.sql whose rows come from a migration"
+    );
+    let after: (Uuid, i64) = sqlx::query_as(server).fetch_one(&pool).await?;
+    assert_eq!(after.0, before.0, "paired devices know the server by it");
+    assert!(after.1 > before.1, "apps refuse a revision that goes back");
     Ok(())
 }
 

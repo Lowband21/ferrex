@@ -16,8 +16,8 @@ use crate::infra::setup_code::SetupCode;
 use crate::infra::thumbnail_service::ThumbnailService;
 use crate::infra::websocket::ConnectionManager;
 use crate::infra::{
-    backup::Backups, folders::Folders, machine::Machine, needs::Needs,
-    regular::Regular,
+    backup::Backups, folders::Folders, keep::Keeper, machine::Machine,
+    needs::Needs, regular::Regular,
 };
 use ferrex_core::application::{
     intelligence_runtime::IntelligenceRunManager, unit_of_work::AppUnitOfWork,
@@ -58,6 +58,7 @@ pub struct AppState {
     folders: Folders,
     machine: Machine,
     backups: Backups,
+    keeper: Option<Keeper>,
     regular: Regular,
     started_at: DateTime<Utc>,
     /// Track admin sessions per device for PIN authentication eligibility
@@ -133,6 +134,7 @@ impl AppState {
             folders: Folders::default(),
             machine: Machine::default(),
             backups: Backups::default(),
+            keeper: None,
             regular: Regular::default(),
             started_at: Utc::now(),
             admin_sessions,
@@ -204,6 +206,16 @@ impl AppState {
     /// The server's backups.
     pub fn backups(&self) -> &Backups {
         &self.backups
+    }
+
+    pub fn with_keeper(mut self, keeper: Option<Keeper>) -> Self {
+        self.keeper = keeper;
+        self
+    }
+
+    /// What mirrors accounts and libraries in files. The demo has none.
+    pub fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_ref()
     }
 
     /// What the server does again and again.

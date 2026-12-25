@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Takes out every row that a server collects, and leaves what a new database\n-- begins with. A new table is emptied without being named here. One that has\n-- rows from the start has to be.\nDO $$\nBEGIN\n    -- Everybody who writes to the catalog takes these two first. Apps refuse\n    -- a revision that goes back, so it goes on.\n    UPDATE ferrex.content_access_server\n    SET corpus_revision = corpus_revision + 1;\n    PERFORM sequence FROM ferrex.catalog_index_state FOR UPDATE;\n    EXECUTE (\n        SELECT 'TRUNCATE '\n               || string_agg(format('%I.%I', n.nspname, c.relname), ', ')\n        FROM pg_class c\n        JOIN pg_namespace n ON n.oid = c.relnamespace\n        WHERE n.nspname IN ('public', 'ferrex') AND c.relkind = 'r'\n          AND c.relname NOT IN (\n              '_sqlx_migrations',\n              -- Which server this is, and that its files follow it.\n              'content_access_server', 'kept_outside',\n              -- Settings belong to the machine, also where an earlier version\n              -- looks for them.\n              'auth_security_settings', 'conversion_limits',\n              'discovery_model_settings', 'semantic_discovery_budget',\n              'settings_moved',\n              -- Who changed what outlives them all, and refuses to be emptied.\n              'server_changes',\n              -- What the server expects to find.\n              'catalog_index_state', 'catalog_kinds', 'live_refresh_dispatch',\n              'tv_authorization_capacity',\n              -- Settings name who changed them last, so accounts go one by one.\n              'users'\n          )\n          AND NOT EXISTS (\n              SELECT 1 FROM pg_depend d\n              WHERE d.classid = 'pg_class'::regclass\n                AND d.objid = c.oid AND d.deptype = 'e'\n          )\n    );\n    DELETE FROM ferrex.users;\nEND $$\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7a18ad6dc6651fc6030c3290db309a651250c3280451720e837ddbbbf1fa0e43"
+}

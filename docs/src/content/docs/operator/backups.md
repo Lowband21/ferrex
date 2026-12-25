@@ -14,6 +14,7 @@ Ferrex backs up by itself. A backup holds the whole database and the files in th
 | Daily | At 4 in the morning, or as soon as the server runs again | 14 |
 | Before an update | When a new version is about to change the database | 5 |
 | Before a restore | So that a restore can be undone | 5 |
+| Before starting from nothing | So that this can be undone | All, until you delete them |
 | By hand | In the console under **Backups**, or with `ferrex-server backup make` | All, until you delete them |
 
 [Settings](/operator/settings/#backups) change the hour, the number and the folder. By default that is `backups` in the server's own folder, which is on the same disk as the database on many machines. Choose a folder on another disk if you can. If a backup fails, the console says so and why, and the server tries again an hour later.
@@ -39,7 +40,20 @@ A backup from an older version goes through all updates since. One from a newer 
 
 When Ferrex starts with a new, empty database and finds backups, it restores the latest one by itself. Settings, libraries and accounts also lie in files of their own, which are newer, so those files win.
 
-To begin with an empty server on purpose, delete the `backups` folder as well.
+To begin with an empty server on purpose, [start from nothing](#start-from-nothing) instead of deleting the database.
+
+## Start from nothing
+
+This deletes every account and library, and everything that anybody did: what they watched, their collections, their channels and their devices. In the console it is under **Backups**. Your films and their folders stay as they are.
+
+1. The server makes a backup. If that fails, it deletes nothing and says why.
+2. Scans end, and so does everything that plays.
+3. The database is emptied in one step, which either works or changes nothing. The [files with accounts and libraries](/operator/server-folder/) follow.
+4. The server starts again and asks for its first administrator. That takes the new [setup code](/operator/auth-security/#the-first-account) from its log, or the setup token that you chose.
+
+The settings stay, because they belong to the machine. So does the record of changes, which tells who did this. The server also keeps its identity, so paired devices still find it, but everybody signs in anew.
+
+To get everything back, restore the backup from step 1. If nobody should be able to do that, delete the backups as well. They still hold everything, and a server that loses its database restores the latest one by itself.
 
 ## Move to another machine
 

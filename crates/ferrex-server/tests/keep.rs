@@ -7,10 +7,13 @@ use ferrex_connect::{Bridge, ConnectionDescriptor};
 use ferrex_core::{
     api::{routes::v1, types::admin::ResetDatabaseRequest},
     database::PostgresDatabase,
+    domain::server_changes::Author,
 };
 use ferrex_server::infra::{
     app_state::AppState,
+    backup::nothing::{self, Refused},
     keep::{self, Keeper, Start, Trouble},
+    needs,
     startup::NoopStartupHooks,
 };
 use serde_json::{Value, json};
@@ -145,12 +148,46 @@ struct Installed {
 struct Running {
     child: Child,
     url: String,
+    log: PathBuf,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+impl Running {
+    /// Waits until it answers. Fails if it ends instead.
+    async fn comes_up(&mut self) -> Result<()> {
+        let began = Instant::now();
+        while reqwest::get(format!("{}/ping", self.url)).await.is_err() {
+            let ended = self.child.try_wait()?;
+            if ended.is_some() || began.elapsed() > Duration::from_secs(60) {
+                bail!("no server: {}", fs::read_to_string(&self.log)?);
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    /// The code for the first account. Only a server without any has one.
+    async fn setup_code(&self) -> Result<String> {
+        let began = Instant::now();
+        loop {
+            let log = fs::read_to_string(&self.log)?;
+            let code = log
+                .split_once("Its setup code is ")
+                .and_then(|(_, rest)| rest.split_once('.'));
+            if let Some((code, _)) = code {
+                return Ok(code.into());
+            }
+            if began.elapsed() > Duration::from_secs(60) {
+                bail!("no code: {log}");
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
     }
 }
 
@@ -208,15 +245,9 @@ impl Installed {
                 .stderr(output)
                 .spawn()?,
             url: format!("http://127.0.0.1:{port}"),
+            log,
         };
-        let began = Instant::now();
-        while reqwest::get(format!("{}/ping", running.url)).await.is_err() {
-            let ended = running.child.try_wait()?;
-            if ended.is_some() || began.elapsed() > Duration::from_secs(60) {
-                bail!("no server: {}", fs::read_to_string(log)?);
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
+        running.comes_up().await?;
         Ok(running)
     }
 
@@ -416,6 +447,8 @@ async fn what_somebody_cleared_stays_cleared(pool: PgPool) -> Result<()> {
     keeper.write().await?;
     let before = read(path);
 
+    // This server dies between the database and the files: it has nobody who
+    // would write them.
     let cleared = server
         .post(v1::admin::dev::RESET_DATABASE)
         .add_header("authorization", format!("Bearer {token}"))
@@ -438,6 +471,123 @@ async fn what_somebody_cleared_stays_cleared(pool: PgPool) -> Result<()> {
     let previous = |name| fs::read_to_string(path.join(name)).ok();
     assert_eq!(previous("libraries.previous.json"), before[1]);
     assert_eq!(previous("people.previous.json"), before[2]);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_server_that_starts_from_nothing_waits_for_its_first_administrator(
+    pool: PgPool,
+) -> Result<()> {
+    const START: &str = "/api/v1/admin/backups/start-from-nothing";
+    const SETTINGS: &str = "ferrex.toml";
+
+    let (server, state, work) = api(&pool).await?;
+    let (anna, _) =
+        common::create_test_account(&server, &state, "anna").await?;
+    common::create_test_account(&server, &state, "ben").await?;
+    make_admin(&pool, anna).await?;
+    library(&pool, "Films", &work.path().join("films")).await?;
+    let installed = Installed::new(&pool, work.path())?;
+    let folder = &installed.folder;
+    let [people, libraries] = [PEOPLE, LIBRARIES].map(|one| folder.join(one));
+    let every = "[scanning.watch]\nevery = \"5m\"\n";
+    fs::write(folder.join(SETTINGS), every)?;
+    let mut running = installed.start().await?;
+    let url = running.url.clone();
+    soon(&people, |all| all["accounts"][1] != json!(null)).await?;
+    soon(&libraries, |all| all["libraries"][0] != json!(null)).await?;
+    let machine = || {
+        [SERVER, SETTINGS].map(|one| fs::read_to_string(folder.join(one)).ok())
+    };
+    let before = machine();
+    let post = async |path: &str, token: &str, body: Value| {
+        let ask = reqwest::Client::new().post(format!("{url}{path}"));
+        ask.bearer_auth(token).json(&body).send().await
+    };
+
+    // Ben needs the right to do it, and has to see everything that goes.
+    let ben = sign_in(&url, "ben").await?;
+    assert_eq!(post(START, &ben, json!(null)).await?.status(), 403);
+    sqlx::raw_sql(
+        "UPDATE account_content_policies SET all_libraries = false;
+         INSERT INTO user_permissions (user_id, permission_id, granted)
+         SELECT u.id, p.id, true FROM users u, permissions p
+         WHERE u.username = 'ben' AND p.name = 'server:reset_database';",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(post(START, &ben, json!(null)).await?.status(), 403);
+    sqlx::raw_sql("UPDATE account_content_policies SET all_libraries = true")
+        .execute(&pool)
+        .await?;
+
+    // Without a backup it stays as it is.
+    let backups = folder.join("backups");
+    fs::write(&backups, "in the way")?;
+    let refused = post(START, &ben, json!(null)).await?;
+    assert_eq!(refused.status(), 507);
+    let why = refused.text().await?;
+    assert!(why.contains("Nothing was deleted"), "{why}");
+    assert_eq!(count(&pool, "users").await?, 2);
+    assert_ne!(parsed(&people)?["accounts"][1], json!(null));
+    fs::remove_file(&backups)?;
+
+    let done = post(START, &ben, json!(null)).await?.error_for_status()?;
+    let done: Value = done.json().await?;
+    let done = &done["data"];
+    assert_eq!(done["had"]["people"], 2);
+    assert_eq!(done["had"]["libraries"], 1);
+    // The record of changes is what outlives it, and it names who did it.
+    let recorded: (String, String, Value) = sqlx::query_as(
+        "SELECT actor_name, summary, before FROM server_changes \
+         WHERE action = 'server.reset' AND actor_id IS NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let name = done["backup"].as_str().context("no backup")?;
+    let said = format!(
+        "Deleted every account and library. The backup {name} has them"
+    );
+    assert_eq!(recorded, ("ben".into(), said, done["had"].clone()));
+
+    // It starts again by itself. What belongs to the machine is as it was.
+    let code = running.setup_code().await?;
+    running.comes_up().await?;
+    assert_eq!(parsed(&people)?["accounts"], json!([]));
+    assert_eq!(parsed(&libraries)?["libraries"], json!([]));
+    for name in ["people.previous.json", "libraries.previous.json"] {
+        assert!(!folder.join(name).exists(), "{name}");
+    }
+    assert_eq!(machine(), before);
+    let setup = get(&url, v1::setup::STATUS, "").await?;
+    assert_eq!(setup["data"]["needs_setup"], true);
+    assert!(get(&url, v1::users::CURRENT, &ben).await.is_err());
+
+    let setup = async |path: &str, body: Value| -> Result<Value> {
+        let answer = post(path, "", body).await?;
+        let answer: Value = answer.error_for_status()?.json().await?;
+        Ok(answer["data"].clone())
+    };
+    let device = json!({"device_name": "Browser"});
+    let claim = setup(v1::setup::CLAIM_START, device).await?;
+    let claim = json!({"claim_code": claim["claim_code"]});
+    let claim = setup(v1::setup::CLAIM_CONFIRM, claim).await?;
+    let first = json!({
+        "username": "clara",
+        "display_name": "Clara",
+        "password": "Setup-Fixture-9!first",
+        "setup_token": code,
+        "claim_token": claim["claim_token"],
+    });
+    let clara = setup(v1::setup::CREATE_ADMIN, first).await?;
+    let clara = clara["access_token"].as_str().context("no token")?;
+    soon(&people, |all| all["accounts"][0]["username"] == "clara").await?;
+
+    // Whoever did not mean it can bring everything back.
+    let seen = get(&url, "/api/v1/admin/backups", clara).await?;
+    let backup = &seen["data"]["list"][0];
+    assert_eq!(backup["name"], done["backup"]);
+    assert_eq!(backup["holds"], done["had"]);
     Ok(())
 }
 
@@ -562,6 +712,14 @@ async fn a_folder_that_arrives_later_is_put_back_but_never_written_over(
     let keeper = Keeper::start(&pool, old.path()).await;
     let trouble = keeper.write().await.unwrap_err();
     assert!(matches!(trouble, Trouble::OtherServer(_)), "{trouble}");
+    // Nor is this one emptied beside them. If it died in the middle, it would
+    // come back with the accounts of the other.
+    let (_server, state, _work) = api(&pool).await?;
+    let state = state.with_keeper(Some(keeper));
+    let start = nothing::start_from_nothing(&state, Author::default());
+    let refused = start.await.unwrap_err();
+    assert!(matches!(refused, Refused::Files(_)), "{refused}");
+    assert_eq!(count(&pool, "users").await?, 1);
     assert_eq!(read(old.path()), files);
 
     sqlx::query("DELETE FROM users WHERE id = $1")
@@ -637,7 +795,9 @@ async fn only_what_changed_is_written(pool: PgPool) -> Result<()> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn a_change_by_plain_sql_reaches_the_files(pool: PgPool) -> Result<()> {
+async fn a_change_by_plain_sql_reaches_the_files_or_somebody_is_told(
+    pool: PgPool,
+) -> Result<()> {
     let work = TempDir::new()?;
     let anna = person(&pool, "anna").await?;
     let keeper = Keeper::start(&pool, work.path()).await;
@@ -675,6 +835,31 @@ async fn a_change_by_plain_sql_reaches_the_files(pool: PgPool) -> Result<()> {
         all["accounts"][0]["display_name"] == "Anna B."
     })
     .await?;
+
+    // Whoever looks after the server is told what cannot be written. Once it
+    // is repaired, they need not wait until the server tries again by itself.
+    let way = folder.join("people.new");
+    fs::create_dir(&way)?;
+    sqlx::query("UPDATE users SET display_name = 'Anna C.'")
+        .execute(&pool)
+        .await?;
+    until(|| keeper.trouble().is_some()).await?;
+    let (_server, state, _work) = api(&pool).await?;
+    let state = state.with_keeper(Some(keeper));
+    tokio::spawn(needs::watch(state.clone(), stop.clone()));
+    let told = async || {
+        state.needs().look_again().await;
+        let mut all = state.needs().list(|_| true).into_iter();
+        all.find(|need| need.key.starts_with("kept:"))
+    };
+    let why = told().await.context("nobody is told")?.detail;
+    assert!(why.contains("people.json cannot be written"), "{why}");
+    fs::remove_dir(&way)?;
+    let repaired = Instant::now();
+    while told().await.is_some() {
+        assert!(repaired.elapsed() < Duration::from_secs(20), "still told");
+    }
+    assert_eq!(parsed(&people)?["accounts"][0]["display_name"], "Anna C.");
     stop.cancel();
     timeout(Duration::from_secs(5), running).await??;
     Ok(())

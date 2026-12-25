@@ -7,6 +7,7 @@
 
 pub mod archive;
 mod copy;
+pub mod nothing;
 
 use crate::infra::{
     app_state::AppState,
@@ -81,6 +82,13 @@ struct Inner {
     failed: Mutex<Option<(DateTime<Utc>, String)>>,
 }
 
+/// A backup that was just made.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub name: String,
+    pub holds: Holds,
+}
+
 impl Backups {
     /// Everything the console shows.
     pub fn view(&self, store: &Store) -> wire::Backups {
@@ -119,7 +127,7 @@ impl Backups {
         pool: PgPool,
         store: &Store,
         why: Why,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Made> {
         let Ok(_alone) = self.0.alone.try_lock() else {
             bail!("a backup is already being made");
         };
@@ -153,7 +161,7 @@ async fn make(
     why: Why,
     keep: usize,
     progress: impl FnMut(f32) + Send + 'static,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Made> {
     let started = std::time::Instant::now();
     // Compressing keeps a thread busy, so it does not take one of those that
     // answer people.
@@ -166,7 +174,7 @@ async fn make(
         let name = name(Utc::now(), why);
         let file = places.folder.join(&name);
         let version = release_version();
-        runtime.block_on(archive::write(
+        let about = runtime.block_on(archive::write(
             &pool,
             &places.home,
             &file,
@@ -176,12 +184,18 @@ async fn make(
         ))?;
         let bytes = fs::metadata(&file)?.len();
         thin_out(&places.folder, keep);
-        anyhow::Ok((name, bytes))
+        anyhow::Ok((
+            Made {
+                name,
+                holds: about.holds,
+            },
+            bytes,
+        ))
     });
-    let (name, bytes) = made.await??;
+    let (made, bytes) = made.await??;
     let seconds = started.elapsed().as_secs();
-    info!(name, bytes, seconds, "made a backup");
-    Ok(())
+    info!(name = made.name, bytes, seconds, "made a backup");
+    Ok(made)
 }
 
 /// Better no backup than a database that stops.
@@ -533,7 +547,7 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
 }
 
 /// Makes a backup, and keeps how it went among the regular tasks.
-pub async fn make_and_tell(state: &AppState, why: Why) -> anyhow::Result<()> {
+pub async fn make_and_tell(state: &AppState, why: Why) -> anyhow::Result<Made> {
     let (regular, store) = (state.regular(), state.settings_store());
     let pool = state.postgres().pool().clone();
     regular.begin(Task::Backup);
@@ -541,7 +555,7 @@ pub async fn make_and_tell(state: &AppState, why: Why) -> anyhow::Result<()> {
     regular.end(
         Task::Backup,
         match &made {
-            Ok(()) => Ok("Made a backup".into()),
+            Ok(_) => Ok("Made a backup".into()),
             Err(error) => Err(format!("{error:#}")),
         },
     );

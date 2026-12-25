@@ -15,6 +15,8 @@ pub const BACKUP: &str = "/api/v1/admin/backups/{name}";
 pub const RESTORE: &str = "/api/v1/admin/backups/{name}/restore";
 /// Takes a backup from somewhere else, as the body of a POST.
 pub const UPLOAD: &str = "/api/v1/admin/backups/upload";
+/// Deletes every account and library, after a backup of them.
+pub const START_FROM_NOTHING: &str = "/api/v1/admin/backups/start-from-nothing";
 
 /// What the console knows about backups.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -124,6 +126,16 @@ impl Why {
             Self::Unknown => "Unknown",
         }
     }
+}
+
+/// The answer to a POST of [`START_FROM_NOTHING`]. Then the server starts
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedFromNothing {
+    /// The backup that was made before.
+    pub backup: String,
+    /// What it holds.
+    pub had: Holds,
 }
 
 /// What a backup has in it, to recognise it by.

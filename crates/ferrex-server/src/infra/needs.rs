@@ -4,6 +4,7 @@
 //! is kept, with the time it began, until it is right again, so that nobody
 //! has to find it in the log.
 
+use crate::infra::keep::Trouble;
 use crate::infra::{app_state::AppState, folders::PATIENCE};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ferrex_console::health::{Need, Remedy, Weight};
@@ -147,13 +148,19 @@ pub async fn watch(state: AppState, stop: CancellationToken) {
         needs.report("folder", library_folders(&state).await);
         needs.report("room", room(&state));
         needs.report("backup", backups(&state));
+        needs.report("kept", kept(&state));
         needs.report("conversion", conversions(&state));
         needs.report("jobs", jobs(&state).await);
         needs.0.looked.notify_waiters();
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(PAUSE) => {}
-            () = needs.0.look.notified() => key.again(),
+            () = needs.0.look.notified() => {
+                key.again();
+                if let Some(keeper) = state.keeper() {
+                    keeper.try_again().await;
+                }
+            }
         }
     }
 }
@@ -187,6 +194,39 @@ fn backups(state: &AppState) -> Vec<Found> {
         unnamed: None,
     });
     failed.into_iter().collect()
+}
+
+/// Whether accounts and libraries would outlive the database.
+fn kept(state: &AppState) -> Vec<Found> {
+    let found = state.keeper().and_then(|keeper| {
+        not_kept(&keeper.trouble()?, keeper.started().is_err())
+    });
+    found.into_iter().collect()
+}
+
+fn not_kept(trouble: &Trouble, at_start: bool) -> Option<Found> {
+    let why = match trouble {
+        // A database that does not answer is told already. But if it only
+        // failed at the start, nothing is kept until the next one.
+        Trouble::Database(_) if at_start => {
+            format!("{trouble}. Restart the server to try again.")
+        }
+        Trouble::Database(_) => return None,
+        _ => trouble.to_string(),
+    };
+    let tries_again = matches!(trouble, Trouble::Unwritten { .. });
+    Some(Found {
+        key: "kept:trouble".into(),
+        weight: Weight::Attention,
+        title: "Accounts and libraries are not kept outside the database"
+            .into(),
+        detail: format!(
+            "{why} If the database is lost now, recent changes to accounts \
+             and libraries go with it."
+        ),
+        remedy: tries_again.then_some(Remedy::LookAgain),
+        unnamed: None,
+    })
 }
 
 /// Work that the server itself could not finish. Files that cannot be used
@@ -567,5 +607,29 @@ mod tests {
         assert_eq!(lock(&needs.0.all)["folder:/a"].1, since);
         needs.report("folder", Vec::new());
         assert_eq!(keys(&needs), ["room:/config"], "other looks stay");
+    }
+
+    #[test]
+    fn files_that_fall_behind_are_told_with_what_helps() {
+        let full = Trouble::Unwritten {
+            path: "/config/people.json".into(),
+            why: "No space left on device".into(),
+        };
+        let found = not_kept(&full, false).unwrap();
+        assert_eq!(
+            found.detail,
+            "/config/people.json cannot be written: No space left on device. \
+             The server tries again by itself. If the database is lost now, \
+             recent changes to accounts and libraries go with it."
+        );
+        assert_eq!(found.remedy, Some(Remedy::LookAgain));
+
+        let gone = Trouble::Database("the connection was closed".into());
+        assert!(not_kept(&gone, false).is_none(), "it is told already");
+        let found = not_kept(&gone, true).unwrap();
+        let start = "The database reports: the connection was closed. \
+                     Restart the server to try again. If the database";
+        assert!(found.detail.starts_with(start), "{}", found.detail);
+        assert_eq!(found.remedy, None);
     }
 }

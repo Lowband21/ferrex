@@ -104,9 +104,10 @@ pub(super) fn needed(
             &[LIBRARIES_CREATE, LIBRARIES_UPDATE]
         }
         (&Method::GET, admin::dev::RESET_CHECK)
-        | (&Method::POST, admin::dev::RESET_DATABASE) => {
-            &[SERVER_RESET_DATABASE]
-        }
+        | (
+            &Method::POST,
+            admin::dev::RESET_DATABASE | backup::START_FROM_NOTHING,
+        ) => &[SERVER_RESET_DATABASE],
         // A backup holds everything there is, passwords and keys included. So
         // only administrators take one away, bring one in, delete or restore
         // one.

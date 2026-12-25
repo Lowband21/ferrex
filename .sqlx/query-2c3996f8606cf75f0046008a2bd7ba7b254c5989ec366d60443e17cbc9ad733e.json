@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM persons",
+  "query": "SET LOCAL lock_timeout = '20s'",
   "describe": {
     "columns": [],
     "parameters": {
@@ -8,5 +8,5 @@
     },
     "nullable": []
   },
-  "hash": "46b3aa7b6551e0d3d1d505cd44dda0a00981de305b0e54073dc432898b8299b7"
+  "hash": "2c3996f8606cf75f0046008a2bd7ba7b254c5989ec366d60443e17cbc9ad733e"
 }

@@ -347,6 +347,34 @@ pub(super) fn update(
     Ok(written)
 }
 
+/// Replaces the files, whatever is in them, and removes those from before.
+pub(super) fn write_anew(folder: &Path, new: &Kept) -> Result<(), Trouble> {
+    // Names every file, so that a new one cannot be left out.
+    let Kept {
+        server,
+        libraries,
+        people,
+    } = new;
+    write(&folder.join(Server::NAME), server)?;
+    write_one_anew(folder, people)?;
+    write_one_anew(folder, libraries)
+}
+
+fn write_one_anew<T: Document>(folder: &Path, new: &T) -> Result<(), Trouble> {
+    let path = folder.join(T::NAME);
+    write(&path, new)?;
+    let previous = previous(&path);
+    match fs::remove_file(&previous) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(Trouble::Unwritten {
+                path: previous,
+                why: error.to_string(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Returns what is in a file that may be written over, if there is one.
 fn replaceable<T: Document>(
     folder: &Path,
@@ -390,7 +418,7 @@ fn update_one<T: Document>(
 /// Whoever clears a server deletes one library or account after the other.
 /// The file worth keeping is the one from before the first of them.
 fn keep_previous<T: Document>(path: &Path, old: &T) -> Result<(), Trouble> {
-    let previous = path.with_extension("previous.json");
+    let previous = previous(path);
     let recent = fs::metadata(&previous)
         .and_then(|about| about.modified())
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < SAME_OCCASION));
@@ -402,6 +430,10 @@ fn keep_previous<T: Document>(path: &Path, old: &T) -> Result<(), Trouble> {
         return Ok(());
     }
     write(&previous, old)
+}
+
+fn previous(path: &Path) -> PathBuf {
+    path.with_extension("previous.json")
 }
 
 fn parse<T: Document>(path: &Path) -> Result<Option<T>, Trouble> {

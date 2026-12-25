@@ -16,7 +16,7 @@ Ferrex works with a PostgreSQL database. It also keeps the server's identity, th
 | Container | `/config`. Mount a folder there that the server's account may write |
 | Anything else | The one that `FERREX_CONFIG_DIR` names |
 
-Without such a folder, accounts and libraries are only in the database. The server says so in its log when it starts. Every server needs a folder of its own.
+Every server needs a folder of its own, and must be able to write there. If it cannot, the log and the Overview in the console say that accounts and libraries are not kept outside the database, and why. The server goes on and tries again every half minute.
 
 | File | What is in it |
 | --- | --- |
@@ -51,13 +51,13 @@ The server also starts if it cannot use the files, and then looks like a new one
 | has a version that this server does not know | Update Ferrex |
 | belongs to another server | This database already has accounts or libraries of its own. To keep them, move the files out of the folder. To get back what is in the files, start with an empty database |
 
-Then restart the server. Until this is settled, nothing new is written to the folder.
+Then restart the server. Until this is settled, nothing new is written to the folder, and the Overview in the console says so.
 
 Direct remote access stays off in the meantime, because its key belongs to the identity in `server.json`.
 
-### After clearing everything in the app
+### After starting from nothing
 
-Whoever clears all data in the app does not get it back with the next start. If that was a mistake, stop the server and delete the database. Rename `people.previous.json` and `libraries.previous.json` to `people.json` and `libraries.json`, and start the server with an empty database.
+[Starting from nothing](/operator/backups/#start-from-nothing) empties these files as well, so nothing of what was deleted comes back with the next start. `server.json` stays. If it was a mistake, restore the backup that the server made before.
 
 ## Back up
 

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use axum::{
     body::Bytes,
     extract::{Extension, Path, Query, State},
@@ -149,6 +150,43 @@ pub(crate) async fn delete_library_with_runtime_cleanup(
 
     state.scan_control().forget_library(library_id).await;
     Ok(())
+}
+
+/// Ends all scans and watchers, and has `work` done, which deletes every
+/// library. If it fails, they are looked after again.
+pub(crate) async fn with_libraries_at_rest(
+    state: &AppState,
+    work: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let _maintenance_guard = LIBRARY_MAINTENANCE_LOCK.lock().await;
+    let libraries = state.unit_of_work().libraries.list_libraries().await?;
+    let orchestrator = state.scan_control().orchestrator();
+    let mut resting = Vec::new();
+    let mut done = Ok(());
+    for library in &libraries {
+        let config = actor_config_for_library(state, library);
+        let watch = library.watch_for_changes;
+        done = orchestrator.unregister_library(&config, watch).await;
+        if done.is_err() {
+            break;
+        }
+        resting.push((config, watch));
+    }
+    let done = match done {
+        Ok(()) => work.await,
+        Err(error) => Err(error).context("a scan cannot be stopped"),
+    };
+    for (config, watch) in resting {
+        let id = config.library.id;
+        if done.is_ok() {
+            state.scan_control().forget_library(id).await;
+        } else if let Err(error) =
+            orchestrator.register_library(config, watch).await
+        {
+            error!(%id, %error, "cannot look after the library again");
+        }
+    }
+    done
 }
 
 async fn completed_reset_library(
