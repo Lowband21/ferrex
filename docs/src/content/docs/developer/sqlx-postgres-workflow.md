@@ -57,7 +57,7 @@ Equivalent `just` recipes are available as `just sqlx-db-start`, `just sqlx-db-s
 
 Non-test repository/business queries must use SQLx compile-checked macros. Dynamic SQLx APIs are reserved for reviewed non-preparable PostgreSQL admin/DDL exceptions listed in `scripts/sqlx-dynamic-allowlist.toml` and described in [SQLx dynamic query policy and allowlist](/developer/sqlx-dynamic-query-allowlist/).
 
-Run the policy guard after touching Rust database code:
+Run the policy guard after touching Rust database code or adding a migration. It also refuses migration numbers with a gap: a server only starts if the migrations that its database has had are the first ones of the list, so a new one takes the next free number, in the order in which commits land.
 
 ```bash
 just sqlx-dynamic-guard

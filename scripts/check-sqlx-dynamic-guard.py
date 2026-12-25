@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SQLx dynamic-query guard for Ferrex.
+"""SQLx dynamic-query guard for Ferrex, and a check of the migrations' numbers.
 
 Enforces Ferrex policy that non-test Rust code uses compile-checked SQLx macros
 (`query!`, `query_as!`, `query_scalar!`, `query_file!`, `migrate!`) instead of
@@ -26,12 +26,16 @@ scoped non-preparable admin/DDL exceptions. The guard fails on:
   - stale allowlist entries (no matching usage) so the allowlist stays tight
   - expired `scope = "temporary"` exceptions
 
+It also fails on a gap in the numbers of the migrations, see
+`check_migration_numbers`.
+
 Usage:
   scripts/check-sqlx-dynamic-guard.py              # scan repo + enforce allowlist
   scripts/check-sqlx-dynamic-guard.py --self-test  # run built-in fixture tests
   scripts/check-sqlx-dynamic-guard.py --root PATH --allowlist PATH
 
-Exit code: 0 if clean, 1 if violations / stale allowlist / expired exceptions.
+Exit code: 0 if clean, 1 if violations / stale allowlist / expired exceptions /
+migration numbers with a gap.
 """
 
 from __future__ import annotations
@@ -52,6 +56,10 @@ from typing import Iterator
 GUARD_DIR = Path(__file__).resolve().parent
 DEFAULT_ROOT = GUARD_DIR.parent
 DEFAULT_ALLOWLIST = GUARD_DIR / "sqlx-dynamic-allowlist.toml"
+
+MIGRATIONS = "crates/ferrex-core/migrations"
+# Numbers that no migration ever had.
+UNUSED_MIGRATIONS = {15, 20, 36}
 
 # Dynamic SQLx APIs that are forbidden in non-test code.
 CALL_APIS = {"query", "query_as", "query_scalar", "query_with", "raw_sql"}
@@ -943,6 +951,30 @@ def format_report(report: Report, allowlist_path: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
+def check_migration_numbers(names: list[str]) -> list[str]:
+    """Says what is wrong with the numbers of these migration files.
+
+    A server only starts if the migrations that its database has had are the
+    first ones of the list (database/migration_bootstrap.rs). A number that is
+    skipped can only be filled later, and every server that was updated in
+    between would refuse to start then. So a new migration takes the next free
+    number, in the order in which the commits land.
+    """
+    known: dict[int, str] = {}
+    problems = []
+    for name in sorted(names):
+        number = int(name.split("_", 1)[0])
+        if number in known:
+            problems.append(f"{name} has the same number as {known[number]}")
+        known.setdefault(number, name)
+    missing = set(range(1, max(known, default=0))) - known.keys() - UNUSED_MIGRATIONS
+    problems += [
+        f"there are later migrations than {number:03}, which is missing"
+        for number in sorted(missing)
+    ]
+    return problems
+
+
 def _self_test() -> int:
     import tempfile
 
@@ -1257,6 +1289,17 @@ fn t() { sqlx::query("SELECT 1"); }
     if not any(f.path == "crates/demo/src/prod_only.rs" for f in ext_rep.findings):
         failures.append("[external-mod] cfg(not(test)) prod_only.rs should be scanned")
 
+    # Migration numbers.
+    first = [f"{n:03}_a.sql" for n in range(1, 40) if n not in UNUSED_MIGRATIONS]
+    for label, names, expected in [
+        ("next", ["040_b.sql"], 0),
+        ("gap", ["042_b.sql"], 2),
+        ("twice", ["039_b.sql"], 1),
+    ]:
+        problems = check_migration_numbers(first + names)
+        if len(problems) != expected:
+            failures.append(f"[migrations: {label}] expected {expected}, got {problems}")
+
     # Cleanup.
     import shutil
 
@@ -1305,7 +1348,11 @@ def main(argv: list[str] | None = None) -> int:
 
     report = check_repo(args.root, args.allowlist)
     print(format_report(report, args.allowlist))
-    return 0 if report.ok else 1
+    files = [path.name for path in (args.root / MIGRATIONS).glob("*.sql")]
+    problems = check_migration_numbers(files)
+    for problem in problems:
+        print(f"error: {MIGRATIONS}: {problem}", file=sys.stderr)
+    return 0 if report.ok and not problems else 1
 
 
 if __name__ == "__main__":
