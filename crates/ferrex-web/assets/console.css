@@ -735,26 +735,22 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 
 .charts { padding: 0 var(--rest) 32px var(--edge); display: grid; gap: 12px; }
 .charts h2 { margin-top: 16px; }
-.columns { height: 150px; display: flex; gap: 3px; border-bottom: 1px solid var(--seam-strong); }
-.slot { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; position: relative; }
-.slot i { width: 100%; max-width: 24px; min-height: 1px; flex: none; }
-.slot:hover { background: rgb(133 198 200 / .07); }
+.days .values { height: 150px; display: flex; gap: 3px; border-bottom: 1px solid var(--seam-strong); }
+.days .values > i { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; position: relative; }
+.days .values i i { width: 100%; max-width: 24px; min-height: 1px; flex: none; }
+.days .values > i:hover { background: rgb(133 198 200 / .07); }
 .full { background: var(--live); }
 .strong { background: var(--strong); }
 .axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--dim); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px var(--edge); margin-top: 10px; font-size: 13px; color: var(--soft); }
 .legend li { display: flex; align-items: center; gap: 8px; }
 .legend i { width: 9px; height: 9px; }
-[data-words]:hover::after, [data-words]:focus-visible::after { content: attr(data-words); position: absolute; z-index: 3; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 4px 10px; background: var(--raised); border: 1px solid var(--seam-strong); color: var(--text); font-size: 13px; line-height: 20px; font-style: normal; white-space: nowrap; pointer-events: none; }
-.slot:nth-child(-n+4)[data-words]:hover::after { left: 0; transform: none; }
-.slot:nth-last-child(-n+4)[data-words]:hover::after { left: auto; right: 0; transform: none; }
+[data-words]:hover::after, [data-words]:focus-visible::after, .values > i:focus::after { content: attr(data-words); position: absolute; z-index: 3; bottom: calc(100% + 6px); left: var(--beside, 50%); transform: translateX(calc(-1 * var(--beside, 50%))); padding: 4px 10px; background: var(--raised); border: 1px solid var(--seam-strong); color: var(--text); font-size: 13px; line-height: 20px; font-style: normal; white-space: nowrap; pointer-events: none; }
 .day { display: grid; grid-template-columns: 84px 1fr; align-items: center; margin-bottom: 2px; }
 .day span { font-size: 13px; color: var(--dim); }
-.day div { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; }
-.day div > i { height: 20px; background: var(--well); position: relative; }
-.day div > i > u { display: block; height: 100%; background: var(--live); }
-.day div > i:nth-child(-n+5)[data-words]:hover::after { left: 0; transform: none; }
-.day div > i:nth-last-child(-n+5)[data-words]:hover::after { left: auto; right: 0; transform: none; }
+.day .values { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; }
+.day .values > i { height: 20px; background: var(--well); position: relative; }
+.day .values u { display: block; height: 100%; background: var(--live); }
 .week .axis { display: grid; grid-template-columns: repeat(4, 1fr); margin-left: 84px; }
 .ranks { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; margin-top: 16px; }
 .ranked { display: grid; gap: 12px; align-content: start; font-size: 13px; }

@@ -324,6 +324,10 @@ fn what_was_watched_is_listed_and_drawn() {
         &drawn,
         &["Every day", "Hours of the week", "Picture converted"],
     );
+    // For Tab the days are one stop, and so are the hours of each weekday.
+    let values = drawn.split('<').filter(|one| one.contains("data-words"));
+    let stops = values.filter(|one| one.contains("tabindex=\"0\""));
+    assert_eq!(stops.count(), 8);
 }
 
 /// The kit of the desktop decides about colours and the width of a row, and

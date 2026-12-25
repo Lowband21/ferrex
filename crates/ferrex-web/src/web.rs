@@ -374,6 +374,23 @@ pub async fn lead_into(row: String) {
     }
 }
 
+/// Leads the keyboard from one part of an element to another one, counted from
+/// the first.
+pub fn lead_to(
+    event: &dioxus::events::KeyboardEvent,
+    among: &str,
+    part: usize,
+) {
+    use dioxus::web::WebEventExt;
+    let part = format!(":scope > :nth-child({})", part + 1);
+    let part = element(&event.as_web_event(), among)
+        .and_then(|among| among.query_selector(&part).ok()?)
+        .and_then(|part| part.dyn_into::<HtmlElement>().ok());
+    if let Some(part) = part {
+        hold(&part);
+    }
+}
+
 thread_local! {
     /// What had the keyboard before something else borrowed it.
     static HOLDER: RefCell<Option<HtmlElement>> = const { RefCell::new(None) };

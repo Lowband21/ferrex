@@ -186,29 +186,73 @@ pub fn ribbon(day: &Day, clock: &Clock) -> Element {
     }
 }
 
+/// Values beside each other, each with its words and what is drawn for it. All
+/// of them are one stop for Tab, and the arrow keys lead from one to the next.
+#[component]
+fn Values(values: Vec<(String, Element)>) -> Element {
+    // The one that Tab leads to.
+    let mut at = use_signal(|| 0_usize);
+    let last = values.len().saturating_sub(1);
+    let here = at().min(last);
+    rsx! {
+        div {
+            class: "values",
+            onkeydown: move |event| {
+                let to = match event.key() {
+                    Key::ArrowLeft => here.saturating_sub(1),
+                    Key::ArrowRight => (here + 1).min(last),
+                    Key::Home => 0,
+                    Key::End => last,
+                    _ => return,
+                };
+                event.prevent_default();
+                at.set(to);
+                crate::web::lead_to(&event, ".values", to);
+            },
+            for (one, (words, drawn)) in values.into_iter().enumerate() {
+                i {
+                    key: "{one}",
+                    role: "img",
+                    tabindex: if one == here { "0" } else { "-1" },
+                    "aria-label": "{words}",
+                    "data-words": "{words}",
+                    // Whoever presses one goes on from there.
+                    onfocus: move |_| at.set(one),
+                    ..vec![beside(one, last)],
+                    {drawn}
+                }
+            }
+        }
+    }
+}
+
+/// How far to the left of a value its words begin. Those of the first one go
+/// to the right and those of the last one to the left, so that none of them
+/// leave the drawing.
+fn beside(one: usize, last: usize) -> Attribute {
+    let share = 100.0 * one as f64 / last.max(1) as f64;
+    Attribute::new("--beside", format!("{share:.1}%"), Some("style"), false)
+}
+
 /// One bar for each day, the converted part on top of the rest.
 pub fn days(bars: &[Bar]) -> Element {
     let first = bars.first().map_or("", |bar| bar.day.as_str());
     let last = bars.last().map_or("", |bar| bar.day.as_str());
+    let values = bars.iter().map(|bar| {
+        let drawn = rsx! {
+            if bar.converted > 0.004 {
+                i { class: "full", height: "{100.0 * bar.converted:.1}%" }
+            }
+            if bar.original > 0.004 {
+                i { class: "strong", height: "{100.0 * bar.original:.1}%" }
+            }
+        };
+        (bar.words.clone(), drawn)
+    });
+    let values: Vec<_> = values.collect();
     rsx! {
         figure { class: "days",
-            div { class: "columns",
-                for bar in bars {
-                    div {
-                        key: "{bar.day}",
-                        class: "slot",
-                        tabindex: "0",
-                        "aria-label": "{bar.words}",
-                        "data-words": "{bar.words}",
-                        if bar.converted > 0.004 {
-                            i { class: "full", height: "{100.0 * bar.converted:.1}%" }
-                        }
-                        if bar.original > 0.004 {
-                            i { class: "strong", height: "{100.0 * bar.original:.1}%" }
-                        }
-                    }
-                }
-            }
+            Values { values }
             div { class: "axis", span { "{first}" } span { "{last}" } }
             ul { class: "legend",
                 li { i { class: "strong" } span { "Picture as it is" } }
@@ -239,7 +283,7 @@ pub fn week(all: &Statistics) -> Element {
     };
     let rows = all.week().into_iter().enumerate().map(|(day, hours)| {
         let name = WEEKDAYS[day];
-        let squares = hours.into_iter().enumerate().map(|(hour, share)| {
+        let values = hours.into_iter().enumerate().map(|(hour, share)| {
             // Even a little is told apart from nothing.
             let light = if share > 0.0 {
                 0.12 + 0.88 * share
@@ -247,19 +291,13 @@ pub fn week(all: &Statistics) -> Element {
                 0.0
             };
             let words = format!("{name}, {hour:02}:00: {}", seconds(day, hour));
-            rsx! {
-                i {
-                    key: "{hour}",
-                    "data-words": "{words}",
-                    "aria-label": "{words}",
-                    u { opacity: "{light:.2}" }
-                }
-            }
+            (words, rsx! { u { opacity: "{light:.2}" } })
         });
+        let values: Vec<_> = values.collect();
         rsx! {
             div { key: "{name}", class: "day",
                 span { "{name}" }
-                div { {squares} }
+                Values { values }
             }
         }
     });
