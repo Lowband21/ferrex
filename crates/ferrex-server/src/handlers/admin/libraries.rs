@@ -109,7 +109,16 @@ pub async fn change(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Answer {
-    let was = known(&state, &corpus, id).await?;
+    let mut was = known(&state, &corpus, id).await?;
+    if let Some(seen) = &wanted.seen {
+        // It is only changed if it is still like that.
+        was.name.clone_from(&seen.name);
+        was.paths = seen.folders.iter().map(PathBuf::from).collect();
+        was.scan_interval_minutes = seen.every_minutes;
+        was.enabled = seen.on;
+        was.auto_scan = seen.regular;
+        was.watch_for_changes = seen.watches;
+    }
     let paths = checked(&state, &corpus, &wanted, Some(&was)).await?;
     let library = Library {
         name: wanted.name.trim().to_owned(),

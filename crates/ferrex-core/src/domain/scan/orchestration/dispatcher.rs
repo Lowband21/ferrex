@@ -3061,7 +3061,7 @@ mod tests {
 
         async fn update_library(
             &self,
-            _id: LibraryId,
+            _was: &Library,
             _library: Library,
         ) -> Result<()> {
             Ok(())

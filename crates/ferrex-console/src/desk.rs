@@ -399,7 +399,14 @@ impl Desk {
                 self.tried(number, answer);
                 Vec::new()
             }
-            Message::Answered(ask, answer) => self.console.answer(ask, answer),
+            Message::Answered(ask, answer) => {
+                let is_list = matches!(ask, Ask::People | Ask::Libraries);
+                let requests = self.console.answer(ask, answer);
+                if is_list {
+                    self.catch_up();
+                }
+                requests
+            }
             Message::Leave => return vec![Effect::Leave],
             Message::Open(page) => self.open(page),
             Message::Search(text) => {
@@ -860,8 +867,15 @@ impl Desk {
         let is_open = |sending: bool| sending && is_last;
         let account = self.account.as_mut().filter(|one| is_open(one.sending));
         let library = self.library.as_mut().filter(|one| is_open(one.sending));
-        let account = account.map(|one| (&mut one.sending, &mut one.wrong));
-        let library = library.map(|one| (&mut one.sending, &mut one.wrong));
+        // Only what was there before can be another one by now.
+        let account = account.map(|one| {
+            let behind = one.id.is_some().then_some(&mut one.behind);
+            (&mut one.sending, &mut one.wrong, behind)
+        });
+        let library = library.map(|one| {
+            let behind = one.id.is_some().then_some(&mut one.behind);
+            (&mut one.sending, &mut one.wrong, behind)
+        });
         match (done(answer), account.or(library)) {
             (Ok(()), form) => {
                 if form.is_some() {
@@ -872,10 +886,16 @@ impl Desk {
                 // The list should have it at once.
                 self.console.open(self.console.page())
             }
-            (Err(trouble), Some((sending, wrong))) => {
+            (Err(trouble), Some((sending, wrong, behind))) => {
                 *sending = false;
                 *wrong = Some(trouble.message);
-                Vec::new()
+                let clash = trouble.status == Some(409);
+                let Some(behind) = behind.filter(|_| clash) else {
+                    return Vec::new();
+                };
+                *behind = true;
+                // The list says what somebody else made of it.
+                self.console.open(self.console.page())
             }
             (Err(trouble), None) => {
                 let (name, why) = (sent.name, trouble.message);
@@ -883,6 +903,22 @@ impl Desk {
                 self.console.tell(text, true);
                 Vec::new()
             }
+        }
+    }
+
+    /// A form that was refused because somebody else was faster goes on from
+    /// what they made of it.
+    fn catch_up(&mut self) {
+        let console = &self.console;
+        if let Some(draft) = &mut self.account
+            && let Some(all) = &console.people
+        {
+            draft.catch_up(all);
+        }
+        if let Some(draft) = &mut self.library
+            && let Some(all) = &console.libraries
+        {
+            draft.catch_up(all);
         }
     }
 
@@ -1573,6 +1609,45 @@ mod tests {
         let effects = desk.update(Message::Answered(form(&effects), ok));
         assert_eq!(desk.account, None);
         assert_eq!(asked(&effects), [people::PEOPLE], "the list has it now");
+    }
+
+    #[test]
+    fn a_form_goes_on_from_what_somebody_else_did_meanwhile() {
+        fn news(ask: Ask, list: &impl serde::Serialize) -> Message {
+            Message::Answered(ask, Ok((200, sample::answer(list))))
+        }
+        let mut desk = desk();
+        let mut all = sample::people();
+        let clara = 2;
+        desk.update(Message::Open(Page::People));
+        desk.update(news(Ask::People, &all));
+        desk.update(Message::WriteAccount(Some(all.accounts[clara].id)));
+        let name = people::Edit::Name("Clara B.".into());
+        desk.update(Message::EditAccount(name));
+        let sent = form(&desk.update(Message::SaveAccount));
+        let effects = desk.update(Message::Answered(sent, refused()));
+        assert_eq!(asked(&effects), [people::PEOPLE], "to see what they did");
+        all.accounts[clara].libraries = None;
+        desk.update(news(Ask::People, &all));
+        let draft = desk.account.as_ref().unwrap();
+        assert!(draft.wrong.is_some(), "it still says why");
+        let wanted = draft.wanted().unwrap();
+        assert_eq!((&*wanted.name, wanted.libraries), ("Clara B.", None));
+        assert_eq!(wanted.seen, Some(all.accounts[clara].seen()));
+
+        let mut all = sample::libraries();
+        desk.update(Message::Open(Page::Libraries));
+        desk.update(news(Ask::Libraries, &all));
+        desk.update(Message::WriteLibrary(Some(all.all[0].id)));
+        let every = libraries::Edit::Every("90".into());
+        desk.update(Message::EditLibrary(every));
+        let sent = form(&desk.update(Message::SaveLibrary));
+        let effects = desk.update(Message::Answered(sent, refused()));
+        assert_eq!(asked(&effects), [libraries::LIBRARIES]);
+        all.all[0].name = "Kids".into();
+        desk.update(news(Ask::Libraries, &all));
+        let wanted = desk.library.as_ref().unwrap().wanted().unwrap();
+        assert_eq!((&*wanted.name, wanted.every_minutes), ("Kids", 90));
     }
 
     #[test]

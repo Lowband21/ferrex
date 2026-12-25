@@ -4,8 +4,10 @@ use crate::{
     Facts, Mood, capital,
     clock::{Clock, count, lasting, many},
     machine::scaled,
+    meanwhile::{follow, merged},
 };
 use serde::{Deserialize, Serialize};
+use std::mem;
 use uuid::Uuid;
 
 /// Every library. A POST with a [`Wanted`] adds one and scans it.
@@ -210,6 +212,27 @@ pub struct Wanted {
     pub regular: bool,
     /// How often, in minutes.
     pub every_minutes: u32,
+    /// The library as whoever changes it saw it. The server refuses the
+    /// change if it is another one by now. An older console does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
+}
+
+/// What somebody sees of a library who changes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// Its name.
+    pub name: String,
+    /// Where its files are.
+    pub folders: Vec<String>,
+    /// Whether the server looks into them at all.
+    pub on: bool,
+    /// Whether it notices at once when files come and go.
+    pub watches: bool,
+    /// Whether it is looked through again and again.
+    pub regular: bool,
+    /// How often, in minutes.
+    pub every_minutes: u32,
 }
 
 /// A folder of the server with the folders in it, to choose one from.
@@ -381,6 +404,19 @@ impl Kind {
 }
 
 impl Library {
+    /// What somebody sees of it who changes it.
+    pub fn seen(&self) -> Seen {
+        let folders = self.folders.iter().map(|folder| folder.path.clone());
+        Seen {
+            name: self.name.clone(),
+            folders: folders.collect(),
+            on: self.on,
+            watches: self.watches,
+            regular: self.regular,
+            every_minutes: self.every_minutes,
+        }
+    }
+
     /// `1,204 films` or `87 series`.
     pub fn titles(&self) -> String {
         match self.kind {
@@ -668,6 +704,10 @@ pub struct Draft {
     pub regular: bool,
     /// How often, in minutes, as somebody types it.
     pub every_minutes: String,
+    /// The library that this began with, unless it is a new one.
+    seen: Option<Seen>,
+    /// Whether that is another one by now, as the server says.
+    pub(crate) behind: bool,
     /// Why it was not saved, or why a folder cannot be looked at.
     pub wrong: Option<String>,
     /// Whether it is on its way to the server.
@@ -712,6 +752,8 @@ impl Draft {
             watches: true,
             regular: true,
             every_minutes: "60".into(),
+            seen: None,
+            behind: false,
             wrong: None,
             sending: false,
         }
@@ -719,22 +761,45 @@ impl Draft {
 
     /// A library that is there.
     pub fn of(one: &Library) -> Self {
-        let folders = one.folders.iter().map(|folder| folder.path.clone());
+        let seen = one.seen();
         Self {
             id: Some(one.id),
             name: one.name.clone(),
             typed_name: true,
             kind: one.kind,
-            folders: folders.collect(),
+            folders: seen.folders.clone(),
             path: String::new(),
             place: None,
             on: one.on,
             watches: one.watches,
             regular: one.regular,
             every_minutes: one.every_minutes.to_string(),
+            seen: Some(seen),
+            behind: false,
             wrong: None,
             sending: false,
         }
+    }
+
+    /// Somebody else changed the library, and this has to go on from there.
+    /// What was typed or chosen here stays, and all the rest follows.
+    pub(crate) fn catch_up(&mut self, all: &Libraries) {
+        let now = self.id.and_then(|id| all.library(id)).map(Library::seen);
+        let (true, Some(now)) = (self.behind, now) else {
+            return;
+        };
+        self.behind = false;
+        let Some(was) = self.seen.replace(now.clone()) else {
+            return;
+        };
+        let every = |seen: &Seen| seen.every_minutes.to_string();
+        follow(&mut self.every_minutes, &every(&was), every(&now));
+        follow(&mut self.on, &was.on, now.on);
+        follow(&mut self.watches, &was.watches, now.watches);
+        follow(&mut self.regular, &was.regular, now.regular);
+        let mine = mem::take(&mut self.folders);
+        self.folders = merged(mine, &was.folders, &now.folders);
+        follow(&mut self.name, &was.name, now.name);
     }
 
     /// Takes in what somebody typed or chose.
@@ -815,6 +880,7 @@ impl Draft {
             watches: self.watches,
             regular: self.regular,
             every_minutes,
+            seen: self.seen.clone(),
         })
     }
 }
@@ -952,6 +1018,37 @@ mod tests {
         let (whole, together) = all.together();
         assert_eq!((whole.size, together), (14 << 40, parts));
         assert!(!all.disks[0].is_full(), "that is many films");
+    }
+
+    #[test]
+    fn a_form_goes_on_from_what_somebody_else_saved() {
+        let mut all = Libraries {
+            all: vec![library()],
+            disks: Vec::new(),
+        };
+        let one = &mut all.all[0];
+        let [mut untouched, mut draft] = [Draft::of(one), Draft::of(one)];
+        draft.edit(Edit::Take("/mnt/new".into()));
+        draft.edit(Edit::Every("90".into()));
+        one.name = "Cinema".into();
+        one.folders[0].path = "/mnt/moved".into();
+        (one.watches, one.every_minutes) = (false, 30);
+        for form in [&mut untouched, &mut draft] {
+            form.behind = true;
+            form.catch_up(&all);
+        }
+        assert_eq!(untouched, Draft::of(&all.all[0]));
+        let expected = Wanted {
+            name: "Cinema".into(),
+            kind: Kind::Films,
+            folders: vec!["/mnt/new".into(), "/mnt/moved".into()],
+            on: true,
+            watches: false,
+            regular: true,
+            every_minutes: 90,
+            seen: Some(all.all[0].seen()),
+        };
+        assert_eq!(draft.wanted(), Ok(expected));
     }
 
     #[test]

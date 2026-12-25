@@ -4,7 +4,9 @@ use crate::application::rbac_bootstrap::{is_offered, offered};
 use crate::database::repositories::{
     channels::PostgresChannelRepository,
     content_access::PostgresContentAccessRepository,
-    rbac::PostgresRbacRepository, users::PostgresUsersRepository,
+    people::{self, Seen},
+    rbac::PostgresRbacRepository,
+    users::PostgresUsersRepository,
 };
 use crate::domain::content_access::LibraryAccess;
 use crate::domain::users::auth::domain::services::{
@@ -236,22 +238,27 @@ impl UserAdministrationService {
         user_id: Uuid,
         command: UpdateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
-        self.update_account(user_id, command, AccountRights::default())
+        self.update_account(user_id, command, AccountRights::default(), None)
             .await
     }
 
-    /// Changes an account and its rights, or nothing at all.
+    /// Changes an account and its rights, or nothing at all, such as when the
+    /// account is not what somebody has `seen` any more.
     pub async fn update_account(
         &self,
         user_id: Uuid,
         command: UpdateUserCommand,
         rights: AccountRights,
+        seen: Option<&Seen>,
     ) -> Result<UserAdminRecord, UserAdminError> {
         let editor = command.updated_by;
         let author = self.author.with_account(Some(editor));
         let deactivating = command.is_active == Some(false);
         let (service, tx) = self.begin_operation(Some(user_id)).await?;
         service.protect_administrators(user_id, editor).await?;
+        if let Some(seen) = seen {
+            Self::is_still(&tx, user_id, seen).await?;
+        }
         let own = service.rbac.get_user_permissions(editor).await?;
         let was = service.rbac.get_user_permissions(user_id).await?;
         let (record, change) =
@@ -271,6 +278,37 @@ impl UserAdministrationService {
         Self::check_rights(&own, &was, &is)?;
         Self::commit(tx).await?;
         Ok(record)
+    }
+
+    /// Whoever saves a form that was filled before somebody else changed the
+    /// account would undo that without a word.
+    async fn is_still(
+        tx: &AuthTransaction,
+        user_id: Uuid,
+        seen: &Seen,
+    ) -> Result<(), UserAdminError> {
+        let mut guard = tx.lock().await;
+        let connection =
+            &mut **guard.as_mut().expect("active account transaction");
+        // The account is locked already, but what it may see is not.
+        sqlx::query!(
+            "SELECT account_id FROM account_content_policies \
+             WHERE account_id = $1 FOR UPDATE",
+            user_id
+        )
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(MediaError::from)?;
+        let now = people::seen(connection, user_id)
+            .await?
+            .ok_or(UserAdminError::UserNotFound)?;
+        match seen.outdated(&now) {
+            None => Ok(()),
+            Some(parts) => Err(UserAdminError::Conflict(format!(
+                "This account was changed meanwhile: {parts}. Look at it \
+                 again before you save"
+            ))),
+        }
     }
 
     /// Allows and denies single permissions, and leaves the others to the

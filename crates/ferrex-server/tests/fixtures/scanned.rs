@@ -93,6 +93,7 @@ impl Scanned {
             watches: false,
             regular: false,
             every_minutes: 60,
+            seen: None,
         };
         let all: Libraries = self.post(LIBRARIES, json!(wanted)).await?;
         let new = all.all.iter().find(|one| one.name == name);

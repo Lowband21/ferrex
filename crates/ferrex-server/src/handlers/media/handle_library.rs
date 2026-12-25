@@ -1352,7 +1352,8 @@ pub async fn update_library_handler(
     }
 }
 
-/// Stores a changed library and looks after it as it is now.
+/// Stores a changed library, unless it is no longer as it `was`, and looks
+/// after it as it is now.
 pub(crate) async fn change_library(
     state: &AppState,
     author: &Author,
@@ -1364,7 +1365,7 @@ pub(crate) async fn change_library(
     let actor_config = actor_config_for_library(state, &library);
     let orchestrator = state.scan_control().orchestrator();
     libraries_by(state, author.clone())
-        .update_library(id, library)
+        .update_library(was, library)
         .await?;
     if moved {
         orchestrator.unregister_library_watch(id).await;

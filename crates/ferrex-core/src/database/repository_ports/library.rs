@@ -22,10 +22,11 @@ pub trait LibraryRepository: Send + Sync {
     /// List all libraries.
     async fn list_libraries(&self) -> Result<Vec<Library>>;
 
-    /// Update a library by id.
+    /// Changes a library. That is refused if somebody else has changed it
+    /// since it `was` read, because it would undo what they did.
     async fn update_library(
         &self,
-        id: LibraryId,
+        was: &Library,
         library: Library,
     ) -> Result<()>;
 

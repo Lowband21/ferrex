@@ -4,10 +4,11 @@
 use crate::{
     Facts, capital,
     clock::{Clock, many},
+    meanwhile::{follow, merged},
     rights::{self, Exception, Right, Rights},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, mem};
 use uuid::Uuid;
 
 /// Everybody with an account. A POST with a [`Wanted`] adds one.
@@ -124,6 +125,26 @@ pub struct Wanted {
     /// are there stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exceptions: Option<Vec<Exception>>,
+    /// The account as whoever changes it saw it. The server refuses the
+    /// change if it is another one by now. An older console does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
+}
+
+/// What somebody sees of an account who changes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// What they are called.
+    pub name: String,
+    /// Whether they may sign in.
+    pub active: bool,
+    /// Their roles.
+    pub roles: Vec<Uuid>,
+    /// The libraries they see, or everything.
+    pub libraries: Option<Vec<Uuid>>,
+    /// The rights that were decided for them alone.
+    #[serde(default)]
+    pub exceptions: Vec<Exception>,
 }
 
 impl std::fmt::Debug for Wanted {
@@ -231,6 +252,17 @@ impl Account {
         let devices = many(self.devices.len() as u64, "device", "devices");
         format!("{}. {devices}", all.roles_of(self))
     }
+
+    /// What somebody sees of it who changes it.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            name: self.name.clone(),
+            active: self.active,
+            roles: self.roles.clone(),
+            libraries: self.libraries.clone(),
+            exceptions: self.exceptions.clone(),
+        }
+    }
 }
 
 impl Device {
@@ -287,8 +319,10 @@ pub struct Draft {
     pub active: bool,
     /// Rights that are decided for them alone.
     pub exceptions: Vec<Exception>,
-    /// Those that were when somebody began.
-    known: Vec<Exception>,
+    /// The account that this began with, unless it is a new one.
+    seen: Option<Seen>,
+    /// Whether that is another one by now, as the server says.
+    pub(crate) behind: bool,
     /// Why it was not saved.
     pub wrong: Option<String>,
     /// Whether it is on its way to the server.
@@ -348,7 +382,8 @@ impl Draft {
             libraries: None,
             active: true,
             exceptions: Vec::new(),
-            known: Vec::new(),
+            seen: None,
+            behind: false,
             wrong: None,
             sending: false,
         }
@@ -367,7 +402,8 @@ impl Draft {
             libraries: some.map(|some| some.iter().copied().collect()),
             active: one.active,
             exceptions: one.exceptions.clone(),
-            known: one.exceptions.clone(),
+            seen: Some(one.seen()),
+            behind: false,
             wrong: None,
             sending: false,
         }
@@ -416,14 +452,54 @@ impl Draft {
         }
     }
 
+    /// Somebody else changed the account, and this has to go on from there.
+    /// What was typed or chosen here stays, and all the rest follows.
+    pub(crate) fn catch_up(&mut self, all: &People) {
+        let now = self.id.and_then(|id| all.account(id)).map(Account::seen);
+        let (true, Some(now)) = (self.behind, now) else {
+            return;
+        };
+        self.behind = false;
+        let Some(was) = self.seen.replace(now.clone()) else {
+            return;
+        };
+        let decided = |all: &[Exception], right: &str| {
+            let mut all = all.iter().filter(|one| one.right == right);
+            all.next().map(|one| (one.allowed, one.reason.clone()))
+        };
+        let mine = mem::take(&mut self.exceptions);
+        let is_mine = |one: &Exception| {
+            let right = &one.right;
+            decided(&mine, right) != decided(&was.exceptions, right)
+        };
+        let theirs = now.exceptions.iter().filter(|one| !is_mine(one));
+        let kept = mine.iter().filter(|one| is_mine(one));
+        self.exceptions = kept.chain(theirs).cloned().collect();
+
+        follow(&mut self.name, &was.name, now.name);
+        follow(&mut self.active, &was.active, now.active);
+        self.roles = merged(mem::take(&mut self.roles), &was.roles, &now.roles);
+        let set = |ids: Vec<Uuid>| ids.into_iter().collect::<BTreeSet<_>>();
+        match (&mut self.libraries, was.libraries, now.libraries) {
+            (Some(mine), Some(was), Some(now)) => {
+                *mine = merged(mem::take(mine), &was, &now);
+            }
+            (mine, was, now) => follow(mine, &was.map(set), now.map(set)),
+        }
+    }
+
+    /// The rights that were decided for them alone when this began.
+    fn known(&self) -> &[Exception] {
+        self.seen.as_ref().map_or(&[], |seen| &seen.exceptions)
+    }
+
     fn decide(&mut self, right: String, choice: Option<bool>) {
-        let all = &mut self.exceptions;
         let Some(allowed) = choice else {
-            all.retain(|one| one.right != right);
+            self.exceptions.retain(|one| one.right != right);
             return;
         };
         // Whoever goes back to what it was finds the reason again.
-        let mut known = self.known.iter();
+        let mut known = self.known().iter();
         let known =
             known.find(|one| one.right == right && one.allowed == allowed);
         let new = Exception {
@@ -433,6 +509,7 @@ impl Draft {
             by: None,
         };
         let new = known.cloned().unwrap_or(new);
+        let all = &mut self.exceptions;
         match all.iter_mut().find(|one| one.right == new.right) {
             Some(one) if one.allowed == allowed => {}
             Some(one) => *one = new,
@@ -460,7 +537,8 @@ impl Draft {
         let roles = all.roles.iter();
         let roles: Vec<_> =
             roles.filter(|role| self.roles.contains(&role.id)).collect();
-        let known = |name: &str| self.known.iter().any(|one| one.right == name);
+        let known =
+            |name: &str| self.known().iter().any(|one| one.right == name);
         Rights::of(&all.rights, &roles, &self.exceptions, known)
     }
 
@@ -481,7 +559,7 @@ impl Draft {
             return Err("Choose at least one role");
         }
         let password = self.password.clone();
-        let decided = !rights::same(&self.exceptions, &self.known);
+        let decided = !rights::same(&self.exceptions, self.known());
         let exceptions = self.exceptions.iter().map(|one| Exception {
             by: None,
             ..one.clone()
@@ -497,6 +575,7 @@ impl Draft {
                 .map(|some| some.iter().copied().collect()),
             active: self.active,
             exceptions: decided.then(|| exceptions.collect()),
+            seen: self.seen.clone(),
         })
     }
 }
@@ -605,6 +684,60 @@ mod tests {
         assert_eq!((wanted.username, wanted.password), (None, None));
         assert_eq!(wanted.libraries, Some(vec![Uuid::from_u128(21)]));
         assert_eq!(wanted.exceptions, None);
+    }
+
+    #[test]
+    fn a_form_goes_on_from_what_somebody_else_saved() {
+        let [admin, user] = [10, 11].map(Uuid::from_u128);
+        let [films, series, family] = [20, 21, 22].map(Uuid::from_u128);
+        let decided = |right: &str, allowed| Exception {
+            right: right.into(),
+            allowed,
+            reason: None,
+            by: None,
+        };
+        let mut all = all();
+        let one = &mut all.accounts[0];
+        one.roles = vec![user];
+        one.libraries = Some(vec![films, series]);
+        one.exceptions =
+            vec![decided("sync:join", false), decided("libraries:scan", true)];
+        let [mut untouched, mut draft] = [Draft::of(one), Draft::of(one)];
+        for edit in [
+            Edit::Name("Annika".into()),
+            Edit::Library(family, true),
+            Edit::Right("sync:join".into(), Some(true)),
+        ] {
+            draft.edit(edit);
+        }
+
+        let one = &mut all.accounts[0];
+        one.name = "Anna B.".into();
+        one.active = false;
+        one.roles = vec![admin, user];
+        one.libraries = Some(vec![films]);
+        one.exceptions = vec![decided("media:stream", false)];
+        draft.catch_up(&all);
+        assert!(draft.active, "nobody was refused yet");
+        for form in [&mut untouched, &mut draft] {
+            form.behind = true;
+            form.catch_up(&all);
+        }
+        assert!(untouched == Draft::of(&all.accounts[0]));
+        let wanted = draft.wanted().unwrap();
+        assert_eq!((&*wanted.name, wanted.active), ("Annika", false));
+        assert_eq!(wanted.roles, [admin, user]);
+        assert_eq!(wanted.libraries, Some(vec![films, family]));
+        let both = [decided("sync:join", true), decided("media:stream", false)];
+        assert_eq!(wanted.exceptions, Some(both.into()));
+        assert_eq!(wanted.seen, Some(all.accounts[0].seen()));
+
+        // What is chosen here is not lost if others let them see everything.
+        all.accounts[0].libraries = None;
+        draft.behind = true;
+        draft.catch_up(&all);
+        let some = draft.wanted().unwrap().libraries;
+        assert_eq!(some, Some(vec![films, family]));
     }
 
     #[test]

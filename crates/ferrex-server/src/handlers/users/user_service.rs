@@ -2,6 +2,7 @@
 
 use ferrex_core::{
     application::rbac_bootstrap::RbacBootstrapService,
+    database::repositories::people::Seen,
     domain::server_changes::Author,
     domain::users::{
         auth::domain::services::PasswordChangeRequest,
@@ -173,16 +174,18 @@ impl<'a> UserService<'a> {
         user_id: Uuid,
         params: UpdateUserParams,
     ) -> AppResult<User> {
-        self.update_account(user_id, params, AccountRights::default())
+        self.update_account(user_id, params, AccountRights::default(), None)
             .await
     }
 
-    /// Changes an account and its rights, or nothing at all.
+    /// Changes an account and its rights, or nothing at all, such as when the
+    /// account is not what somebody has `seen` any more.
     pub async fn update_account(
         &self,
         user_id: Uuid,
         params: UpdateUserParams,
         rights: AccountRights,
+        seen: Option<&Seen>,
     ) -> AppResult<User> {
         let revokes_remote =
             params.password_change.is_some() || params.is_active == Some(false);
@@ -198,7 +201,7 @@ impl<'a> UserService<'a> {
 
         let record = self
             .admin()
-            .update_account(user_id, command, rights)
+            .update_account(user_id, command, rights, seen)
             .await
             .map_err(map_admin_error)?;
 

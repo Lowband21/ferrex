@@ -14,7 +14,7 @@ use axum::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ferrex_console::{
-    people::{Account, Device, Library, People, Role, Wanted},
+    people::{Account, Device, Library, People, Role, Seen, Wanted},
     rights::{self, Exception},
 };
 use ferrex_core::{
@@ -40,6 +40,7 @@ use ferrex_core::{
     types::LibraryId,
 };
 use sqlx::PgPool;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// The list is asked for again afterwards, by those who may see it.
@@ -174,7 +175,7 @@ pub async fn add(
 }
 
 /// Changes an account, all of it or nothing. Whoever sends it need only have
-/// the permission for what is different.
+/// the permission for what is different from what they saw.
 pub async fn change(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
@@ -183,11 +184,14 @@ pub async fn change(
     Path(id): Path<Uuid>,
     Json(wanted): Json<Wanted>,
 ) -> Done {
-    let postgres = state.postgres();
-    let mut known = stored::accounts(postgres.pool()).await?.into_iter();
-    let was = known
-        .find(|account| account.id == id)
-        .ok_or_else(|| AppError::not_found("There is no such account"))?;
+    let mut store = state.postgres().pool().acquire().await?;
+    let now = stored::seen(&mut store, id).await?;
+    drop(store);
+    let now =
+        now.ok_or_else(|| AppError::not_found("There is no such account"))?;
+    let seen = wanted.seen.map(as_stored);
+    // An older console does not tell what it saw.
+    let was = seen.as_ref().unwrap_or(&now);
 
     let name = wanted.name.trim();
     let name = (name != was.name).then(|| name.to_owned());
@@ -205,18 +209,12 @@ pub async fn change(
         ask_for(&permissions, USERS_UPDATE)?;
     }
     let roles = some_role(wanted.roles)?;
-    let roles = (!same(&roles, &was.roles)).then_some(roles);
-    let seen = (!was.everything).then_some(was.libraries);
-    let access = match (&wanted.libraries, &seen) {
-        (None, None) => None,
-        (Some(some), Some(seen)) if same(some, seen) => None,
-        _ => Some(access(wanted.libraries)),
-    };
-    let known = exceptions(postgres.pool()).await?.into_iter();
-    let known = known.filter(|(account, _)| *account == id);
-    let known: Vec<_> = known.map(|(_, exception)| exception).collect();
+    let set = |ids: &Vec<Uuid>| ids.iter().copied().collect::<BTreeSet<_>>();
+    let roles = (set(&roles) != was.roles).then_some(roles);
+    let access = (wanted.libraries.as_ref().map(set) != was.libraries)
+        .then(|| access(wanted.libraries));
     let decided = wanted.exceptions.map(checked).transpose()?;
-    let decided = decided.filter(|new| !rights::same(new, &known));
+    let decided = decided.filter(|new| by_name(new) != was.exceptions);
     if roles.is_some() || access.is_some() || decided.is_some() {
         ask_for(&permissions, USERS_MANAGE_ROLES)?;
     }
@@ -234,7 +232,7 @@ pub async fn change(
     };
     UserService::new(&state)
         .by(author)
-        .update_account(id, change, rights)
+        .update_account(id, change, rights, Some(was))
         .await?;
     Ok(Json(ApiResponse::success(())))
 }
@@ -326,16 +324,28 @@ fn kept(decided: Vec<Exception>) -> Vec<PermissionException> {
     decided.collect()
 }
 
+fn by_name(decided: &[Exception]) -> BTreeMap<String, (bool, Option<String>)> {
+    let decided = decided.iter().cloned();
+    decided
+        .map(|one| (one.right, (one.allowed, one.reason)))
+        .collect()
+}
+
+/// What somebody saw, to compare it with what is stored.
+fn as_stored(seen: Seen) -> stored::Seen {
+    stored::Seen {
+        exceptions: by_name(&seen.exceptions),
+        name: seen.name,
+        active: seen.active,
+        roles: seen.roles.into_iter().collect(),
+        libraries: seen.libraries.map(|some| some.into_iter().collect()),
+    }
+}
+
 fn access(libraries: Option<Vec<Uuid>>) -> LibraryAccess {
     libraries.map_or(LibraryAccess::Everything, |some| {
         LibraryAccess::Only(some.into_iter().map(LibraryId).collect())
     })
-}
-
-/// Whether both have the same ids, in any order.
-fn same(one: &[Uuid], other: &[Uuid]) -> bool {
-    one.iter().all(|id| other.contains(id))
-        && other.iter().all(|id| one.contains(id))
 }
 
 fn written(at: DateTime<Utc>) -> String {

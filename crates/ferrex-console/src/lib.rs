@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod libraries;
 pub mod log;
 pub mod machine;
+mod meanwhile;
 pub mod page;
 pub mod people;
 pub mod question;

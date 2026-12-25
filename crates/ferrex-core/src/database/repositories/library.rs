@@ -293,9 +293,10 @@ impl LibraryRepository for PostgresLibraryRepository {
 
     async fn update_library(
         &self,
-        id: LibraryId,
+        was: &Library,
         library: Library,
     ) -> Result<()> {
+        let id = library.id;
         let paths: Vec<String> = library
             .paths
             .iter()
@@ -313,6 +314,13 @@ impl LibraryRepository for PostgresLibraryRepository {
         let before = Self::find(&mut *tx, id)
             .await?
             .ok_or_else(|| MediaError::NotFound("Library not found".into()))?;
+        if settings(&before) != settings(was) {
+            return Err(MediaError::Conflict(
+                "This library was changed meanwhile. Look at it again before \
+                 you save"
+                    .into(),
+            ));
+        }
 
         sqlx::query!(
             r#"

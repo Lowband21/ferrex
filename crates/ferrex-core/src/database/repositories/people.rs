@@ -1,8 +1,9 @@
 //! Everybody with an account, for whoever looks after the server.
 
-use crate::error::Result;
+use crate::{application::rbac_bootstrap::is_offered, error::Result};
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor, PgPool};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 /// One account with what belongs to it.
@@ -58,8 +59,60 @@ pub struct Library {
     pub name: String,
 }
 
+/// What somebody sees of an account who changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub name: String,
+    pub active: bool,
+    pub roles: BTreeSet<Uuid>,
+    /// Everything if there is no list.
+    pub libraries: Option<BTreeSet<Uuid>>,
+    /// Permissions that they alone have or lack, and why.
+    pub exceptions: BTreeMap<String, (bool, Option<String>)>,
+}
+
+impl Seen {
+    /// What is different by now, as in `roles, libraries`.
+    pub fn outdated(&self, now: &Self) -> Option<String> {
+        let parts = [
+            (self.name == now.name, "name"),
+            (self.active == now.active, "sign in"),
+            (self.roles == now.roles, "roles"),
+            (self.libraries == now.libraries, "libraries"),
+            (self.exceptions == now.exceptions, "rights"),
+        ];
+        let parts = parts.into_iter().filter(|(same, _)| !same);
+        let parts: Vec<_> = parts.map(|(_, name)| name).collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
+/// What there is to see of one account now.
+pub async fn seen(
+    connection: &mut PgConnection,
+    account: Uuid,
+) -> Result<Option<Seen>> {
+    let mut all = accounts(&mut *connection).await?.into_iter();
+    let Some(one) = all.find(|one| one.id == account) else {
+        return Ok(None);
+    };
+    let mut decided = exceptions(connection).await?;
+    decided.retain(|one| one.account == account && is_offered(&one.permission));
+    let decided = decided.into_iter();
+    let decided =
+        decided.map(|one| (one.permission, (one.granted, one.reason)));
+    Ok(Some(Seen {
+        name: one.name,
+        active: one.active,
+        roles: one.roles.into_iter().collect(),
+        libraries: (!one.everything)
+            .then(|| one.libraries.into_iter().collect()),
+        exceptions: decided.collect(),
+    }))
+}
+
 /// All accounts by name.
-pub async fn accounts(pool: &PgPool) -> Result<Vec<Account>> {
+pub async fn accounts<'e>(store: impl PgExecutor<'e>) -> Result<Vec<Account>> {
     let accounts = sqlx::query_as!(
         Account,
         r#"
@@ -85,7 +138,7 @@ pub async fn accounts(pool: &PgPool) -> Result<Vec<Account>> {
         ORDER BY lower(u.display_name), u.id
         "#
     )
-    .fetch_all(pool)
+    .fetch_all(store)
     .await?;
     Ok(accounts)
 }
@@ -115,7 +168,9 @@ pub async fn devices(pool: &PgPool) -> Result<Vec<Device>> {
 }
 
 /// What was decided for single accounts.
-pub async fn exceptions(pool: &PgPool) -> Result<Vec<Exception>> {
+pub async fn exceptions<'e>(
+    store: impl PgExecutor<'e>,
+) -> Result<Vec<Exception>> {
     let exceptions = sqlx::query_as!(
         Exception,
         r#"
@@ -127,7 +182,7 @@ pub async fn exceptions(pool: &PgPool) -> Result<Vec<Exception>> {
         ORDER BY p.name
         "#
     )
-    .fetch_all(pool)
+    .fetch_all(store)
     .await?;
     Ok(exceptions)
 }

@@ -66,6 +66,8 @@ For one person you can decide differently. Under **They may**, each right has th
 
 Nobody can give a right that they do not have themselves. Every change is in the [record of changes](/operator/auth-security/#record-of-changes).
 
+If two people change the same account or library at once, whoever saves last is told so. The form then shows what the other one changed, and keeps what you typed.
+
 ## Change a setting
 
 A change waits at the bottom of the page until you press **Apply**, so you can make several and see what they do first. Beside each setting stands where its value comes from:

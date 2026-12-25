@@ -78,6 +78,7 @@ impl Person<'_> {
             watches: false,
             regular: false,
             every_minutes: 60,
+            seen: None,
         };
         let all = self.send(Method::POST, LIBRARIES, json!(wanted)).await;
         let all: Libraries = serde_json::from_value(all).unwrap();

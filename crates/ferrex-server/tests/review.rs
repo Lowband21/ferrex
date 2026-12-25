@@ -760,6 +760,7 @@ async fn one_decision_counts_for_a_series_on_two_disks(
         watches: false,
         regular: false,
         every_minutes: 60,
+        seen: None,
     };
     let _: Libraries = desk.post(LIBRARIES, json!(wanted)).await?;
     let items = desk.wait(Group::Unmatched, 2).await?;

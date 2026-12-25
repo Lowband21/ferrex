@@ -4,7 +4,9 @@ use anyhow::Result;
 use axum::http::{Method, StatusCode};
 use console::Console;
 use ferrex_console::{
-    people::{Account, DEVICE, PEOPLE, PERSON, People, SIGN_OUT, Wanted},
+    people::{
+        Account, DEVICE, Draft, Edit, PEOPLE, PERSON, People, SIGN_OUT, Wanted,
+    },
     rights::Exception,
 };
 use ferrex_core::api::routes::v1;
@@ -123,6 +125,7 @@ fn ben(all: &People) -> Wanted {
         libraries: None,
         active: true,
         exceptions: None,
+        seen: None,
     }
 }
 
@@ -215,6 +218,7 @@ async fn an_account_is_added_changed_and_deleted(pool: PgPool) -> Result<()> {
         libraries: Some(vec![series]),
         active: true,
         exceptions: None,
+        seen: None,
     };
     let done = console.ask(M::PUT, &path, json!(changed)).await;
     assert_eq!(done, (200, String::new()));
@@ -285,6 +289,72 @@ async fn an_account_is_added_changed_and_deleted(pool: PgPool) -> Result<()> {
         first,
         json!({"all_libraries": false, "libraries": ["Films"]})
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_form_undoes_nothing_that_somebody_else_saved_meanwhile(
+    pool: PgPool,
+) -> Result<()> {
+    use Method as M;
+
+    let console = Console::open(&pool).await?;
+    let [films, series] = [
+        library(&pool, "Films").await?,
+        library(&pool, "Series").await?,
+    ];
+    let new = Wanted {
+        libraries: Some(vec![films, series]),
+        ..ben(&console.people().await)
+    };
+    let added = console.ask(M::POST, PEOPLE, json!(new)).await;
+    assert_eq!(added, (200, String::new()));
+    // The other one looks after names and nothing else.
+    let other = console.helper().await?;
+    let id = console.account("helper").await.id;
+    let rbac = &console.state.unit_of_work().rbac;
+    rbac.override_user_permission(id, "users:manage_roles", false, id, None)
+        .await?;
+
+    let ben = console.account("ben").await;
+    let path = person(ben.id);
+    let save = async |bearer: &str, form: &Draft| {
+        let wanted = json!(form.wanted().unwrap());
+        console.send(bearer, M::PUT, &path, wanted).await
+    };
+    let [mut strict, mut names] = [Draft::of(&ben), Draft::of(&ben)];
+    strict.edit(Edit::Library(series, false));
+    strict.edit(Edit::Right("sync:join".into(), Some(false)));
+    let saved = save(&console.bearer, &strict).await;
+    assert_eq!(saved, (200, String::new()));
+
+    let new_name = || Edit::Name("Benjamin".into());
+    names.edit(new_name());
+    let words = "This account was changed meanwhile: libraries, rights. Look \
+                 at it again before you save";
+    assert_eq!(save(&other, &names).await, (409, words.into()));
+    let ben = console.account("ben").await;
+    assert_eq!(ben.name, "Ben Müller");
+    let mut names = Draft::of(&ben);
+    names.edit(new_name());
+    assert_eq!(save(&other, &names).await, (200, String::new()));
+    let ben = console.account("ben").await;
+    assert_eq!(ben.name, "Benjamin");
+    assert_eq!(ben.libraries, Some(vec![films]));
+    assert_eq!(ben.exceptions.len(), 1);
+
+    // Of two who save at the same moment, one is too late.
+    let [mut one, mut two] = [Draft::of(&ben), Draft::of(&ben)];
+    one.edit(Edit::Name("One".into()));
+    two.edit(Edit::Name("Two".into()));
+    let (first, second) =
+        tokio::join!(save(&console.bearer, &one), save(&other, &two));
+    let (winner, statuses) = match first.0 {
+        200 => ("One", (first.0, second.0)),
+        _ => ("Two", (second.0, first.0)),
+    };
+    assert_eq!(statuses, (200, 409), "{first:?} {second:?}");
+    assert_eq!(console.account("ben").await.name, winner);
     Ok(())
 }
 
@@ -387,6 +457,7 @@ async fn nobody_locks_themselves_or_everybody_out(pool: PgPool) -> Result<()> {
         libraries: None,
         active: true,
         exceptions: None,
+        seen: None,
     };
     let path = person(anna.id);
     let role_less = "You cannot take a role away from yourself";
@@ -464,6 +535,7 @@ async fn nobody_locks_themselves_or_everybody_out(pool: PgPool) -> Result<()> {
         libraries: None,
         active: true,
         exceptions: None,
+        seen: None,
     };
     for wanted in [
         Wanted {
@@ -501,6 +573,7 @@ async fn only_an_administrator_changes_an_administrator(
         libraries: None,
         active: true,
         exceptions: None,
+        seen: None,
     };
     let renamed = Wanted {
         name: "Boss".into(),

@@ -9,8 +9,8 @@ use ferrex_console::{
     health::{HEALTH, Health, LOOK_AGAIN},
     jobs::{JOBS, Jobs, TRY_AGAIN},
     libraries::{
-        FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, Order, Place, RESET,
-        SCAN, State, Wanted,
+        Draft, Edit, FOLDERS, How, Kind, LIBRARIES, LIBRARY, Libraries, Order,
+        Place, RESET, SCAN, State, Wanted,
     },
     people::PEOPLE,
     viewing::{HISTORY, STATISTICS},
@@ -53,6 +53,7 @@ fn wanted(name: &str, folders: &[&Path]) -> Wanted {
         watches: false,
         regular: false,
         every_minutes: 60,
+        seen: None,
     }
 }
 
@@ -204,6 +205,50 @@ async fn what_cannot_be_a_library_is_refused_in_words(
     let renamed = json!(wanted("Cinema", &[&films]));
     let (status, body) = console.send(Method::PUT, &path, renamed).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn a_form_undoes_nothing_that_somebody_else_saved_meanwhile(
+    pool: PgPool,
+) -> Result<()> {
+    let console = Console::open(&pool).await?;
+    let media = tempfile::tempdir()?;
+    let media = media.path().canonicalize()?;
+    let [films, more] = ["films", "more"].map(|name| {
+        let folder = media.join(name);
+        fs::create_dir(&folder).unwrap();
+        folder
+    });
+    let new = json!(wanted("Films", &[&films]));
+    let (status, body) = console.send(Method::POST, LIBRARIES, new).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let library = data::<Libraries>(body).all.remove(0);
+    let path = LIBRARY.replace("{id}", &library.id.to_string());
+    let save = async |form: &Draft| {
+        let wanted = json!(form.wanted().unwrap());
+        console.send(Method::PUT, &path, wanted).await
+    };
+
+    let [mut folders, mut name] = [Draft::of(&library), Draft::of(&library)];
+    folders.edit(Edit::Take(more.display().to_string()));
+    let (status, body) = save(&folders).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    name.edit(Edit::Name("Cinema".into()));
+    let (status, body) = save(&name).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let words = "This library was changed meanwhile. Look at it again before \
+                 you save";
+    assert_eq!(said(&body), words);
+
+    let library = console.libraries().await.all.remove(0);
+    assert_eq!((&*library.name, library.folders.len()), ("Films", 2));
+    let mut name = Draft::of(&library);
+    name.edit(Edit::Name("Cinema".into()));
+    let (status, body) = save(&name).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let library = data::<Libraries>(body).all.remove(0);
+    assert_eq!((&*library.name, library.folders.len()), ("Cinema", 2));
     Ok(())
 }
 
