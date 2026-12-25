@@ -235,9 +235,11 @@ inert because the app hosts the tests.
   bound to the ready account (see "Client data" below). Browse lists the
   libraries and their cache status, and its cards follow the server's catalog
   index (decoded by ferrex-client-core) joined to that cache. Home
-  (`LiveHomeFeed`), Search, Discover and ordinary progress
-  (`LiveDetailWatch`) use shared client-core decoders. The same owner
-  [journals watch actions and player observations](#durable-writes).
+  (`LiveHomeFeed`), library search, the collection builder
+  (`LiveCollectionBuilder`) and watch progress (`LiveDetailWatch`) use
+  shared client-core decoders. Collections owns the builder and its
+  progress while a draft is running. The verified session
+  [journals collection saves, watch actions and player observations](#durable-writes).
   `LiveArtwork` supplies Browse, Home and detail artwork.
   PIN, TV and connection review use the session owner. Content links wait
   for authenticated navigation restoration and use the same media and

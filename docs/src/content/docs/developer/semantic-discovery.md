@@ -1,17 +1,35 @@
 ---
-title: "Global Search and explicit Discovery"
-description: "Account-scoped grouped search, bounded semantic proposals, startup opt-in, and release acceptance checks."
+title: "Library search and the collection builder"
+description: "Find a title, build a collection from an idea, track a draft and save reviewed picks."
 ---
 
-Typing, debounce, Search, and Enter call the deterministic `POST /api/v1/search` endpoint. Results group movies and series before pagination. Episodes appear only when their own title, number, or credit matches. Server cards include navigation metadata, so first-run search works without a synchronized client library cache. Cursors bind the query, filters, account, server, content policy, and corpus revision.
+## Find a title
 
-## Using Discovery
+Open **Search** and enter a title or a person’s name. Use **Movies** or **Series** to switch between results. Look under **Series** for episodes that match by title, number or credit. You can search while a collection draft is running or needs attention. Typing in Search uses the library index and never starts a draft.
 
-Choose **Discover** for a set of suggestions. The interpretation above the results describes what Ferrex understood. Change it with a short request such as “Keep the mystery, but make it funny and under 100 minutes.” Use **What should change?** and **Preview picks** on desktop. On iOS, use **What should change?** and **Update picks**. On Android, choose **Follow up**. In couch mode, open **Refine remaining**. The next preview keeps the original request and applies the change in order. You can review the choices before saving anything.
+The client sends searches to `POST /api/v1/search`. The server groups movies and series before pagination and returns navigation metadata on each card. This lets the client open details before its library cache has synchronized. Cursors bind the query, filters, account, server, content policy and catalog revision.
 
-- **Keep** holds a title in place. An exclusion removes a title. Desktop and Android also support changing only selected titles, targeting one title or quality, and adding works from **Also considered**.
-- **Continue evaluating** uses the accepted plan and moves through the remaining catalog. Use a follow-up when the meaning should change. A new discovery starts a separate history.
-- Status follows an active run to completion. If a connection fails, use the status action to read the original request. Avoid submitting a second copy. A failed adjustment leaves the earlier review available.
+## Build a collection
+
+1. Go to **Collections** and choose **Build a collection**. Describe a theme, mood or occasion. Choosing a sample fills in the description so you can edit it before continuing.
+2. Choose **Build draft**. Ferrex considers movies and series available to your account. Watch history is off by default. You can return to Collections to check the draft. When the server reports progress, you can see the elapsed time for **Your idea**, **Library review** and **Title selection**. **Not reported** means there’s no measurement for a stage yet. Stages can overlap, so their durations may add up to more than the total.
+3. Review the picks. Remove titles to leave them out or restore them if you change your mind. To refine the draft, describe a change such as “Keep the mystery, but make it funny and under 100 minutes.” Use **Refine picks** on the player or Android phone, **Refine draft** on Android TV, or **Refine** on iOS. Each change builds on your original idea. If it fails, the previous picks stay available.
+4. Choose **Review & save**, check the included titles and enter a name. Confirm with **Create collection** on the player or **Save collection** on Android and iOS. Your new collection is private and refreshes manually.
+
+On the player and Android, **Lock** keeps a title through refinements. **Also considered** shows alternatives you can add. **Review more titles** continues the same plan when there is more of the catalog to check. The player and Android phone can also refine a selection, one title or a specific quality. Use **Pin** when saving to keep favorites on future refreshes.
+
+## Recover an interrupted draft
+
+On the player, open **Collection drafts** in the builder to revisit previous ideas. **Search history** lists library queries separately. Clearing one history leaves the other intact.
+
+On Android, open **Collections** and choose the action shown for your draft.
+
+- **Resume draft** opens the verified picks.
+- **View draft progress** follows an active build. You can leave this screen and return later.
+- **Check draft** opens recovery. Choose **Check again** to read the original request without sending a new one.
+- **Set aside** asks for confirmation, keeps a copy on this device and frees the editor for a new idea. The server may still finish the build. To return to it, open **Stored drafts** in the idea editor under the same account.
+
+If the server cannot accept new builds, Android keeps the description editable. If a collection save is unconfirmed, check its receipt before retrying that save.
 
 ## Calling the API
 
@@ -40,7 +58,7 @@ For a plain change, send `POST /api/v1/discovery/refinements` with a new operati
 
 For reviews with decisions, replace `instruction` with `scope` and `steering` using `DiscoveryRefinementRequest`. Send recorded `keep_media_ids`, `exclude_media_ids` and any ordered `reviewed_media_ids` when present. Each of up to eight changes has its own 512-byte allowance. The original text has 2,048 bytes. JSON escaping and previous changes do not consume that allowance.
 
-`GET /api/v1/discovery/proposals/{proposal_id}/considered` pages the frozen snapshot by relevance, title or year. Its cursor binds revision and sort. `POST /api/v1/discovery/proposals/{proposal_id}/considered:lookup` restores up to 48 exact evaluated identities. Browsing does not invoke a model. Saving checks proposal and evidence revisions and accepts explicit reviewed membership, including evaluated manual additions. A temporary Keep is separate from a collection Pin.
+`GET /api/v1/discovery/proposals/{proposal_id}/considered` pages the frozen snapshot by relevance, title or year. Its cursor binds revision and sort. `POST /api/v1/discovery/proposals/{proposal_id}/considered:lookup` restores up to 48 exact evaluated identities. Browsing does not invoke a model. Saving checks proposal and evidence revisions and accepts explicit reviewed membership, including evaluated manual additions. A draft lock uses the temporary keep list. A collection pin applies to the saved collection.
 
 ## How local selection works
 
