@@ -17,6 +17,7 @@ IMAGE="${1:?name the image, as in: $0 ferrex-server:unversioned}"
 RUNTIME="${RUNTIME:-docker}"
 PORT="${PORT:-3900}"
 NAME="ferrex-trial-$$"
+EXAMPLES="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d /tmp/ferrex-trial.XXXXXX)"
 trap 'gave_up $LINENO' ERR
 
@@ -29,7 +30,7 @@ gave_up() {
 	exit 1
 }
 logs() { "$RUNTIME" logs "$NAME" 2>&1 || true; }
-remove() { "$RUNTIME" rm -f "$NAME" >/dev/null 2>&1 || true; }
+remove() { "$RUNTIME" rm -f "$NAME" "$NAME-database" >/dev/null 2>&1 || true; }
 inside() { "$RUNTIME" exec "$NAME" "$@"; }
 say() { printf '\n== %s\n' "$*"; }
 ok() { printf 'ok  %s\n' "$*"; }
@@ -130,6 +131,31 @@ remove
 wait_until_well
 sleep 2
 expect "it says that nothing would be kept" "$(logs)" '*Everything is lost when the container is updated*'
+
+say "Compose, from an empty folder"
+if "$RUNTIME" compose version >/dev/null 2>&1; then
+	for example in docker-compose docker-compose.postgres; do
+		remove
+		if [[ "$example" == *postgres ]] &&
+			! "$RUNTIME" image inspect postgres:17 >/dev/null 2>&1 &&
+			! "$RUNTIME" pull postgres:17 >/dev/null 2>&1; then
+			echo "    $example skipped, there is no image of PostgreSQL"
+			continue
+		fi
+		mkdir "$WORK/$example"
+		cd "$WORK/$example"
+		sed -e "s|ghcr.io/lowband21/ferrex-server:latest|$IMAGE|" \
+			-e "s|container_name: ferrex|container_name: $NAME|" \
+			-e "s|- 3000:3000|- $PORT:3000|" "$EXAMPLES/$example.yml" >compose.yml
+		"$RUNTIME" compose up -d >/dev/null 2>&1
+		wait_until_well
+		expect "$example keeps the owner" "$(owners "$example/config")" 1000:1000
+		"$RUNTIME" compose down >/dev/null 2>&1
+		cd "$WORK"
+	done
+else
+	echo "    skipped, there is no Compose"
+fi
 
 say "Graphics"
 if [[ -e /dev/dri/renderD128 ]]; then

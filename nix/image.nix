@@ -132,6 +132,8 @@ let
         files = lib.fileset.toSource {
           root = ../.;
           fileset = lib.fileset.unions [
+            ../docker-compose.yml
+            ../docker-compose.postgres.yml
             ../scripts/qa/image-trial.sh
           ];
         };

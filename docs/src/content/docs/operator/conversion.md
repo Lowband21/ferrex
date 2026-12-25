@@ -75,13 +75,20 @@ For Intel or AMD graphics:
 docker compose -f docker-compose.yml -f docker-compose.graphics.yml up -d
 ```
 
+You can also write what that file adds into your own one, below `ports`:
+
+```yaml
+    devices:
+      - /dev/dri:/dev/dri
+```
+
 For NVIDIA graphics, install NVIDIA's driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) on the host first:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.nvidia.yml up -d
 ```
 
-A machine with both can use both files. `ferrexctl stack up` takes them from the environment: `FERREX_COMPOSE_FILES=docker-compose.graphics.yml`. Without Compose, add `--device /dev/dri` or `--gpus all` to `docker run`.
+A machine with both can use both files. Without Compose, add `--device /dev/dri` or `--gpus all` to `docker run`.
 
 The server's account joins the groups that own the devices when the container starts. This also works with `PUID` and `PGID`. Two kinds of containers need the group from you:
 
@@ -91,7 +98,7 @@ The server's account joins the groups that own the devices when the container st
 To run the tests from a shell:
 
 ```bash
-docker exec ferrex_media_server ferrex-entrypoint.sh ferrexctl hardware
+docker exec ferrex ferrexctl hardware
 ```
 
 Containers on a Mac cannot reach its graphics. [Run the server on the Mac itself](#mac) instead.
@@ -100,9 +107,7 @@ Containers on a Mac cannot reach its graphics. [Run the server on the Mac itself
 
 `/dev/dri` exists once Unraid has loaded the graphics driver. If it is missing, install the **Intel GPU TOP** or **Radeon TOP** plugin from Community Applications. For NVIDIA install the **Nvidia-Driver** plugin.
 
-With the Compose stack, copy `docker-compose.graphics.yml` or `docker-compose.nvidia.yml` next to `docker-compose.yml` and start it as described for Docker.
-
-With the container template, edit the container:
+Edit the container:
 
 - **Intel and AMD:** choose **Add another Path, Port, Variable, Label or Device**, then the type **Device** and the value `/dev/dri`.
 - **NVIDIA:** turn on the advanced view and add `--runtime=nvidia` to **Extra Parameters**. Add a variable `NVIDIA_VISIBLE_DEVICES` with the value `all`.
@@ -110,7 +115,7 @@ With the container template, edit the container:
 To run the tests from Unraid's terminal, with the name of your container:
 
 ```bash
-docker exec ferrex ferrex-entrypoint.sh ferrexctl hardware
+docker exec ferrex ferrexctl hardware
 ```
 
 ## NixOS
@@ -132,7 +137,7 @@ sudo -u ferrex ferrexctl hardware
 
 ## Linux without containers
 
-Ferrex converts films with FFmpeg 7.1 or newer. On Debian and Ubuntu, install the build that the Docker image contains. It brings its own drivers for Intel and AMD:
+Ferrex converts films with FFmpeg 7.1 or newer. On Debian and Ubuntu, install the release that the Docker image contains. It brings its own drivers for Intel and AMD:
 
 ```bash
 release=trixie # Debian 13. Debian 12 is bookworm, Ubuntu 24.04 is noble.
@@ -187,7 +192,7 @@ ferrexctl hardware --ffmpeg $folder/ffmpeg --ffprobe $folder/ffprobe
 | `This account may not open …` | Add the server's account to the group that the message names, then restart the server. |
 | `Its driver is missing or too old` | Install the driver that the message names. The packages above bring it along. |
 | `NVIDIA's video libraries are missing or too old` | Update NVIDIA's driver. In a container, check that the NVIDIA Container Toolkit is installed and that `NVIDIA_DRIVER_CAPABILITIES` contains `video`. |
-| `The server or the whole machine stopped while it was tried` | Update the graphics driver. If nothing changes, delete `hardware.json` and restart the server, which then tries the device once more. The file is in `/app/cache/transcode` in a container, and otherwise in the folder that `TRANSCODE_CACHE_DIR` names. |
+| `The server or the whole machine stopped while it was tried` | Update the graphics driver. If nothing changes, delete `hardware.json` and restart the server, which then tries the device once more. The file is in `/config/cache/transcode` in a container, and otherwise in the folder that `TRANSCODE_CACHE_DIR` names. |
 | `rests after failures` | The device failed while someone watched, so the next films go elsewhere for ten minutes. If it happens again, look for messages of the graphics driver in the kernel's log. |
 
 **Limits** on the same page turn conversion off, set how many films are converted at the same time, and set the largest picture.

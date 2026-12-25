@@ -7,6 +7,9 @@ export default defineConfig({
   site: 'https://ferrexmedia.org/',
   base: '/',
   trailingSlash: 'always',
+  redirects: {
+    '/operator/unraid/': '/install/unraid/',
+  },
   integrations: [
     starlight({
       title: 'Ferrex Docs',
@@ -55,6 +58,10 @@ export default defineConfig({
         {
           label: 'Start here',
           items: [{ autogenerate: { directory: 'start' } }],
+        },
+        {
+          label: 'Install',
+          items: [{ autogenerate: { directory: 'install' } }],
         },
         {
           label: 'Operate Ferrex',

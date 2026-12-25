@@ -10,6 +10,9 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 Ferrex combines a Rust media server, native desktop playback, Android and Android TV clients, packaging, and generated mobile contracts. This site is the canonical public documentation target at `https://ferrexmedia.org/`.
 
 <CardGrid>
+  <Card title="Install Ferrex" icon="open-book" href="/install/">
+    Start a server in one container on Unraid, TrueNAS, Synology or any machine with Docker, or on NixOS.
+  </Card>
   <Card title="Operate Ferrex" icon="setting" href="/operator/configuration/">
     Configure self-hosted deployments, understand auth/security behavior, run demo mode, and find recovery-oriented answers.
   </Card>
@@ -29,7 +32,8 @@ Ferrex combines a Rust media server, native desktop playback, Android and Androi
 | Reader goal | Go to |
 | --- | --- |
 | Set up a channel or pick up where you left off | [Watch and make channels](/start/channels/) |
-| Run Ferrex locally or self-host it | [Configuration](/operator/configuration/) |
+| Run a server at home | [Install Ferrex](/install/) |
+| Configure a server or work on Ferrex | [Configuration](/operator/configuration/) |
 | Check deployment/security assumptions | [Authentication security model](/operator/auth-security/) and [project policies](/reference/project-policies/) |
 | Understand the codebase | [Architecture](/developer/architecture/) |
 | Change desktop player crates or UI | [Player dependency boundaries](/developer/player-dependency-boundaries/) and [UI testing workflow](/developer/ui-testing-workflow/) |

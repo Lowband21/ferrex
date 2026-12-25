@@ -1,0 +1,49 @@
+# Ferrex with its database in a container of its own.
+#
+#   docker compose -f docker-compose.postgres.yml up -d
+#
+# docker-compose.yml needs no second container. This is for whoever looks
+# after databases apart. Any PostgreSQL from version 15 on works, and it needs
+# no extensions beyond those that it comes with.
+services:
+  ferrex:
+    image: ghcr.io/lowband21/ferrex-server:latest
+    container_name: ferrex
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: Etc/UTC
+      DATABASE_URL: postgresql://ferrex:ferrex@database/ferrex
+    volumes:
+      - ./config:/config
+      # Your films and series. Put the folder with them on the left.
+      - ./media:/media:ro
+    ports:
+      - 3000:3000
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+
+  database:
+    image: postgres:17
+    container_name: ferrex-database
+    environment:
+      POSTGRES_DB: ferrex
+      POSTGRES_USER: ferrex
+      # Only the containers of this file can reach the database. Choose another
+      # password here and above before you publish its port.
+      POSTGRES_PASSWORD: ferrex
+    volumes:
+      - ./database:/var/lib/postgresql/data
+    # Large questions that several processes answer together need more than
+    # the usual 64 MB.
+    shm_size: 256mb
+    healthcheck:
+      # It is not ready before it answers on the network.
+      test: pg_isready --host 127.0.0.1 --username ferrex
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+    stop_grace_period: 1m

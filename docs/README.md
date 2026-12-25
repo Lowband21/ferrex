@@ -44,7 +44,8 @@ This app intentionally contains no deployment workflow, CNAME file, GitHub Pages
 Starlight content lives in `src/content/docs/` and is grouped by reader intent:
 
 - `start/` includes a viewer guide to Channels, the documentation map and content standards.
-- `operator/` covers configuration, authentication/security, Unraid, demo mode, and common operator questions.
+- `install/` has one short guide for each system, from an empty folder to the first account.
+- `operator/` covers configuration, authentication/security, backups, demo mode, and common operator questions.
 - `developer/` covers architecture, the backend intelligence foundation, player crate boundaries, UI testing, and SQLx/database workflows.
 - `reference/mobile/` covers generated mobile contract references.
 - `reference/` also links canonical GitHub policies, crate READMEs, and legacy Markdown pointer paths.

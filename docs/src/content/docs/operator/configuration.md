@@ -10,6 +10,11 @@ sidebar:
 This guide explains how Ferrex is configured for local development and self‑hosting. It complements the quickstart in the README and the reference `.env.example`.
 
 ## Where Configuration Lives
+
+A server that you [installed](/install/) keeps its settings in its own folder, which is `/config` in a container and `/var/lib/ferrex` on NixOS. Change them in the console, or in `ferrex.toml` in that folder. See [Settings](/operator/settings/).
+
+A server for development reads a file with environment variables:
+
 - Generated environment file: `.env` in the project root (created by `just start` or `just config`).
 - Example reference: `.env.example` (kept in repo).
 - Derived assets and caches: `cache/`
@@ -24,7 +29,8 @@ These are the most commonly used variables. See `.env.example` for the authorita
 - `TMDB_API_KEY` – Required for metadata lookups.
 - `SERVER_HOST` / `SERVER_PORT` – Bind address and port (defaults: `0.0.0.0` / `3000`).
 - `FERREX_SERVER_URL` – The URL clients use to reach the server (e.g., `http://localhost:3000`).
-- `DATABASE_URL` – Postgres connection URL (host/local use) plus `DATABASE_URL_CONTAINER` for in-container commands.
+- `DATABASE_URL` – Postgres connection URL (host/local use) plus `DATABASE_URL_CONTAINER` for in-container commands. Any PostgreSQL from version 15 on works.
+- `FERREX_POSTGRES_BIN` – The folder with PostgreSQL's programs. Without `DATABASE_URL`, the server runs a database of its own with them, in its own folder. The packages and the development shells set it.
 - `RUST_LOG` – Server logging filter, e.g. `sqlx=trace,ferrex=debug`.
 - TLS options – Paths can be provided via env (if you terminate TLS at the app). If you use a reverse proxy, terminate TLS there instead.
 - Player URL – Run the player against a custom server with `FERREX_SERVER_URL=https://host:port`.
@@ -75,12 +81,13 @@ just run-player-release
 
 ## Compose Files / Overlays
 
-- `docker-compose.yml` is the default self-host stack and pulls the published server image.
-- `docker-compose.dev.yml` adds a local build of `ferrex-server` (used by `just` via `FERREX_COMPOSE_FILES`).
-- `docker-compose.perf.yml` enables the Postgres performance preset (huge pages `on`, io_uring, larger buffers). Postgres will not start with it unless the host has huge pages reserved; set `FERREX_POSTGRES_HUGE_PAGES=try` to fall back to normal pages.
+- `docker-compose.yml` is what people [install](/install/compose/): one container with everything.
+- `docker-compose.postgres.yml` is the same with the database in a container of its own.
+- `docker-compose.dev.yml` is the stack for development, which `just start` and `ferrexctl stack up` use. It builds the server from the checkout.
+- `docker-compose.perf.yml` goes on top of the development stack and enables the Postgres performance preset (huge pages `on`, io_uring, larger buffers). Postgres will not start with it unless the host has huge pages reserved; set `FERREX_POSTGRES_HUGE_PAGES=try` to fall back to normal pages.
 - `docker-compose.graphics.yml` and `docker-compose.nvidia.yml` give the server Intel, AMD or NVIDIA graphics to [convert films](/operator/conversion/) with.
 
-Unraid: see [Unraid](/operator/unraid/).
+`FERREX_COMPOSE_FILES=docker-compose.graphics.yml` adds such a file to what `ferrexctl stack up` uses.
 
 ## Nix (NixOS)
 
@@ -256,7 +263,7 @@ Ferrex includes a feature‑gated demo mode that seeds disposable libraries for 
 
 ## Postgres Performance Configuration
 
-Ferrex supports configurable Postgres performance presets for different hardware configurations:
+The database that Ferrex brings along uses an eighth of the memory, between 128 MB and 1 GB, and needs no settings. This section is about the database of the development stack. The variables for single values also count for a PostgreSQL of yours, where Ferrex only sets what one of its connections may choose for itself.
 
 ### Presets
 

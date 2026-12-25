@@ -47,41 +47,21 @@ Ferrex is for people who host their own libraries and want responsive browsing a
 
 ## Quickstart
 
-### Docker/Podman
+### Install the server
 
-- Docker + Docker Compose
-- `TMDB_API_KEY` (required for metadata; leave blank to disable)
-
-1) Create `.env` from the template and set at least `MEDIA_ROOT`:
+The server runs in one container and brings its own database. In an empty folder:
 
 ```bash
-cp .env.example .env
-${EDITOR:-nano} .env
-```
-
-Before the first start, also replace the `changeme_*` placeholders and choose an HTTPS mode. With the template values the server exits at startup:
-
-- `AUTH_PASSWORD_PEPPER` and `AUTH_TOKEN_KEY`: random values of at least 32 characters, e.g. `openssl rand -hex 32`.
-- `DATABASE_ADMIN_PASSWORD`, `DATABASE_APP_PASSWORD` and `FERREX_SETUP_TOKEN`: your own values. Postgres keeps the passwords from its first start, and Compose puts them into `postgresql://` URLs, so use URL-safe values such as hex. Compose builds the container's database URLs itself; update the `DATABASE_URL*` lines only for host-side tools.
-- HTTPS: `ENFORCE_HTTPS` defaults to true outside dev mode, and the server will not start without TLS or a trusted proxy. Uncomment `ENFORCE_HTTPS=false` for plain HTTP on a LAN, set `TRUST_PROXY_HEADERS=true` behind a TLS reverse proxy, or point `TLS_CERT_PATH`/`TLS_KEY_PATH` at certificates mounted into the container.
-
-From a source checkout, `just config` (`ferrexctl init`) can write `.env` with fresh secrets instead. It defaults to dev mode, so turn that off for a real deployment.
-
-2) Start the stack (Postgres and the Ferrex server):
-
-```bash
+curl -fLO https://raw.githubusercontent.com/Lowband21/ferrex/main/docker-compose.yml
 docker compose up -d
+docker compose logs -f ferrex
 ```
 
-Optional performance preset (huge pages + io_uring + larger Postgres buffers):
+The log shows a setup code after a few seconds, and Ctrl+C leaves it. Open `http://localhost:3000` and create your account with it. Films and series belong into the folder `media`, or you name yours in the file.
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.perf.yml up -d
-```
+There is a short guide for [Unraid](https://ferrexmedia.org/install/unraid/), [TrueNAS](https://ferrexmedia.org/install/truenas/), [Synology](https://ferrexmedia.org/install/synology/), [Docker Compose](https://ferrexmedia.org/install/compose/) and [NixOS](https://ferrexmedia.org/install/nixos/). They also say how to update, what to back up, and how to use a PostgreSQL of your own.
 
 The server converts films that a device cannot play. To let it use Intel, AMD or NVIDIA graphics, see [Converting films](https://ferrexmedia.org/operator/conversion/).
-
-Unraid note: see the [Unraid deployment notes](https://ferrexmedia.org/operator/unraid/) for recommended paths and `PUID`/`PGID` support.
 
 ### Development (build from source)
 
@@ -89,7 +69,7 @@ Run `just test-playback` for fast session and input tests without a GPU or nativ
 
 For Linux development, `nix develop` and `nix develop .#ferrex-player` provide the same shell. Use `nix develop .#server` for server and core work. Without Nix, see the [CI package list](.github/workflows/ci.yml) for Rust validation dependencies.
 
-Start the server stack with `just` or `ferrexctl`.
+In either shell, `cargo run -p ferrex-server` brings its own database and needs nothing else. To run the server and a PostgreSQL in containers instead, use `just` or `ferrexctl`.
 
 ```bash
 just start

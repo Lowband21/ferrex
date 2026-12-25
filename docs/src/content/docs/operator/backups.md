@@ -40,6 +40,8 @@ A backup from an older version goes through all updates since. One from a newer 
 
 When Ferrex starts with a new, empty database and finds backups, it restores the latest one by itself. Settings, libraries and accounts also lie in files of their own, which are newer, so those files win.
 
+The database of a container is in `/config/postgres`. If a broken disk damaged it, stop the container, rename that folder, and start the container again: Ferrex makes a new database and restores the backup.
+
 To begin with an empty server on purpose, [start from nothing](#start-from-nothing) instead of deleting the database.
 
 ## Start from nothing
@@ -57,8 +59,8 @@ To get everything back, restore the backup from step 1. If nobody should be able
 
 ## Move to another machine
 
-1. Copy the server's own folder to the new machine: `/config` for a container, `/var/lib/ferrex` on NixOS. Or download a single backup in the console and put it into the `backups` folder there.
-2. Start Ferrex with an empty database.
+1. Copy the server's own folder to the new machine: `/config` for a container, `/var/lib/ferrex` on NixOS. Leave out `postgres` in it, which is the database of a container at work. Or download a single backup in the console and put it into the `backups` folder there.
+2. Start Ferrex with an empty database. It restores the backup by itself.
 3. If your media lies in another place there, change the folders of your libraries.
 
 The server keeps its identity, so paired devices find it again once they can reach it.
