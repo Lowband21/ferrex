@@ -8,17 +8,17 @@ pub struct Column {
     pub name: &'static str,
     /// Its width, as in a CSS grid.
     pub width: &'static str,
+    /// Its width in a narrow table. Without one it is not there.
+    pub narrow: Option<&'static str>,
     pub right: bool,
-    /// Whether it goes when there is little room.
-    pub leaves: bool,
 }
 
 pub const fn column(name: &'static str, width: &'static str) -> Column {
     Column {
         name,
         width,
+        narrow: Some(width),
         right: false,
-        leaves: false,
     }
 }
 
@@ -30,12 +30,30 @@ impl Column {
         }
     }
 
-    pub const fn leaves(self) -> Self {
+    /// Has another width in a narrow table.
+    pub const fn or(self, narrow: &'static str) -> Self {
         Self {
-            leaves: true,
+            narrow: Some(narrow),
             ..self
         }
     }
+
+    /// Leaves a narrow table, with all cells that have the class `leaves`.
+    pub const fn leaves(self) -> Self {
+        Self {
+            narrow: None,
+            ..self
+        }
+    }
+}
+
+/// The widths of columns, under the name by which the style sheet knows them.
+fn widths(
+    name: &'static str,
+    columns: impl Iterator<Item = &'static str>,
+) -> Attribute {
+    let widths = columns.collect::<Vec<_>>().join(" ");
+    Attribute::new(name, widths, Some("style"), false)
 }
 
 /// How many rows are drawn above and below what can be seen.
@@ -53,8 +71,10 @@ pub fn Table(
 ) -> Element {
     // The first row that can be seen, and how many fit.
     let mut view = use_signal(|| (0_usize, 40_usize));
-    let widths = columns.iter().map(|column| column.width);
-    let widths = widths.collect::<Vec<_>>().join(" ");
+    let widths = vec![
+        widths("--columns", columns.iter().map(|column| column.width)),
+        widths("--few-columns", columns.iter().flat_map(|one| one.narrow)),
+    ];
     let (top, fit) = view();
     let first = top.saturating_sub(SPARE).min(count);
     let last = (top + fit + SPARE).min(count);
@@ -74,13 +94,13 @@ pub fn Table(
                     view.set(now);
                 }
             },
+            ..widths,
             div { class: "row head", role: "row",
-                grid_template_columns: "{widths}",
                 for column in columns.iter() {
                     span {
                         role: "columnheader",
                         class: if column.right { "right" },
-                        class: if column.leaves { "leaves" },
+                        class: if column.narrow.is_none() { "leaves" },
                         "{column.name}"
                     }
                 }
@@ -96,7 +116,6 @@ pub fn Table(
                     "aria-rowindex": "{row + 1}",
                     tabindex: if onchoose.is_some() { "0" },
                     height: "{height}px",
-                    grid_template_columns: "{widths}",
                     onclick: move |_| {
                         if let Some(choose) = onchoose { choose.call(row); }
                     },

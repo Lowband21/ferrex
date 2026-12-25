@@ -575,6 +575,15 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .ribbon i.early[data-words]:hover::after { left: 0; transform: none; }
 .ribbon i.late[data-words]:hover::after { left: auto; right: 0; transform: none; }
 .ribbons .axis { margin-left: 96px; }
+/* A narrow tile leaves out what a click on it tells as well. */
+@container tile (max-width: 399px) {
+  .line { grid-template-columns: 2fr 3fr; }
+  .line > :nth-child(2), .line .how > .dim:has(+ :not(:empty)) { display: none; }
+}
+@container tile (max-width: 299px) {
+  .lane { grid-template-columns: 1fr auto; }
+  .lane .trace { display: none; }
+}
 
 /* Libraries */
 
@@ -584,7 +593,7 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .shelf:hover { background: var(--hover); }
 .shelf.selected { background: var(--selected); box-shadow: inset 3px 0 var(--live); }
 .shelf > .sign { width: 26px; height: 26px; color: var(--dim); }
-.shelf .words { flex: 1; min-width: 0; display: grid; justify-items: start; font-size: 13px; }
+.shelf .words { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; font-size: 13px; }
 .shelf .words > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; line-height: 24px; font-weight: 600; }
 .shelf .status { max-width: 100%; display: flex; align-items: center; gap: 12px; }
 .shelf .status.warn { gap: 8px; }
@@ -640,13 +649,21 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
 .still p { font-size: 13px; color: var(--soft); }
 .still + .facts { padding-top: 4px; }
 
-.table { flex: 1; min-height: 0; overflow: auto; font-size: 13px; }
-.table .row { display: grid; align-items: center; gap: 0 16px; padding: 0 var(--edge); border-bottom: 1px solid var(--seam); }
+.table { flex: 1; min-height: 0; overflow: auto; font-size: 13px; container: table / inline-size; }
+.table .row { display: grid; grid-template-columns: var(--columns); align-items: center; gap: 0 16px; padding: 0 var(--edge); border-bottom: 1px solid var(--seam); }
 .table .row > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table .head { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--track); color: var(--dim); }
 .table .leads { cursor: pointer; }
 .table .leads:hover { background: var(--hover); }
 .table .selected { background: var(--selected); box-shadow: inset 3px 0 var(--live); }
+/* Some columns leave a narrow table, and the others take their room. */
+@container table (max-width: 687px) {
+  .table .row { grid-template-columns: var(--few-columns); }
+  .table .leaves { display: none; }
+  /* The word for it has left, so the time tells how bad it was. */
+  .table .row > :first-child:has(+ .bad) { color: var(--danger); }
+  .table .row > :first-child:has(+ .warn) { color: var(--attention); }
+}
 
 .charts { padding: 0 var(--edge) 32px; display: grid; gap: 12px; }
 .charts h2 { margin-top: 16px; }
@@ -726,7 +743,6 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .rail { width: 56px !important; }
   .rail button { height: 44px; }
   .cell.server .dim, kbd, .cell.person span { display: none; }
-  .leaves { display: none; }
   .number:nth-of-type(n+4) { display: none; }
 }
 
@@ -764,6 +780,9 @@ pre { font: 12px/19px ui-monospace, "JetBrains Mono", monospace; padding: 10px 1
   .setting .control { padding: 0 0 8px; }
   .setting .origin { grid-column: 1; margin: 0; }
   .statement { padding: 16px var(--edge) 12px; flex-wrap: wrap; }
+  .statement .words { flex-basis: 200px; }
+  .tabs { overflow-x: auto; }
+  .tabs button { flex: none; }
   .entry .due { display: none; }
   .changes > div { flex-basis: 100%; }
   .changes .action { flex: 1; height: 44px; border-width: 1px 0 0; }

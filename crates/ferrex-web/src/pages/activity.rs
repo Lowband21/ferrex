@@ -106,12 +106,12 @@ fn explained(bench: Bench, one: &Watching) -> Element {
 }
 
 const HISTORY: [Column; 6] = [
-    column("Watched", "minmax(160px, 3fr)"),
-    column("Who", "minmax(80px, 1fr)"),
-    column("On", "minmax(100px, 1fr)").leaves(),
-    column("Sent as", "130px").leaves(),
-    column("For", "84px").right(),
-    column("When", "150px").right(),
+    column("Watched", "minmax(120px, 3fr)").or("minmax(0, 2fr)"),
+    column("Who", "minmax(60px, 1fr)").or("minmax(0, 1fr)"),
+    column("On", "minmax(80px, 1fr)").leaves(),
+    column("Sent as", "118px").leaves(),
+    column("For", "76px").right().leaves(),
+    column("When", "116px").right(),
 ];
 
 fn history(bench: Bench) -> Element {
@@ -178,7 +178,7 @@ fn cells(bench: Bench, row: usize) -> Element {
             class: if one.converted { "live leaves" } else { "dim leaves" },
             "{one.plays}"
         }
-        span { class: "soft right", "{length(one.seconds)}" }
+        span { class: "soft right leaves", "{length(one.seconds)}" }
         span { class: "dim right", "{at}" }
     }
 }

@@ -583,14 +583,17 @@ impl Field {
     }
 }
 
-/// A line to copy, with a button that does it.
+/// A line to copy, with a button that does it. A long name goes on in the next
+/// line behind one of its dots.
 pub fn code(bench: Bench, title: &str, text: String) -> Element {
     let copy = action("Copy").quiet().sign("copy");
     let copy = copy.on_press(Message::Copy(text.clone()));
     rsx! {
         div { class: "code",
             div { h3 { "{title}" } {copy.view(bench)} }
-            pre { "{text}" }
+            pre {
+                for part in text.split_inclusive('.') { "{part}" wbr {} }
+            }
         }
     }
 }
