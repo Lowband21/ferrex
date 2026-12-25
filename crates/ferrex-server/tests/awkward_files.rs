@@ -526,6 +526,13 @@ async fn every_doubtful_file_waits_for_somebody_and_no_clear_one(
     desk.rest().await?;
     let nothing: [String; 0] = [];
     assert_eq!(desk.surprises(&[]).await?, nothing);
+    // Whatever is wrong with a file, the server has not failed.
+    let failed: Vec<(String, String)> = sqlx::query_as(
+        "SELECT path, code FROM media_problems WHERE kind = 'internal' AND resolved_at IS NULL",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(failed.is_empty(), "{failed:?}");
 
     // A closer look prepares everything for people, but decides nothing.
     let state = &desk.console.state;

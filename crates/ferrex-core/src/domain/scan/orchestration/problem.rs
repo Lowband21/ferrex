@@ -470,6 +470,7 @@ impl ProblemCode {
             }
             _ if is_sidecar_error(&lower) => Self::SidecarInvalid,
             _ if has(&["permission denied"]) => Self::FileNotPermitted,
+            _ if has(&["zero-length"]) => Self::FileEmpty,
             _ if has(&["unavailable", "connection", "sending request"]) => {
                 Self::ProviderUnavailable
             }
@@ -618,6 +619,7 @@ impl MediaProblemLog for NoopMediaProblemLog {
 mod tests {
     use super::*;
     use crate::infra::media::providers::ProviderError;
+    use ferrex_model::{MediaFile, MediaID, VideoMediaType};
 
     #[test]
     fn every_code_stands_for_one_reason_and_tells_people_something() {
@@ -645,6 +647,11 @@ mod tests {
             "internal server error with code 404: not there".into(),
         );
         let unusable = ProviderError::ParseError("missing field".into());
+        // The same goes for what refuses an empty file.
+        let nothing = tempfile::NamedTempFile::new().unwrap();
+        let film = MediaID::new(VideoMediaType::Movie);
+        let refused =
+            MediaFile::new(film, nothing.path().into(), LibraryId::new());
         let cases = [
             (MetadataEnrich, false, "media_match_not_found".into(), Code::MatchNotFound),
             (SeriesResolve, false, "media_match_ambiguous".into(), Code::MatchAmbiguous),
@@ -696,6 +703,7 @@ mod tests {
                 "Permission denied (os error 13)".into(),
                 Code::FileNotPermitted,
             ),
+            (MetadataEnrich, false, refused.unwrap_err().to_string(), Code::FileEmpty),
             (
                 FolderScan,
                 false,
