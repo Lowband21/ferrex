@@ -338,6 +338,7 @@ pub fn jobs() -> Jobs {
             count: 14,
             at: "2026-12-25T17:12:00Z".into(),
             about: vec!["/mnt/media/films/The Fall/The.Fall.1080p.mkv".into()],
+            why: "Several titles fit the name equally well".into(),
         }],
         regular: vec![Regular {
             task: "backup".into(),

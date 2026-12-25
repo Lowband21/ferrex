@@ -99,192 +99,233 @@ impl ProblemCode {
         Self::InternalError,
     ];
 
-    fn facts(self) -> (&'static str, MediaProblemKind, &'static str) {
+    /// Its name, its kind, what happened in a few words, and the same with
+    /// what to do next.
+    fn facts(
+        self,
+    ) -> (&'static str, MediaProblemKind, &'static str, &'static str) {
         use MediaProblemKind::*;
         match self {
             Self::FileUnreadable => (
                 "file_unreadable",
                 Unreadable,
+                "The file cannot be read",
                 "The server could not read this file. Check the disk it is on, then scan again.",
             ),
             Self::FileNotPermitted => (
                 "file_permission_denied",
                 Unreadable,
+                "The server may not read the file",
                 "The server may not read this file. Give it read access, then scan again.",
             ),
             Self::FileEmpty => (
                 "file_empty",
                 Unreadable,
+                "The file is empty",
                 "This file is empty. Copy it again, then scan again.",
             ),
             Self::MediaUnreadable => (
                 "media_unreadable",
                 Unreadable,
+                "The file is damaged or not complete",
                 "This file could not be read as a video. It may be damaged, or its copy was not finished. Check the file, then scan again.",
             ),
             Self::MatchNotFound => (
                 "media_match_not_found",
                 Unmatched,
+                "No title fits the name",
                 "Nothing in the catalog fits this title and year. Correct the name or add a provider ID to it, then scan again.",
             ),
             Self::ProviderIdNotFound => (
                 "provider_id_not_found",
                 Unmatched,
+                "The number given for it does not exist",
                 "The provider ID given for this does not exist. Correct the ID, then scan again.",
             ),
             Self::TitleMissing => (
                 "title_missing",
                 Unmatched,
+                "The name has no title",
                 "The folder name has no title to search for. Rename the folder or add a provider ID to it, then scan again.",
             ),
             Self::SeriesUnresolved => (
                 "series_unresolved",
                 Unmatched,
+                "The series is not known yet",
                 "The series of this episode is not identified yet. Solve the problem of the series folder first, then scan again.",
             ),
             Self::SeasonNotFound => (
                 "season_not_found",
                 Unmatched,
+                "The series has no such season",
                 "The catalog has no such season for this series. Check the season number, then scan again.",
             ),
             Self::EpisodeNotFound => (
                 "episode_not_found",
                 Unmatched,
+                "The season has no such episode",
                 "The catalog has no such episode in this season. Check the episode number, then scan again.",
             ),
             Self::EpisodeAddressMissing => (
                 "episode_address_missing",
                 Unmatched,
+                "The name has no episode number",
                 "The file name does not say which episode this is. Use a name with a number such as S01E02, then scan again.",
             ),
             Self::EpisodeAddressNotFound => (
                 "episode_address_not_found",
                 Unmatched,
+                "No episode has this number or date",
                 "The catalog has no episode with this number or date in the chosen order. Check the name of the file, then scan again.",
             ),
             Self::EpisodeInOtherSeason => (
                 "episode_in_other_season",
                 Unmatched,
+                "The folder is for another season",
                 "The file name gives another season than its folder. Move or rename the file, then scan again.",
             ),
             Self::EpisodeRangeInvalid => (
                 "invalid_episode_range",
                 Unmatched,
+                "The episode numbers make no sense",
                 "The range of episodes in the file name is reversed or too long. Correct the name, then scan again.",
             ),
             Self::AbsoluteOrderRequired => (
                 "episode_absolute_order_required",
                 Unmatched,
+                "The name counts across all seasons",
                 "The file name counts episodes across seasons. Choose an absolute episode order for this series, then scan again.",
             ),
             Self::LocalEpisodeAddress => (
                 "local_episode_requires_special_address",
                 Unmatched,
+                "An episode of your own needs a number from 1000",
                 "An episode of your own needs a number in season 0 from 1000 to 32767. Rename the file, then scan again.",
             ),
             Self::MatchAmbiguous => (
                 "media_match_ambiguous",
                 Ambiguous,
+                "Several titles fit the name equally well",
                 "Several titles in the catalog fit this name. Add the year or a provider ID to the name, then scan again.",
             ),
             Self::IdentityConflict => (
                 "media_identity_conflict",
                 Ambiguous,
+                "The numbers given for it disagree",
                 "The provider IDs given for this belong to different titles. Keep only the right one, then scan again.",
             ),
             Self::EpisodeAddressAmbiguous => (
                 "episode_address_ambiguous",
                 Ambiguous,
+                "Several episodes fit the name",
                 "Several episodes fit this number or date. Add a hint that names the episode, then scan again.",
             ),
             Self::EpisodeIdentityConflict => (
                 "episode_identity_conflict",
                 Ambiguous,
+                "It is not clear which episode this is",
                 "The name, the sidecar file and the catalog disagree about which episode this is. Correct the one that is wrong, then scan again.",
             ),
             Self::ProviderKeyRefused => (
                 "provider_key_refused",
                 Metadata,
+                "The provider does not accept the key",
                 "The metadata provider refused the key of this server. Check the key in the server settings, then scan again.",
             ),
             Self::ProviderRateLimited => (
                 "provider_rate_limited",
                 Metadata,
+                "The provider had too much to do",
                 "The metadata provider asked the server to wait, several times in a row. Scan again later.",
             ),
             Self::ProviderUnavailable => (
                 "provider_unavailable",
                 Metadata,
+                "The provider could not be reached",
                 "The metadata provider could not be reached. Check the connection of the server, then scan again.",
             ),
             Self::ProviderFailed => (
                 "provider_error",
                 Metadata,
+                "The answer of the provider makes no sense",
                 "The metadata provider gave an answer that the server could not use. Scan again later.",
             ),
             Self::EpisodeOrderNotConfigured => (
                 "episode_order_not_configured",
                 Metadata,
+                "The order of the episodes needs a key",
                 "The episode order chosen for this series needs a provider key. Add the key in the server settings, then scan again.",
             ),
             Self::SidecarInvalid => (
                 "sidecar_invalid",
                 Metadata,
+                "A file beside it is not valid",
                 "An NFO, .plexmatch or hint file for this is not valid. Correct or remove it, then scan again.",
             ),
             Self::TranscriptFailed => (
                 "transcript_failed",
                 Metadata,
+                "The subtitles cannot be read",
                 "The subtitles in this file could not be read, so a search does not find what is said in it.",
             ),
             Self::ArtworkNotFound => (
                 "artwork_not_found",
                 Artwork,
+                "The artwork does not exist any more",
                 "The provider no longer has the artwork for this. Choose another picture.",
             ),
             Self::ArtworkUnavailable => (
                 "artwork_unavailable",
                 Artwork,
+                "The artwork could not be stored",
                 "The artwork for this could not be downloaded or stored. Check the connection and the disk space of the server.",
             ),
             Self::FolderUnreadable => (
                 "folder_unreadable",
                 Folder,
+                "The folder cannot be read",
                 "The server could not read this folder. Check that the disk or share is connected, then scan again.",
             ),
             Self::FolderNotPermitted => (
                 "folder_permission_denied",
                 Folder,
+                "The server may not read the folder",
                 "The server may not read this folder. Give it read access, then scan again.",
             ),
             Self::FolderNotScannable => (
                 "folder_not_scannable",
                 Folder,
+                "The folder is in the wrong place",
                 "The scanner does not look at folders in this place. Move it to where films or seasons belong, then scan again.",
             ),
             Self::FolderWithoutVideo => (
                 "unsupported_media_layout",
                 Folder,
+                "The folder has no video that fits",
                 "This folder has no video that the library can use. Films belong directly in their folder, episodes in season folders.",
             ),
             Self::EpisodeInMovieLibrary => (
                 "scan_episode_in_movie_library",
                 Folder,
+                "This is an episode among films",
                 "This file is named like an episode, but it is in a film library. Move it to a series library or rename it.",
             ),
             Self::TimedOut => (
                 "timed_out",
                 Internal,
+                "It took too long",
                 "The server needed too long for this, several times in a row. Scan again when it has less to do.",
             ),
             Self::Interrupted => (
                 "interrupted",
                 Internal,
+                "The server stopped meanwhile",
                 "The server stopped several times while it worked on this. Scan again.",
             ),
             Self::InternalError => (
                 "internal_error",
                 Internal,
+                "The server failed",
                 "The server failed to finish this. Its log has the details. Scan again, and report it if it stays.",
             ),
         }
@@ -298,9 +339,14 @@ impl ProblemCode {
         self.facts().1
     }
 
+    /// What happened, in a sentence without a full stop.
+    pub fn brief(self) -> &'static str {
+        self.facts().2
+    }
+
     /// What happened and what to do next.
     pub fn message(self) -> &'static str {
-        self.facts().2
+        self.facts().3
     }
 
     pub fn parse(code: &str) -> Option<Self> {
@@ -568,6 +614,8 @@ mod tests {
             assert!(codes.insert(code.as_str()), "{code:?} is not unique");
             assert_eq!(ProblemCode::parse(code.as_str()), Some(code));
             assert!(code.message().ends_with('.'), "{code:?}");
+            let brief = code.brief();
+            assert!(!brief.ends_with('.') && brief.len() < 50, "{code:?}");
         }
     }
 

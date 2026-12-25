@@ -62,6 +62,9 @@ pub struct Failure {
     pub at: String,
     /// What was being worked on, a few of them.
     pub about: Vec<String>,
+    /// Why, in a sentence without a full stop.
+    #[serde(default)]
+    pub why: String,
 }
 
 /// A group of failed work.
@@ -142,7 +145,11 @@ impl Work {
 impl Failure {
     /// Why it failed.
     pub fn words(&self) -> &str {
-        reason(&self.which.reason)
+        if self.why.is_empty() {
+            &self.which.reason
+        } else {
+            &self.why
+        }
     }
 
     /// What there is to know about it.
@@ -188,17 +195,6 @@ impl Regular {
     pub fn due(&self, clock: &Clock) -> Option<String> {
         let next = self.next_at.as_ref()?;
         Some(format!("Due {}", clock.say_next(next)))
-    }
-}
-
-/// A sentence for a reason that the server knows by a code.
-pub fn reason(code: &str) -> &str {
-    match code {
-        "media_match_ambiguous" => "Several titles fit the name equally well",
-        "media_match_not_found" => "No title fits the name",
-        "media_identity_conflict" => "Its ids belong to different titles",
-        "episode_address_not_found" => "The name has no episode number",
-        other => other,
     }
 }
 

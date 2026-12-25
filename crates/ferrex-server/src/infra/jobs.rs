@@ -3,10 +3,10 @@
 use crate::infra::{app_state::AppState, log::hide};
 use anyhow::Context;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ferrex_console::jobs::{Failure, Jobs, Which, Work, reason};
+use ferrex_console::jobs::{Failure, Jobs, Which, Work};
 use ferrex_core::{
     domain::{
-        scan::orchestration::job::JobKind,
+        scan::orchestration::{job::JobKind, problem::ProblemCode},
         server_changes::{Author, Change, Target},
     },
     types::LibraryId,
@@ -128,6 +128,7 @@ async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
     let rows = sqlx::query!(
         r#"SELECT j.kind, j.library_id, l.name AS library,
                   COALESCE(j.last_error, '') AS "reason!",
+                  l.library_type = 'tvshows' AS "is_series!",
                   count(*) AS "count!", max(j.updated_at) AS "at!",
                   (array_agg(j.dedupe_key ORDER BY j.updated_at DESC))[1:5]
                       AS "about!"
@@ -135,7 +136,7 @@ async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
            JOIN libraries l ON l.id = j.library_id
            WHERE j.state IN ('failed', 'dead_letter')
              AND ferrex.content_account_can_read_library($2, l.id)
-           GROUP BY 1, 2, 3, 4
+           GROUP BY 1, 2, 3, 4, 5
            ORDER BY max(j.updated_at) DESC
            LIMIT $1"#,
         FAILURES,
@@ -151,6 +152,7 @@ async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
             count: u64::try_from(row.count).unwrap_or(0),
             at: said(row.at),
             about: row.about.iter().map(|key| about(key)).collect(),
+            why: why(row.kind, row.is_series, &row.reason),
             which: Which {
                 kind: name.into(),
                 library: row.library_id.to_string(),
@@ -159,6 +161,18 @@ async fn failed(pool: &PgPool, reader: Uuid) -> anyhow::Result<Vec<Failure>> {
         }
     });
     Ok(failures.collect())
+}
+
+/// What happened, in the words that scans have for files. Nobody has put
+/// other errors into words, so they stay as they are.
+fn why(kind: i16, about_episode: bool, error: &str) -> String {
+    let Ok(kind) = JobKind::from_i16(kind) else {
+        return error.to_owned();
+    };
+    match ProblemCode::of_failed_job(kind, about_episode, Some(error)) {
+        ProblemCode::InternalError if !error.is_empty() => error.to_owned(),
+        code => code.brief().to_owned(),
+    }
 }
 
 /// What to do with work that failed.
@@ -254,8 +268,10 @@ pub async fn deal_with(
 
 /// A line for the log about a group of failed work.
 pub fn say(which: &Which) -> String {
-    let title = kind(&which.kind).map_or("Other work", |kind| title(kind).1);
-    format!("{title}: {}", reason(&which.reason))
+    let Some(kind) = kind(&which.kind) else {
+        return format!("Other work: {}", which.reason);
+    };
+    format!("{}: {}", title(kind).1, why(kind, false, &which.reason))
 }
 
 #[cfg(test)]
@@ -268,6 +284,26 @@ mod tests {
         let path = "/media/Films/Alien: Covenant (2017)/film.mkv";
         assert_eq!(about(&format!("metadata:{library}:{path}")), path);
         assert_eq!(about("odd"), "odd");
+    }
+
+    #[test]
+    fn a_failure_is_put_into_words_where_there_are_any() {
+        let words = |kind, error| why(kind as i16, false, error);
+        for (kind, error, said) in [
+            (
+                JobKind::MetadataEnrich,
+                "media_match_ambiguous",
+                "Several titles fit the name equally well",
+            ),
+            (
+                JobKind::ImageFetch,
+                "TMDB request failed with status 404 Not Found",
+                "The artwork does not exist any more",
+            ),
+            (JobKind::IndexUpsert, "row 7 is odd", "row 7 is odd"),
+        ] {
+            assert_eq!(words(kind, error), said, "{error}");
+        }
     }
 
     #[test]
