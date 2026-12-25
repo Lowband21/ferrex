@@ -1,6 +1,6 @@
 //! Opt-in release acceptance against 30,000 works and 90,000 episodes.
 //! Uses the real account corpus, matching, grouping, and card hydration paths.
-//! Run through `ferrex-dev check` with `--profile release-server` to measure
+//! Run with `cargo test --profile release-server` to measure
 //! shipping latency rather than unoptimized test-code overhead.
 use ferrex_core::{
     api::types::search::GlobalSearchRequest,

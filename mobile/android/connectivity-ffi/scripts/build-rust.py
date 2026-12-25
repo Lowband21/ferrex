@@ -5,7 +5,7 @@ Modes:
   android  cargo-ndk cdylibs per ABI (--abis) into <out>/jniLibs/<abi>/ (16 KB aligned)
   host     unstripped host cdylib into <out>/hostLib/ and uniffi Kotlin into <out>/uniffi/kotlin/
 
-Run through ferrex-dev check or the automatic release builder.
+Gradle runs this in builds with -Pferrex.rustBuild=direct.
 """
 import argparse
 import os

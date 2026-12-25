@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Ferrex's Windows test VM: build its image's stages, and run the player in it from a check.
 
-    legion-queue check --shell windows-vm --timeout 3600 -- scripts/qa/windows-vm run [SCENE...]
-    legion-queue log check-ID --tail 2000 --by HARNESS/MODEL | scripts/qa/windows-vm unpack DIR
+    nix develop .#windows-vm -c scripts/qa/windows-vm run [SCENE...] | tee LOG
+    scripts/qa/windows-vm unpack DIR < LOG
     scripts/qa/windows-vm scenes
 
 A run restores a GPU-less Windows 11 VM from the image's saved state (nix/windows/image) in a few
@@ -13,9 +13,8 @@ shows, and it can send mouse and keyboard input. Direct3D renders through WARP, 
 rasterizer; Vulkan, when a scene asks for it, through Mesa's lavapipe. The VM has no network, uses
 4 GiB and 4 vCPUs while the run lasts, and is thrown away at the end.
 
-It needs KVM: /dev/kvm in the check's sandbox, which the installed policy's [build.devices]
-grants only to the windows-vm shell (`legion-queue devices-policy`). Screenshots come back in the check's log as Legion's phone emulator returns
-them: `SHOT NAME.EXT`, base64 lines of 288 characters, `END-SHOT`.
+It needs KVM: a sandbox has to let it use /dev/kvm. Screenshots come back in the output:
+`SHOT NAME.EXT`, base64 lines of 288 characters, `END-SHOT`.
 """
 from __future__ import annotations
 
@@ -49,7 +48,7 @@ from vm import (  # noqa: E402  the machine, shared with the image's stages
 JOB_LABEL = "FERREXJOB"
 RUST_TARGET = "x86_64-pc-windows-gnullvm"
 
-# What the check's log can carry (Legion keeps 2000 lines of at most 300 characters).
+# What a check's log can carry: 2000 lines of at most 300 characters.
 SHOT_LINE = 288
 SHOT_LINES = 1850
 SHOT_BYTES = 150_000
@@ -75,8 +74,8 @@ def one_at_a_time(wait_seconds=1200):
 
 def require_kvm():
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        raise Failure("no /dev/kvm in this sandbox: run in the windows-vm shell (legion-queue check "
-                      "--shell windows-vm), which the installed policy grants KVM (legion-queue devices-policy)")
+        raise Failure("no access to /dev/kvm: the test VM needs KVM. In a sandbox, run in the windows-vm "
+                      "shell and let that shell use the device")
 
 
 # --- Scenes -----------------------------------------------------------------------------------
@@ -943,7 +942,7 @@ def run(args):
     for name in sorted(files):
         tail = files[name].splitlines()[-args.tail:]
         print(f"--- {name}, last {len(tail)} lines", flush=True)
-        # Legion keeps lines of at most 300 characters: wrap longer ones rather than cut them.
+        # A log keeps lines of at most 300 characters: wrap longer ones rather than cut them.
         print("\n".join(line[start:start + 290] for line in tail for start in range(0, max(1, len(line)), 290)),
               flush=True)
     failed = {}

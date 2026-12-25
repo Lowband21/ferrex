@@ -1,5 +1,5 @@
 """Tests for the parts of windows_vm.py that run without a VM:
-    legion-queue check --shell windows-vm -- python3 -m unittest scripts/qa/test_windows_vm.py
+    nix develop .#windows-vm -c python3 -m unittest scripts/qa/test_windows_vm.py
 """
 import contextlib
 import io

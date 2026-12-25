@@ -16,10 +16,10 @@ val hostLib = generated.map { it.dir("hostLib") }
 val kotlinBindings = generated.map { it.dir("uniffi/kotlin") }
 val jniLibs = generated.map { it.dir("jniLibs") }
 
-// ferrex-dev check and the automatic release builder pass this explicit mode.
+// Every build passes this mode explicitly; see mobile/android/README.md.
 val rustBuild = providers.gradleProperty("ferrex.rustBuild")
 fun rustCommand(mode: String): List<String> {
-    require(rustBuild.orNull == "direct") { "Run Android builds through ferrex-dev check (-Pferrex.rustBuild=direct)." }
+    require(rustBuild.orNull == "direct") { "Pass -Pferrex.rustBuild=direct to Android builds." }
     return listOf("python3", layout.projectDirectory.file("scripts/build-rust.py").asFile.absolutePath,
         mode, "--out", generated.get().asFile.absolutePath, "--abis", abis.joinToString(","))
 }
