@@ -7,10 +7,17 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink.AudioTrackBufferSizeProvider
 
-/** Media3's way to the speakers, with buffers of [SoundBuffers]. */
+/**
+ * Media3's way to the speakers, with buffers of [SoundBuffers].
+ *
+ * [platformSpeed] lets Android change the speed of what is already on its way. It only does so where it mixes the sound.
+ * A TV or receiver can get surround sound as it is. Android then takes a new speed, says that the sound runs that fast,
+ * and leaves it as it was. The picture runs ahead and is set back, all through a film that is kept in step with others.
+ * So a TV gets its speed from Media3, which reaches the speakers after what is on its way.
+ */
 internal fun soundOutput(context: Context, floats: Boolean, platformSpeed: Boolean): AudioSink = DefaultAudioSink.Builder(context)
     .setEnableFloatOutput(floats)
-    .setEnableAudioTrackPlaybackParams(platformSpeed)
+    .setEnableAudioTrackPlaybackParams(platformSpeed && AndroidAudioOutput(context).mixesSurround())
     .setAudioTrackBufferSizeProvider(SoundBuffers)
     .build()
 

@@ -42,7 +42,7 @@ internal class FerrexRenderersFactory(context: Context) : DefaultRenderersFactor
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
         setEnableDecoderFallback(true)
         // Continuous ordinary rate changes must affect queued AudioTrack audio,
-        // rather than wait for a software time-stretch processor to drain.
+        // rather than wait for a software time-stretch processor to drain. On a TV they have to, see [soundOutput].
         // Native position observations still establish completion/alignment.
         setEnableAudioTrackPlaybackParams(true)
         check(FfmpegLibrary.isAvailable()) { "The packaged FFmpeg audio decoder could not be loaded" }

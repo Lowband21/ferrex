@@ -1,9 +1,11 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.ferrex.android.core.playback
 
+import android.content.pm.PackageManager
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import org.junit.Assert.*
@@ -11,7 +13,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioTrack
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -45,6 +49,33 @@ class SoundOutputTest {
         for (channels in listOf(2, 6, 8)) assertEquals(36_000 * channels * 2, pcm(channels, leastBytes = 4_096 * channels * 2))
         // Bluetooth has a large minimum of its own, and Android wants it once for each time the usual speed.
         assertEquals(2 * 24_000 * 4, pcm(channels = 2, leastBytes = 24_000 * 4))
+    }
+
+    /** A TV took surround sound at 1.03 times the speed 848 times in a row, and never played it faster. */
+    @Test fun aTvDoesNotLeaveTheSpeedToAndroid() {
+        fun framesOfASecondAtTwiceTheSpeed(): Int {
+            var bytes = 0
+            val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, data, _ -> bytes += data.size }
+            ShadowAudioTrack.addAudioDataListener(listener)
+            val sink = soundOutput(RuntimeEnvironment.getApplication(), floats = false, platformSpeed = true)
+            try {
+                sink.configure(surround, 0, null)
+                sink.playbackParameters = PlaybackParameters(2f)
+                sink.play()
+                val second = ByteBuffer.allocateDirect(48_000 * 12).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(1_000) { if (second.hasRemaining()) sink.handleBuffer(second, 0, 1) }
+                repeat(1_000) { sink.playToEndOfStream() }
+                assertEquals(2f, sink.playbackParameters.speed)
+            } finally {
+                ShadowAudioTrack.removeAudioDataListener(listener)
+                sink.reset()
+                sink.release()
+            }
+            return bytes / 12
+        }
+        assertEquals("Android's part on a phone", 48_000, framesOfASecondAtTwiceTheSpeed())
+        shadowOf(RuntimeEnvironment.getApplication().packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
+        assertEquals(24_000.0, framesOfASecondAtTwiceTheSpeed().toDouble(), 1_500.0)
     }
 
     @Test fun thePlayersOwnOutputDoesNotGrowWithTheSpeedItAllows() {

@@ -2,6 +2,7 @@
 package com.ferrex.android.core.playback
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -16,6 +17,7 @@ import com.ferrex.presentation.core.AudioOutputFit
 /** Route evidence only. A connected HDMI port alone is not evidence of an active 7.1 output. */
 internal class AndroidAudioOutput(context: Context) {
     private val manager = context.getSystemService(AudioManager::class.java)
+    private val tv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
 
@@ -53,6 +55,18 @@ internal class AndroidAudioOutput(context: Context) {
     fun channels(): Int = maxOf(2, runCatching { pcmChannels() }.getOrNull() ?: 2,
         if (runCatching { spatializes(48_000, AudioFormat.CHANNEL_OUT_5POINT1) }.getOrDefault(false)) 6 else 2)
 
+    /**
+     * Whether decoded surround sound goes through Android's own mixer, and not to a TV or receiver as it is. A TV can
+     * still be off when a film starts, so there Android's answer is not asked for.
+     */
+    fun mixesSurround(): Boolean = !tv && (Build.VERSION.SDK_INT < 29 || SURROUND.none { mask ->
+        val pcm = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(48_000).setChannelMask(mask).build()
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) AudioManager.getDirectPlaybackSupport(pcm, attributes) != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED
+            else AudioTrack.isDirectPlaybackSupported(pcm, attributes)
+        }.getOrDefault(false)
+    })
+
     private fun spatializes(sampleRate: Int, mask: Int): Boolean {
         if (Build.VERSION.SDK_INT < 32) return false
         val spatializer = manager.spatializer
@@ -85,6 +99,8 @@ internal class AndroidAudioOutput(context: Context) {
         return if (counts.any { it == null }) null else counts.filterNotNull().minOrNull()
     }
 }
+
+private val SURROUND = listOf(AudioFormat.CHANNEL_OUT_5POINT1, AudioFormat.CHANNEL_OUT_7POINT1_SURROUND)
 
 internal fun stereoDevice(type: Int): Boolean = type in setOf(
     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
