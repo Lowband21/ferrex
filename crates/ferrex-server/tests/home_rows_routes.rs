@@ -1224,7 +1224,35 @@ async fn resume_surfaces_keep_direct_positions_and_next_up_across_channel_update
     Ok(())
 }
 
+/// The policy is part of the environment, which all tests of a process share.
+/// So the test that needs another one runs in a process of its own.
+#[test]
+fn home_continue_follows_the_policy_in_the_environment() {
+    let run = std::process::Command::new(
+        std::env::current_exe().expect("path of the tests"),
+    )
+    .args([
+        "--exact",
+        "home_continue_uses_configured_policy_aliases_and_owned_episode_targets",
+        "--ignored",
+        "--nocapture",
+    ])
+    .env("FERREX_WATCH_COMPLETION_THRESHOLD", "0.8")
+    .env("FERREX_WATCH_RESUME_MIN_POSITION_SECONDS", "120")
+    .env("FERREX_WATCH_RESUME_MIN_PROGRESS_RATIO", "0.1")
+    .env("FERREX_WATCH_RESUME_MIN_REMAINING_SECONDS", "90")
+    .output()
+    .expect("start the tests again");
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+#[ignore = "home_continue_follows_the_policy_in_the_environment runs it"]
 async fn home_continue_uses_configured_policy_aliases_and_owned_episode_targets(
     pool: PgPool,
 ) -> Result<()> {
@@ -1239,12 +1267,10 @@ async fn home_continue_uses_configured_policy_aliases_and_owned_episode_targets(
         resume_min_progress_ratio: 0.1,
         resume_min_remaining_seconds: 90.0,
     };
-    // The frozen recipe supplies these environment values to this process.
-    // Avoid mutating process-global configuration while asynchronous tests run.
     assert_eq!(
         WatchResumePolicy::from_env(),
         policy,
-        "run using the frozen configured-policy recipe"
+        "home_continue_follows_the_policy_in_the_environment sets these values"
     );
     for (key, pos, dur, last, kind) in [
         (id(1), 150.0, 1000.0, 100, 0),
@@ -2022,7 +2048,7 @@ async fn home_rows_fence_case_observed(pool: PgPool) -> Result<()> {
             &[blocker_context.0],
         )
         .await?;
-        let home_readers = readers.iter().filter(|r|r.query.as_deref().unwrap_or("").trim_start().starts_with("SELECT count(*) FROM catalog_index_entries e JOIN catalog_index_ready r ")).collect::<Vec<_>>();
+        let home_readers = readers.iter().filter(|r|r.query.as_deref().unwrap_or("").trim_start().starts_with("SELECT count(*) AS \"count!\" FROM catalog_index_entries e JOIN catalog_index_ready r ")).collect::<Vec<_>>();
         assert_eq!(
             home_readers.len(),
             1,

@@ -31,7 +31,7 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let (owner, owner_token) =
         common::create_test_account(&server, &state, "cover_owner").await?;
-    let (_, other_token) =
+    let (other, other_token) =
         common::create_test_account(&server, &state, "cover_other").await?;
     let auth = format!("Bearer {owner_token}");
     let other_auth = format!("Bearer {other_token}");
@@ -172,12 +172,19 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
     validated.assert_header("content-type", "image/jpeg");
     validated.assert_header("cache-control", "private, no-store");
     assert_eq!(validated.as_bytes(), bytes.as_bytes());
-    // A second authorized client can read a shared custom cover without acquiring
+    // Somebody the collection is shared with can read its cover without acquiring
     // permission to any underlying catalog media; reset immediately revokes it.
     sqlx::query(
         "UPDATE collection_definitions SET visibility='shared' WHERE id=$1",
     )
     .bind(collection)
+    .execute(state.postgres().pool())
+    .await?;
+    sqlx::query(
+        "INSERT INTO collection_recipients(collection_id,user_id) VALUES($1,$2)",
+    )
+    .bind(collection)
+    .bind(other)
     .execute(state.postgres().pool())
     .await?;
     server

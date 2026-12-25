@@ -203,13 +203,16 @@ async fn save_proposal_as_channel(
     response.assert_status_ok();
     let saved = response.json::<Value>()["data"].clone();
     assert_eq!(saved["preview"], preview);
+    // A reader is told in addition who may see the channel.
+    let mut channel = saved.clone();
+    channel["access"] = json!({"visibility": "private", "is_owner": true});
     let id = saved["id"].as_str().context("saved channel id")?;
     let response = server
         .get(&format!("/api/v1/channels/{id}"))
         .add_header("authorization", bearer(token))
         .await;
     response.assert_status_ok();
-    assert_eq!(response.json::<Value>()["data"], saved);
+    assert_eq!(response.json::<Value>()["data"], channel);
     let response = server
         .get(&format!("/api/v1/channels/{id}/session"))
         .add_header("authorization", bearer(token))
@@ -236,7 +239,7 @@ async fn save_proposal_as_channel(
         response.json::<Value>()["data"]
             .as_array()
             .unwrap()
-            .contains(&saved)
+            .contains(&channel)
     );
     server
         .get(&format!("/api/v1/channels/{id}"))

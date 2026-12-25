@@ -891,16 +891,18 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
     sqlx::query("UPDATE users SET preferences = jsonb_set(preferences, '{auto_login_enabled}', 'true'::jsonb, true) WHERE id = $1")
         .bind(Uuid::parse_str(&a)?).execute(&pool).await?;
     sqlx::raw_sql("CREATE FUNCTION reject_logout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected revocation failure'; END $$; CREATE TRIGGER reject_logout BEFORE UPDATE ON auth_refresh_tokens FOR EACH ROW EXECUTE FUNCTION reject_logout();").execute(&pool).await?;
-    server
-        .post("/api/v1/auth/logout")
-        .add_header("Authorization", bearer(&access_a))
-        .await
-        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
-    server
-        .get("/api/v1/users/me")
-        .add_header("Authorization", bearer(&access_a))
-        .await
-        .assert_status_ok();
+    for route in ["/api/v1/auth/logout", "/api/v1/auth/logout-everywhere"] {
+        server
+            .post(route)
+            .add_header("Authorization", bearer(&access_a))
+            .await
+            .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+        server
+            .get("/api/v1/users/me")
+            .add_header("Authorization", bearer(&access_a))
+            .await
+            .assert_status_ok();
+    }
     assert!(
         state
             .unit_of_work()
@@ -914,8 +916,10 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
     sqlx::query("DROP TRIGGER reject_logout ON auth_refresh_tokens")
         .execute(&pool)
         .await?;
+    // Signing out one device leaves the choice to stay signed in. Signing out
+    // everywhere takes it back.
     server
-        .post("/api/v1/auth/logout")
+        .post("/api/v1/auth/logout-everywhere")
         .add_header("Authorization", bearer(&access_a))
         .await
         .assert_status(StatusCode::NO_CONTENT);

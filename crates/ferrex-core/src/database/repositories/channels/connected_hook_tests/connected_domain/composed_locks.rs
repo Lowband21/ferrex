@@ -2,7 +2,7 @@ use super::*;
 use sqlx::Connection;
 
 #[sqlx::test(migrator = "crate::MIGRATOR")]
-async fn composed_source_union_precedes_watch_and_keeps_retained_only_source(
+async fn composed_source_union_follows_watch_and_keeps_retained_only_source(
     pool: PgPool,
 ) -> Result<()> {
     let mut f = fixture(&pool).await?;
@@ -206,8 +206,12 @@ async fn composed_source_union_precedes_watch_and_keeps_retained_only_source(
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
+            // Every channel writer locks the watch account first.
             let mut probe = witness.begin().await?;
-            sqlx::query("SELECT account_id FROM catalog_index_watch_sequence WHERE account_id=$1 FOR UPDATE NOWAIT").bind(f.owner).fetch_one(&mut *probe).await?;
+            let error=sqlx::query("SELECT account_id FROM catalog_index_watch_sequence WHERE account_id=$1 FOR UPDATE NOWAIT").bind(f.owner).fetch_one(&mut *probe).await.unwrap_err();
+            assert!(
+                matches!(error,sqlx::Error::Database(ref e) if e.code().as_deref()==Some("55P03"))
+            );
             probe.rollback().await?;
             blocked.commit().await?;
             Ok::<(), anyhow::Error>(())
