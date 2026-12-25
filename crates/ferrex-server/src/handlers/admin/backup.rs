@@ -140,7 +140,8 @@ pub async fn remove(
 ) -> AppResult<Answer> {
     let file = existing(&state, &name)?;
     let change = about("backup.delete", "Deleted", &name);
-    let gone = recorded(&state, &author, [change], || fs::remove_file(file));
+    let gone = tokio::fs::remove_file(file);
+    let gone = recorded(&state, &author, [change], gone);
     gone.await?.map_err(files)?;
     info!(name, by = user.display_name, "removed a backup");
     read(State(state)).await
@@ -160,9 +161,13 @@ pub async fn restore(
         name: user.display_name,
     };
     let change = about("backup.restore", "Began to restore", &name);
-    let next = recorded(&state, &author, [change], || {
-        let (store, chosen) = (state.settings_store(), &state.config().auth);
-        backup::restore_next(store, chosen, &name, by)
+    let server = state.clone();
+    let next = recorded(&state, &author, [change], async {
+        let next = tokio::task::spawn_blocking(move || {
+            let chosen = &server.config().auth;
+            backup::restore_next(server.settings_store(), chosen, &name, by)
+        });
+        next.await?
     });
     next.await?.map_err(|error| unusable(&error))?;
     start_again(&state).await;

@@ -25,7 +25,7 @@ use std::{
     env, fs,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::SystemTime,
 };
 use thiserror::Error;
@@ -105,6 +105,10 @@ pub enum ChangeError {
     /// Someone else changed the settings in the meantime.
     #[error("the settings changed in the meantime")]
     Outdated,
+    /// Someone edited the files, and that is not known yet. After
+    /// [`Store::refresh`] it is.
+    #[error("the settings files were edited in the meantime")]
+    Edited,
     /// Some of the changes cannot be made.
     #[error("{} of the changes cannot be made", .0.len())]
     Refused(Vec<Refusal>),
@@ -129,6 +133,10 @@ pub enum ChangeError {
 pub struct Store {
     home: PathBuf,
     declared_problems: Vec<Problem>,
+    /// Held by whoever writes, however long the disk takes for it.
+    writing: Mutex<()>,
+    /// Held only for a moment, so that nobody waits for a disk who needs a
+    /// setting.
     state: Mutex<State>,
 }
 
@@ -170,6 +178,7 @@ impl Store {
         let store = Self {
             home,
             declared_problems,
+            writing: Mutex::default(),
             state: Mutex::new(state),
         };
         store.read_files(&mut store.state());
@@ -204,25 +213,26 @@ impl Store {
     }
 
     /// Makes changes and writes them down. `seen` is the revision that the
-    /// person looked at.
+    /// person looked at. If someone edited the files, nothing is changed until
+    /// [`Self::refresh`] has told what is different in there.
     pub fn change(
         &self,
         seen: Option<u64>,
         changes: &[Change],
         by: &Author,
     ) -> Result<Checked, ChangeError> {
-        let mut state = self.state();
-        // A hand edit that nobody noticed yet must not be written over.
-        self.read_files(&mut state);
+        let _alone = lock(&self.writing);
+        let state = self.state().clone();
         if seen.is_some_and(|seen| seen != state.revision) {
             return Err(ChangeError::Outdated);
         }
-        self.write(&mut state, changes, by)
+        self.write(state, changes, by)
     }
 
+    /// Only for whoever holds `writing`.
     fn write(
         &self,
-        state: &mut State,
+        mut state: State,
         changes: &[Change],
         by: &Author,
     ) -> Result<Checked, ChangeError> {
@@ -294,6 +304,9 @@ impl Store {
                 new.push((path, text));
             }
         }
+        if self.look() != state.seen {
+            return Err(ChangeError::Edited);
+        }
         for (path, text) in new {
             replace(&path, &text)
                 .map_err(|source| ChangeError::Files { path, source })?;
@@ -309,6 +322,7 @@ impl Store {
             steps,
         };
         state.next += 1;
+        *self.state() = state;
         // The change is made. A full disk must not make it look undone.
         if let Err(error) = append_history(&self.home, &entry) {
             tracing::warn!(%error, "could not write the settings' history");
@@ -319,8 +333,8 @@ impl Store {
     /// Takes back changes that were made together, unless one of the
     /// settings was changed again since.
     pub fn undo(&self, id: u64, by: &Author) -> Result<Checked, ChangeError> {
-        let mut state = self.state();
-        self.read_files(&mut state);
+        let _alone = lock(&self.writing);
+        let state = self.state().clone();
         let entry = read_history(&self.home)
             .into_iter()
             .find(|entry| entry.id == id)
@@ -345,7 +359,7 @@ impl Store {
                 value: step.from,
             })
             .collect();
-        self.write(&mut state, &back, by)
+        self.write(state, &back, by)
     }
 
     /// What was changed, the latest first, for one setting or for all.
@@ -367,9 +381,14 @@ impl Store {
         let before = self.state().clone();
         let mut after = before.clone();
         self.read_files(&mut after);
+        // What is being changed or was changed meanwhile is newer than the
+        // copy. If the files say yet something else, the next look finds it.
+        let _alone = match self.writing.try_lock() {
+            Err(TryLockError::WouldBlock) => return Vec::new(),
+            Err(TryLockError::Poisoned(lock)) => lock.into_inner(),
+            Ok(lock) => lock,
+        };
         let mut state = self.state();
-        // What was changed meanwhile is newer than the copy. If the files say
-        // yet something else, the next look finds it.
         if !Arc::ptr_eq(&state.settings, &before.settings) {
             return Vec::new();
         }
@@ -380,21 +399,25 @@ impl Store {
 
     /// Reads the files if they are not the ones it knows.
     fn read_files(&self, state: &mut State) {
-        let seen = self.look();
+        let mut seen = self.look();
         if seen == state.seen {
             return;
         }
-        state.seen = seen;
         let mut set = Layer::default();
         let mut problems = Vec::new();
-        for name in [SETTINGS, SECRETS] {
+        for (name, seen) in [SETTINGS, SECRETS].into_iter().zip(&mut seen) {
             let reading = match fs::read_to_string(self.home.join(name)) {
                 Ok(text) => file::read(&text, name),
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(error) => Err(Problem {
-                    place: name.into(),
-                    message: format!("cannot be read: {error}"),
-                }),
+                Err(error) => {
+                    // Nobody knows what is in it, so the next look tries
+                    // again.
+                    *seen = None;
+                    Err(Problem {
+                        place: name.into(),
+                        message: format!("cannot be read: {error}"),
+                    })
+                }
             };
             match reading {
                 Ok(reading) => {
@@ -427,6 +450,7 @@ impl Store {
         }
         state.settings = Arc::new(state.settings.with_set(set));
         state.problems = problems;
+        state.seen = seen;
     }
 
     fn look(&self) -> Seen {
@@ -437,8 +461,12 @@ impl Store {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn step(setting: &Setting, before: &Layer, after: &Layer) -> Step {
@@ -620,6 +648,10 @@ mod tests {
 
         edit(&home, SETTINGS, "[scanning.watch]\nevery = \"7m\" # mine\n");
         let mode = [change(WATCH_MODE.name(), "timer")];
+        // It has to be put to work and on record first.
+        let edited = store.change(Some(seen), &mode, &anna());
+        assert!(matches!(edited, Err(ChangeError::Edited)));
+        assert_eq!(store.refresh().len(), 1);
         let outdated = store.change(Some(seen), &mode, &anna());
         assert!(matches!(outdated, Err(ChangeError::Outdated)));
         store
@@ -636,6 +668,7 @@ mod tests {
         let store = store(&home);
         let seen = store.revision();
         edit(&home, SETTINGS, "scanning.watch.every = \"7m\"");
+        store.refresh();
         let six = [change(WATCH_EVERY.name(), "6m")];
         let outdated = store.change(Some(seen), &six, &anna());
         assert!(matches!(outdated, Err(ChangeError::Outdated)));
@@ -667,8 +700,33 @@ mod tests {
 
         // Whoever deletes the file gets it back with the next change.
         fs::remove_file(home.path().join(SETTINGS)).unwrap();
+        store.refresh();
         let mode = [change(WATCH_MODE.name(), "timer")];
         store.change(None, &mode, &anna()).unwrap();
+        assert!(store.problems().is_empty());
+    }
+
+    #[test]
+    fn an_edit_that_could_not_be_read_is_read_later() {
+        let home = TempDir::new().unwrap();
+        let store = store(&home);
+        let path = home.path().join(SETTINGS);
+        let right = b"scanning.watch.every = \"7m\"";
+        // Text of the same length that is none, as from a disk with a fault.
+        fs::write(&path, vec![0xff; right.len()]).unwrap();
+        let at = fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(store.refresh().is_empty());
+        assert!(store.problems()[0].message.starts_with("cannot be read"));
+        let three = [change(WATCH_EVERY.name(), "3m")];
+        let unread = store.change(None, &three, &anna());
+        assert!(matches!(unread, Err(ChangeError::Files { .. })));
+
+        fs::write(&path, right).unwrap();
+        let file = fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+        assert_eq!(store.refresh().len(), 1);
+        let seven = Duration::from_secs(420);
+        assert_eq!(store.settings().get(&WATCH_EVERY), seven);
         assert!(store.problems().is_empty());
     }
 
@@ -700,6 +758,29 @@ mod tests {
         edit(&home, SETTINGS, "scanning.watch.every = \"6m\"");
         assert_eq!(store.refresh().len(), 1);
         assert_eq!(every(), Duration::from_secs(360));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nobody_waits_for_a_setting_while_another_one_is_saved() {
+        use rustix::fs::{CWD, Mode, mkfifoat};
+        let home = TempDir::new().unwrap();
+        let store = store(&home);
+        let path = home.path().join(HISTORY);
+        mkfifoat(CWD, &path, Mode::RWXU).unwrap();
+        let five = [change(WATCH_EVERY.name(), "5m")];
+        std::thread::scope(|threads| {
+            let saves = threads.spawn(|| store.change(None, &five, &anna()));
+            // Goes on once the other one waits for what is in the file.
+            let pipe = fs::File::options().write(true).open(&path).unwrap();
+            assert!(store.state.try_lock().is_ok(), "everybody has to wait");
+            assert!(store.refresh().is_empty(), "its own writing is no edit");
+            fs::remove_file(&path).unwrap();
+            drop(pipe);
+            saves.join().unwrap().unwrap();
+        });
+        assert_eq!(store.history(None).len(), 1);
+        assert!(store.refresh().is_empty(), "its own writing is no edit");
     }
 
     #[test]

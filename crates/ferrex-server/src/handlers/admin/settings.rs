@@ -104,7 +104,7 @@ pub async fn history(
     State(state): State<AppState>,
     Query(about): Query<About>,
 ) -> Json<ApiResponse<Vec<HistoryEntry>>> {
-    let entries = state.settings_store().history(about.key.as_deref());
+    let entries = settings::past(&state, about.key).await;
     let entries = entries.into_iter().map(entry).collect();
     Json(ApiResponse::success(entries))
 }
@@ -135,6 +135,7 @@ impl From<ChangeError> for AppError {
     fn from(error: ChangeError) -> Self {
         let status = match &error {
             ChangeError::Outdated
+            | ChangeError::Edited
             | ChangeError::NotUndone(_)
             | ChangeError::Broken(_) => StatusCode::CONFLICT,
             ChangeError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -144,6 +145,11 @@ impl From<ChangeError> for AppError {
             ChangeError::Outdated => {
                 "Someone else changed the settings in the meantime. Look at \
                  them again before you save."
+                    .into()
+            }
+            ChangeError::Edited => {
+                "Someone is editing the settings files right now. Try again \
+                 in a moment."
                     .into()
             }
             ChangeError::Refused(refused) => {

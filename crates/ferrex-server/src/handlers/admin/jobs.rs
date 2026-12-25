@@ -115,7 +115,7 @@ pub async fn run(
     let (name, title) = (task.name(), task.title());
     let summary = format!("Had the task {title} done");
     let change = Change::new("task.run", Target::task(name, title), summary);
-    let run = recorded(&state, &author, [change], || {
+    let run = recorded(&state, &author, [change], async {
         let running = AppError::conflict("It is running already");
         state.regular().run(task).then_some(()).ok_or(running)
     });

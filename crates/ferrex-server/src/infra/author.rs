@@ -72,14 +72,14 @@ pub async fn recorded<T, E>(
     state: &AppState,
     author: &Author,
     changes: impl IntoIterator<Item = Change>,
-    make: impl FnOnce() -> Result<T, E>,
+    make: impl Future<Output = Result<T, E>>,
 ) -> AppResult<Result<T, E>> {
     let postgres = state.postgres();
     let mut tx = postgres.pool().begin().await.map_err(MediaError::from)?;
     for change in changes {
         author.record(&mut *tx, change).await?;
     }
-    let made = make();
+    let made = make.await;
     if made.is_ok() {
         tx.commit().await.map_err(|error| {
             error!(%error, "a change was not recorded");

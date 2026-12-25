@@ -46,13 +46,17 @@ pub async fn take_over(state: &AppState) -> anyhow::Result<()> {
         id: None,
         name: "An earlier version".into(),
     };
+    let change = |changes: &[Change]| {
+        // Nothing is at work yet that would have to know of an edit.
+        store.refresh();
+        store.change(None, changes, &by)
+    };
     // One odd value must not keep the others from moving.
-    let refused = match store.change(None, &changes, &by) {
+    let refused = match change(&changes) {
         Ok(_) => Vec::new(),
         Err(ChangeError::Refused(refused)) => {
             changes.retain(|one| refused.iter().all(|no| no.key != one.key));
-            store
-                .change(None, &changes, &by)
+            change(&changes)
                 .context("the settings from the database cannot be stored")?;
             refused
         }

@@ -9,7 +9,7 @@ pub mod sign_in;
 use crate::infra::{
     app_state::AppState,
     author,
-    config::store::{Author, ChangeError, Store},
+    config::store::{Author, ChangeError, Entry, Store},
     errors::{AppError, AppResult},
     log,
 };
@@ -34,13 +34,15 @@ use ferrex_settings::{
     },
     change::{Change, Checked, check},
 };
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, task::spawn_blocking};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// How often the server looks whether someone edited the files.
 const LOOK: Duration = Duration::from_secs(2);
+/// So often a change begins again because someone edited the files meanwhile.
+const AGAIN: u32 = 3;
 
 /// Settings change one after the other, so that the record of changes says
 /// what really was there before.
@@ -183,7 +185,8 @@ pub async fn change(
         id: Some(by.id),
         name: by.display_name.clone(),
     };
-    let make = |store: &Store| store.change(seen, changes, &by);
+    let wanted = changes.to_vec();
+    let make = move |store: &Store| store.change(seen, &wanted, &by);
     let said = ("settings.update", "Changed settings");
     recorded(state, author, said, changes, make).await
 }
@@ -199,9 +202,10 @@ pub async fn undo(
         id: Some(by.id),
         name: by.display_name.clone(),
     };
-    let make = |store: &Store| store.undo(id, &by);
-    let made = state.settings_store().history(None).into_iter();
-    let steps = made
+    let make = move |store: &Store| store.undo(id, &by);
+    let steps = past(state, None)
+        .await
+        .into_iter()
         .filter(|entry| entry.id == id)
         .flat_map(|one| one.steps);
     let back = steps.map(|step| Change {
@@ -213,12 +217,19 @@ pub async fn undo(
     recorded(state, author, said, &back, make).await
 }
 
+/// What was changed, the latest first, for one setting or for all.
+pub async fn past(state: &AppState, key: Option<String>) -> Vec<Entry> {
+    let store = Arc::clone(state.settings_store());
+    let entries = spawn_blocking(move || store.history(key.as_deref()));
+    entries.await.unwrap_or_default()
+}
+
 async fn recorded(
     state: &AppState,
     author: &server_changes::Author,
     (action, words): (&'static str, &str),
     wanted: &[Change],
-    make: impl FnOnce(&Store) -> Result<Checked, ChangeError>,
+    make: impl Fn(&Store) -> Result<Checked, ChangeError> + Send + Sync + 'static,
 ) -> AppResult<Result<Checked, ChangeError>> {
     // Whoever has no account is a program with a key. An easier password would
     // still let somebody in after the key was revoked.
@@ -231,18 +242,32 @@ async fn recorded(
         ));
     }
     let _alone = ALONE.lock().await;
-    take_edits(state).await;
-    let store = state.settings_store();
-    let before = store.settings();
-    // Where this fails, `make` fails as well and says why.
-    let after = check(&before, wanted).map(|checked| checked.settings);
-    let changes = after.map(|after| describe(action, words, &before, &after));
-    author::recorded(state, author, changes.into_iter().flatten(), || {
-        let checked = make(store)?;
-        apply(state, &checked.changed);
-        Ok(checked)
-    })
-    .await
+    let (store, make) = (state.settings_store(), Arc::new(make));
+    let mut again = 0..AGAIN;
+    loop {
+        take_edits(state).await;
+        let before = store.settings();
+        // Where this fails, `make` fails as well and says why.
+        let after = check(&before, wanted).map(|checked| checked.settings);
+        let changes =
+            after.map(|after| describe(action, words, &before, &after));
+        let changes = changes.into_iter().flatten();
+        let made = author::recorded(state, author, changes, async {
+            let (store, make) = (Arc::clone(store), Arc::clone(&make));
+            let home = store.home().to_owned();
+            let made = spawn_blocking(move || make(&store)).await;
+            let made = made.unwrap_or_else(|error| {
+                let source = io::Error::other(error);
+                Err(ChangeError::Files { path: home, source })
+            });
+            made.inspect(|checked| apply(state, &checked.changed))
+        });
+        let made = made.await?;
+        let is_edited = matches!(made, Err(ChangeError::Edited));
+        if !is_edited || again.next().is_none() {
+            return Ok(made);
+        }
+    }
 }
 
 /// Puts every setting to work that is not read anywhere else at start.

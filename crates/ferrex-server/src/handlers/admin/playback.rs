@@ -121,7 +121,7 @@ pub async fn test(
         Target::server(),
         "Tested again what this machine can convert with",
     );
-    let test = recorded(&state, &author, [change], || {
+    let test = recorded(&state, &author, [change], async {
         let busy = "A film is being converted. Test again when it is over.";
         let tests = state.playbacks().test_again();
         tests.then_some(()).ok_or_else(|| AppError::conflict(busy))

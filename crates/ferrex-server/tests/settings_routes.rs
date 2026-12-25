@@ -200,6 +200,88 @@ async fn settings_leave_the_database_once(pool: PgPool) -> Result<()> {
     Ok(())
 }
 
+/// A pipe says nothing until somebody writes into it, like a slow disk. So an
+/// edit comes just after the server has looked for one.
+#[cfg(target_os = "linux")]
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn an_edit_during_a_change_counts_and_is_on_record(
+    pool: PgPool,
+) -> Result<()> {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    use std::{fs, io::Write, sync::mpsc};
+    use tokio::{sync::oneshot, task::spawn_blocking};
+
+    let console = Console::open(&pool).await?;
+    let five = json!({"changes": [{"key": EVERY, "value": "5m"}]});
+    assert_eq!(console.change(five).await.0, StatusCode::OK);
+    let past: Vec<HistoryEntry> = console.get(wire::HISTORY).await;
+    let undo = wire::UNDO.replace("{id}", &past[0].id.to_string());
+
+    let home = console.state.settings_store().home().to_owned();
+    let file = home.join("history.jsonl");
+    let past = fs::read(&file)?;
+    fs::remove_file(&file)?;
+    mkfifoat(CWD, &file, Mode::RWXU)?;
+    let (tell, hangs) = oneshot::channel();
+    let (go_on, goes_on) = mpsc::channel();
+    let disk = spawn_blocking(move || -> Result<()> {
+        // It is read once to describe the change. This waits for that.
+        let mut first = fs::File::options().write(true).open(&file)?;
+        // Whoever reads it next gets another pipe.
+        fs::remove_file(&file)?;
+        mkfifoat(CWD, &file, Mode::RWXU)?;
+        first.write_all(&past)?;
+        drop(first);
+        // Now it is read to take the change back, after the look for edits.
+        let mut second = fs::File::options().write(true).open(&file)?;
+        let settings = home.join("ferrex.toml");
+        let mut text = fs::read_to_string(&settings)?;
+        text.push_str("\n[conversion]\nlargest = \"720p\"\n");
+        fs::write(settings, text)?;
+        fs::remove_file(&file)?;
+        fs::write(&file, &past)?;
+        let _ = tell.send(());
+        goes_on.recv_timeout(Duration::from_secs(20))?;
+        Ok(second.write_all(&past)?)
+    });
+    let request = console.server.post(&undo);
+    let undone = request.add_header("authorization", &console.bearer);
+    let others = async {
+        hangs.await?;
+        // Nobody else has to wait for the disk.
+        let view: SettingsView = console.get(wire::SETTINGS).await;
+        go_on.send(())?;
+        anyhow::Ok(view)
+    };
+    let (undone, meanwhile, disk) =
+        tokio::join!(async { undone.await }, others, disk);
+    disk??;
+    assert_eq!(setting(&meanwhile?, EVERY).set, Some("5m".into()));
+
+    assert_eq!(undone.status_code(), StatusCode::OK);
+    let undone: SettingsView = data(undone.json());
+    assert_eq!(setting(&undone, EVERY).set, None);
+    let largest = setting(&undone, "conversion.largest");
+    assert_eq!(largest.value, Some("720p".into()));
+    let playback: Value = console.get("/api/v1/admin/playback").await;
+    assert_eq!(playback["limits"]["largest"], "720p", "it is at work");
+    let recorded: Vec<String> = sqlx::query_scalar(
+        "SELECT summary FROM server_changes WHERE action ~ '^settings' \
+         ORDER BY changed_at",
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        recorded,
+        [
+            "Changed settings in Scanning: Time between checks",
+            "Edited settings by hand in Conversion: Largest picture",
+            "Took back settings in Scanning: Time between checks",
+        ]
+    );
+    Ok(())
+}
+
 fn text((key, value): (&'static str, &ferrex_settings::Value)) -> String {
     format!("{key} {value}")
 }
